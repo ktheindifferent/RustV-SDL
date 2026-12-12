@@ -4,6 +4,7 @@ import ctypes as c
 import os
 from pathlib import Path
 import random
+import struct
 
 
 class Compare:
@@ -122,6 +123,53 @@ def rectangles(test, count, real):
         test.check(points, enclose, ("bad point array", size))
 
 
+def audio(test, count):
+    rng = random.Random(0x128)
+    test.bind("MixAudio", c.c_void_p, c.c_void_p, c.c_int, c.c_uint32, c.c_float)
+    fence = bytes.fromhex("fecafededaedbeef")
+
+    def case(fmt, volume, source, initial, alias=False):
+        def mix(method):
+            out = c.create_string_buffer(fence + initial + fence)
+            inp = out if alias else c.create_string_buffer(fence + source + fence)
+            ok = method(c.byref(out, len(fence)), c.byref(inp, len(fence)),
+                        fmt, len(source), volume)
+            assert out.raw.startswith(fence) and out.raw.endswith(fence + b"\0")
+            if not alias:
+                assert inp.raw == fence + source + fence + b"\0"
+            return ok, out.raw
+
+        assert len(source) == len(initial)
+        test.check("MixAudio", mix, (hex(fmt), volume, alias, source[:32], initial[:32]))
+
+    # Exercise every source and destination sample combination in a single call.
+    for fmt in (0x0008, 0x8008):
+        for gain in range(129):
+            case(fmt, gain / 128.0, bytes(range(256)) * 256,
+                 b"".join(bytes([i]) * 256 for i in range(256)))
+
+    volumes = (0, 0.002, 1/256, 3/256, 0.25, 0.5, 0.75, 255/256, 1)
+    for fmt in (0x0008, 0x8008, 0x8010, 0x9010, 0x8020, 0x9020, 0x8120, 0x9120, 0, 0xffff):
+        for volume in volumes:
+            case(fmt, volume, b"", b"")
+            case(fmt, volume, b"\0\x80\xff\x7f" * 5, b"\xff\x7f\0\x80" * 5)
+        for i in range(count // 10 + 1):
+            size = rng.randrange(259)
+
+            def samples():
+                if fmt not in (0x8120, 0x9120):
+                    return rng.randbytes(size)
+                n = size // 4
+                values = [rng.uniform(-2.0, 2.0) for _ in range(n)]
+                if n > 0:
+                    values[0] = rng.choice([-1.0, -0.0, 0.0, 1.0])
+                endian = ">" if fmt == 0x9120 else "<"
+                return struct.pack(f"{endian}{n}f", *values) + rng.randbytes(size % 4)
+
+            volume = rng.choice(volumes) if i % 2 else rng.random()
+            case(fmt, volume, samples(), samples(), alias=(i % 7 == 0))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -134,6 +182,9 @@ def main():
     for real in (False, True):
         rectangles(test, args.cases, real)
     print(f"{test.count:,} SDL rectangle calls matched, including output bytes and errors")
+    before = test.count
+    audio(test, args.cases)
+    print(f"{test.count - before:,} SDL audio mixes matched, including every 8-bit pair at all 129 gains")
 
 
 if __name__ == "__main__":

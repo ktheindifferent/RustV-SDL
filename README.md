@@ -4,7 +4,7 @@ A private downstream port of SDL3 for RustV and LanternEngine. This is an indepe
 
 ## Build RustV-SDL
 
-Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/16ebdd6b02aa9f798744a8606140d4e4c3f3f56b) or a later version with `build-lib`, `emit-header`, native views and canonical byte returns. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
+Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/1aa30a2f24506fc3498716bc78be40eddae38cf8) or a later version with `build-lib`, `emit-header`, native views and the byte-order helpers. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -13,6 +13,8 @@ cmake --build build/port --target SDL3-shared testautomation rustv-sdl-smoke
 ctest --test-dir build/port --output-on-failure -R '^static-renderer$'
 (cd build/port/upstream && SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy \
   ./test/testautomation --filter Rect --seed RVSDL3414)
+(cd build/port/upstream && SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy \
+  ./test/testautomation --filter Audio --seed RVSDL3414)
 ```
 
 Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers. The [CMake integration](port/cmake/RustVSDL.cmake) builds the RustV functions, extracts their position-independent object, and inserts it into the SDL static and shared libraries. The [C adapters](port/adapter) translate SDL's pointers, report parameter errors and write results. The original implementations of ported files are excluded from the link.
@@ -20,6 +22,8 @@ Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers.
 ## What runs in RustV
 
 The [integer](port/src/rect.rv) and [floating-point](port/src/frect.rv) modules replace `src/video/SDL_rect.c`. All ten public rectangle functions and the internal display span call RustV. They cover overlap, intersection, union, clipped point bounds and line clipping. Integer extents exclude the far edge. Continuous coordinates include the far edge. Floating-point lines preserve the rounding of the original single-precision differences and double-precision interpolation.
+
+The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes unsigned and signed 8-bit samples, signed 16-bit and 32-bit samples and single-precision samples. Both byte orders work. The integer paths use SDL's gain steps and saturation limits. The floating-point paths clamp the final sum to the range −1 through 1. Pass a volume between 0 and 1.
 
 Window systems, device drivers, the event loop and GPU APIs still use the original SDL code. The RustV compiler still uses a Rust backend. This is a partial port.
 
@@ -40,7 +44,7 @@ cmake --build build/reference --target testautomation
 
 The SDK uses static SDL3 on Linux. For the reference tests a shared build also provides a way to compare two independent implementations from a single test program. No LanternEngine or application sources are needed to build the reference library.
 
-Compare the [two builds](tests/compare.py) from the root. The test loads each library by absolute path, calls the public SDL entry points with deterministic data and compares return values, output bytes and error messages. Run it with Python 3.
+Compare the [two builds](tests/compare.py) from the root. The test loads each library by absolute path, calls the public SDL entry points with deterministic data and compares return values, output bytes and error messages. The audio tests include in-place mixing, byte order, untouched trailing bytes, an unsupported format and every pair of signed and unsigned 8-bit samples at each gain. Run with Python 3.10 or newer.
 
 ```sh
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000

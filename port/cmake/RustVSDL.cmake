@@ -36,6 +36,7 @@ set_source_files_properties("${rustv_object}" PROPERTIES EXTERNAL_OBJECT TRUE GE
 
 function(rustv_sdl_link)
     set_source_files_properties("${SDL3_SOURCE_DIR}/src/video/SDL_rect.c"
+        "${SDL3_SOURCE_DIR}/src/audio/SDL_mixer.c"
         PROPERTIES HEADER_FILE_ONLY TRUE)
     foreach(library SDL3-static SDL3-shared)
         if(TARGET ${library})

@@ -24,6 +24,12 @@ int main(void)
     CHECK(SDL_GetSpanEnclosingRect(240, 20, 2, dirty, &span));
     CHECK(span.y == 0 && span.h == 17);
     CHECK(!SDL_GetSpanEnclosingRect(240, 20, 0, dirty, &span));
+    Sint16 samples[] = {-32768, 32767, -2, 42};
+    CHECK(SDL_MixAudio((Uint8 *)samples, (const Uint8 *)samples, SDL_AUDIO_S16, sizeof(samples) - 1, 0.5f));
+    CHECK(samples[0] == -32768 && samples[1] == 32767 && samples[2] == -3 && samples[3] == 42);
+    float mix[] = {0.125f, -1.0f, 0.5f};
+    CHECK(SDL_MixAudio((Uint8 *)mix, (const Uint8 *)mix, SDL_AUDIO_F32, sizeof(mix), 0.5f));
+    CHECK(mix[0] == 0.1875f && mix[1] == -1.0f && mix[2] == 0.75f);
 
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     SDL_Window *window = SDL_CreateWindow("RustV-SDL", 240, 160, 0);
