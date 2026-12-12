@@ -27,9 +27,11 @@ The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes 
 
 [Random streams](port/src/random.rv) implement the state update, bounded integers and 24-bit fractional draws. SDL owns the default stream and seeds it from the performance counter when requested. [Checksums](port/src/checksum.rv) process arbitrary byte slices with CRC-16, CRC-32 and Murmur3. CRC calculations can resume with the previous result. These two modules replace `SDL_random.c`, `SDL_crc16.c`, `SDL_crc32.c` and `SDL_murmur3.c`.
 
+[Pixel formats](port/src/formats.rv) translate SDL format identifiers and masks in both directions. RustV initializes the layout of each channel, selects a default color space and derives the alpha lane for 8888 formats. [Palette routines](port/src/palette.rv) pack and unpack RGB and RGBA, expand low-bit channels, handle 10-bit color, match indexed colors and generate the 3-3-2 palette. [Color conversions](port/src/color.rv) implement the sRGB and PQ transfer functions and the three-channel primary transform. SDL retains the format cache, palette allocation, fixed coefficient tables and surface maps.
+
 [Presentation](port/src/presentation.rv) computes destination bounds, scaling and offsets for disabled, stretch, letterbox, overscan and integer-scale views. It also computes pixel viewports and clip rectangles. RustV maps window coordinates into game space, maps them back and scales relative input for SDL's mouse and finger event paths. The main view remains the source of mouse coordinates when rendering into a texture.
 
-[Blending](port/src/blend.rv) composes custom blend modes and decodes their six properties, including the seven short public identifiers. The renderer still submits the draw commands. The [CMake overlay](port/cmake/Overlay.cmake) checks the SHA-256 of SDL_render.c, substitutes the selected functions and compiles the result in the build directory. Editing the pinned input causes a configuration error.
+[Blending](port/src/blend.rv) composes custom blend modes and decodes their six properties, including the seven short public identifiers. The renderer still submits the draw commands. The [CMake overlay](port/cmake/Overlay.cmake) checks the SHA-256 of each replaced source file, substitutes the selected functions and compiles the result in the build directory. Editing the pinned input causes a configuration error.
 
 Window systems, device drivers, the event loop and GPU APIs still use the original SDL code. The RustV compiler still uses a Rust backend. This is a partial port.
 
@@ -42,8 +44,8 @@ git rev-parse HEAD:upstream
 # 727f1804f6c7ca819501f20a402a6e4f821272e9
 cmake -S upstream -B build/reference -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DSDL_X11_XTEST=OFF \
-  -DSDL_TESTS=ON -DSDL_SHARED=ON -DSDL_EXAMPLES=OFF
-cmake --build build/reference --target testautomation
+  -DSDL_TESTS=ON -DSDL_STATIC=ON -DSDL_SHARED=ON -DSDL_EXAMPLES=OFF
+cmake --build build/reference --target testautomation SDL3-static
 (cd build/reference && SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy \
   ./test/testautomation --filter Rect --seed RVSDL3414)
 ```
@@ -55,7 +57,10 @@ Compare the [two builds](tests/compare.py) from the root. The test loads each li
 ```sh
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 10000
+python3 tests/pixels.py build/reference build/port/upstream --cases 50000
 ```
+
+The [pixel tests](tests/pixels.py) compare every declared format, synthetic identifiers, historical aliases, packed values, indexed colors, missing channels and invalid input. They also link an [internal color test](tests/colors.c) to each static library to compare single-precision bit patterns, color spaces, alpha masks, dithering and palette properties. Use `--filter Pixels` and `--filter Surface` for SDL's own suites.
 
 The [software renderer probe](tests/render.c) runs in a separate process for each library. It compares logical dimensions, viewport bounds, mouse positions, motion vectors, normalized touch input and hashes of read-back RGBA pixels. The three output sizes include portrait and landscape layouts. Use `--filter Render` and `--filter Blending` with the testautomation command above to run SDL's own tests as well.
 

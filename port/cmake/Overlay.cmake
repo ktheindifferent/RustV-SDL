@@ -58,3 +58,13 @@ rustv_replace("static bool SDL_RenderVectorFromWindow(" "bool SDL_ConvertEventTo
 rustv_replace("// Predefined blend modes" "#ifndef SDL_RENDER_DISABLED" "")
 rustv_replace("static SDL_BlendMode SDL_GetShortBlendMode(" "bool SDL_SetRenderVSync(" rv_blend.h)
 rustv_source_end(RustV_render)
+
+# Keep SDL's allocation, caches, fixed coefficient tables and surface maps.
+rustv_source_begin(video/SDL_pixels.c 50cd87d019dc1c1f4f405a9b1b188199f59c6250d10765f92a3034131d5f44e7)
+rustv_replace("bool SDL_GetMasksForPixelFormat(" "static SDL_InitState SDL_format_details_init" rv_formats.h)
+rustv_replace("static bool SDL_InitPixelFormatDetails(" "const SDL_PixelFormatDetails *SDL_GetPixelFormatDetails(" "")
+rustv_replace("void SDL_Get8888AlphaMaskAndShift(" "/* This is a helpful tool" rv_color.h)
+rustv_replace("void SDL_ConvertColorPrimaries(" "SDL_Palette *SDL_CreatePalette(" "")
+rustv_replace("void SDL_DitherPalette(" "Uint8 SDL_LookupRGBAColor(" rv_palette.h)
+rustv_replace("// Tell whether palette is opaque" "// Map from Palette to Palette" "")
+rustv_source_end(RustV_pixels)
