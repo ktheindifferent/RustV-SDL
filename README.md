@@ -25,6 +25,8 @@ The [integer](port/src/rect.rv) and [floating-point](port/src/frect.rv) modules 
 
 The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes unsigned and signed 8-bit samples, signed 16-bit and 32-bit samples and single-precision samples. Both byte orders work. The integer paths use SDL's gain steps and saturation limits. The floating-point paths clamp the final sum to the range −1 through 1. Pass a volume between 0 and 1.
 
+[Random streams](port/src/random.rv) implement the state update, bounded integers and 24-bit fractional draws. SDL owns the default stream and seeds it from the performance counter when requested. [Checksums](port/src/checksum.rv) process arbitrary byte slices with CRC-16, CRC-32 and Murmur3. CRC calculations can resume with the previous result. These two modules replace `SDL_random.c`, `SDL_crc16.c`, `SDL_crc32.c` and `SDL_murmur3.c`.
+
 [Presentation](port/src/presentation.rv) computes destination bounds, scaling and offsets for disabled, stretch, letterbox, overscan and integer-scale views. It also computes pixel viewports and clip rectangles. RustV maps window coordinates into game space, maps them back and scales relative input for SDL's mouse and finger event paths. The main view remains the source of mouse coordinates when rendering into a texture.
 
 [Blending](port/src/blend.rv) composes custom blend modes and decodes their six properties, including the seven short public identifiers. The renderer still submits the draw commands. The [CMake overlay](port/cmake/Overlay.cmake) checks the SHA-256 of SDL_render.c, substitutes the selected functions and compiles the result in the build directory. Editing the pinned input causes a configuration error.
@@ -48,7 +50,7 @@ cmake --build build/reference --target testautomation
 
 The SDK uses static SDL3 on Linux. For the reference tests a shared build also provides a way to compare two independent implementations from a single test program. No LanternEngine or application sources are needed to build the reference library.
 
-Compare the [two builds](tests/compare.py) from the root. The test loads each library by absolute path, calls the public SDL entry points with deterministic data and compares return values, output bytes and error messages. The audio tests include in-place mixing, byte order, untouched trailing bytes, an unsupported format and every pair of signed and unsigned 8-bit samples at each gain. Run with Python 3.10 or newer.
+Compare the [two builds](tests/compare.py) from the root. The test loads each library by absolute path, calls the public SDL entry points with deterministic data and compares return values, output bytes and error messages. The audio tests include in-place mixing, byte order, untouched trailing bytes, an unsupported format and every pair of signed and unsigned 8-bit samples at each gain. Random tests compare both the returned value and updated seed. Checksum tests include unaligned input, empty buffers, known answers and incremental splits. Run with Python 3.10 or newer.
 
 ```sh
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000

@@ -182,6 +182,71 @@ def blends(test):
         test.check(name, lambda method: method(*values), values)
 
 
+def random_streams(test, count):
+    rng = random.Random(0x1cd035)
+    state = c.c_uint64
+    ptr = c.POINTER(state)
+    test.bind("srand", state, result=None)
+    test.bind("rand_bits_r", ptr, result=c.c_uint32)
+    test.bind("rand_r", ptr, c.c_int32, result=c.c_int32)
+    test.bind("randf_r", ptr, result=c.c_float)
+    test.bind("rand_bits", result=c.c_uint32)
+    test.bind("rand", c.c_int32, result=c.c_int32)
+    test.bind("randf", result=c.c_float)
+
+    def draw(method):
+        current = state(seed) if seed is not None else None
+        value = method(current, *args)
+        return current.value if current else None, value
+
+    limits = [-(1 << 31), -1, 0, 1, 2, 99991, (1 << 31) - 1]
+    for seed in [None, 0, 1, (1 << 64) - 1, 1 << 63] + [rng.getrandbits(64) for _ in range(count)]:
+        for name in ("rand_bits_r", "rand_r", "randf_r"):
+            args = [rng.choice(limits)] if name == "rand_r" else []
+            test.check(name, draw, (seed, args))
+    # Interleave calls to all three functions. A bound of zero consumes a
+    # value and a negative bound must leave the next word untouched.
+    for seed in [1, 0xfeedface, (1 << 64) - 1]:
+        test.check("srand", lambda fn: fn(seed), seed)
+        for i in range(count):
+            name = rng.choice(["rand", "rand_bits", "randf"])
+            args = [rng.choice(limits)] if name == "rand" else []
+            test.check(name, lambda fn: fn(*args), (seed, i, args))
+
+
+def checksums(test, count):
+    rng = random.Random(0xa001)
+    u16, u32, ptr, size = c.c_uint16, c.c_uint32, c.c_void_p, c.c_size_t
+    test.bind("crc16", u16, ptr, size, result=u16)
+    test.bind("crc32", u32, ptr, size, result=u32)
+    test.bind("murmur3_32", ptr, size, u32, result=u32)
+    for lib in test.libs:
+        assert lib.SDL_crc16(0, b"123456789", 9) == 0xbb3d
+        assert lib.SDL_crc32(0, b"123456789", 9) == 0xcbf43926
+        assert lib.SDL_murmur3_32(b"foo", 3, 0) == 0xf6a5c420
+    for n in range(count + 512):
+        length = n // 8 if n < 512 else rng.randrange(2049)
+        offset = n & 7
+        data = c.create_string_buffer(rng.randbytes(length + 16))
+        original = data.raw
+        start = c.byref(data, offset) if length else None
+        seed = rng.getrandbits(32)
+        split = rng.randrange(length + 1)
+
+        def compute(fn):
+            if name == "murmur3_32":
+                return fn(start, length, seed)
+            whole = fn(seed, start, length)
+            first = fn(seed, start, split)
+            joined = fn(first, c.byref(data, offset + split), length - split)
+            assert whole == joined
+            return whole, first
+
+        for name in ("crc16", "crc32", "murmur3_32"):
+            test.check(name, compute, (seed, length, offset, split, original[:32]))
+            assert data.raw == original
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -200,6 +265,12 @@ def main():
     before = test.count
     blends(test)
     print(f"{test.count - before:,} SDL blend combinations matched")
+    before = test.count
+    random_streams(test, args.cases)
+    print(f"{test.count - before:,} SDL random stream calls matched")
+    before = test.count
+    checksums(test, args.cases)
+    print(f"{test.count - before:,} SDL checksum and hash cases matched")
 
 
 if __name__ == "__main__":
