@@ -115,3 +115,13 @@ rustv_replace("static SDL_Keycode SDL_ConvertNumpadKeycode(" "SDL_Scancode SDL_G
 rustv_replace("        // Drop events that don't change state" "        keycode = SDL_GetKeyFromScancode(scancode, keyboard->modstate, true);" rv_key_event.h)
 rustv_replace("    // Update modifiers state if applicable" "    // Post the event, if desired" rv_key_modifiers.h)
 rustv_source_end(RustV_keyboard)
+
+# OS cursor hooks, focus, event filters and delivery stay on the SDL side.
+rustv_source_begin(events/SDL_mouse.c 29b8bc37daf766170aeef707116d752aa0edcd2bc9c3f687e66389c74c333f25)
+rustv_replace("bool SDL_MousePositionInWindow(" "static bool SDL_UpdateMouseFocus(" rv_pointer.h)
+rustv_replace("static void ConstrainMousePosition(" "static void SDL_PrivateSendMouseMotion(" "")
+rustv_replace("    if (relative) {\n        if (mouse->relative_mode)" "    // Move the mouse cursor, if needed" rv_motion.h)
+rustv_replace("    if (clicks < 0) {" "    // Post the event, if desired" rv_click.h)
+rustv_replace("        float integer_x, integer_y;" "        if (!mouse->relative_mode || mouse->warp_emulation_active)" "")
+rustv_replace("        mouse->residual_scroll_x = SDL_modff" "        SDL_PushEvent(&event);" rv_wheel.h)
+rustv_source_end(RustV_mouse)

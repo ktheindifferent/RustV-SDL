@@ -31,6 +31,8 @@ The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes 
 
 [Clip conversion](port/src/clip.rv) exposes the same pipeline to a caller with no SDL library. Ask `sdl_audio_plan` for exact output and work buffer sizes, then call `sdl_convert_clip` with disjoint byte buffers. It accepts 1 to 8 channels, 8,000 to 192,000 Hz and complete interleaved samples. It processes at most 4,096 output frames per block. Padding appears only at the ends of a track. A fresh phase is calculated from the absolute sample index at each internal boundary. The portable API uses the rounding order of the x86-64 build on every target.
 
+[Mouse input](port/src/mouse.rv) applies pointer gain, accumulates fractional motion, clips against the window or a smaller mouse rectangle, tracks click distance and computes smooth and whole wheel steps. The SDL adapter calls platform transforms and forwards the results through the regular queue.
+
 The [keymap](port/src/keymap.rv) handles default physical keys, Unicode character names, reverse lookups and the order of modifier layers for custom layouts. [Keyboard input](port/src/keyboard.rv) processes repeat and release transitions, modifiers, lock keys, French numbers and numeric keypad translation. SDL retains platform keymaps, mutable names, hash tables, text input and event delivery.
 
 [Gamepad input](port/src/gamepad.rv) reads SDL mapping fields, names and face labels. It turns physical axes, buttons and hats into logical controls for both event delivery and polling. Signed half axes, inversion, shared bindings and analog thresholds use the same code. Indexes above the signed 32-bit range are rejected. Exact-size tokens keep an extra byte for a terminator. The C adapters retain the joystick lock, SDL's binding array, the Unicode fallback, device access and event delivery.
@@ -72,6 +74,7 @@ Compare the [two builds](tests/compare.py) from the root. The test loads each li
 python3 tests/channels.py --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
 python3 tests/clip.py build/reference build/port/upstream/rustv
+python3 tests/mouse.py build/reference build/port/upstream
 python3 tests/keyboard.py build/reference build/port/upstream
 python3 tests/gamepad.py build/reference build/port/upstream
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
@@ -81,6 +84,8 @@ python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.
 python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
+
+The [mouse probe](tests/mouse.py) compares events and polled state under four combinations of motion and wheel quantization. It exercises capture, confinement, focus, touch synthesis, relative input and a custom transform. Separate boundary cases check timeout, radius, click saturation and 4,000 quarter-pixel movements.
 
 The [keyboard probe](tests/keyboard.py) checks all 512 positions against all 65,536 modifier masks. It compares digests by key, custom layout, Unicode block and event stream. The event tests include releases, repeats, ignored modifiers and multiple input sources.
 
