@@ -1,5 +1,5 @@
-# SDL_render.c also owns renderer state and backend dispatch. Keep those
-# functions in C, replacing only the selected ranges in the build directory.
+# Keep platform state and backend dispatch in C, replacing only the
+# selected ranges in the build directory.
 # Refuse a changed source even when all the marker strings still match.
 function(rustv_source_begin relative sha256)
     set(input "${SDL3_SOURCE_DIR}/src/${relative}")
@@ -20,11 +20,15 @@ function(rustv_replace first next adapter)
     endif()
     string(SUBSTRING "${rv_source}" 0 ${pos} before)
     string(SUBSTRING "${rv_source}" ${pos} -1 remaining)
-    string(FIND "${remaining}" "${next}" end)
-    if(end LESS 1)
-        message(FATAL_ERROR "Missing SDL end marker ${next}")
+    if(next STREQUAL "")
+        set(after "")
+    else()
+        string(FIND "${remaining}" "${next}" end)
+        if(end LESS 1)
+            message(FATAL_ERROR "Missing SDL end marker ${next}")
+        endif()
+        string(SUBSTRING "${remaining}" ${end} -1 after)
     endif()
-    string(SUBSTRING "${remaining}" ${end} -1 after)
     if(adapter)
         set(replacement "#include \"${adapter}\"\n\n")
     else()
@@ -68,3 +72,13 @@ rustv_replace("void SDL_ConvertColorPrimaries(" "SDL_Palette *SDL_CreatePalette(
 rustv_replace("void SDL_DitherPalette(" "Uint8 SDL_LookupRGBAColor(" rv_palette.h)
 rustv_replace("// Tell whether palette is opaque" "// Map from Palette to Palette" "")
 rustv_source_end(RustV_pixels)
+
+rustv_source_begin(video/SDL_surface.c 3f452f71f4c8e208a37dbbafd51f4d11508d1e899510cdba96add3e547930d9a)
+rustv_replace("static bool SDL_FlipSurfaceHorizontal(" "bool SDL_FlipSurface(" rv_surface.h)
+rustv_replace("static void SDL_PremultiplyAlpha_AXYZ8888(" "static bool SDL_PremultiplyAlphaPixelsAndColorspace(" "")
+rustv_source_end(RustV_surface)
+
+# Preserve format conversion and SDL's surface locking contract.
+rustv_source_begin(video/SDL_stretch.c 020b66000b5c8bbfd68c74d6a93a83ac1fdc7d33a86a4f3c11ce2787451a6020)
+rustv_replace("/* bilinear interpolation precision" "" rv_scale.h)
+rustv_source_end(RustV_stretch)

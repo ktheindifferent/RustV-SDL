@@ -4,7 +4,7 @@ A private downstream port of SDL3 for RustV and LanternEngine. This is an indepe
 
 ## Build RustV-SDL
 
-Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/1aa30a2f24506fc3498716bc78be40eddae38cf8) or a later version with `build-lib`, `emit-header`, native views and the byte-order helpers. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
+Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/6701fa8b0d5b80318627e1888d336d86978e0bd7) or a later version with `build-lib`, `emit-header`, native windows, copies, swaps and repeated fills. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -28,6 +28,10 @@ The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes 
 [Random streams](port/src/random.rv) implement the state update, bounded integers and 24-bit fractional draws. SDL owns the default stream and seeds it from the performance counter when requested. [Checksums](port/src/checksum.rv) process arbitrary byte slices with CRC-16, CRC-32 and Murmur3. CRC calculations can resume with the previous result. These two modules replace `SDL_random.c`, `SDL_crc16.c`, `SDL_crc32.c` and `SDL_murmur3.c`.
 
 [Pixel formats](port/src/formats.rv) translate SDL format identifiers and masks in both directions. RustV initializes the layout of each channel, selects a default color space and derives the alpha lane for 8888 formats. [Palette routines](port/src/palette.rv) pack and unpack RGB and RGBA, expand low-bit channels, handle 10-bit color, match indexed colors and generate the 3-3-2 palette. [Color conversions](port/src/color.rv) implement the sRGB and PQ transfer functions and the three-channel primary transform. SDL retains the format cache, palette allocation, fixed coefficient tables and surface maps.
+
+[Surface fills](port/src/fill.rv) clip rectangles in RustV and fill 8, 16, 24 and 32-bit rows. An entire four-bit surface can also be cleared. [Pixel moves](port/src/surface.rv) copy overlapping rectangles in the correct direction, mirror rows and flip images vertically. The same module handles premultiplication for 8888 and four-channel float images, including in-place conversions. These changes replace `SDL_fillrect.c`, `SDL_blit_copy.c` and the selected parts of `SDL_surface.c`.
+
+[Scaling](port/src/scale.rv) uses nearest-neighbor or bilinear sampling. [Fixed-point helpers](port/src/sampling.rv) reproduce the full intermediate precision of SDL's SSE2 path and the two rounding steps of the scalar path. Exact 2× and 4× enlargements have specialized loops. Nearest-neighbor skips redundant work only when the source and destination are independent and the step cannot drift across a pixel boundary. `SDL_stretch.c` still converts formats, validates dimensions and locks the surfaces.
 
 [Presentation](port/src/presentation.rv) computes destination bounds, scaling and offsets for disabled, stretch, letterbox, overscan and integer-scale views. It also computes pixel viewports and clip rectangles. RustV maps window coordinates into game space, maps them back and scales relative input for SDL's mouse and finger event paths. The main view remains the source of mouse coordinates when rendering into a texture.
 
@@ -58,9 +62,14 @@ Compare the [two builds](tests/compare.py) from the root. The test loads each li
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 10000
 python3 tests/pixels.py build/reference build/port/upstream --cases 50000
+python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
+python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
+SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
 
 The [pixel tests](tests/pixels.py) compare every declared format, synthetic identifiers, historical aliases, packed values, indexed colors, missing channels and invalid input. They also link an [internal color test](tests/colors.c) to each static library to compare single-precision bit patterns, color spaces, alpha masks, dithering and palette properties. Use `--filter Pixels` and `--filter Surface` for SDL's own suites.
+
+The [surface tests](tests/surface.py) check row padding and guard bytes after each fill or flip. They also exercise transparent images, negative strides and linear-light conversions. [Scaling tests](tests/scale.py) cover subrectangles, overlapping copies, one-pixel strips and large dimensions. Compare timings for a 320×180 game canvas with `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --scale 4`. The benchmark reports the median of seven runs per operation and library. Run it on a quiet host.
 
 The [software renderer probe](tests/render.c) runs in a separate process for each library. It compares logical dimensions, viewport bounds, mouse positions, motion vectors, normalized touch input and hashes of read-back RGBA pixels. The three output sizes include portrait and landscape layouts. Use `--filter Render` and `--filter Blending` with the testautomation command above to run SDL's own tests as well.
 

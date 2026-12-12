@@ -1,0 +1,40 @@
+"""Report game canvas timings in milliseconds. Compare on an otherwise idle system."""
+import argparse
+import os
+from pathlib import Path
+import shlex
+from statistics import median
+import subprocess
+import tempfile
+
+from render import read
+
+cli = argparse.ArgumentParser(description=__doc__)
+cli.add_argument("reference", type=Path)
+cli.add_argument("port", type=Path)
+cli.add_argument("--scale", type=int, choices=range(1, 7), default=4)
+args = cli.parse_args()
+if args.reference.samefile(args.port):
+    cli.error("two different SDL libraries required")
+
+
+def times(lines):
+    groups = {}
+    for row in lines:
+        key, text = row.split()
+        groups.setdefault(key, []).append(float(text))
+    assert len(groups) == 6 and all(len(values) == 7 for values in groups.values())
+    return {key: median(values) for key, values in groups.items()}
+
+
+root = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as folder:
+    probe = Path(folder) / "profile"
+    subprocess.run([*shlex.split(os.getenv("CC", "cc")), "-O2", "-std=c99",
+                    "-Wall", "-Wextra", "-Werror", "-I", root / "upstream/include",
+                    root / "tests/bench_surface.c", args.reference, "-o", probe], check=True)
+    original, port = (times(read(probe, lib, args.scale)) for lib in (args.reference, args.port))
+    print(f"320x180 to {320*args.scale}x{180*args.scale}, median milliseconds per operation")
+    print("Operation       SDL        RustV-SDL")
+    for key in original:
+        print(f"{key:10} {original[key]:10.4f} {port[key]:13.4f}")
