@@ -25,6 +25,12 @@ The [integer](port/src/rect.rv) and [floating-point](port/src/frect.rv) modules 
 
 The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes unsigned and signed 8-bit samples, signed 16-bit and 32-bit samples and single-precision samples. Both byte orders work. The integer paths use SDL's gain steps and saturation limits. The floating-point paths clamp the final sum to the range −1 through 1. Pass a volume between 0 and 1.
 
+[Sample conversion](port/src/audio_convert.rv) replaces `SDL_audiotypecvt.c`. The [audio pipeline](port/src/audio.rv) applies channel maps, gain, type conversion and layout changes. Source, work and destination buffers can share a starting address. The [56 channel mixes](port/src/channels.rv) support every conversion between mono, stereo, 2.1, quad, 4.1, 5.1, 6.1 and 7.1. Regenerate the RustV expressions from the pinned table with `python3 tests/channels.py`.
+
+[Resampling](port/src/resample.rv) replaces `SDL_audioresample.c`. It builds the Kaiser-windowed interpolation filter, calculates frame counts and carries the 32.32 cursor across reads. The filter groups additions according to SDL's scalar or SIMD summation order. The adapter retains SDL's one-time initialization and CPU feature checks. Linux x86-64 is the tested platform. NEON rounding on ARM remains unverified. The stream queue, device lifetime and callbacks still live in SDL's C implementation.
+
+[Clip conversion](port/src/clip.rv) exposes the same pipeline to a caller with no SDL library. Ask `sdl_audio_plan` for exact output and work buffer sizes, then call `sdl_convert_clip` with disjoint byte buffers. It accepts 1 to 8 channels, 8,000 to 192,000 Hz and complete interleaved samples. It processes at most 4,096 output frames per block. Padding appears only at the ends of a track. A fresh phase is calculated from the absolute sample index at each internal boundary. The portable API uses the rounding order of the x86-64 build on every target.
+
 [Random streams](port/src/random.rv) implement the state update, bounded integers and 24-bit fractional draws. SDL owns the default stream and seeds it from the performance counter when requested. [Checksums](port/src/checksum.rv) process arbitrary byte slices with CRC-16, CRC-32 and Murmur3. CRC calculations can resume with the previous result. These two modules replace `SDL_random.c`, `SDL_crc16.c`, `SDL_crc32.c` and `SDL_murmur3.c`.
 
 [Pixel formats](port/src/formats.rv) translate SDL format identifiers and masks in both directions. RustV initializes the layout of each channel, selects a default color space and derives the alpha lane for 8888 formats. [Palette routines](port/src/palette.rv) pack and unpack RGB and RGBA, expand low-bit channels, handle 10-bit color, match indexed colors and generate the 3-3-2 palette. [Color conversions](port/src/color.rv) implement the sRGB and PQ transfer functions and the three-channel primary transform. SDL retains the format cache, palette allocation, fixed coefficient tables and surface maps.
@@ -59,6 +65,9 @@ The SDK uses static SDL3 on Linux. For the reference tests a shared build also p
 Compare the [two builds](tests/compare.py) from the root. The test loads each library by absolute path, calls the public SDL entry points with deterministic data and compares return values, output bytes and error messages. The audio tests include in-place mixing, byte order, untouched trailing bytes, an unsupported format and every pair of signed and unsigned 8-bit samples at each gain. Random tests compare both the returned value and updated seed. Checksum tests include unaligned input, empty buffers, known answers and incremental splits. Run with Python 3.10 or newer.
 
 ```sh
+python3 tests/channels.py --check
+python3 tests/audio.py build/reference build/port/upstream --cases 50000
+python3 tests/clip.py build/reference build/port/upstream/rustv
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 10000
 python3 tests/pixels.py build/reference build/port/upstream --cases 50000
@@ -66,6 +75,10 @@ python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.
 python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
+
+The [audio tests](tests/audio.py) link a [probe](tests/audio.c) to each static library and compare the exact output, frame counts and cursor offsets. Six groups cover sample formats, maps and gain, fixed-point arithmetic, filter output, one-shot conversion and streamed playback. Tests run first with normal CPU detection and then with `SDL_CPU_FEATURE_MASK=-all`. This exercises both rounding paths on x86-64. For timings, run `python3 tests/bench_audio.py build/reference build/port/upstream` on a quiet system. It reports the median time for 1,024 frames in microseconds. The RustV code has no hand-written assembly.
+
+The [clip comparison](tests/clip.c) links the standalone RustV object to the unmodified reference library. It checks short and multi-block buffers against `SDL_ConvertAudioSamples`, including sizes just below, at and just above the chunk size. It also checks scratch capacity, unaligned IO, buffer guards and invalid layouts.
 
 The [pixel tests](tests/pixels.py) compare every declared format, synthetic identifiers, historical aliases, packed values, indexed colors, missing channels and invalid input. They also link an [internal color test](tests/colors.c) to each static library to compare single-precision bit patterns, color spaces, alpha masks, dithering and palette properties. Use `--filter Pixels` and `--filter Surface` for SDL's own suites.
 

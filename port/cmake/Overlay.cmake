@@ -82,3 +82,10 @@ rustv_source_end(RustV_surface)
 rustv_source_begin(video/SDL_stretch.c 020b66000b5c8bbfd68c74d6a93a83ac1fdc7d33a86a4f3c11ce2787451a6020)
 rustv_replace("/* bilinear interpolation precision" "" rv_scale.h)
 rustv_source_end(RustV_stretch)
+
+# SDL keeps the streaming queues and device state. The frame conversion
+# pipeline, layout mixes and channel maps live in RustV.
+rustv_source_begin(audio/SDL_audiocvt.c 4bfcf6cdab1af144dee9733770b1116a1859ba5d62294bbc4669278c468de9a4)
+rustv_replace("#ifdef SDL_SSE3_INTRINSICS" "static bool SDL_IsSupportedAudioFormat(" "")
+rustv_replace("bool SDL_ChannelMapIsBogus(" "// Calculate the largest frame size" "")
+rustv_source_end(RustV_audiocvt)
