@@ -125,3 +125,9 @@ rustv_replace("    if (clicks < 0) {" "    // Post the event, if desired" rv_cli
 rustv_replace("        float integer_x, integer_y;" "        if (!mouse->relative_mode || mouse->warp_emulation_active)" "")
 rustv_replace("        mouse->residual_scroll_x = SDL_modff" "        SDL_PushEvent(&event);" rv_wheel.h)
 rustv_source_end(RustV_mouse)
+
+# Keep ownership of SDL's locked device list and the event queue in C.
+rustv_source_begin(events/SDL_touch.c 6ade404131b37a944b103ac327fea673f0b9ef098b1f33e9b1a6abff8236c2dc)
+rustv_replace("// for mapping touch events to mice" "// Public functions" "")
+rustv_replace("void SDL_SendTouch(" "void SDL_DelTouch(" rv_touch.h)
+rustv_source_end(RustV_touch)

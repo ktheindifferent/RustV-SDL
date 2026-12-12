@@ -31,6 +31,8 @@ The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes 
 
 [Clip conversion](port/src/clip.rv) exposes the same pipeline to a caller with no SDL library. Ask `sdl_audio_plan` for exact output and work buffer sizes, then call `sdl_convert_clip` with disjoint byte buffers. It accepts 1 to 8 channels, 8,000 to 192,000 Hz and complete interleaved samples. It processes at most 4,096 output frames per block. Padding appears only at the ends of a track. A fresh phase is calculated from the absolute sample index at each internal boundary. The portable API uses the rounding order of the x86-64 build on every target.
 
+[Touch input](port/src/touch.rv) tracks the finger that drives the pointer across devices. It maps normalized positions to window pixels, accounts for the synthetic mouse and pen hints, and handles repeated downs, missing downs, contact cancellation and pressure changes. SDL retains its device list, recursive lock and event queue.
+
 [Mouse input](port/src/mouse.rv) applies pointer gain, accumulates fractional motion, clips against the window or a smaller mouse rectangle, tracks click distance and computes smooth and whole wheel steps. The SDL adapter calls platform transforms and forwards the results through the regular queue.
 
 The [keymap](port/src/keymap.rv) handles default physical keys, Unicode character names, reverse lookups and the order of modifier layers for custom layouts. [Keyboard input](port/src/keyboard.rv) processes repeat and release transitions, modifiers, lock keys, French numbers and numeric keypad translation. SDL retains platform keymaps, mutable names, hash tables, text input and event delivery.
@@ -74,6 +76,7 @@ Compare the [two builds](tests/compare.py) from the root. The test loads each li
 python3 tests/channels.py --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
 python3 tests/clip.py build/reference build/port/upstream/rustv
+python3 tests/touch.py build/reference build/port/upstream
 python3 tests/mouse.py build/reference build/port/upstream
 python3 tests/keyboard.py build/reference build/port/upstream
 python3 tests/gamepad.py build/reference build/port/upstream
@@ -84,6 +87,8 @@ python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.
 python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
+
+The [touch probe](tests/touch.py) compares complete contact and synthetic pointer events for eight combinations of the mouse, pen and touch hints. It checks which finger records survive after each step, including contacts with identical low bits on two devices.
 
 The [mouse probe](tests/mouse.py) compares events and polled state under four combinations of motion and wheel quantization. It exercises capture, confinement, focus, touch synthesis, relative input and a custom transform. Separate boundary cases check timeout, radius, click saturation and 4,000 quarter-pixel movements.
 
