@@ -1,6 +1,7 @@
 """Compare the official SDL3 functions in a reference and a RustV-SDL build."""
 import argparse
 import ctypes as c
+import itertools
 import os
 from pathlib import Path
 import random
@@ -170,6 +171,17 @@ def audio(test, count):
             case(fmt, volume, samples(), samples(), alias=(i % 7 == 0))
 
 
+def blends(test):
+    name = "ComposeCustomBlendMode"
+    test.bind(name, *([c.c_int] * 6), result=c.c_uint32)
+    factors = range(1, 11)
+    operations = range(1, 6)
+    half = list(itertools.product(factors, factors, operations))
+    for color, alpha in itertools.product(half, repeat=2):
+        values = color + alpha
+        test.check(name, lambda method: method(*values), values)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -185,6 +197,9 @@ def main():
     before = test.count
     audio(test, args.cases)
     print(f"{test.count - before:,} SDL audio mixes matched, including every 8-bit pair at all 129 gains")
+    before = test.count
+    blends(test)
+    print(f"{test.count - before:,} SDL blend combinations matched")
 
 
 if __name__ == "__main__":

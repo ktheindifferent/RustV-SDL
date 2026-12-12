@@ -25,6 +25,10 @@ The [integer](port/src/rect.rv) and [floating-point](port/src/frect.rv) modules 
 
 The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes unsigned and signed 8-bit samples, signed 16-bit and 32-bit samples and single-precision samples. Both byte orders work. The integer paths use SDL's gain steps and saturation limits. The floating-point paths clamp the final sum to the range −1 through 1. Pass a volume between 0 and 1.
 
+[Presentation](port/src/presentation.rv) computes destination bounds, scaling and offsets for disabled, stretch, letterbox, overscan and integer-scale views. It also computes pixel viewports and clip rectangles. RustV maps window coordinates into game space, maps them back and scales relative input for SDL's mouse and finger event paths. The main view remains the source of mouse coordinates when rendering into a texture.
+
+[Blending](port/src/blend.rv) composes custom blend modes and decodes their six properties, including the seven short public identifiers. The renderer still submits the draw commands. The [CMake overlay](port/cmake/Overlay.cmake) checks the SHA-256 of SDL_render.c, substitutes the selected functions and compiles the result in the build directory. Editing the pinned input causes a configuration error.
+
 Window systems, device drivers, the event loop and GPU APIs still use the original SDL code. The RustV compiler still uses a Rust backend. This is a partial port.
 
 ## Reproduce the baseline
@@ -48,6 +52,9 @@ Compare the [two builds](tests/compare.py) from the root. The test loads each li
 
 ```sh
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
+python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 10000
 ```
+
+The [software renderer probe](tests/render.c) runs in a separate process for each library. It compares logical dimensions, viewport bounds, mouse positions, motion vectors, normalized touch input and hashes of read-back RGBA pixels. The three output sizes include portrait and landscape layouts. Use `--filter Render` and `--filter Blending` with the testautomation command above to run SDL's own tests as well.
 
 The RustV implementation in [port](port) is an altered downstream version under the [zlib license](port/LICENSE.txt). No private game sources or assets are included.

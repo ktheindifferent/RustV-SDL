@@ -4,6 +4,12 @@
 #include <stdio.h>
 
 extern bool SDL_GetSpanEnclosingRect(int, int, int, const SDL_Rect *, SDL_Rect *);
+extern SDL_BlendOperation SDL_GetBlendModeColorOperation(SDL_BlendMode);
+extern SDL_BlendOperation SDL_GetBlendModeAlphaOperation(SDL_BlendMode);
+extern SDL_BlendFactor SDL_GetBlendModeSrcColorFactor(SDL_BlendMode);
+extern SDL_BlendFactor SDL_GetBlendModeDstColorFactor(SDL_BlendMode);
+extern SDL_BlendFactor SDL_GetBlendModeSrcAlphaFactor(SDL_BlendMode);
+extern SDL_BlendFactor SDL_GetBlendModeDstAlphaFactor(SDL_BlendMode);
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -31,6 +37,23 @@ int main(void)
     CHECK(SDL_MixAudio((Uint8 *)mix, (const Uint8 *)mix, SDL_AUDIO_F32, sizeof(mix), 0.5f));
     CHECK(mix[0] == 0.1875f && mix[1] == -1.0f && mix[2] == 0.75f);
 
+    // Exercise every valid factor pair and operation, including the
+    // seven short public aliases, through the internal field decoders.
+    for (unsigned color = 0; color < 500; ++color) {
+        for (unsigned alpha = 0; alpha < 500; ++alpha) {
+            SDL_BlendMode mode = SDL_ComposeCustomBlendMode(
+                (SDL_BlendFactor)(color % 10 + 1), (SDL_BlendFactor)(color / 10 % 10 + 1),
+                (SDL_BlendOperation)(color / 100 + 1),
+                (SDL_BlendFactor)(alpha % 10 + 1), (SDL_BlendFactor)(alpha / 10 % 10 + 1),
+                (SDL_BlendOperation)(alpha / 100 + 1));
+            CHECK(SDL_GetBlendModeColorOperation(mode) == color / 100 + 1);
+            CHECK(SDL_GetBlendModeAlphaOperation(mode) == alpha / 100 + 1);
+            CHECK(SDL_GetBlendModeSrcColorFactor(mode) == color % 10 + 1);
+            CHECK(SDL_GetBlendModeDstColorFactor(mode) == color / 10 % 10 + 1);
+            CHECK(SDL_GetBlendModeSrcAlphaFactor(mode) == alpha % 10 + 1);
+            CHECK(SDL_GetBlendModeDstAlphaFactor(mode) == alpha / 10 % 10 + 1);
+        }
+    }
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     SDL_Window *window = SDL_CreateWindow("RustV-SDL", 240, 160, 0);
     CHECK(window);

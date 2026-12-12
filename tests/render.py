@@ -1,0 +1,51 @@
+"""Compare the logical rectangles, pointer events and software output of two SDL builds."""
+import argparse
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+
+def read(probe, library, cases):
+    env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy",
+               LD_LIBRARY_PATH=str(library.resolve().parent))
+    env.pop("SDL_DYNAMIC_API", None)
+    env.pop("SDL_RENDER_DRIVER", None)
+    deps = subprocess.check_output(["ldd", probe], env=env, text=True)
+    line, = [line for line in deps.splitlines() if "libSDL3.so" in line]
+    linked = line.split(" => ", 1)[1].rsplit(" (", 1)[0]
+    if not library.samefile(linked):
+        raise AssertionError(f"wrong SDL library for {library}\n{deps}")
+    return subprocess.check_output([probe, str(cases)], text=True, env=env).splitlines()
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("reference", type=Path)
+    cli.add_argument("port", type=Path)
+    cli.add_argument("--cases", type=int, default=1000)
+    args = cli.parse_args()
+    if args.cases < 1 or args.reference.samefile(args.port):
+        raise ValueError("choose a positive case count and two different libraries")
+    root = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory() as folder:
+        probe = Path(folder) / "render"
+        subprocess.run([*shlex.split(os.getenv("CC", "cc")), "-O2", "-std=c99",
+                        "-Wall", "-Wextra", "-Werror", "-I", root / "upstream/include",
+                        root / "tests/render.c", args.reference, "-o", probe], check=True)
+        left = read(probe, args.reference, args.cases)
+        right = read(probe, args.port, args.cases)
+        for i, (a, b) in enumerate(zip(left, right, strict=True)):
+            if a != b:
+                raise AssertionError(f"case {i}\nreference {a}\nport      {b}")
+        assert len(left) == 3 * args.cases
+        images = {row.split(" image ")[1] for row in left if " image " in row}
+        if args.cases >= 100 and len(images) < 5:
+            raise AssertionError("insufficient variety in rendered output")
+        print(f"{len(left):,} viewports with mouse and touch events matched, "
+              f"including {sum(' image ' in row for row in left):,} frame hashes")
+
+
+if __name__ == "__main__":
+    main()
