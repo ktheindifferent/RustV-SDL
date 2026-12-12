@@ -131,3 +131,8 @@ rustv_source_begin(events/SDL_touch.c 6ade404131b37a944b103ac327fea673f0b9ef098b
 rustv_replace("// for mapping touch events to mice" "// Public functions" "")
 rustv_replace("void SDL_SendTouch(" "void SDL_DelTouch(" rv_touch.h)
 rustv_source_end(RustV_touch)
+
+rustv_source_begin(events/SDL_pen.c 59ee4f3c7c39ec19c7f27df65694ca51404ee9aacf5e223193de3896f99a767e)
+rustv_replace("SDL_PenCapabilityFlags SDL_GetPenCapabilityFromAxis(" "SDL_PenID SDL_AddPenDevice(" rv_pen.h)
+rustv_replace("void SDL_SendPenTouch(" "void SDL_SendPendingPenProximity(" "")
+rustv_source_end(RustV_pen)
