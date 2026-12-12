@@ -101,3 +101,17 @@ rustv_replace("static bool SDL_PrivateParseGamepadElement(" "static void SDL_Upd
 rustv_replace("static SDL_GamepadFaceStyle SDL_GetGamepadFaceStyleFromString(" "static void SDL_UpdateGamepadFaceStyle(" "")
 rustv_replace("bool SDL_GamepadHasAxis(" "SDL_GamepadButtonLabel SDL_GetGamepadButtonLabelForType(" "")
 rustv_source_end(RustV_gamepad)
+
+# SDL owns custom layout tables, string lifetimes and the platform queue.
+rustv_source_begin(events/SDL_keymap.c f951ea707dedbb57d59d57548c3ed62e6bb0d4917fb7caa8a74b52d07efa8c4e)
+rustv_replace("static SDL_Keymod NormalizeModifierStateForKeymap(" "void SDL_SetKeymapEntry(" rv_keymap.h)
+rustv_replace("SDL_Keycode SDL_GetKeymapKeycode(" "SDL_Scancode SDL_GetKeymapScancode(" "")
+rustv_replace("static const SDL_Keycode normal_default_symbols" "static const char *SDL_scancode_names" "")
+rustv_replace("SDL_Keycode SDL_GetKeyFromName(" "" rv_keyname.h)
+rustv_source_end(RustV_keymap)
+
+rustv_source_begin(events/SDL_keyboard.c 4086cf93f5b4019e90b674450d889b585ea8bbd9b596716288034770b45af0dd)
+rustv_replace("static SDL_Keycode SDL_ConvertNumpadKeycode(" "SDL_Scancode SDL_GetScancodeFromKey(" rv_keyboard.h)
+rustv_replace("        // Drop events that don't change state" "        keycode = SDL_GetKeyFromScancode(scancode, keyboard->modstate, true);" rv_key_event.h)
+rustv_replace("    // Update modifiers state if applicable" "    // Post the event, if desired" rv_key_modifiers.h)
+rustv_source_end(RustV_keyboard)
