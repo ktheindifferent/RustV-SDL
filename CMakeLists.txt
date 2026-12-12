@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.20)
+project(RustVSDL LANGUAGES C)
+
+option(SDL_STATIC "Build the static SDL library" ON)
+option(SDL_SHARED "Build the shared SDL library" ON)
+option(SDL_TESTS "Build the upstream tests" ON)
+option(SDL_X11_XTEST "Build optional XTest support" OFF)
+set(CMAKE_PROJECT_SDL3_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/port/cmake/RustVSDL.cmake")
+add_subdirectory(upstream)
+
+if(SDL_TESTS AND TARGET SDL3-static)
+    enable_testing()
+    add_executable(rustv-sdl-smoke tests/smoke.c)
+    target_link_libraries(rustv-sdl-smoke PRIVATE SDL3::SDL3-static)
+    add_test(NAME static-renderer COMMAND rustv-sdl-smoke)
+    set_tests_properties(static-renderer PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+endif()
