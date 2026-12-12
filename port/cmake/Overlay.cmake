@@ -89,3 +89,15 @@ rustv_source_begin(audio/SDL_audiocvt.c 4bfcf6cdab1af144dee9733770b1116a1859ba5d
 rustv_replace("#ifdef SDL_SSE3_INTRINSICS" "static bool SDL_IsSupportedAudioFormat(" "")
 rustv_replace("bool SDL_ChannelMapIsBogus(" "// Calculate the largest frame size" "")
 rustv_source_end(RustV_audiocvt)
+
+# Keep device I/O, storage, locking, Unicode fallback and event delivery in
+# SDL. Decode, match, scale, label and sample controller mappings in RustV.
+rustv_source_begin(joystick/SDL_gamepad.c 4f88ce1abfc0f556a2d92e024eaafd765b9843a7c7c9a0c66882350e72d06335)
+rustv_replace("static bool HasSameOutput(" "/* The joystick layer will _also_ send events" rv_gamepad.h)
+rustv_replace("SDL_GamepadType SDL_GetGamepadTypeFromString(" "const char *SDL_GetGamepadStringForType(" "")
+rustv_replace("SDL_GamepadAxis SDL_GetGamepadAxisFromString(" "const char *SDL_GetGamepadStringForAxis(" "")
+rustv_replace("static SDL_GamepadButton SDL_PrivateGetGamepadButtonFromString(" "const char *SDL_GetGamepadStringForButton(" rv_mapping.h)
+rustv_replace("static bool SDL_PrivateParseGamepadElement(" "static void SDL_UpdateGamepadType(" "")
+rustv_replace("static SDL_GamepadFaceStyle SDL_GetGamepadFaceStyleFromString(" "static void SDL_UpdateGamepadFaceStyle(" "")
+rustv_replace("bool SDL_GamepadHasAxis(" "SDL_GamepadButtonLabel SDL_GetGamepadButtonLabelForType(" "")
+rustv_source_end(RustV_gamepad)

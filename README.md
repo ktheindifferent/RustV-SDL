@@ -4,7 +4,7 @@ A private downstream port of SDL3 for RustV and LanternEngine. This is an indepe
 
 ## Build RustV-SDL
 
-Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/6701fa8b0d5b80318627e1888d336d86978e0bd7) or a later version with `build-lib`, `emit-header`, native windows, copies, swaps and repeated fills. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
+Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/7b714401189dd73a20ccbd3dda860cc801ac5a64) or a later version with `build-lib`, `emit-header`, bounded native buffers and byte literals. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -30,6 +30,8 @@ The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes 
 [Resampling](port/src/resample.rv) replaces `SDL_audioresample.c`. It builds the Kaiser-windowed interpolation filter, calculates frame counts and carries the 32.32 cursor across reads. The filter groups additions according to SDL's scalar or SIMD summation order. The adapter retains SDL's one-time initialization and CPU feature checks. Linux x86-64 is the tested platform. NEON rounding on ARM remains unverified. The stream queue, device lifetime and callbacks still live in SDL's C implementation.
 
 [Clip conversion](port/src/clip.rv) exposes the same pipeline to a caller with no SDL library. Ask `sdl_audio_plan` for exact output and work buffer sizes, then call `sdl_convert_clip` with disjoint byte buffers. It accepts 1 to 8 channels, 8,000 to 192,000 Hz and complete interleaved samples. It processes at most 4,096 output frames per block. Padding appears only at the ends of a track. A fresh phase is calculated from the absolute sample index at each internal boundary. The portable API uses the rounding order of the x86-64 build on every target.
+
+[Gamepad input](port/src/gamepad.rv) reads SDL mapping fields, names and face labels. It turns physical axes, buttons and hats into logical controls for both event delivery and polling. Signed half axes, inversion, shared bindings and analog thresholds use the same code. Indexes above the signed 32-bit range are rejected. Exact-size tokens keep an extra byte for a terminator. The C adapters retain the joystick lock, SDL's binding array, the Unicode fallback, device access and event delivery.
 
 [Random streams](port/src/random.rv) implement the state update, bounded integers and 24-bit fractional draws. SDL owns the default stream and seeds it from the performance counter when requested. [Checksums](port/src/checksum.rv) process arbitrary byte slices with CRC-16, CRC-32 and Murmur3. CRC calculations can resume with the previous result. These two modules replace `SDL_random.c`, `SDL_crc16.c`, `SDL_crc32.c` and `SDL_murmur3.c`.
 
@@ -68,6 +70,7 @@ Compare the [two builds](tests/compare.py) from the root. The test loads each li
 python3 tests/channels.py --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
 python3 tests/clip.py build/reference build/port/upstream/rustv
+python3 tests/gamepad.py build/reference build/port/upstream
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 10000
 python3 tests/pixels.py build/reference build/port/upstream --cases 50000
@@ -75,6 +78,8 @@ python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.
 python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
+
+The [controller tests](tests/gamepad.py) attach a virtual joystick to both libraries, load six mappings, sweep every signed 16-bit value on each axis, and compare every logical button, axis and queued gamepad event in order. Timestamps and hardware ids are excluded. A separate [bounds probe](tests/gamepad_bounds.c) checks 3,013 pairs of token lengths, short buffers and invalid inputs against the RustV object.
 
 The [audio tests](tests/audio.py) link a [probe](tests/audio.c) to each static library and compare the exact output, frame counts and cursor offsets. Six groups cover sample formats, maps and gain, fixed-point arithmetic, filter output, one-shot conversion and streamed playback. Tests run first with normal CPU detection and then with `SDL_CPU_FEATURE_MASK=-all`. This exercises both rounding paths on x86-64. For timings, run `python3 tests/bench_audio.py build/reference build/port/upstream` on a quiet system. It reports the median time for 1,024 frames in microseconds. The RustV code has no hand-written assembly.
 
