@@ -38,6 +38,7 @@ include("${rustv_port}/cmake/Overlay.cmake")
 
 function(rustv_sdl_link)
     set_source_files_properties("${SDL3_SOURCE_DIR}/src/video/SDL_rect.c"
+        "${SDL3_SOURCE_DIR}/src/video/SDL_bmp.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_fillrect.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_auto.c"
