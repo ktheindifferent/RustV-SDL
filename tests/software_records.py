@@ -16,6 +16,7 @@ def run(path, build, test, extra_flags=()):
     config, = build.glob("include-config-*/build_config/SDL_build_config.h")
     binary = path.parent / test
     subprocess.run([*cc, *extra_flags, "-I", ROOT / "upstream/include", "-I", ROOT / "upstream/src",
+                    "-I", build / "rustv",
                     "-I", config.parent, ROOT / f"tests/{test}.c", build / "libSDL3.a",
                     "-lm", "-ldl", "-pthread", "-o", binary], check=True)
     with path.open("wb") as trace:

@@ -55,6 +55,10 @@ The [keymap](port/src/keymap.rv) handles default physical keys, Unicode characte
 
 [Packed color copies](port/src/packed.rv) replace `src/video/SDL_blit_N.c`. The default converter handles the integer RGB formats, preserving unused bits or filling them according to SDL's CPU policy. The [channel converters](port/src/swizzle.rv) use `native.map_words` to exchange channels, drop alpha, or convert between RGB565 and full-size pixels. A color key compares only the bits outside the source alpha mask. When a keyed converter returns `none()`, the destination word keeps its previous color.
 
+[Surface dispatch](port/src/dispatch.rv) selects a copy, indexed, alpha, packed, generated, integer or floating-point path. It computes signed crop offsets and leading sub-byte positions with widened arithmetic. The [surface adapter](port/adapter/rv_blit.c) holds locks, offers eligible surfaces to the compressed path, and remembers the function in SDL's map. Together they replace `src/video/SDL_blit.c`.
+
+[Scaling, tint and compositing](port/src/generated.rv) replace `src/video/SDL_blit_auto.c`. The 168 generated functions share six source formats, four destinations and seven combinations of nearest sampling, modulation and blending. A single RustV plan aligns the color channels, applies the requested tint and selects the sampling and blend operations. Preserve the order of integer division when porting a mode. In particular, generated multiply divides the two products separately while the integer fallback divides their sum.
+
 [Alpha blending](port/src/alpha.rv) replaces `src/video/SDL_blit_A.c`. For each output pixel, `native.combine_words` reads an input and the previous output before committing the new value. Three paths handle alpha in the input, one opacity for the whole surface, and an optional transparent color key. The packed paths preserve SDL’s five-bit blend weights for 555 and 565, half-opacity rounding and palette remapping.
 
 The [seven-pixel test](tests/alpha_edges.c) illustrates two corrections. The SDL 3.4.14 SSE2 surface path sets the high byte even when it contains a color, and updates only the first byte of each trailing pixel. On this Linux x86-64 machine, seven identical XRGB pixels produced four `605840` and three `cc1c40` colors. RustV writes the whole pixel and respects the mask, so all seven are `605840` with or without SSE2. The original RGB24 and BGR24 to INDEX8 color-key path compares the key to zero. RustV compares the complete three-byte word, keeping the background index intact at a transparent pixel.
@@ -107,6 +111,7 @@ python3 tests/blit_public.py build/reference build/port/upstream
 python3 tests/indexed.py build/reference build/port/upstream
 python3 tests/packed.py build/reference build/port/upstream
 python3 tests/alpha.py build/reference build/port/upstream
+python3 tests/dispatch.py build/reference build/port/upstream
 python3 tests/half.py build/port/upstream
 python3 tests/draw.py build/reference build/port/upstream
 python3 tests/triangle.py build/reference build/port/upstream
@@ -131,6 +136,8 @@ The [raw conversion test](tests/convert.py) links the RustV object and the origi
 The same test checks [clipped copies](tests/window.c) against a full draw in the original SDL. `sdl_blit_window` takes the size of the complete destination and the offset of the visible region. It advances the original fixed-point sampler over the invisible rows and columns. The 25,200 comparisons cover all 30 integer formats, seven blend modes and four combinations of row direction. They check guard bytes and rejected windows as well.
 
 The [packed color probe](tests/packed.py) calls `SDL_CalculateBlitN` directly for 25 sources and 26 targets with the CPU features detected and with them disabled. Its 49,400 cases cover the selected converters and the requests they delegate. Inputs include reversed rows and color keys with different alpha values. A separate bounds test shortens each of the two spans one byte at a time. Run `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --packed` to compare six 320×180 conversions on your CPU.
+
+The [dispatch tests](tests/dispatch.py) check all 168 entries of the original generated table and unsupported combinations in 47,108 requests. A further 53,356 surface pairs exercise mapping, two copies with different offsets on each pair and the RLE path. The [bounds test](tests/dispatch_bounds.c) checks negative pitches and offsets beyond 2 GiB without needing a huge allocation. It also tests a simulated lean build, invalid dimensions, unsupported paths and padded rows.
 
 The [alpha comparison](tests/alpha.py) checks 70,200 transfers under detected and scalar CPU policies. The [reference helper](tests/alpha_reference.h) uses SDL's channel macros for the two corrected paths described above. The other cases run the original function directly. The [independent arithmetic check](tests/alpha_bounds.c) covers every combination of 8-bit source, background and opacity. It also checks guard bytes, short spans, unaligned pixels and reversed rows. Run the surface benchmark with `--alpha` for six 320×180 blends.
 

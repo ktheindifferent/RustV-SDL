@@ -6,6 +6,8 @@
 
 #include "SDL_internal.h"
 #include "video/SDL_surface_c.h"
+#include "video/SDL_blit_copy.h"
+#include "video/SDL_RLEaccel_c.h"
 #include "video/SDL_blit_slow.h"
 #include "video/SDL_pixels_c.h"
 #include "rustv_sdl.h"
@@ -266,3 +268,149 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
 }
 #endif
 #endif
+
+#ifdef SDL_HAVE_BLIT_AUTO
+static void generated(SDL_BlitInfo *info)
+{
+    if (info->src_w <= 0 || info->src_h <= 0 || info->dst_w <= 0 || info->dst_h <= 0) {
+        return;
+    }
+    const rv_SdlRows from = rows(info->src_w, info->src_h, info->src_pitch);
+    const rv_SdlRows to = rows(info->dst_w, info->dst_h, info->dst_pitch);
+    const Uint8 *src = info->src + (from.p_bottom_up ? (ptrdiff_t)(info->src_h - 1) * info->src_pitch : 0);
+    Uint8 *dst = info->dst + (to.p_bottom_up ? (ptrdiff_t)(info->dst_h - 1) * info->dst_pitch : 0);
+    const RustV_View input = { src, span(from, info->src_fmt) };
+    const RustV_Buffer output = { dst, span(to, info->dst_fmt) };
+    const Uint32 tint = ((Uint32)info->r << 24) | (info->g << 16) | (info->b << 8) | info->a;
+    const rv_SdlCopy op = { (Uint32)info->flags, tint, info->colorkey };
+    const SDL_PixelFormat sf = info->src_fmt->format, df = info->dst_fmt->format;
+    rv_sdl_blit_generated(input, from, sf, output, to, df, op);
+    // Every generated function consumes the output. Only an unscaled
+    // entry advances the input. SDL resets the spans before reuse.
+    if (!(rv_sdl_generated_mode(sf, df, op.p_flags) & 1)) {
+        info->src += (ptrdiff_t)info->dst_h * info->src_pitch;
+    }
+    info->dst += (ptrdiff_t)info->dst_h * info->dst_pitch;
+    info->dst_h = -1;
+}
+#endif
+
+static rv_SdlBlitOrigin origin(SDL_Surface *surface, const SDL_Rect *area, const SDL_PixelFormatDetails *format)
+{
+    const rv_SdlRect rect = { area->x, area->y, area->w, area->h };
+    return rv_sdl_blit_origin(rect, surface->w, surface->h, surface->pitch,
+                              format->bits_per_pixel, format->bytes_per_pixel);
+}
+
+// SDL retains the surface lifetime, locks and function pointer. RustV
+// calculates the address offsets and sub-byte position of each crop.
+static bool SDLCALL soft_transfer(SDL_Surface *src, const SDL_Rect *crop,
+                                  SDL_Surface *dst, const SDL_Rect *area)
+{
+    bool read_lock = false, write_lock = false, ok = true;
+    if (SDL_MUSTLOCK(dst)) {
+        write_lock = SDL_LockSurface(dst);
+        ok = write_lock;
+    }
+    if (SDL_MUSTLOCK(src)) {
+        read_lock = SDL_LockSurface(src);
+        ok = ok && read_lock;
+    }
+    if (ok) {
+        SDL_BlitInfo *info = &src->map.info;
+        const rv_SdlBlitOrigin from = origin(src, crop, info->src_fmt);
+        const rv_SdlBlitOrigin to = origin(dst, area, info->dst_fmt);
+        if (!from.p_valid || !to.p_valid) {
+            ok = SDL_SetError("Invalid blit rectangle or pitch");
+        } else if (crop->w && crop->h && area->w && area->h) {
+            info->src = (Uint8 *)src->pixels + from.p_offset;
+            info->src_w = crop->w;
+            info->src_h = crop->h;
+            info->src_pitch = src->pitch;
+            info->src_skip = (int)from.p_skip;
+            info->leading_skip = (int)from.p_leading;
+            info->dst = (Uint8 *)dst->pixels + to.p_offset;
+            info->dst_w = area->w;
+            info->dst_h = area->h;
+            info->dst_pitch = dst->pitch;
+            info->dst_skip = (int)to.p_skip;
+            ((SDL_BlitFunc)src->map.data)(info);
+        }
+    }
+    if (write_lock) SDL_UnlockSurface(dst);
+    if (read_lock) SDL_UnlockSurface(src);
+    return ok;
+}
+
+static unsigned available_paths(void)
+{
+    unsigned paths = 0;
+#ifdef SDL_HAVE_BLIT_0
+    paths |= 1;
+#endif
+#ifdef SDL_HAVE_BLIT_1
+    paths |= 2;
+#endif
+#ifdef SDL_HAVE_BLIT_A
+    paths |= 4;
+#endif
+#ifdef SDL_HAVE_BLIT_N
+    paths |= 8;
+#endif
+#ifdef SDL_HAVE_BLIT_AUTO
+    paths |= 16;
+#endif
+    return paths;
+}
+
+static SDL_BlitFunc transfer_function(Uint64 route)
+{
+    switch (route) {
+    case 1: return SDL_Blit_Slow_Float;
+    case 2: return SDL_BlitCopy;
+    case 3: return SDL_Blit_Slow;
+#if defined(SDL_HAVE_BLIT_0) || defined(SDL_HAVE_BLIT_1)
+    case 4: return indexed;
+#endif
+#ifdef SDL_HAVE_BLIT_A
+    case 5: return alpha;
+#endif
+#ifdef SDL_HAVE_BLIT_N
+    case 6: return packed;
+#endif
+#ifdef SDL_HAVE_BLIT_AUTO
+    case 7: return generated;
+#endif
+    default: return NULL;
+    }
+}
+
+bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
+{
+    SDL_BlitMap *map = &surface->map;
+    SDL_BlitInfo *info = &map->info;
+    const rv_SdlTransfer job = {
+        surface->format, dst->format, map->identity != 0, surface->colorspace == dst->colorspace,
+        surface->palette != NULL, dst->palette != NULL, surface->fmt->Amask != 0, available_paths()
+    };
+    const Uint64 route = rv_sdl_blit_route(job, (Uint32)info->flags, info->a);
+    if (route != 0) {
+        SDL_assert(!(surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL));
+        map->blit = soft_transfer;
+        info->src_surface = surface;
+        info->src_fmt = surface->fmt;
+        info->src_pal = surface->palette;
+        info->dst_surface = dst;
+        info->dst_fmt = dst->fmt;
+        info->dst_pal = dst->palette;
+#ifdef SDL_HAVE_RLE
+        if ((info->flags & SDL_COPY_RLE_DESIRED) && SDL_RLESurface(surface)) {
+            return true;
+        }
+#endif
+        map->data = (void *)transfer_function(route);
+        if (map->data) return true;
+    }
+    SDL_InvalidateMap(map);
+    return SDL_SetError("Blit combination not supported");
+}
