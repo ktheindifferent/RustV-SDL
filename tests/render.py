@@ -25,24 +25,29 @@ def main():
     cli.add_argument("reference", type=Path)
     cli.add_argument("port", type=Path)
     cli.add_argument("--cases", type=int, default=1000)
+    cli.add_argument("--geometry", action="store_true", help="exercise clipped indexed triangle batches")
     args = cli.parse_args()
     if args.cases < 1 or args.reference.samefile(args.port):
         raise ValueError("choose a positive case count and two different libraries")
     root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as folder:
-        probe = Path(folder) / "render"
+        source = "geometry" if args.geometry else "render"
+        probe = Path(folder) / source
         subprocess.run([*shlex.split(os.getenv("CC", "cc")), "-O2", "-std=c99",
                         "-Wall", "-Wextra", "-Werror", "-I", root / "upstream/include",
-                        root / "tests/render.c", args.reference, "-o", probe], check=True)
+                        root / "tests" / (source + ".c"), args.reference, "-o", probe], check=True)
         left = read(probe, args.reference, args.cases)
         right = read(probe, args.port, args.cases)
         for i, (a, b) in enumerate(zip(left, right, strict=True)):
             if a != b:
                 raise AssertionError(f"case {i}\nreference {a}\nport      {b}")
-        assert len(left) == 3 * args.cases
+        assert len(left) == (1 if args.geometry else 3) * args.cases
         images = {row.split(" image ")[1] for row in left if " image " in row}
         if args.cases >= 100 and len(images) < 5:
             raise AssertionError("insufficient variety in rendered output")
+        if args.geometry:
+            print(f"{len(left):,} geometry frame hashes matched across {4 * len(left):,} triangles")
+            return
         print(f"{len(left):,} viewports with mouse and touch events matched, "
               f"including {sum(' image ' in row for row in left):,} frame hashes")
 

@@ -12,7 +12,9 @@ from render import read
 cli = argparse.ArgumentParser(description=__doc__)
 cli.add_argument("reference", type=Path)
 cli.add_argument("port", type=Path)
-cli.add_argument("--scale", type=int, choices=range(1, 7), default=4)
+mode = cli.add_mutually_exclusive_group()
+mode.add_argument("--scale", type=int, choices=range(1, 7), default=4)
+mode.add_argument("--triangles", action="store_true", help="time two triangles covering the 320 by 180 canvas")
 args = cli.parse_args()
 if args.reference.samefile(args.port):
     cli.error("two different SDL libraries required")
@@ -23,18 +25,22 @@ def times(lines):
     for row in lines:
         key, text = row.split()
         groups.setdefault(key, []).append(float(text))
-    assert len(groups) == 6 and all(len(values) == 7 for values in groups.values())
+    assert len(groups) == (5 if args.triangles else 6) and all(len(values) == 7 for values in groups.values())
     return {key: median(values) for key, values in groups.items()}
 
 
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as folder:
     probe = Path(folder) / "profile"
+    source = "bench_triangle.c" if args.triangles else "bench_surface.c"
     subprocess.run([*shlex.split(os.getenv("CC", "cc")), "-O2", "-std=c99",
                     "-Wall", "-Wextra", "-Werror", "-I", root / "upstream/include",
-                    root / "tests/bench_surface.c", args.reference, "-o", probe], check=True)
+                    root / "tests" / source, args.reference, "-o", probe], check=True)
     original, port = (times(read(probe, lib, args.scale)) for lib in (args.reference, args.port))
-    print(f"320x180 to {320*args.scale}x{180*args.scale}, median milliseconds per operation")
+    if args.triangles:
+        print("320x180, median CPU milliseconds per pair of triangles")
+    else:
+        print(f"320x180 to {320*args.scale}x{180*args.scale}, median milliseconds per operation")
     print("Operation       SDL        RustV-SDL")
     for key in original:
         print(f"{key:10} {original[key]:10.4f} {port[key]:13.4f}")

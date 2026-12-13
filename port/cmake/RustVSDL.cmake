@@ -40,6 +40,7 @@ function(rustv_sdl_link)
     set_source_files_properties("${SDL3_SOURCE_DIR}/src/video/SDL_rect.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_fillrect.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_copy.c"
+        "${SDL3_SOURCE_DIR}/src/render/software/SDL_triangle.c"
         "${SDL3_SOURCE_DIR}/src/audio/SDL_mixer.c"
         "${SDL3_SOURCE_DIR}/src/audio/SDL_audiotypecvt.c"
         "${SDL3_SOURCE_DIR}/src/audio/SDL_audioresample.c"
