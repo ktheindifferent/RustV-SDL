@@ -19,6 +19,19 @@ ctest --test-dir build/port --output-on-failure -R '^(static-renderer|native-abi
 
 Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers. The [CMake integration](port/cmake/RustVSDL.cmake) builds the RustV functions, extracts their position-independent object, and inserts it into the SDL static and shared libraries. The [C adapters](port/adapter) translate SDL's pointers, report parameter errors and write results. The original implementations of ported files are excluded from the link.
 
+## Link a local Cargo application
+
+For a Linux x86-64 project that uses `sdl3-sys` with `build-from-source-static` and SDL 3.4.14, run the [local Cargo helper](tools/cargo.sh) from the consuming project. For example, in a LanternEngine checkout run
+
+```sh
+export RUSTV_COMPILER=/absolute/path/to/rustv1
+port=/absolute/path/to/RustV-SDL
+"$port/tools/cargo.sh" test --locked --lib
+python3 "$port/tests/binding.py" target/rustv-sdl/debug
+```
+
+The helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invocation. Cargo keeps the application’s lockfile, features and ordinary source dependencies. The toolchain disables XTest, uses static SDL and registers the port and compilers as build inputs. Set `RUSTV_SDL_TARGET_DIR` to choose another dedicated Cargo cache. The [binding check](tests/binding.py) reads the actual static archives and Rust bindings. It rejects missing or duplicate members, linked originals and mismatched RustV objects.
+
 ## What runs in RustV
 
 The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [Linux build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles one position-independent `no_std` object for both libraries. It calls SDL’s allocator and platform math library. The public dynamic API table stays in place.

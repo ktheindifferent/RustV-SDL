@@ -14,6 +14,20 @@ if(NOT EXISTS "${RUSTV_COMPILER}")
     message(FATAL_ERROR "Set RUSTV_COMPILER to the RustV development compiler")
 endif()
 get_filename_component(rustv_port "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+if(RUSTV_SDL_CARGO_BUILD)
+    # The port lives outside the package Cargo tracks. Register the source
+    # directories as well as the tools so edits and added modules rebuild.
+    get_filename_component(rv_bin "${RUSTV_COMPILER}" DIRECTORY)
+    foreach(rv_input IN ITEMS "${rustv_port}" "${RUSTV_COMPILER}" "${rv_bin}/rustv-import")
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "cargo:rerun-if-changed=${rv_input}"
+                        COMMAND_ERROR_IS_FATAL ANY)
+    endforeach()
+    foreach(rv_key IN ITEMS RUSTV_COMPILER RUSTV_SDK RUSTC)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "cargo:rerun-if-env-changed=${rv_key}"
+                        COMMAND_ERROR_IS_FATAL ANY)
+    endforeach()
+endif()
+
 set(rustv_gen "${CMAKE_CURRENT_BINARY_DIR}/rustv")
 set(rustv_header "${rustv_gen}/rustv_sdl.h")
 set(rustv_archive "${rustv_gen}/rustv_sdl.a")
