@@ -4,7 +4,7 @@ A private downstream port of SDL3 for RustV and LanternEngine. This is an indepe
 
 ## Build RustV-SDL
 
-Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/a39c7164e1e83e286d85af5a71d782a3f31e0791) or a later version with `build-lib`, `emit-header`, bounded native buffers, packed 24-bit reads and writes, double-precision trigonometry, byte literals, static numeric tables, `native.map_words` and `native.combine_words`. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
+Use [RustV 0.0.2](https://github.com/ktheindifferent/RustV/releases/tag/v0.0.2) with `build-lib`, `emit-header` and the native buffer and Unicode operations. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -20,6 +20,15 @@ ctest --test-dir build/port --output-on-failure -R '^static-renderer$'
 Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers. The [CMake integration](port/cmake/RustVSDL.cmake) builds the RustV functions, extracts their position-independent object, and inserts it into the SDL static and shared libraries. The [C adapters](port/adapter) translate SDL's pointers, report parameter errors and write results. The original implementations of ported files are excluded from the link.
 
 ## What runs in RustV
+
+[String operations](port/src/string.rv) and [Unicode](port/src/unicode.rv) handle narrow and wide comparisons, searches, bounded copies, UTF-8 stepping, case folding, character conversion, byte transformations and integer formatting. The [C boundary](port/adapter/rv_string.h) measures NUL-terminated strings, manages SDL allocations, and returns pointers into the original storage. RustV compares streams of folded scalars directly, including expansions of up to three code points. It reproduces SDL 3.4.14’s five-bit second-byte mask for four-byte sequences and its truncation behavior. For strict scalar validation use `native.utf8_codepoint` directly.
+
+The [fold table](port/src/casefold.rv) comes from the pinned `SDL_casefolding.h`. After building the reference library below, run the differential checks with
+
+```sh
+python3 tools/casefold.py --check
+python3 tests/strings.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 25000
+```
 
 The [integer](port/src/rect.rv) and [floating-point](port/src/frect.rv) modules replace `src/video/SDL_rect.c`. All ten public rectangle functions and the internal display span call RustV. They cover overlap, intersection, union, clipped point bounds and line clipping. Integer extents exclude the far edge. Continuous coordinates include the far edge. Floating-point lines preserve the rounding of the original single-precision differences and double-precision interpolation.
 

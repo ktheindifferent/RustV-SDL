@@ -1,0 +1,137 @@
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+use native;
+use std math;
+
+// The ABI adapter measures C strings before borrowing them. Views never
+// include a terminator. maxlen in the wide APIs counts wchar_t units.
+fn text_unit(native.View text, int at, int width) -> int {
+    if at >= native.length(text) { return 0; }
+    if width == 1 { return native.u8(text, at); }
+    if width == 2 { return native.u16(text, at); }
+    return native.u32(text, at);
+}
+
+export fn sdl_text_compare(native.View a, native.View b, int width, bool signed_wide) -> i64 {
+    if width != 1 && width != 2 && width != 4 { return 0i64; }
+    let mut at = 0;
+    while at < native.length(a) || at < native.length(b) {
+        let x = text_unit(a, at, width);
+        let y = text_unit(b, at, width);
+        if x != y {
+            if width == 1 { return math.i64_from_bits(x) - math.i64_from_bits(y); }
+            let sign = if !signed_wide { 0 } else if width == 2 { 0x8000 } else { 0x80000000 };
+            return if (x ^ sign) < (y ^ sign) { -1i64 } else { 1i64 };
+        }
+        at += width;
+    }
+    return 0i64;
+}
+
+// Return a byte offset, or the length plus one if there is no match.
+// A zero-length needle matches even at the start of an empty string.
+export fn sdl_text_find(native.View text, native.View key, int width) -> int {
+    let len = native.length(text);
+    let size = native.length(key);
+    if size == 0 { return 0; }
+    if size > len || (width != 1 && width != 2 && width != 4) { return len + 1; }
+    let first = text_unit(key, 0, width);
+    let mut at = 0;
+    while at <= len - size {
+        if text_unit(text, at, width) == first &&
+           native.equal(native.slice(text, at, size), key) { return at; }
+        at += width;
+    }
+    return len + 1;
+}
+
+export fn sdl_text_character(native.View text, int code, bool reverse) -> int {
+    let len = native.length(text);
+    if code == 0 { return len; }
+    for offset in 0..len {
+        let at = if reverse { len - 1 - offset } else { offset };
+        if native.u8(text, at) == code { return at; }
+    }
+    return len + 1;
+}
+
+export fn sdl_text_break(native.View text, native.View set) -> int {
+    let len = native.length(text);
+    // The four words form a byte membership table, including non-ASCII bytes.
+    let mut a = 0;
+    let mut b = 0;
+    let mut c = 0;
+    let mut d = 0;
+    for i in 0..native.length(set) {
+        let value = native.u8(set, i);
+        let bit = 1 << (value & 63);
+        if value < 64 { a = a | bit; }
+        else if value < 128 { b = b | bit; }
+        else if value < 192 { c = c | bit; }
+        else { d = d | bit; }
+    }
+    for i in 0..len {
+        let value = native.u8(text, i);
+        let word = if value < 64 { a } else if value < 128 { b } else if value < 192 { c } else { d };
+        if (word & (1 << (value & 63))) != 0 { return i; }
+    }
+    return len;
+}
+
+export fn sdl_text_copy(native.Buffer output, native.View text, int width, bool utf8) -> int {
+    if width != 1 && width != 2 && width != 4 { return 0; }
+    let size = native.length(text) / width;
+    let units = native.capacity(output) / width;
+    if units == 0 { return if utf8 { 0 } else { size }; }
+    let available = if size < units { size } else { units - 1 };
+    let copied = if utf8 && width == 1 { utf8_prefix(text, available) } else { available };
+    native.copy(output, 0, text, 0, copied * width);
+    native.fill_u8(output, copied * width, width, 0);
+    return if utf8 { copied } else { size };
+}
+
+export fn sdl_text_reverse(native.Buffer text) -> int {
+    let len = native.capacity(text);
+    for at in 0..(len / 2) {
+        native.swap(text, at, len - at - 1, 1);
+    }
+    return len;
+}
+
+export fn sdl_text_ascii(native.Buffer text, bool upper) -> int {
+    let base = if upper { 97 } else { 65 };
+    let bytes = native.view(text);
+    for i in 0..native.length(bytes) {
+        let code = native.u8(bytes, i);
+        if code >= base && code < base + 26 { native.put_u8(text, i, code ^ 32); }
+    }
+    return native.capacity(text);
+}
+
+// Format the magnitude without ever negating a signed minimum. Work from
+// the end of the result so that small outputs need no intermediate string.
+export fn sdl_text_integer(native.Buffer dst, int magnitude, bool negative, int radix) -> int {
+    if radix < 2 || radix > 36 { return 0; }
+    let mut n = magnitude;
+    let mut len = if negative { 2 } else { 1 };
+    while n >= radix {
+        n = n / radix;
+        len += 1;
+    }
+    if native.capacity(dst) <= len { return 0; }
+    native.put_u8(dst, len, 0);
+    if negative { native.put_u8(dst, 0, 45); }
+    let mut at = len;
+    n = magnitude;
+    while at > 0 {
+        at -= 1;
+        let digit = n % radix;
+        native.put_u8(dst, at, if digit < 10 { 48 + digit } else { 55 + digit });
+        n = n / radix;
+        if n == 0 { break; }
+    }
+    return len;
+}

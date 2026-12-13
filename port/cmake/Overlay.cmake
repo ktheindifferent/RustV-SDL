@@ -177,3 +177,13 @@ rustv_replace("void *SDL_LoadFile_IO(" "void *SDL_LoadFile(" rv_file_io.h)
 rustv_replace("bool SDL_SaveFile_IO(" "bool SDL_SaveFile(" "")
 rustv_replace("bool SDL_ReadU8(" "" rv_endian_io.h)
 rustv_source_end(RustV_iostream)
+
+# Raw pointer sizing, libc number parsers and variadic I/O use the host ABI.
+rustv_source_begin(stdlib/SDL_string.c 695a7cbf9839cbe192102280e686f93e9168c70a699eec8e3aa8923c178539b7)
+rustv_replace("#include \"SDL_casefolding.h\"" "#if defined(__SIZEOF_WCHAR_T__)" "")
+rustv_replace("char *SDL_UCS4ToUTF8(" "#if !defined(HAVE_VSSCANF)" rv_string.h)
+rustv_replace("size_t SDL_wcslcpy(" "long SDL_wcstol(" "")
+rustv_replace("size_t SDL_strlcpy(" "int SDL_atoi(" "")
+rustv_replace("int SDL_strcmp(" "int SDL_sscanf(" "")
+rustv_replace("char * SDL_strpbrk(" "" "")
+rustv_source_end(RustV_string)
