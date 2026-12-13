@@ -37,6 +37,8 @@ The [format reader](port/src/wave.rv) checks the frame and block sizes before al
 
 For a slice, pass `file`, policy `0` and chunk limit `10000` to `sdl_wave_inspect`. Check `error`, allocate exactly `size` bytes and pass that output and the same inputs to `sdl_wave_unpack`. A nonzero return code means the output should be discarded. Use `sdl_wave_message` to read it. To change the RIFF, truncation or sample-count rules, call `sdl_wave_hints` with the three SDL hint values. The defaults drop incomplete blocks and use the available sample data. Set the second hint to `dropframe` to recover complete frames in a final partial ADPCM block.
 
+The [WAVE writer](port/src/wave_write.rv) adds an SDK operation for saving an interleaved clip without opening an SDL device. Allocate `sdl_wave_size` bytes and call `sdl_wave_encode`. A size of zero reports a bad spec, an incomplete frame or a file too large for RIFF. It converts signed bytes to unsigned and big-endian words to little-endian, preserving the samples exactly. Float files include a frame count. Files with three to eight channels include the speaker mask for SDL's default layout.
+
 [Stylus input](port/src/pen.rv) tracks hover, delayed proximity loss, tip and eraser contact, seven axes and five buttons. It selects which pen can drive the mouse and contact stream. SDL still registers each pen, owns the locks and dispatches events.
 
 [Touch input](port/src/touch.rv) tracks the finger that drives the pointer across devices. It maps normalized positions to window pixels, accounts for the synthetic mouse and pen hints, and handles repeated downs, missing downs, contact cancellation and pressure changes. SDL retains its device list, recursive lock and event queue.
@@ -162,6 +164,7 @@ python3 tests/video.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
 SDL_CPU_FEATURE_MASK=-all python3 tests/video.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
 python3 tests/frame.py /absolute/path/to/rustv1 build/port/upstream
 python3 tests/texture.py build/reference build/port/upstream
+python3 tests/wave_save.py build/reference build/port/upstream
 python3 tests/wave_files.py build/reference build/port/upstream --compiler /absolute/path/to/rustv1
 python3 tests/bmp.py build/reference build/port/upstream --compiler /absolute/path/to/rustv1
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
@@ -212,6 +215,8 @@ The [pixel tests](tests/pixels.py) compare every declared format, synthetic iden
 The [stretch tests](tests/stretch.py) compare each pixel of 5,184 crops in all 54 indexed, packed and array formats. They include 720 controls against SDL. The port corrected 2,447 copies where a byte-based fallback lost part of a pixel or misread a packed index. The tests also check 2,016 tightly packed crops and 952 overlapping draws. Another 2,592 conversions use aligned rows as the reference for images with unusual padding. The [bounds test](tests/stretch_bounds.c) covers truncated buffers, offsets above 2 GiB and odd-width P010 strides. The [video scaling tests](tests/video_scale.py) compare 288 complete and 864 partial frames in eight formats.
 
 The [WAVE tests](tests/wave_files.py) generate encoded streams and expected samples separately. They compare 3,452 files against stock SDL and check another 504 cases including partial ADPCM blocks against the independent decoder. They also reject 700 invalid files. The [stream tests](tests/wave.c) vary the read size down to one byte, inject interruptions, load a file at a nonzero offset and check whether SDL closes it. Add `--sanitize` to instrument the C adapter. The [slice tests](tests/wave.rs) check all 4,656 files and verify guard bytes and incorrect output lengths.
+
+The [writer test](tests/wave_save.py) assembles 1,152 files independently and checks exact header and sample bytes, including padding. It covers all eight input sample formats, all eight speaker layouts, in-place expansion, empty files and size limits. Stock SDL and the port read every file back.
 
 [Bitmap tests](tests/bmp.py) generate 2,508 linear images, 1,012 RLE images and 1,533 malformed files without an image library. The [stream probe](tests/bmp.c) checks stock SDL on valid linear files, compares 1,015,688 saved bytes, exercises short writes at every offset and guards the input, output and work buffers. It tests HDR10 saves against SDL’s tone-mapped conversion. [SDK tests](tests/bmp.rs) use the same matrices with safe Rust slices. Add `--sanitize` to instrument the C adapter with AddressSanitizer and UndefinedBehaviorSanitizer.
 
