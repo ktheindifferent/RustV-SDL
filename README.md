@@ -31,6 +31,12 @@ The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes 
 
 [Clip conversion](port/src/clip.rv) exposes the same pipeline to a caller with no SDL library. Ask `sdl_audio_plan` for exact output and work buffer sizes, then call `sdl_convert_clip` with disjoint byte buffers. It accepts 1 to 8 channels, 8,000 to 192,000 Hz and complete interleaved samples. It processes at most 4,096 output frames per block. Padding appears only at the ends of a track. A fresh phase is calculated from the absolute sample index at each internal boundary. The portable API uses the rounding order of the x86-64 build on every target.
 
+[WAVE input](port/src/wave_scan.rv) replaces `src/audio/SDL_wave.c`. The same scanner reads a file inside an SDL stream or an immutable byte slice. It asks for up to eight header bytes at a time, skips unknown chunks with RIFF padding, limits the number of chunks and leaves the next record available to the caller. The [stream adapter](port/adapter/rv_wave.c) handles seeks, partial reads, allocation, SDL hints and stream ownership.
+
+The [format reader](port/src/wave.rv) checks the frame and block sizes before allocating output. The [decoder](port/src/wave_decode.rv) handles unsigned 8-bit PCM, signed 16/24/32-bit PCM, 32-bit IEEE float, G.711 A-law and µ-law, Microsoft ADPCM and IMA ADPCM. A 24-bit sample becomes a signed 32-bit sample with a zero low byte. The four compressed encodings become native signed 16-bit samples. Linear PCM and float stay little-endian. No audio device or runtime codec library is required.
+
+For a slice, pass `file`, policy `0` and chunk limit `10000` to `sdl_wave_inspect`. Check `error`, allocate exactly `size` bytes and pass that output and the same inputs to `sdl_wave_unpack`. A nonzero return code means the output should be discarded. Use `sdl_wave_message` to read it. To change the RIFF, truncation or sample-count rules, call `sdl_wave_hints` with the three SDL hint values. The defaults drop incomplete blocks and use the available sample data. Set the second hint to `dropframe` to recover complete frames in a final partial ADPCM block.
+
 [Stylus input](port/src/pen.rv) tracks hover, delayed proximity loss, tip and eraser contact, seven axes and five buttons. It selects which pen can drive the mouse and contact stream. SDL still registers each pen, owns the locks and dispatches events.
 
 [Touch input](port/src/touch.rv) tracks the finger that drives the pointer across devices. It maps normalized positions to window pixels, accounts for the synthetic mouse and pen hints, and handles repeated downs, missing downs, contact cancellation and pressure changes. SDL retains its device list, recursive lock and event queue.
@@ -156,6 +162,7 @@ python3 tests/video.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
 SDL_CPU_FEATURE_MASK=-all python3 tests/video.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
 python3 tests/frame.py /absolute/path/to/rustv1 build/port/upstream
 python3 tests/texture.py build/reference build/port/upstream
+python3 tests/wave_files.py build/reference build/port/upstream --compiler /absolute/path/to/rustv1
 python3 tests/bmp.py build/reference build/port/upstream --compiler /absolute/path/to/rustv1
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
@@ -203,6 +210,8 @@ The [clip comparison](tests/clip.c) links the standalone RustV object to the unm
 The [pixel tests](tests/pixels.py) compare every declared format, synthetic identifiers, historical aliases, packed values, indexed colors, missing channels and invalid input. They also link an [internal color test](tests/colors.c) to each static library to compare single-precision bit patterns, color spaces, alpha masks, dithering and palette properties. It checks 22,528 matrix lookups, including absent combinations, signed zeros, alignment and the lifetime of a previously returned table. Use `--filter Pixels` and `--filter Surface` for SDL's own suites.
 
 The [stretch tests](tests/stretch.py) compare each pixel of 5,184 crops in all 54 indexed, packed and array formats. They include 720 controls against SDL. The port corrected 2,447 copies where a byte-based fallback lost part of a pixel or misread a packed index. The tests also check 2,016 tightly packed crops and 952 overlapping draws. Another 2,592 conversions use aligned rows as the reference for images with unusual padding. The [bounds test](tests/stretch_bounds.c) covers truncated buffers, offsets above 2 GiB and odd-width P010 strides. The [video scaling tests](tests/video_scale.py) compare 288 complete and 864 partial frames in eight formats.
+
+The [WAVE tests](tests/wave_files.py) generate encoded streams and expected samples separately. They compare 3,452 files against stock SDL and check another 504 cases including partial ADPCM blocks against the independent decoder. They also reject 700 invalid files. The [stream tests](tests/wave.c) vary the read size down to one byte, inject interruptions, load a file at a nonzero offset and check whether SDL closes it. Add `--sanitize` to instrument the C adapter. The [slice tests](tests/wave.rs) check all 4,656 files and verify guard bytes and incorrect output lengths.
 
 [Bitmap tests](tests/bmp.py) generate 2,508 linear images, 1,012 RLE images and 1,533 malformed files without an image library. The [stream probe](tests/bmp.c) checks stock SDL on valid linear files, compares 1,015,688 saved bytes, exercises short writes at every offset and guards the input, output and work buffers. It tests HDR10 saves against SDL’s tone-mapped conversion. [SDK tests](tests/bmp.rs) use the same matrices with safe Rust slices. Add `--sanitize` to instrument the C adapter with AddressSanitizer and UndefinedBehaviorSanitizer.
 

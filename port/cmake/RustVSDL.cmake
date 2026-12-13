@@ -62,6 +62,7 @@ function(rustv_sdl_link)
         "${SDL3_SOURCE_DIR}/src/render/software/SDL_blendline.c"
         "${SDL3_SOURCE_DIR}/src/render/software/SDL_blendfillrect.c"
         "${SDL3_SOURCE_DIR}/src/audio/SDL_mixer.c"
+        "${SDL3_SOURCE_DIR}/src/audio/SDL_wave.c"
         "${SDL3_SOURCE_DIR}/src/audio/SDL_audiotypecvt.c"
         "${SDL3_SOURCE_DIR}/src/audio/SDL_audioresample.c"
         "${SDL3_SOURCE_DIR}/src/stdlib/SDL_crc16.c"
