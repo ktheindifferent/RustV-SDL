@@ -21,8 +21,44 @@ fn limits() {
     assert_eq!(rv_sdl_wave_hints(b"maximum", b"verystrict", b"strict"), 63);
 }
 
+fn playback() {
+    let data = std::fs::read(std::env::args_os().nth(2).unwrap()).unwrap();
+    let mut left = data.as_slice();
+    let (mut valid, mut bad) = (0, 0);
+    while !left.is_empty() {
+        let word = |n| u32::from_ne_bytes(left[n..n + 4].try_into().unwrap()) as usize;
+        let (length, rate, size) = (word(0), word(4), word(8));
+        let (file, rest) = left[12..].split_at(length);
+        let (samples, remaining) = rest.split_at(size);
+        left = remaining;
+        let index = valid + bad + 1;
+        let info = rv_sdl_wave_clip(file);
+        let bytes = (info.p_frames * 8) as usize;
+        assert!(bytes <= length * 32);
+        let mut stereo = vec![0xaa; bytes + 16];
+        let code = rv_sdl_wave_stereo(&mut stereo[7..7 + bytes], file);
+        assert_eq!(stereo[..7], [0xaa; 7]);
+        assert_eq!(stereo[7 + bytes..], [0xaa; 9]);
+        if rate == 0 {
+            assert_ne!(code, 0, "accepted bad clip {index}");
+            bad += 1;
+            continue;
+        }
+        assert_eq!(code, 0, "rejected clip {index}");
+        assert_eq!(info.p_rate, rate as u64);
+        assert_eq!(&stereo[7..7 + bytes], samples, "stereo samples {index}");
+        stereo.fill(0x66);
+        assert_eq!(rv_sdl_wave_stereo(&mut stereo[..bytes - 1], file), 22);
+        assert_eq!(rv_sdl_wave_stereo(&mut stereo, file), 22);
+        assert!(stereo.iter().all(|&byte| byte == 0x66));
+        valid += 1;
+    }
+    println!("{valid} stereo playback comparisons and {bad} rejected game clips");
+}
+
 fn main() {
     limits();
+    playback();
     let path = std::env::args_os().nth(1).unwrap();
     let data = std::fs::read(path).unwrap();
     let mut records = data.as_slice();

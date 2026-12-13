@@ -1,6 +1,7 @@
 """Sample-level WAVE comparisons against independent samples, SDL and RustV."""
 import argparse
 import itertools
+import math
 import os
 from pathlib import Path
 import random
@@ -263,6 +264,45 @@ def malformed():
                 yield reject(riff([header, chunk(b"data", bytes(n))]), policy=8)
 
 
+def playback():
+    """Interleave exact stereo f32 output from independently decoded PCM."""
+    for fields, file, pcm in itertools.chain(linear(), compressed()):
+        _, _, code, lanes, rate, policy, *_ = fields
+        # For compressed samples the first two fixtures specify the full
+        # block length. Game playback always rejects partial blocks.
+        if policy & 12:
+            continue
+        offset = file.index(b"fmt ") + 8
+        align = struct.unpack_from("<H", file, offset + 12)[0]
+        size = struct.unpack_from("<I", file, file.index(b"data") + 4)[0]
+        if not code or lanes > 2 or not pcm or size % align != 0:
+            yield file, 0, b""
+            continue
+        frame = []
+        kind = {0x0008: "B", 0x8010: "h", 0x9010: "h", 0x8020: "i", 0x8120: "f"}[code]
+        order = ">" if code == 0x9010 else "<"
+        for (value,) in struct.iter_unpack(order + kind, pcm):
+            if kind != "f":
+                if kind == "B":
+                    value -= 128
+                value /= 2 ** ((code & 255) - 1)
+            if not math.isfinite(value):
+                frame = []
+                break
+            frame.extend([min(1.0, max(-1.0, value))] * (2 if lanes == 1 else 1))
+        yield file, rate if frame else 0, struct.pack(f"={len(frame)}f", *frame)
+
+    header = fmt(1, 2, 44100, 16)
+    audio = chunk(b"data", bytes(16))
+    valid = riff([header, audio])
+    for clip in [valid[8:], valid[:-1], valid[:4] + u32(0) + valid[8:],
+                 riff([header, header, audio]), riff([header, audio, audio]),
+                 riff([header, b"data" + u32(28) + bytes(16)]),
+                 riff([fmt(1, 1, 7999, 8), audio]), riff([fmt(1, 1, 192001, 8), audio]),
+                 riff([fmt(3, 1, 16000, 32), chunk(b"data", bytes.fromhex("0000807f"))])]:
+        yield clip, 0, b""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -307,7 +347,11 @@ def main():
                             *sorted((ROOT / "port/src").glob("*.rv")), "-o", slices], check=True)
             subprocess.run(["rustc", "--edition=2021", "-C", "opt-level=1", ROOT / "tests/wave.rs",
                             "-o", exe], check=True, env={**os.environ, "RUSTV_SLICES": str(slices)})
-            subprocess.run([exe, records], check=True, timeout=90)
+            clips = folder / "clips"
+            with clips.open("wb") as out:
+                for file, rate, stereo in playback():
+                    out.write(struct.pack("=3I", len(file), rate, len(stereo)) + file + stereo)
+            subprocess.run([exe, records, clips], check=True, timeout=90)
 
 
 if __name__ == "__main__":
