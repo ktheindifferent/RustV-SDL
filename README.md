@@ -57,6 +57,12 @@ The [WAVE writer](port/src/wave_write.rv) adds an SDK operation for saving an in
 
 [Stylus input](port/src/pen.rv) tracks hover, delayed proximity loss, tip and eraser contact, seven axes and five buttons. It selects which pen can drive the mouse and contact stream. SDL still registers each pen, owns the locks and dispatches events.
 
+[Event routing](port/src/events.rv) maps the SDL event type to its category and the location of its window ID. The [C boundary](port/adapter/rv_categories.c) checks the union layout at compile time. Finger events and pinch gestures have distinct fields. SDL 3.4.14 sets the window ID for a pinch but its lookup misses that field. This fork returns the window that received the gesture.
+
+[Window events](port/src/window_events.rv) update focus, visibility, occlusion, display and fullscreen state. A duplicate resize can still require a pixel size check. A move or resize updates the saved windowed and floating rectangles when appropriate, including when a duplicate notification is suppressed. SDL runs early and normal watchers and looks up the window again before calling a platform hook, since a watcher can close the window.
+
+[Event queue decisions](port/src/event_queue.rv) separate peeking, counting and removal. A poll stops at the last pending poll boundary. RustV also selects event mask bits, joystick dependencies and the range of custom event IDs. The host still owns the linked entries, lock, atomic counter and event memory. A reservation must fit entirely in the remaining range. An oversized request returns zero without consuming any IDs.
+
 [Touch input](port/src/touch.rv) tracks the finger that drives the pointer across devices. It maps normalized positions to window pixels, accounts for the synthetic mouse and pen hints, and handles repeated downs, missing downs, contact cancellation and pressure changes. SDL retains its device list, recursive lock and event queue.
 
 [Mouse input](port/src/mouse.rv) applies pointer gain, accumulates fractional motion, clips against the window or a smaller mouse rectangle, tracks click distance and computes smooth and whole wheel steps. The SDL adapter calls platform transforms and forwards the results through the regular queue.
@@ -125,7 +131,7 @@ Two packed cases intentionally differ from SDL 3.4.14. The original loops add th
 
 [Blending](port/src/blend.rv) composes custom blend modes and decodes their six properties, including the seven short public identifiers. The renderer still submits the draw commands. The [CMake overlay](port/cmake/Overlay.cmake) checks the SHA-256 of each replaced source file, substitutes the selected functions and compiles the result in the build directory. Editing the pinned input causes a configuration error.
 
-Window systems, device drivers, the event loop and GPU APIs still use the original SDL code. The RustV compiler still uses a Rust backend. This is a partial port.
+Window systems, device drivers, platform event pumps and GPU APIs still use the original SDL code. The RustV compiler still uses a Rust backend. This is a partial port.
 
 ## Reproduce the baseline
 
@@ -166,6 +172,8 @@ python3 tests/draw.py build/reference build/port/upstream
 python3 tests/triangle.py build/reference build/port/upstream
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --geometry --cases 10000
 python3 tests/pen.py build/reference build/port/upstream
+python3 tests/events.py build/reference build/port/upstream --sanitize
+python3 tests/event_queue.py build/reference build/port/upstream --sanitize
 python3 tests/touch.py build/reference build/port/upstream
 python3 tests/mouse.py build/reference build/port/upstream
 python3 tests/keyboard.py build/reference build/port/upstream
@@ -216,6 +224,10 @@ The [triangle probe](tests/triangle.py) compares 49,152 operations across indexe
 The [rotation probe](tests/rotate.py) runs 32,768 operations against each static build. It checks fractional pivots, negative angles, exact quarter-turns, angles just below and above 90 degrees, both flips, alpha, indexed pixels and non-contiguous source rows. It compares the full output along with its bounds, factors, color key and blend mode. A guard-row regression checks that a fill still reaches the last visible row after rotation. Separate calls check short buffers and invalid geometry.
 
 The [pen probe](tests/pen.py) sends 4,096 two-pen strokes, changes proximity and eraser state mid-stroke, and checks polling and event records under all four combinations of mouse and touch emulation.
+
+The [event tests](tests/events.py) compare 65,539 type values, 307,200 window state transitions, queue ordering and both watcher priorities. They check six pinch lookups against the actual target in two windows. With a window manager, pass `--window` to also exercise focus transfer, maximize, minimize, restore, fullscreen and the exact size after returning to windowed mode. The other cases use dummy drivers.
+
+The [queue tests](tests/event_queue.py) compare every event mask, gamepad dependencies and 30,000 mixed queue operations. They also check that rejecting a 32,769-ID request leaves the pool intact. Eight threads allocate all 32,768 IDs with no overlap in each of sixteen fresh processes. With `--sanitize` both test scripts instrument the affected C adapters. When DBus is part of the SDL build, the queue probe uses `pkg-config` for its include paths.
 
 The [touch probe](tests/touch.py) compares complete contact and synthetic pointer events for eight combinations of the mouse, pen and touch hints. It checks which finger records survive after each step, including contacts with identical low bits on two devices.
 

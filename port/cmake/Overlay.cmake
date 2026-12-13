@@ -113,6 +113,18 @@ rustv_replace("static SDL_GamepadFaceStyle SDL_GetGamepadFaceStyleFromString(" "
 rustv_replace("bool SDL_GamepadHasAxis(" "SDL_GamepadButtonLabel SDL_GetGamepadButtonLabelForType(" "")
 rustv_source_end(RustV_gamepad)
 
+# Keep queue links, locking, wakeups, callbacks and atomic stores in SDL.
+rustv_source_begin(events/SDL_events.c 072576aed2027797079a92dfe1d2610f67afeb70dab90262866158576a7630b8)
+rustv_replace("static int SDL_PeepEventsInternal(" "int SDL_PeepEvents(" rv_event_read.h)
+rustv_replace("void SDL_SetEventEnabled(" "void SDL_SendAppEvent(" rv_event_enable.h)
+rustv_source_end(RustV_events)
+
+# Translate the state updates before the event is queued. SDL still
+# owns the window, runs watchers and checks its lifetime after dispatch.
+rustv_source_begin(events/SDL_windowevents.c b615e1681e9407c48dee3e86b7f9af6dc5c1a234eaf555c610aa6a67424137c3)
+rustv_replace("static bool SDLCALL RemoveSupersededWindowEvents(" "    // Ensure that the window is still valid," rv_window_event.h)
+rustv_source_end(RustV_windowevents)
+
 # SDL owns custom layout tables, string lifetimes and the platform queue.
 rustv_source_begin(events/SDL_keymap.c f951ea707dedbb57d59d57548c3ed62e6bb0d4917fb7caa8a74b52d07efa8c4e)
 rustv_replace("static SDL_Keymod NormalizeModifierStateForKeymap(" "void SDL_SetKeymapEntry(" rv_keymap.h)

@@ -65,6 +65,7 @@ function(rustv_sdl_link)
         "${SDL3_SOURCE_DIR}/src/audio/SDL_wave.c"
         "${SDL3_SOURCE_DIR}/src/audio/SDL_audiotypecvt.c"
         "${SDL3_SOURCE_DIR}/src/audio/SDL_audioresample.c"
+        "${SDL3_SOURCE_DIR}/src/events/SDL_categories.c"
         "${SDL3_SOURCE_DIR}/src/stdlib/SDL_crc16.c"
         "${SDL3_SOURCE_DIR}/src/stdlib/SDL_crc32.c"
         "${SDL3_SOURCE_DIR}/src/stdlib/SDL_murmur3.c"
