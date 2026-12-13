@@ -1,0 +1,349 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+//! Robin Hood hashing for SDL's internal dictionaries. Only the opaque
+//! table pointer crosses the ABI. Keys and values remain caller-owned
+//! until the registered destructor runs, including during replacement.
+use super::{SDL_calloc_REAL, SDL_free_REAL, SDL_SetError_REAL};
+use core::{cell::UnsafeCell, ffi::{c_char, c_int, c_void, CStr}, mem::size_of, ptr};
+
+type Data = *mut c_void;
+type Key = *const c_void;
+type Hash = unsafe extern "C" fn(Data, Key) -> u32;
+type Equal = unsafe extern "C" fn(Data, Key, Key) -> bool;
+type Destroy = unsafe extern "C" fn(Data, Key, Key);
+type Visit = unsafe extern "C" fn(Data, *const Table, Key, Key) -> bool;
+
+unsafe extern "C" {
+    fn SDL_CreateRWLock_REAL() -> Data;
+    fn SDL_DestroyRWLock_REAL(lock: Data);
+    fn SDL_LockRWLockForReading_REAL(lock: Data);
+    fn SDL_LockRWLockForWriting_REAL(lock: Data);
+    fn SDL_UnlockRWLock_REAL(lock: Data);
+    fn SDL_murmur3_32_REAL(data: Key, len: usize, seed: u32) -> u32;
+}
+
+const LIMIT: usize = 0x8000_0000 / 32;
+const MIX: u32 = 0x9e37_79b1;
+
+#[derive(Clone, Copy)]
+struct Bucket {
+    Key key,
+    Key value,
+    u32 hash,
+    // Zero means vacant. The original slot is probe number one.
+    u32 probes,
+}
+
+struct Storage {
+    *mut Bucket slots,
+    usize mask,
+    usize used,
+}
+
+pub struct Table {
+    Data lock,
+    Hash hash,
+    Equal equal,
+    Option<Destroy> destroy,
+    Data userdata,
+    UnsafeCell<Storage> storage,
+}
+
+struct Guard(Data);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if !self.0.is_null() { unsafe { SDL_UnlockRWLock_REAL(self.0) }; }
+    }
+}
+
+impl Table {
+    // Each operation keeps its guard for the lifetime of the storage borrow.
+    // Callers of a table without an RW lock provide their own synchronization.
+    fn acquire(&self, bool writing) -> Guard {
+        if !self.lock.is_null() {
+            unsafe {
+                if writing { SDL_LockRWLockForWriting_REAL(self.lock); }
+                else { SDL_LockRWLockForReading_REAL(self.lock); }
+            }
+        }
+        Guard(self.lock)
+    }
+
+    unsafe fn locate(&self, &Storage store, Key key, u32 hash) -> Option<usize> {
+        let mut index = hash as usize & store.mask;
+        let mut probes = 1;
+        loop {
+            let item = unsafe { *store.slots.add(index) };
+            // A missing key would have displaced a less distant item here.
+            if item.probes < probes { return None; }
+            if item.hash == hash && unsafe { (self.equal)(self.userdata, item.key, key) } {
+                return Some(index);
+            }
+            index = (index + 1) & store.mask;
+            probes += 1;
+        }
+    }
+
+    unsafe fn discard(&self, &mut Storage store, usize index) {
+        let mut hole = index;
+        unsafe {
+            if let Some(destroy) = self.destroy {
+                let item = *store.slots.add(hole);
+                destroy(self.userdata, item.key, item.value);
+            }
+            store.used -= 1;
+            // Move the trailing cluster back until we reach an empty slot
+            // or a key already at its original location.
+            loop {
+                let next = (hole + 1) & store.mask;
+                let mut item = *store.slots.add(next);
+                if item.probes <= 1 {
+                    store.slots.add(hole).write_bytes(0, 1);
+                    return;
+                }
+                item.probes -= 1;
+                store.slots.add(hole).write(item);
+                hole = next;
+            }
+        }
+    }
+
+    unsafe fn clear(&self, &mut Storage store) {
+        unsafe {
+            if let Some(destroy) = self.destroy {
+                for i in 0..=store.mask {
+                    let slot = store.slots.add(i);
+                    if (*slot).probes != 0 {
+                        (*slot).probes = 0;
+                        destroy(self.userdata, (*slot).key, (*slot).value);
+                    }
+                }
+            }
+            store.slots.write_bytes(0, store.mask + 1);
+        }
+        store.used = 0;
+    }
+}
+
+impl Storage {
+    fn allocate(usize capacity) -> Option<Self> {
+        let slots = unsafe { SDL_calloc_REAL(capacity, size_of::<Bucket>()) }.cast::<Bucket>();
+        if slots.is_null() { None } else { Some(Self { slots, mask: capacity - 1, used: 0 }) }
+    }
+
+    // A successful reserve guarantees a free slot. Rehashing visits old
+    // slots in order and never invokes a caller's hash or destroy callback.
+    unsafe fn place(&mut self, Bucket incoming) {
+        let mut item = incoming;
+        item.probes = 1;
+        let mut index = item.hash as usize & self.mask;
+        loop {
+            let slot = unsafe { &mut *self.slots.add(index) };
+            if slot.probes == 0 {
+                *slot = item;
+                self.used += 1;
+                return;
+            }
+            if slot.probes < item.probes { core::mem::swap(slot, &mut item); }
+            item.probes += 1;
+            index = (index + 1) & self.mask;
+        }
+    }
+
+    unsafe fn reserve(&mut self) -> bool {
+        let capacity = self.mask + 1;
+        if capacity >= LIMIT { return false; }
+        if self.used + 1 <= (217 * capacity) >> 8 { return true; }
+        let Some(mut larger) = Self::allocate(capacity * 2) else { return false };
+        unsafe {
+            for i in 0..capacity {
+                let item = *self.slots.add(i);
+                if item.probes != 0 { larger.place(item); }
+            }
+            SDL_free_REAL(self.slots.cast());
+        }
+        *self = larger;
+        true
+    }
+}
+
+fn invalid(&CStr name) -> bool {
+    unsafe { SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), name.as_ptr()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateHashTable(
+    c_int estimate, bool threadsafe, Option<Hash> hash, Option<Equal> equal,
+    Option<Destroy> destroy, Data userdata,
+) -> *mut Table {
+    let Some(hash) = hash else { invalid(c"hash"); return ptr::null_mut() };
+    let Some(equal) = equal else { invalid(c"keymatch"); return ptr::null_mut() };
+    let capacity = if estimate <= 0 { 4 } else { (estimate as usize).next_power_of_two().min(LIMIT) };
+    let table = unsafe { SDL_calloc_REAL(1, size_of::<Table>()) }.cast::<Table>();
+    if table.is_null() { return table; }
+    unsafe {
+        let lock = if threadsafe { SDL_CreateRWLock_REAL() } else { ptr::null_mut() };
+        if threadsafe && lock.is_null() {
+            SDL_free_REAL(table.cast());
+            return ptr::null_mut();
+        }
+        let Some(storage) = Storage::allocate(capacity) else {
+            if !lock.is_null() { SDL_DestroyRWLock_REAL(lock); }
+            SDL_free_REAL(table.cast());
+            return ptr::null_mut();
+        };
+        table.write(Table { lock, hash, equal, destroy, userdata, storage: UnsafeCell::new(storage) });
+    }
+    table
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InsertIntoHashTable(
+    *mut Table raw, Key key, Key value, bool replace,
+) -> bool {
+    let Some(table) = (unsafe { raw.as_ref() }) else { return invalid(c"table") };
+    let _guard = table.acquire(true);
+    unsafe {
+        let store = &mut *table.storage.get();
+        let hash = (table.hash)(table.userdata, key).wrapping_mul(MIX);
+        if let Some(index) = table.locate(store, key, hash) {
+            if !replace {
+                return SDL_SetError_REAL(c"key already exists and replace is disabled".as_ptr());
+            }
+            table.discard(store, index);
+        }
+        if !store.reserve() { return false; }
+        store.place(Bucket { key, value, hash, probes: 1 });
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FindInHashTable(*const Table raw, Key key, *mut Key value) -> bool {
+    let Some(table) = (unsafe { raw.as_ref() }) else {
+        if !value.is_null() { unsafe { value.write(ptr::null()) }; }
+        return invalid(c"table");
+    };
+    let _guard = table.acquire(false);
+    unsafe {
+        let store = &*table.storage.get();
+        let hash = (table.hash)(table.userdata, key).wrapping_mul(MIX);
+        let Some(index) = table.locate(store, key, hash) else { return false };
+        if !value.is_null() { value.write((*store.slots.add(index)).value); }
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RemoveFromHashTable(*mut Table raw, Key key) -> bool {
+    let Some(table) = (unsafe { raw.as_ref() }) else { return invalid(c"table") };
+    let _guard = table.acquire(true);
+    unsafe {
+        let store = &mut *table.storage.get();
+        let hash = (table.hash)(table.userdata, key).wrapping_mul(MIX);
+        let Some(index) = table.locate(store, key, hash) else { return false };
+        table.discard(store, index);
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IterateHashTable(
+    *const Table raw, Option<Visit> callback, Data userdata,
+) -> bool {
+    let Some(table) = (unsafe { raw.as_ref() }) else { return invalid(c"table") };
+    let Some(visit) = callback else { return invalid(c"callback") };
+    let _guard = table.acquire(false);
+    let store = unsafe { &*table.storage.get() };
+    let mut remaining = store.used;
+    for i in 0..=store.mask {
+        if remaining == 0 { break; }
+        let item = unsafe { *store.slots.add(i) };
+        if item.probes != 0 {
+            if !unsafe { visit(userdata, raw, item.key, item.value) } { break; }
+            remaining -= 1;
+        }
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HashTableEmpty(*mut Table raw) -> bool {
+    let Some(table) = (unsafe { raw.as_ref() }) else { return invalid(c"table") };
+    let _guard = table.acquire(false);
+    unsafe { (*table.storage.get()).used == 0 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ClearHashTable(*mut Table raw) {
+    if let Some(table) = unsafe { raw.as_ref() } {
+        let _guard = table.acquire(true);
+        unsafe { table.clear(&mut *table.storage.get()) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyHashTable(*mut Table raw) {
+    // SDL requires that no other thread access a table during destruction.
+    if let Some(table) = unsafe { raw.as_ref() } {
+        unsafe {
+            let store = &mut *table.storage.get();
+            table.clear(store);
+            if !table.lock.is_null() { SDL_DestroyRWLock_REAL(table.lock); }
+            SDL_free_REAL(store.slots.cast());
+            SDL_free_REAL(raw.cast());
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HashPointer(Data _ctx, Key key) -> u32 {
+    unsafe { SDL_murmur3_32_REAL((&raw const key).cast(), size_of::<Key>(), 0) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn SDL_KeyMatchPointer(Data _ctx, Key a, Key b) -> bool { a == b }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HashString(Data _ctx, Key key) -> u32 {
+    if key.is_null() { return 0; }
+    // The original DJBXOR expression promotes a plain C char before xor.
+    let mut result = 5381u32;
+    for &byte in unsafe { CStr::from_ptr(key.cast()) }.to_bytes() {
+        result = result.wrapping_mul(33) ^ (byte as c_char as u32);
+    }
+    result
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_KeyMatchString(Data _ctx, Key a, Key b) -> bool {
+    if a == b { return true; }
+    if a.is_null() || b.is_null() { return false; }
+    unsafe { CStr::from_ptr(a.cast()) == CStr::from_ptr(b.cast()) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn SDL_HashID(Data _ctx, Key key) -> u32 { key.addr() as u32 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn SDL_KeyMatchID(Data _ctx, Key a, Key b) -> bool { a == b }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyHashKeyAndValue(Data _ctx, Key key, Key value) {
+    unsafe { SDL_free_REAL(key.cast_mut()); SDL_free_REAL(value.cast_mut()); }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyHashKey(Data _ctx, Key key, Key _value) {
+    unsafe { SDL_free_REAL(key.cast_mut()) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyHashValue(Data _ctx, Key _key, Key value) {
+    unsafe { SDL_free_REAL(value.cast_mut()) };
+}

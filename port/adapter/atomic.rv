@@ -1,0 +1,86 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+//! Linux has lock-free integer and pointer atomics. SDL_AtomicInt and
+//! SDL_AtomicU32 each contain one naturally aligned value. The caller owns
+//! the storage and must use atomic accesses while it is shared.
+use core::{ffi::c_void, hint::spin_loop, mem::{align_of, size_of}};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicPtr, Ordering::*, fence};
+
+unsafe extern "C" {
+    fn SDL_Delay_REAL(ms: u32);
+}
+
+// SDL's exchanges and additions return the original value. Its CAS does
+// not expose the updated expected value on failure and must never fail
+// spuriously. The Linux implementation uses sequential consistency.
+macro_rules! operations {
+    ($plain:ty, $atomic:ty, $get:ident, $set:ident, $compare:ident) => {
+        const _: () = {
+            assert!(align_of::<$atomic>() == align_of::<$plain>());
+            assert!(size_of::<$atomic>() == size_of::<$plain>());
+        };
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $get(slot: *mut $plain) -> $plain {
+            unsafe { <$atomic>::from_ptr(slot) }.load(SeqCst)
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $set(slot: *mut $plain, value: $plain) -> $plain {
+            unsafe { <$atomic>::from_ptr(slot) }.swap(value, SeqCst)
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $compare(slot: *mut $plain, old: $plain, new: $plain) -> bool {
+            unsafe { <$atomic>::from_ptr(slot) }.compare_exchange(old, new, SeqCst, SeqCst).is_ok()
+        }
+    }
+}
+
+operations!(i32, AtomicI32, SDL_GetAtomicInt_REAL, SDL_SetAtomicInt_REAL,
+            SDL_CompareAndSwapAtomicInt_REAL);
+operations!(u32, AtomicU32, SDL_GetAtomicU32_REAL, SDL_SetAtomicU32_REAL,
+            SDL_CompareAndSwapAtomicU32_REAL);
+operations!(*mut c_void, AtomicPtr<c_void>, SDL_GetAtomicPointer_REAL, SDL_SetAtomicPointer_REAL,
+            SDL_CompareAndSwapAtomicPointer_REAL);
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AddAtomicInt_REAL(*mut i32 slot, i32 delta) -> i32 {
+    unsafe { AtomicI32::from_ptr(slot) }.fetch_add(delta, SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AddAtomicU32_REAL(*mut u32 slot, u32 delta) -> u32 {
+    unsafe { AtomicU32::from_ptr(slot) }.fetch_add(delta, SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn SDL_MemoryBarrierReleaseFunction_REAL() { fence(Release); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn SDL_MemoryBarrierAcquireFunction_REAL() { fence(Acquire); }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TryLockSpinlock_REAL(*mut i32 slot) -> bool {
+    unsafe { AtomicI32::from_ptr(slot) }.swap(1, Acquire) == 0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LockSpinlock_REAL(*mut i32 slot) {
+    for _ in 0..32 {
+        if unsafe { SDL_TryLockSpinlock_REAL(slot) } { return; }
+        spin_loop();
+    }
+    while !unsafe { SDL_TryLockSpinlock_REAL(slot) } {
+        unsafe { SDL_Delay_REAL(0) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnlockSpinlock_REAL(*mut i32 slot) {
+    unsafe { AtomicI32::from_ptr(slot) }.store(0, Release);
+}

@@ -30,7 +30,10 @@ add_dependencies(rustv_sdl_kernels rustv_sdl_native)
 # Exclude the entire original translation units. Their symbols come from
 # the native RustV object in both the static and shared builds.
 set_source_files_properties(
+    "${SDL3_SOURCE_DIR}/src/atomic/SDL_atomic.c"
+    "${SDL3_SOURCE_DIR}/src/atomic/SDL_spinlock.c"
     "${SDL3_SOURCE_DIR}/src/SDL_guid.c"
+    "${SDL3_SOURCE_DIR}/src/SDL_hashtable.c"
     "${SDL3_SOURCE_DIR}/src/SDL_list.c"
     "${SDL3_SOURCE_DIR}/src/stdlib/SDL_memcpy.c"
     "${SDL3_SOURCE_DIR}/src/stdlib/SDL_memmove.c"

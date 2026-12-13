@@ -23,14 +23,18 @@ Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers.
 
 The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [Linux build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles one position-independent `no_std` object for both libraries. It calls SDL’s allocator and platform math library. The public dynamic API table stays in place.
 
+- [Atomics](port/adapter/atomic.rv) cover signed, unsigned and pointer operations, memory barriers and spinlocks. The exchange and addition calls return the previous value.
+- [Dictionaries](port/adapter/hashtable.rv) use Robin Hood hashing with backward-shift deletion and optional SDL read/write locks. Rehashing preserves caller-owned keys and values. Replacement and removal call the registered destructor.
 - [Memory](port/adapter/memory.rv) handles overlapping moves, byte and word fills, aligned allocations, padding and overflow checks.
 - [Ordering](port/adapter/sort.rv) handles ordinary and userdata callbacks on arbitrary records. Short arrays use insertion sort and larger arrays use an in-place heap. Search returns a pointer into the caller’s original records.
 - [Lists](port/adapter/lists.rv) manage SDL nodes, preserving caller ownership of entries. [Identifiers](port/adapter/identifiers.rv) implement GUID conversion and independent tokenizer cursors. [Standard operations](port/adapter/standard.rv) implement ASCII classification and single and double precision math.
 
-Run the [native ABI probe](tests/native_abi.c) through CTest. After building the original libraries below, compare exported symbol versions, static archive membership and numeric results with
+Run the [native ABI probe](tests/native_abi.c) through CTest. After building the original libraries below, compare exported symbol versions, static archive membership, numeric results and [dictionary behavior](tests/hash.c) with
 
 ```sh
 python3 tests/native_abi.py build/reference build/port/upstream
+cmake --build build/port --target testatomic
+build/port/upstream/test/testatomic
 ```
 
 [String operations](port/src/string.rv) and [Unicode](port/src/unicode.rv) handle narrow and wide comparisons, searches, bounded copies, UTF-8 stepping, case folding, character conversion, byte transformations and integer formatting. The [C boundary](port/adapter/rv_string.h) measures NUL-terminated strings, manages SDL allocations, and returns pointers into the original storage. RustV compares streams of folded scalars directly, including expansions of up to three code points. It reproduces SDL 3.4.14’s five-bit second-byte mask for four-byte sequences and its truncation behavior. For strict scalar validation use `native.utf8_codepoint` directly.

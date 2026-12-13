@@ -23,6 +23,40 @@ static int SDLCALL descending(void *userdata, const void *a, const void *b)
     return by_key(b, a);
 }
 
+static int atomic_operations(void)
+{
+    SDL_AtomicInt counter = { 0 };
+    SDL_AtomicU32 serial = { 0 };
+    SDL_SpinLock lock = 0;
+    int a, b;
+    void *pointer = NULL;
+    CHECK(SDL_TryLockSpinlock(&lock));
+    CHECK(!SDL_TryLockSpinlock(&lock));
+    SDL_UnlockSpinlock(&lock);
+    SDL_LockSpinlock(&lock);
+    SDL_UnlockSpinlock(&lock);
+    CHECK(SDL_SetAtomicInt(&counter, SDL_MAX_SINT32) == 0);
+    CHECK(SDL_AddAtomicInt(&counter, 1) == SDL_MAX_SINT32);
+    CHECK(SDL_GetAtomicInt(&counter) == SDL_MIN_SINT32);
+    CHECK(!SDL_CompareAndSwapAtomicInt(&counter, 0, 128));
+    CHECK(SDL_CompareAndSwapAtomicInt(&counter, SDL_MIN_SINT32, -1));
+    CHECK(SDL_GetAtomicInt(&counter) == -1);
+    CHECK(SDL_SetAtomicU32(&serial, SDL_MAX_UINT32) == 0);
+    CHECK(SDL_AddAtomicU32(&serial, 1) == SDL_MAX_UINT32);
+    CHECK(SDL_GetAtomicU32(&serial) == 0);
+    CHECK(!SDL_CompareAndSwapAtomicU32(&serial, 1, 10));
+    CHECK(SDL_CompareAndSwapAtomicU32(&serial, 0, SDL_MAX_UINT32));
+    CHECK(SDL_GetAtomicU32(&serial) == SDL_MAX_UINT32);
+    CHECK(SDL_SetAtomicPointer(&pointer, &a) == NULL);
+    CHECK(!SDL_CompareAndSwapAtomicPointer(&pointer, NULL, &b));
+    CHECK(SDL_CompareAndSwapAtomicPointer(&pointer, &a, &b));
+    SDL_MemoryBarrierReleaseFunction();
+    SDL_MemoryBarrierAcquireFunction();
+    CHECK(SDL_GetAtomicPointer(&pointer) == &b);
+    CHECK(SDL_SetAtomicPointer(&pointer, NULL) == &b);
+    return 0;
+}
+
 static int ordering(void)
 {
     // Seven-byte records start at an odd address. Unused bytes and guards
@@ -166,6 +200,7 @@ static int strings(void)
 
 int main(void)
 {
+    CHECK(!atomic_operations());
     CHECK(!ordering());
     CHECK(!memory());
     CHECK(!lists());

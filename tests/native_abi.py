@@ -7,6 +7,9 @@ import math
 from pathlib import Path
 import random
 import subprocess
+from tempfile import TemporaryDirectory
+
+from audio import compile_probe
 
 
 def symbols(library, *options):
@@ -32,7 +35,8 @@ def check_link(reference, port):
         raise AssertionError(f"missing {want - got}, added {got - want}")
     old, new = members(reference / "libSDL3.a"), members(port / "libSDL3.a")
     required = set()
-    for name in ("guid", "list", "memcpy", "memmove", "memset", "qsort", "stdlib", "strtokr"):
+    for name in ("atomic", "spinlock", "guid", "hashtable", "list", "memcpy", "memmove",
+                 "memset", "qsort", "stdlib", "strtokr"):
         member = f"SDL_{name}.c.o"
         if member not in old or member in new:
             raise AssertionError(f"unexpected archive membership for {member}")
@@ -95,12 +99,23 @@ def compare(libraries):
     print(f"Matched {count} math and character classification results")
 
 
+def compare_hash_tables(reference, port):
+    with TemporaryDirectory() as temp:
+        executable = Path(temp) / "hash"
+        traces = [subprocess.check_output([compile_probe(path, executable, "hash.c")], timeout=60)
+                  for path in (reference, port)]
+        if traces[0] != traces[1]:
+            raise AssertionError(f"hash table transcripts differ {traces!r}")
+    print("Matched 160,000 hash table operations and verified four concurrent writers")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="original SDL build directory")
     parser.add_argument("port", type=Path, help="RustV-SDL build directory containing libSDL3.so")
     args = parser.parse_args()
     check_link(args.reference, args.port)
+    compare_hash_tables(args.reference, args.port)
     compare([c.CDLL(str((path / "libSDL3.so").resolve())) for path in (args.reference, args.port)])
 
 
