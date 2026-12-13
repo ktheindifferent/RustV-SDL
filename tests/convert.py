@@ -29,6 +29,13 @@ def main():
         subprocess.run([exe], env=env, check=True, timeout=180)
         env["SDL_CPU_FEATURE_MASK"] = "-all"
         subprocess.run([exe], env=env, check=True, timeout=180)
+        config, = args.reference.glob("include-config-*/build_config/SDL_build_config.h")
+        subprocess.run([*shlex.split(os.getenv("CC", "cc")), "-std=c11", "-O2", "-Wall",
+                        "-Wextra", "-Werror", "-I", root / "upstream/include", "-I", kernels,
+                        "-I", root / "upstream/src", "-I", config.parent, root / "tests/window.c",
+                        kernels / "rustv_sdl.o", library, "-lm", "-ldl", "-pthread", "-o", exe],
+                       check=True)
+        subprocess.run([exe], env=env, check=True, timeout=180)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ use native;
 // always passes the lowest address, an unsigned pitch and the row direction.
 copy struct SdlRows(SdlPlane plane, bool bottom_up);
 copy struct SdlCopy(int flags, int tint, int key);
+copy struct SdlBlitWindow(int width, int height, int x, int y);
 copy struct BlitFormat(int id, int bytes, bool indexed, bool ten, bool bgr, bool opaque);
 
 fn blit_format(native.View fmt) -> BlitFormat {
@@ -70,14 +71,31 @@ fn blit_word(native.View fmt, BlitFormat f, int rgba) -> int {
 export fn sdl_blit_pixels(native.View src, SdlRows from, native.View sf, native.View palette,
                           native.Buffer dst, SdlRows to, native.View df, native.View colors,
                           SdlCopy op, native.Buffer cache) -> bool {
+    let all = SdlBlitWindow(to.plane.width, to.plane.height, 0, 0);
+    return sdl_blit_window(src, from, sf, palette, dst, to, df, colors, op, cache, all);
+}
+
+// Paint only the visible rectangle within a scaled destination. The
+// destination rows already start at its top left. Keep the original
+// sampling ratio and phase even when the left or top edge was clipped.
+export fn sdl_blit_window(native.View src, SdlRows from, native.View sf, native.View palette,
+                          native.Buffer dst, SdlRows to, native.View df, native.View colors,
+                          SdlCopy op, native.Buffer cache, SdlBlitWindow area) -> bool {
     if native.length(sf) < 32 || native.length(df) < 32 { return false; }
     let s = blit_format(sf);
     let d = blit_format(df);
     if s.bytes > 4 || d.bytes > 4 || !blit_valid(from.plane, s.bytes, native.length(src)) ||
        !blit_valid(to.plane, d.bytes, native.capacity(dst)) { return false; }
+    if area.width > 2147483647 || area.height > 2147483647 ||
+       area.x >= area.width || area.y >= area.height ||
+       to.plane.width > area.width - area.x || to.plane.height > area.height - area.y {
+        return false;
+    }
     if d.indexed && native.capacity(cache) >= 2048 { native.fill_u32(cache, 0, 512, 0); }
-    let dx = (from.plane.width << 16) / to.plane.width;
-    let dy = (from.plane.height << 16) / to.plane.height;
+    let dx = (from.plane.width << 16) / area.width;
+    let dy = (from.plane.height << 16) / area.height;
+    let ox = dx / 2 + area.x * dx;
+    let oy = dy / 2 + area.y * dy;
     let keyed = op.flags & 1024 != 0;
     let mask = 0xffffffff ^ native.u32(sf, 20);
     let key = op.key & mask;
@@ -86,11 +104,11 @@ export fn sdl_blit_pixels(native.View src, SdlRows from, native.View sf, native.
     let tint = if op.flags & 2 != 0 { rgb | (op.tint & 255) } else { rgb | 255 };
     let before = native.view(dst);
     for y in 0..to.plane.height {
-        let sy = (dy / 2 + y * dy) >> 16;
+        let sy = (oy + y * dy) >> 16;
         let row = blit_row(from, sy);
         let target = blit_row(to, y);
         for x in 0..to.plane.width {
-            let sx = (dx / 2 + x * dx) >> 16;
+            let sx = (ox + x * dx) >> 16;
             let word = blit_get(src, row + sx * s.bytes, s.bytes);
             if keyed && (word & mask) == key { continue; }
             let pos = target + x * d.bytes;
