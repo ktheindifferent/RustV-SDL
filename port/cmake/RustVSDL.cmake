@@ -44,6 +44,7 @@ function(rustv_sdl_link)
         "${SDL3_SOURCE_DIR}/src/video/SDL_RLEaccel.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_stretch.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_yuv.c"
+        "${SDL3_SOURCE_DIR}/src/render/SDL_yuv_sw.c"
         "${SDL3_SOURCE_DIR}/src/video/yuv2rgb/yuv_rgb_lsx.c"
         "${SDL3_SOURCE_DIR}/src/video/yuv2rgb/yuv_rgb_sse.c"
         "${SDL3_SOURCE_DIR}/src/video/yuv2rgb/yuv_rgb_std.c"
