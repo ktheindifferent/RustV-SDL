@@ -138,3 +138,12 @@ rustv_source_begin(events/SDL_pen.c 59ee4f3c7c39ec19c7f27df65694ca51404ee9aacf5e
 rustv_replace("SDL_PenCapabilityFlags SDL_GetPenCapabilityFromAxis(" "SDL_PenID SDL_AddPenDevice(" rv_pen.h)
 rustv_replace("void SDL_SendPenTouch(" "void SDL_SendPendingPenProximity(" "")
 rustv_source_end(RustV_pen)
+
+# Preserve SDL's platform backends and ownership of custom stream callbacks.
+rustv_source_begin(io/SDL_iostream.c b9c4e6d5af4dc93855af42a418a64bc5bd0bc66afee2aa4e8762bd8269b1a0c4)
+rustv_replace("typedef struct IOStreamMemData" "// Functions to create SDL_IOStream structures" "")
+rustv_replace("SDL_IOStream *SDL_IOFromMem(" "SDL_IOStatus SDL_GetIOStatus(" rv_memory_io.h)
+rustv_replace("void *SDL_LoadFile_IO(" "void *SDL_LoadFile(" rv_file_io.h)
+rustv_replace("bool SDL_SaveFile_IO(" "bool SDL_SaveFile(" "")
+rustv_replace("bool SDL_ReadU8(" "" rv_endian_io.h)
+rustv_source_end(RustV_iostream)
