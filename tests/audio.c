@@ -187,6 +187,8 @@ static int conversion(int trial)
     return rc;
 }
 
+static bool explicit_map;
+
 // Split one stream at arbitrary frame boundaries. Read some output before
 // flushing, then drain the remainder a few frames at a time. This catches
 // cursor errors hidden by one-shot conversions.
@@ -206,6 +208,20 @@ static int stream(int trial)
     const float speed = speeds[word() % SDL_arraysize(speeds)];
     Uint32 input[97 * 8], output[640 * 8];
     fill((Uint8 *)input, frames * src.channels, src.format, false);
+    // Independently arrange native floats before stock SDL sees the samples.
+    // A resampler's direct view can otherwise bypass the input map.
+    if (explicit_map && src_map && src.format == SDL_AUDIO_F32 && (int)(src.freq * speed) != dst.freq) {
+        for (int i = 0; i < frames; ++i) {
+            Uint32 original[8];
+            Uint32 *frame = input + i * src.channels;
+            memcpy(original, frame, (size_t)a);
+            for (int lane = 0; lane < src.channels; ++lane) {
+                const int index = src_map[lane];
+                frame[lane] = index < 0 ? 0 : original[index];
+            }
+        }
+        src_map = NULL;
+    }
     SDL_AudioStream *s = SDL_CreateAudioStream(&src, &dst);
     if (!s || !SDL_SetAudioStreamGain(s, gain) || !SDL_SetAudioStreamFrequencyRatio(s, speed) ||
         (src_map && !SDL_SetAudioStreamInputChannelMap(s, src_map, src.channels)) ||
@@ -252,6 +268,10 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "rates")) probe = rates;
     if (!strcmp(argv[1], "resample")) probe = resample;
     if (!strcmp(argv[1], "stream")) probe = stream;
+    if (!strcmp(argv[1], "mapped")) {
+        explicit_map = true;
+        probe = stream;
+    }
     for (int i = 0; i < n; i++) {
         if (probe(i) != 0) return 1;
     }

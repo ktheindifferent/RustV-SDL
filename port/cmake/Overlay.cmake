@@ -85,12 +85,21 @@ rustv_replace("    // Calculate target factors" "    // Alloc space" "")
 rustv_replace("    /* check if the rotation" "    // Unlock source surface" rv_rotate_copy.h)
 rustv_source_end(RustV_rotate)
 
-# SDL keeps the streaming queues and device state. The frame conversion
-# pipeline, layout mixes and channel maps live in RustV.
+# SDL keeps device state. Frame conversion and channel mapping run in
+# RustV. Release both channel map copies after queue callbacks have run.
 rustv_source_begin(audio/SDL_audiocvt.c 4bfcf6cdab1af144dee9733770b1116a1859ba5d62294bbc4669278c468de9a4)
 rustv_replace("#ifdef SDL_SSE3_INTRINSICS" "static bool SDL_IsSupportedAudioFormat(" "")
 rustv_replace("bool SDL_ChannelMapIsBogus(" "// Calculate the largest frame size" "")
+rustv_replace("static Sint64 GetAudioStreamResampleRate(" "static bool UpdateAudioStreamInputSpec(" rv_audio_time.h)
+rustv_replace("static Sint64 NextAudioStreamIter(" "static Sint64 GetAudioStreamAvailableFrames(" "")
+rustv_replace("    SDL_DestroyAudioQueue(stream->queue);" "    SDL_DestroyMutex(stream->lock);" rv_audio_release.h)
 rustv_source_end(RustV_audiocvt)
+
+# Keep linked chunks, pooled allocations and buffer release callbacks in SDL.
+rustv_source_begin(audio/SDL_audioqueue.c 600812aa72c3ae3d5af01227d5291ef47958066f743d81999457a7d4906df4f6)
+rustv_replace("static size_t WriteToAudioTrack(" "void *SDL_BeginAudioQueueIter(" rv_audio_queue.h)
+rustv_replace("size_t SDL_NextAudioQueueIter(" "" "")
+rustv_source_end(RustV_audioqueue)
 
 # Keep device I/O, storage, locking, Unicode fallback and event delivery in
 # SDL. Decode, match, scale, label and sample controller mappings in RustV.

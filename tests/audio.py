@@ -20,7 +20,11 @@ def compile_probe(source, output, file="audio.c"):
 
 
 def compare(probes, env, mode, cases):
-    with TemporaryFile() as reference, TemporaryFile() as port:
+    with TemporaryFile() as reference, TemporaryFile() as port, TemporaryFile() as mapped:
+        corrected = 0
+        if mode == "stream":
+            subprocess.run([probes[0], "mapped", str(cases)], env=env, stdout=mapped, check=True)
+            mapped.seek(0)
         for program, stream in zip(probes, (reference, port)):
             subprocess.run([program, mode, str(cases)], env=env, stdout=stream, check=True)
             stream.seek(0)
@@ -28,6 +32,8 @@ def compare(probes, env, mode, cases):
             a, b = reference.readline(), port.readline()
             if a != b or not a.endswith(b"\n"):
                 raise SystemExit(f"{mode} trial {trial}, metadata mismatch {a!r} vs {b!r}")
+            if mode == "stream" and mapped.readline() != a:
+                raise SystemExit(f"stream trial {trial}, pre-mapping changed the frame counts")
             if trial == -1:
                 cpu = a.decode().strip()[2:]
                 if env.get("SDL_CPU_FEATURE_MASK") == "-all" and cpu != "sse2=0 neon=0":
@@ -36,6 +42,12 @@ def compare(probes, env, mode, cases):
             left, right = reference.read(n), port.read(n)
             if len(left) != n or len(right) != n:
                 raise SystemExit(f"truncated output at trial {trial}")
+            if mode == "stream":
+                expected = mapped.read(n)
+                if len(expected) != n:
+                    raise SystemExit(f"truncated pre-mapped output at trial {trial}")
+                corrected += left != expected
+                left = expected
             if left != right:
                 offset = next(k for k in range(n) if left[k] != right[k])
                 start = offset - offset % 4
@@ -44,9 +56,11 @@ def compare(probes, env, mode, cases):
                     f"SDL   {left[start:start+24].hex(' ')}\n"
                     f"RustV {right[start:start+24].hex(' ')}"
                 )
-        if reference.read(1) or port.read(1):
+        if reference.read(1) or port.read(1) or mapped.read(1):
             raise SystemExit(f"unexpected extra output after trial {cases}")
         print(f"{mode} {cpu}, {cases:,} comparisons passed", flush=True)
+        if mode == "stream":
+            print(f"{corrected:,} corrected channel maps verified against pre-mapped SDL input", flush=True)
 
 
 def main():

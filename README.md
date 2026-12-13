@@ -27,7 +27,13 @@ The [audio mixer](port/src/mixer.rv) replaces `src/audio/SDL_mixer.c`. It mixes 
 
 [Sample conversion](port/src/audio_convert.rv) replaces `SDL_audiotypecvt.c`. The [audio pipeline](port/src/audio.rv) applies channel maps, gain, type conversion and layout changes. Source, work and destination buffers can share a starting address. The [56 channel mixes](port/src/channels.rv) support every conversion between mono, stereo, 2.1, quad, 4.1, 5.1, 6.1 and 7.1. Regenerate the RustV expressions from the pinned table with `python3 tests/channels.py`.
 
-[Resampling](port/src/resample.rv) replaces `SDL_audioresample.c`. It builds the Kaiser-windowed interpolation filter, calculates frame counts and carries the 32.32 cursor across reads. The filter groups additions according to SDL's scalar or SIMD summation order. The adapter retains SDL's one-time initialization and CPU feature checks. Linux x86-64 is the tested platform. NEON rounding on ARM remains unverified. The stream queue, device lifetime and callbacks still live in SDL's C implementation.
+[Resampling](port/src/resample.rv) replaces `SDL_audioresample.c`. It builds the Kaiser-windowed interpolation filter, calculates frame counts and carries the 32.32 cursor across reads. The filter groups additions according to SDL's scalar or SIMD summation order. The adapter retains SDL's one-time initialization and CPU feature checks. Linux x86-64 is the tested platform. NEON rounding on ARM remains unverified. Device lifetime, locks and callbacks still live in SDL's C implementation.
+
+The [audio queue](port/src/audio_queue.rv) tracks how much can play before a flush, calculates rate changes, fills and reads chunks, and keeps sample history for the next filter window. A read borrows contiguous samples only when their format, layout, channel mapping and gain already match. The [adapter](port/adapter/rv_audio_queue.h) holds SDL’s linked chunks and invokes their release callbacks. It copies the active channel map before consuming a block that might retire its owner.
+
+When a recording ends, the queue supplies silence for the lookahead. Unflushed input waits for actual samples. A request that would cross a flush boundary returns an error without advancing the cursor. A chunk that cannot hold one frame is rejected before allocating tracks.
+
+The port corrects two SDL 3.4.14 behaviors. Contiguous float input used to bypass the requested channel map during some resampling reads. This could bring back a muted channel or change the stereo image. Both source and destination map allocations now also get released when the stream is destroyed.
 
 [Clip conversion](port/src/clip.rv) exposes the same pipeline to a caller with no SDL library. Ask `sdl_audio_plan` for exact output and work buffer sizes, then call `sdl_convert_clip` with disjoint byte buffers. It accepts 1 to 8 channels, 8,000 to 192,000 Hz and complete interleaved samples. It processes at most 4,096 output frames per block. Padding appears only at the ends of a track. A fresh phase is calculated from the absolute sample index at each internal boundary. The portable API uses the rounding order of the x86-64 build on every target.
 
@@ -141,6 +147,7 @@ Compare the [two builds](tests/compare.py) from the root. The test loads each li
 ```sh
 python3 tests/channels.py --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
+python3 tests/audio_queue.py build/reference build/port/upstream --sanitize --compiler /absolute/path/to/rustv1
 python3 tests/clip.py build/reference build/port/upstream/rustv
 python3 tests/rotate.py build/reference build/port/upstream
 python3 tests/convert.py build/reference build/port/upstream
@@ -216,6 +223,10 @@ The [keyboard probe](tests/keyboard.py) checks all 512 positions against all 65,
 The [controller tests](tests/gamepad.py) attach a virtual joystick to both libraries, load six mappings, sweep every signed 16-bit value on each axis, and compare every logical button, axis and queued gamepad event in order. Timestamps and hardware ids are excluded. A separate [bounds probe](tests/gamepad_bounds.c) checks 3,013 pairs of token lengths, short buffers and invalid inputs against the RustV object.
 
 The [audio tests](tests/audio.py) link a [probe](tests/audio.c) to each static library and compare the exact output, frame counts and cursor offsets. Six groups cover sample formats, maps and gain, fixed-point arithmetic, filter output, one-shot conversion and streamed playback. Tests run first with normal CPU detection and then with `SDL_CPU_FEATURE_MASK=-all`. This exercises both rounding paths on x86-64. For timings, run `python3 tests/bench_audio.py build/reference build/port/upstream` on a quiet system. It reports the median time for 1,024 frames in microseconds. The RustV code has no hand-written assembly.
+
+The [routing probe](tests/audio_route.c) compares mapped audio against copies with the channels arranged by hand before resampling. It checks 2,880 combinations of channel count, map, rate, input block and read size, including borrowed buffers. Stock SDL differs on 1,176 cases on x86-64. The port must match all 2,880 in both scalar and accelerated builds. The randomized stream suite also compares against prearranged native float input and reports how often stock SDL differs.
+
+The [queue tests](tests/audio_queue.py) verify 101,760 windows against an uninterrupted recording, cover silent padding and multiple rates, and require all 40 borrowed buffers to be released exactly once. The Rust slice probe checks 38,016 partial reads, overlapping history, invalid requests and byte count limits. Use `--sanitize` to instrument both queue and stream C adapters with address and undefined behavior sanitizers.
 
 The [clip comparison](tests/clip.c) links the standalone RustV object to the unmodified reference library. It checks short and multi-block buffers against `SDL_ConvertAudioSamples`, including sizes just below, at and just above the chunk size. It also checks scratch capacity, unaligned IO, buffer guards and invalid layouts.
 
