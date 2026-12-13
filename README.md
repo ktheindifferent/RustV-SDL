@@ -37,6 +37,8 @@ The port corrects two SDL 3.4.14 behaviors. Contiguous float input used to bypas
 
 [Clip conversion](port/src/clip.rv) exposes the same pipeline to a caller with no SDL library. Ask `sdl_audio_plan` for exact output and work buffer sizes, then call `sdl_convert_clip` with disjoint byte buffers. It accepts 1 to 8 channels, 8,000 to 192,000 Hz and complete interleaved samples. It processes at most 4,096 output frames per block. Padding appears only at the ends of a track. A fresh phase is calculated from the absolute sample index at each internal boundary. The portable API uses the rounding order of the x86-64 build on every target.
 
+[Incremental conversion](port/src/audio_stream.rv) uses the same filter without keeping a full recording. Begin with no saved bytes and a zero cursor. Append a block of whole frames, call `sdl_audio_batch` with the combined byte length, then use its output sizes for `sdl_push_audio`. After a successful push, retain the final `keep` bytes and pass `next` as the next cursor. At most thirteen source frames are retained. A push with `finish` set drains the last samples and resets both values. Equal rates need no history. Use an empty filter view or pass the 1,536-byte table built by `sdl_resample_filter` with wing 6 to reuse it.
+
 [Memory streams](port/src/iostream.rv) implement the byte cursor, seeks, dynamic allocation sizes, overlapping transfers and all signed and unsigned integer reads and writes in `SDL_iostream.c`. Fixed buffers accept the part of a write that fits. A short read delivers the remaining bytes and sets EOF. Seeking clamps to the existing length even for the smallest signed 64-bit offset. Dynamic storage grows in multiples of the requested chunk size. When appending data from the same allocation, the original bytes stay valid through the copy.
 
 The [memory adapter](port/adapter/rv_memory_io.h) owns SDL properties and allocator calls. To keep a dynamic buffer after closing the stream, retrieve its pointer, clear `SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER` and close immediately. Free the bytes with `SDL_free`. Platform file descriptors and custom callback dispatch remain in SDL.
@@ -149,6 +151,7 @@ python3 tests/channels.py --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
 python3 tests/audio_queue.py build/reference build/port/upstream --sanitize --compiler /absolute/path/to/rustv1
 python3 tests/clip.py build/reference build/port/upstream/rustv
+python3 tests/clip.py build/reference build/port/upstream/rustv --stream --compiler /absolute/path/to/rustv1
 python3 tests/rotate.py build/reference build/port/upstream
 python3 tests/convert.py build/reference build/port/upstream
 python3 tests/blit.py build/reference build/port/upstream
@@ -225,6 +228,8 @@ The [controller tests](tests/gamepad.py) attach a virtual joystick to both libra
 The [audio tests](tests/audio.py) link a [probe](tests/audio.c) to each static library and compare the exact output, frame counts and cursor offsets. Six groups cover sample formats, maps and gain, fixed-point arithmetic, filter output, one-shot conversion and streamed playback. Tests run first with normal CPU detection and then with `SDL_CPU_FEATURE_MASK=-all`. This exercises both rounding paths on x86-64. For timings, run `python3 tests/bench_audio.py build/reference build/port/upstream` on a quiet system. It reports the median time for 1,024 frames in microseconds. The RustV code has no hand-written assembly.
 
 The [routing probe](tests/audio_route.c) compares mapped audio against copies with the channels arranged by hand before resampling. It checks 2,880 combinations of channel count, map, rate, input block and read size, including borrowed buffers. Stock SDL differs on 1,176 cases on x86-64. The port must match all 2,880 in both scalar and accelerated builds. The randomized stream suite also compares against prearranged native float input and reports how often stock SDL differs.
+
+The [incremental probe](tests/clip_stream.c) tests 50,000 short and 1,000 long recordings by default. It compares the available byte count and each drained block with an independent SDL stream, then compares those same bytes with a whole-file conversion. The slice checks exercise very large input plans without allocating them, invalid cursors, short buffers and rejected writes.
 
 The [queue tests](tests/audio_queue.py) verify 101,760 windows against an uninterrupted recording, cover silent padding and multiple rates, and require all 40 borrowed buffers to be released exactly once. The Rust slice probe checks 38,016 partial reads, overlapping history, invalid requests and byte count limits. Use `--sanitize` to instrument both queue and stream C adapters with address and undefined behavior sanitizers.
 

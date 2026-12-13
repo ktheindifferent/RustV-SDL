@@ -34,27 +34,26 @@ fn clip_window(int block, int rate) -> int {
     return (((block - 1) * rate + 0xffffffff) >> 32) + 13;
 }
 
-export fn sdl_audio_plan(int size, SdlAudioSpec from, SdlAudioSpec to) -> SdlAudioPlan {
-    let invalid = SdlAudioPlan(false, 0, 0, 0);
-    let a = clip_stride(from);
+fn clip_output(int frames, SdlAudioSpec from, SdlAudioSpec to) -> SdlAudioPlan {
+    if frames == 0 { return SdlAudioPlan(true, 0, 0, 0); }
     let b = clip_stride(to);
-    if a == 0 || b == 0 || size % a != 0 || size / a > 2147483647 { return invalid; }
-    if size == 0 { return SdlAudioPlan(true, 0, 0, 0); }
-    let count = size / a;
     let width = larger(from.channels, to.channels) * 4;
     if from.rate == to.rate {
         let direct = from.channels == to.channels &&
                      (from.format == to.format || (from.format ^ to.format) == 0x1000);
-        let work = if direct { 0 } else { smaller(count, 4096) * width };
-        return SdlAudioPlan(true, count, count * b, work);
+        let work = if direct { 0 } else { smaller(frames, 4096) * width };
+        return SdlAudioPlan(true, frames, frames * b, work);
     }
     let rate = sdl_resample_rate(from.rate, to.rate);
-    let frames = math.i64_bits(sdl_resample_output(math.i64_from_bits(count), rate, 0i64).frames);
     let block = clip_block(from, to, frames);
     let window = clip_window(block, math.i64_bits(rate));
     let stride = smaller(from.channels, to.channels) * 4;
     let work = 1536 + (window + block) * stride + larger(window, block) * width;
     return SdlAudioPlan(true, frames, frames * b, work);
+}
+
+export fn sdl_audio_plan(int size, SdlAudioSpec from, SdlAudioSpec to) -> SdlAudioPlan {
+    return sdl_audio_batch(size, from, to, 0, true).output;
 }
 
 // Keep the numeric conventions of an x86-64 SDL build on every target.
@@ -70,6 +69,12 @@ fn clip_convert(native.Buffer dst, native.View src, native.Buffer work,
 export fn sdl_convert_clip(native.Buffer dst, native.View src, native.Buffer work,
                            SdlAudioSpec from, SdlAudioSpec to) -> bool {
     let plan = sdl_audio_plan(native.length(src), from, to);
+    return clip_range(dst, src, work, from, to, plan, 0, native.slice(src, 0, 0));
+}
+
+fn clip_range(native.Buffer dst, native.View src, native.Buffer work,
+              SdlAudioSpec from, SdlAudioSpec to, SdlAudioPlan plan,
+              int origin, native.View filter) -> bool {
     if !plan.valid || native.capacity(dst) != plan.size || native.capacity(work) < plan.work {
         return false;
     }
@@ -99,16 +104,18 @@ export fn sdl_convert_clip(native.Buffer dst, native.View src, native.Buffer wor
     let stride = channels * 4;
     let after = 1536 + clip_window(block, step) * stride;
     let scratch = after + block * stride;
-    let table = native.region(work, 0, 1536);
-    if !sdl_resample_filter(table, 6) { return false; }
+    let built = native.region(work, 0, 1536);
+    if native.length(filter) == 0 && !sdl_resample_filter(built, 6) { return false; }
+    let table = if native.length(filter) == 0 { native.view(built) } else { filter };
+    if native.length(table) != 1536 { return false; }
     let temp = native.region(work, scratch, plan.work - scratch);
     while at < plan.frames {
         // Reconstruct the phase from the absolute output position. Include
         // actual samples across internal seams and only pad the track ends.
         let n = smaller(block, plan.frames - at);
-        let start = at * step;
+        let start = origin + at * step;
         let first = start >> 32;
-        let end = (((at + n - 1) * step) >> 32) + 1;
+        let end = ((origin + (at + n - 1) * step) >> 32) + 1;
         let left = smaller(6, first);
         let right = smaller(6, count - end);
         let source = native.slice(src, (first - left) * a, (end - first + left + right) * a);
@@ -122,7 +129,7 @@ export fn sdl_convert_clip(native.Buffer dst, native.View src, native.Buffer wor
 
         let resampled = native.region(work, after, n * stride);
         let fraction = math.i64_from_bits(start & 0xffffffff);
-        let result = sdl_resample(resampled, native.view(padded), native.view(table),
+        let result = sdl_resample(resampled, native.view(padded), table,
                                   channels, rate, fraction, 1);
         if result.frames != math.i64_from_bits(n) { return false; }
         let target = native.region(dst, at * b, n * b);
