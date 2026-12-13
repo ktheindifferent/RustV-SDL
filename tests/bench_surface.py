@@ -17,6 +17,7 @@ mode.add_argument("--scale", type=int, choices=range(1, 7), default=4)
 mode.add_argument("--triangles", action="store_true", help="time two triangles covering the 320 by 180 canvas")
 mode.add_argument("--draw", action="store_true", help="time point batches, line strips and full-canvas blends")
 mode.add_argument("--blit", action="store_true", help="time color conversions and a modulated surface blend")
+mode.add_argument("--packed", action="store_true", help="time packed RGB and keyed copies")
 args = cli.parse_args()
 if args.reference.samefile(args.port):
     cli.error("two different SDL libraries required")
@@ -35,8 +36,9 @@ root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as folder:
     probe = Path(folder) / "profile"
     source = ("bench_triangle.c" if args.triangles else "bench_draw.c" if args.draw
-              else "bench_blit.c" if args.blit else "bench_surface.c")
-    subprocess.run([*shlex.split(os.getenv("CC", "cc")), "-O2", "-std=c99",
+              else "bench_blit.c" if args.blit or args.packed else "bench_surface.c")
+    flags = ["-DPACKED"] if args.packed else []
+    subprocess.run([*shlex.split(os.getenv("CC", "cc")), *flags, "-O2", "-std=c99",
                     "-Wall", "-Wextra", "-Werror", "-I", root / "upstream/include",
                     root / "tests" / source, args.reference, "-o", probe], check=True)
     original, port = (times(read(probe, lib, args.scale)) for lib in (args.reference, args.port))
@@ -44,6 +46,8 @@ with tempfile.TemporaryDirectory() as folder:
         print("320x180, median CPU milliseconds per pair of triangles")
     elif args.draw:
         print("320x180, median CPU milliseconds for 1024 points, a 320-vertex path or one full fill")
+    elif args.packed:
+        print("320x180, median CPU milliseconds per packed or keyed copy")
     elif args.blit:
         print("320x180, median CPU milliseconds for one conversion or modulated blend")
     else:

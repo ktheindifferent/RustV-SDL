@@ -4,7 +4,7 @@ A private downstream port of SDL3 for RustV and LanternEngine. This is an indepe
 
 ## Build RustV-SDL
 
-Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/d0e31138d7cf1a53e759573f48affe89b6da4286) or a later version with `build-lib`, `emit-header`, bounded native buffers, packed 24-bit reads and writes, double-precision trigonometry, byte literals and static numeric tables. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
+Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/20eac4e43df7d3cd2e1fbfca85357bf4a5a82676) or a later version with `build-lib`, `emit-header`, bounded native buffers, packed 24-bit reads and writes, double-precision trigonometry, byte literals, static numeric tables and `native.map_words`. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -53,6 +53,8 @@ The [keymap](port/src/keymap.rv) handles default physical keys, Unicode characte
 
 [Surface copies](port/src/blit.rv) replace both entry points in `src/video/SDL_blit_slow.c`. RustV handles nearest-neighbor steps, bottom-up rows, color keys, tint, opacity and blending. The [pixel routines](port/src/blit_pixels.rv) cover palettes, packed integers, 16-bit components, binary16 and binary32. The [floating-point path](port/src/blit_float.rv) works in linear light with sRGB and PQ transfers, color primaries and tone mapping. Larger 8-bit sRGB copies reuse a table for the 256 possible channel values. The [adapter](port/adapter/rv_blit.c) reads surface properties, looks up the required matrices and propagates HDR headroom. SDL still selects the copy routine and provides the specialized fast paths.
 
+[Packed color copies](port/src/packed.rv) replace `src/video/SDL_blit_N.c`. The default converter handles the integer RGB formats, preserving unused bits or filling them according to SDL's CPU policy. The [channel converters](port/src/swizzle.rv) use `native.map_words` to exchange channels, drop alpha, or convert between RGB565 and full-size pixels. A color key compares only the bits outside the source alpha mask. When a keyed converter returns `none()`, the destination word keeps its previous color.
+
 [Indexed copies](port/src/indexed.rv) replace `src/video/SDL_blit_0.c` and `src/video/SDL_blit_1.c`. RustV reads 1-, 2- and 4-bit pixels in either bit order and 8-bit indices directly. It builds both palette remapping tables in `SDL_pixels.c` and selects the lookup or alpha path. The SDL surface still owns the tables. A color key skips the matching index. Sub-byte blends use surface opacity and 8-bit blends also apply the palette entry’s alpha.
 
 Two packed cases intentionally differ from SDL 3.4.14. The original loops add the leading pixel count to the source stride on each row. A crop starting at pixel one in three identical `INDEX2MSB` rows can therefore produce three different rows. RustV advances by the actual pitch and applies that offset within each row. The original sub-byte alpha loop also takes the number of bytes per pixel as its bit count. RustV uses the declared bit count, preserving the upper indices of 2- and 4-bit images. The [crop check](tests/indexed_crop.c) expands the indices before asking the reference library to draw these cases.
@@ -97,6 +99,7 @@ python3 tests/convert.py build/reference build/port/upstream
 python3 tests/blit.py build/reference build/port/upstream
 python3 tests/blit_public.py build/reference build/port/upstream
 python3 tests/indexed.py build/reference build/port/upstream
+python3 tests/packed.py build/reference build/port/upstream
 python3 tests/half.py build/port/upstream
 python3 tests/draw.py build/reference build/port/upstream
 python3 tests/triangle.py build/reference build/port/upstream
@@ -119,6 +122,8 @@ Run `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstre
 The [raw conversion test](tests/convert.py) links the RustV object and the original SDL library into one program. It compares all 47 × 47 source and target formats in all nine pairs of color spaces, below and at the transfer table threshold. Each pass checks 39,762 conversions and 32,319,315 output bytes, plus guard bytes. The second pass disables SDL CPU features. Invalid dimensions, partial rows and short workspaces must leave the destination untouched.
 
 The same test checks [clipped copies](tests/window.c) against a full draw in the original SDL. `sdl_blit_window` takes the size of the complete destination and the offset of the visible region. It advances the original fixed-point sampler over the invisible rows and columns. The 25,200 comparisons cover all 30 integer formats, seven blend modes and four combinations of row direction. They check guard bytes and rejected windows as well.
+
+The [packed color probe](tests/packed.py) calls `SDL_CalculateBlitN` directly for 25 sources and 26 targets with the CPU features detected and with them disabled. Its 49,400 cases cover the selected converters and the requests they delegate. Inputs include reversed rows and color keys with different alpha values. A separate bounds test shortens each of the two spans one byte at a time. Run `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --packed` to compare six 320×180 conversions on your CPU.
 
 The [indexed probe](tests/indexed.py) compares 21,840 dispatch decisions against the two original SDL functions, including 12,856 requests they delegate. It checks pixel bytes for supported copies with positive and negative pitches, except for packed 2- and 4-bit alpha. A second pass compares 16,800 public surface crops, including those alpha cases, against expanded `INDEX8` rows. It covers every leading bit offset, 26 target formats, color keys, palette edits and padded rows. The [slice checks](tests/indexed_bounds.c) exercise short input and output buffers, malformed palettes, invalid bit counts and guard bytes.
 

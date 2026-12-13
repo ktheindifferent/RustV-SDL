@@ -195,3 +195,45 @@ SDL_BlitFunc SDL_CalculateBlit1(SDL_Surface *surface)
 }
 #endif
 #endif
+
+#ifdef SDL_HAVE_BLIT_N
+// The packed copy path uses SDL's CPU policy to choose how to populate
+// unused bytes in a 32-bit destination. All conversion runs in RustV.
+static bool packed_simd(void)
+{
+#if defined(SDL_AVX2_INTRINSICS)
+    if (SDL_HasAVX2()) return true;
+#endif
+#if defined(SDL_SSE4_1_INTRINSICS)
+    if (SDL_HasSSE41()) return true;
+#endif
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64))
+    return true;
+#else
+    return false;
+#endif
+}
+
+static void packed(SDL_BlitInfo *info)
+{
+    if (info->src_w <= 0 || info->src_h <= 0 ||
+        info->dst_w != info->src_w || info->dst_h != info->src_h) {
+        return;
+    }
+    const rv_SdlRows from = rows(info->src_w, info->src_h, info->src_pitch);
+    const rv_SdlRows to = rows(info->dst_w, info->dst_h, info->dst_pitch);
+    const Uint8 *src = info->src + (from.p_bottom_up ? (ptrdiff_t)(info->src_h - 1) * info->src_pitch : 0);
+    Uint8 *dst = info->dst + (to.p_bottom_up ? (ptrdiff_t)(info->dst_h - 1) * info->dst_pitch : 0);
+    const RustV_View input = { src, span(from, info->src_fmt) };
+    const RustV_Buffer output = { dst, span(to, info->dst_fmt) };
+    const rv_SdlCopy op = { (Uint32)info->flags, info->a, info->colorkey };
+    rv_sdl_blit_packed(input, from, format_view(info->src_fmt), output, to,
+                       format_view(info->dst_fmt), op, packed_simd());
+}
+
+SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
+{
+    const SDL_BlitInfo *info = &surface->map.info;
+    return rv_sdl_packed_mode(info->dst_fmt->bits_per_pixel, (Uint32)info->flags) ? packed : NULL;
+}
+#endif

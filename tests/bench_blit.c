@@ -1,4 +1,4 @@
-// Public conversions which exercise the fallbacks, with a reusable
+// Public conversions which exercise the RGB paths, with a reusable
 // destination buffer. Measure CPU time to exclude scheduling delays.
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -47,6 +47,19 @@ int main(void)
             *p++ = (Uint8)(x + y);
         }
     }
+#ifdef PACKED
+    SDL_Surface *bgra = surface(SDL_PIXELFORMAT_BGRA32, SRGB);
+    SDL_Surface *rgb = surface(SDL_PIXELFORMAT_RGB24, SRGB);
+    run("rgba-bgra", bytes, bgra);
+    run("rgba-rgb", bytes, rgb);
+    run("rgba-565", bytes, small);
+    run("565-rgba", small, target);
+    run("rgb-rgba", rgb, target);
+    CHECK(SDL_SetSurfaceColorKey(bytes, true, SDL_MapSurfaceRGB(bytes, 0, 0, 0)));
+    run("key-bgra", bytes, bgra);
+    SDL_DestroySurface(rgb);
+    SDL_DestroySurface(bgra);
+#else
     run("rgba-10", bytes, ten);
     run("rgba-f16", bytes, half);
     run("rgba-f32", bytes, wide);
@@ -56,6 +69,7 @@ int main(void)
     CHECK(SDL_SetSurfaceAlphaMod(bytes, 200));
     CHECK(SDL_SetSurfaceBlendMode(bytes, SDL_BLENDMODE_BLEND));
     run("blend-565", bytes, small);
+#endif
     SDL_DestroySurface(bytes);
     SDL_DestroySurface(ten);
     SDL_DestroySurface(half);
