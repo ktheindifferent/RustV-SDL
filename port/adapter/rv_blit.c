@@ -196,7 +196,7 @@ SDL_BlitFunc SDL_CalculateBlit1(SDL_Surface *surface)
 #endif
 #endif
 
-#ifdef SDL_HAVE_BLIT_N
+#if defined(SDL_HAVE_BLIT_N) || defined(SDL_HAVE_BLIT_A)
 // The packed copy path uses SDL's CPU policy to choose how to populate
 // unused bytes in a 32-bit destination. All conversion runs in RustV.
 static bool packed_simd(void)
@@ -214,7 +214,8 @@ static bool packed_simd(void)
 #endif
 }
 
-static void packed(SDL_BlitInfo *info)
+// Packed, unscaled transfers share one checked rectangle at the boundary.
+static void transfer(SDL_BlitInfo *info, bool blend)
 {
     if (info->src_w <= 0 || info->src_h <= 0 ||
         info->dst_w != info->src_w || info->dst_h != info->src_h) {
@@ -227,8 +228,35 @@ static void packed(SDL_BlitInfo *info)
     const RustV_View input = { src, span(from, info->src_fmt) };
     const RustV_Buffer output = { dst, span(to, info->dst_fmt) };
     const rv_SdlCopy op = { (Uint32)info->flags, info->a, info->colorkey };
-    rv_sdl_blit_packed(input, from, format_view(info->src_fmt), output, to,
-                       format_view(info->dst_fmt), op, packed_simd());
+    const RustV_View sf = format_view(info->src_fmt), df = format_view(info->dst_fmt);
+    if (blend) {
+        bool sse2 = false;
+#ifdef SDL_SSE2_INTRINSICS
+        sse2 = SDL_HasSSE2();
+#endif
+        const RustV_View map = { info->table, info->table && info->dst_pal ? 256 : 0 };
+        rv_sdl_blit_alpha(input, from, sf, output, to, df, palette_view(info->dst_pal), map, op, sse2);
+    } else {
+        rv_sdl_blit_packed(input, from, sf, output, to, df, op, packed_simd());
+    }
+}
+
+#ifdef SDL_HAVE_BLIT_A
+static void alpha(SDL_BlitInfo *info)
+{
+    transfer(info, true);
+}
+
+SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface)
+{
+    return rv_sdl_alpha_mode((Uint32)surface->map.info.flags, surface->fmt->Amask != 0) ? alpha : NULL;
+}
+#endif
+
+#ifdef SDL_HAVE_BLIT_N
+static void packed(SDL_BlitInfo *info)
+{
+    transfer(info, false);
 }
 
 SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
@@ -236,4 +264,5 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
     const SDL_BlitInfo *info = &surface->map.info;
     return rv_sdl_packed_mode(info->dst_fmt->bits_per_pixel, (Uint32)info->flags) ? packed : NULL;
 }
+#endif
 #endif

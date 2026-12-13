@@ -44,6 +44,7 @@ function(rustv_sdl_link)
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_0.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_1.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_N.c"
+        "${SDL3_SOURCE_DIR}/src/video/SDL_blit_A.c"
         "${SDL3_SOURCE_DIR}/src/render/software/SDL_triangle.c"
         "${SDL3_SOURCE_DIR}/src/render/software/SDL_drawpoint.c"
         "${SDL3_SOURCE_DIR}/src/render/software/SDL_drawline.c"

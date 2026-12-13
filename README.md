@@ -4,7 +4,7 @@ A private downstream port of SDL3 for RustV and LanternEngine. This is an indepe
 
 ## Build RustV-SDL
 
-Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/20eac4e43df7d3cd2e1fbfca85357bf4a5a82676) or a later version with `build-lib`, `emit-header`, bounded native buffers, packed 24-bit reads and writes, double-precision trigonometry, byte literals, static numeric tables and `native.map_words`. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
+Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-dev/tree/a39c7164e1e83e286d85af5a71d782a3f31e0791) or a later version with `build-lib`, `emit-header`, bounded native buffers, packed 24-bit reads and writes, double-precision trigonometry, byte literals, static numeric tables, `native.map_words` and `native.combine_words`. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -55,6 +55,10 @@ The [keymap](port/src/keymap.rv) handles default physical keys, Unicode characte
 
 [Packed color copies](port/src/packed.rv) replace `src/video/SDL_blit_N.c`. The default converter handles the integer RGB formats, preserving unused bits or filling them according to SDL's CPU policy. The [channel converters](port/src/swizzle.rv) use `native.map_words` to exchange channels, drop alpha, or convert between RGB565 and full-size pixels. A color key compares only the bits outside the source alpha mask. When a keyed converter returns `none()`, the destination word keeps its previous color.
 
+[Alpha blending](port/src/alpha.rv) replaces `src/video/SDL_blit_A.c`. For each output pixel, `native.combine_words` reads an input and the previous output before committing the new value. Three paths handle alpha in the input, one opacity for the whole surface, and an optional transparent color key. The packed paths preserve SDL’s five-bit blend weights for 555 and 565, half-opacity rounding and palette remapping.
+
+The [seven-pixel test](tests/alpha_edges.c) illustrates two corrections. The SDL 3.4.14 SSE2 surface path sets the high byte even when it contains a color, and updates only the first byte of each trailing pixel. On this Linux x86-64 machine, seven identical XRGB pixels produced four `605840` and three `cc1c40` colors. RustV writes the whole pixel and respects the mask, so all seven are `605840` with or without SSE2. The original RGB24 and BGR24 to INDEX8 color-key path compares the key to zero. RustV compares the complete three-byte word, keeping the background index intact at a transparent pixel.
+
 [Indexed copies](port/src/indexed.rv) replace `src/video/SDL_blit_0.c` and `src/video/SDL_blit_1.c`. RustV reads 1-, 2- and 4-bit pixels in either bit order and 8-bit indices directly. It builds both palette remapping tables in `SDL_pixels.c` and selects the lookup or alpha path. The SDL surface still owns the tables. A color key skips the matching index. Sub-byte blends use surface opacity and 8-bit blends also apply the palette entry’s alpha.
 
 The same reader handles compact sprites in the SDK. `rv_sdl_index_bytes` gives the byte count for a positive width and height with `leading = 0`. `rv_sdl_pack_indices` takes one byte per index and clears unused bits at the end of each row. `rv_sdl_unpack_indices` reverses the operation and ignores padding. `rv_sdl_expand_indices` expands through a caller-supplied RGBA palette. It rejects missing colors before touching the output. `rv_sdl_palette_indices` chooses the closest RGBA entry, retaining the first on ties. A 2048-byte scratch buffer enables a cache that is cleared for each palette. Pass disjoint input, output and scratch spans. [Sprite tests](tests/index_codec.c) check 14,392 layouts against a bit-by-bit reference, including changed palettes, unaligned output, and rows with deliberately dirty padding.
@@ -102,6 +106,7 @@ python3 tests/blit.py build/reference build/port/upstream
 python3 tests/blit_public.py build/reference build/port/upstream
 python3 tests/indexed.py build/reference build/port/upstream
 python3 tests/packed.py build/reference build/port/upstream
+python3 tests/alpha.py build/reference build/port/upstream
 python3 tests/half.py build/port/upstream
 python3 tests/draw.py build/reference build/port/upstream
 python3 tests/triangle.py build/reference build/port/upstream
@@ -126,6 +131,8 @@ The [raw conversion test](tests/convert.py) links the RustV object and the origi
 The same test checks [clipped copies](tests/window.c) against a full draw in the original SDL. `sdl_blit_window` takes the size of the complete destination and the offset of the visible region. It advances the original fixed-point sampler over the invisible rows and columns. The 25,200 comparisons cover all 30 integer formats, seven blend modes and four combinations of row direction. They check guard bytes and rejected windows as well.
 
 The [packed color probe](tests/packed.py) calls `SDL_CalculateBlitN` directly for 25 sources and 26 targets with the CPU features detected and with them disabled. Its 49,400 cases cover the selected converters and the requests they delegate. Inputs include reversed rows and color keys with different alpha values. A separate bounds test shortens each of the two spans one byte at a time. Run `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --packed` to compare six 320×180 conversions on your CPU.
+
+The [alpha comparison](tests/alpha.py) checks 70,200 transfers under detected and scalar CPU policies. The [reference helper](tests/alpha_reference.h) uses SDL's channel macros for the two corrected paths described above. The other cases run the original function directly. The [independent arithmetic check](tests/alpha_bounds.c) covers every combination of 8-bit source, background and opacity. It also checks guard bytes, short spans, unaligned pixels and reversed rows. Run the surface benchmark with `--alpha` for six 320×180 blends.
 
 The [indexed probe](tests/indexed.py) compares 21,840 dispatch decisions against the two original SDL functions, including 12,856 requests they delegate. It checks pixel bytes for supported copies with positive and negative pitches, except for packed 2- and 4-bit alpha. A second pass compares 16,800 public surface crops, including those alpha cases, against expanded `INDEX8` rows. It covers every leading bit offset, 26 target formats, color keys, palette edits and padded rows. The [slice checks](tests/indexed_bounds.c) exercise short input and output buffers, malformed palettes, invalid bit counts and guard bytes.
 

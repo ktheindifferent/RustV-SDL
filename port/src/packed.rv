@@ -52,6 +52,18 @@ fn packed_fast(native.View src, SdlRows from, native.View sf, BlitFormat s,
     return true;
 }
 
+// Shared checks for packed transfers. Validate both complete rectangles
+// before writing, even when a specialized method skips a transparent pixel.
+fn packed_rectangles(int src_size, SdlRows from, native.View sf, BlitFormat s,
+                     int dst_size, SdlRows to, native.View df, BlitFormat d) -> bool {
+    return !s.indexed && !s.ten && !d.ten && s.bytes <= 4 && d.bytes <= 4 &&
+           (s.id & 255) == s.bytes && (d.id & 255) == d.bytes &&
+           native.u8(sf, 4) >= 8 && native.u8(sf, 4) <= 32 &&
+           native.u8(df, 4) >= 8 && native.u8(df, 4) <= 32 &&
+           from.plane.width == to.plane.width && from.plane.height == to.plane.height &&
+           blit_valid(from.plane, s.bytes, src_size) && blit_valid(to.plane, d.bytes, dst_size);
+}
+
 // Match keys in source format. Alpha is ignored for comparison, but
 // preserved on the pixels that do pass when both surfaces have alpha.
 export fn sdl_blit_packed(native.View src, SdlRows from, native.View sf,
@@ -61,12 +73,9 @@ export fn sdl_blit_packed(native.View src, SdlRows from, native.View sf,
        !sdl_packed_mode(native.u8(df, 4), op.flags) { return false; }
     let s = blit_format(sf);
     let d = blit_format(df);
-    if s.indexed || s.ten || d.ten || s.bytes > 4 || d.bytes > 4 ||
-       (s.id & 255) != s.bytes || (d.id & 255) != d.bytes ||
-       native.u8(sf, 4) < 8 || native.u8(sf, 4) > 32 || native.u8(df, 4) > 32 ||
-       from.plane.width != to.plane.width || from.plane.height != to.plane.height ||
-       !blit_valid(from.plane, s.bytes, native.length(src)) ||
-       !blit_valid(to.plane, d.bytes, native.capacity(dst)) { return false; }
+    if !packed_rectangles(native.length(src), from, sf, s, native.capacity(dst), to, df, d) {
+        return false;
+    }
     let keyed = op.flags & 1024 != 0;
     if !keyed && blit_swizzle(src, from, sf, dst, to, df, simd) { return true; }
     let keep = keyed && s.id == d.id && s.bytes == 2;

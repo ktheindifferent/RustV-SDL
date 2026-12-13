@@ -59,6 +59,28 @@ int main(void)
     run("key-bgra", bytes, bgra);
     SDL_DestroySurface(rgb);
     SDL_DestroySurface(bgra);
+#elif defined(ALPHA)
+    SDL_Surface *bgra = surface(SDL_PIXELFORMAT_BGRA32, SRGB);
+    SDL_Surface *rgb = surface(SDL_PIXELFORMAT_RGB24, SRGB);
+    SDL_Surface *opaque = surface(SDL_PIXELFORMAT_XRGB8888, SRGB);
+    SDL_Surface *second = surface(SDL_PIXELFORMAT_RGB565, SRGB);
+    CHECK(SDL_BlitSurface(bytes, NULL, opaque, NULL));
+    CHECK(SDL_BlitSurface(bytes, NULL, small, NULL));
+    CHECK(SDL_SetSurfaceBlendMode(bytes, SDL_BLENDMODE_BLEND));
+    CHECK(SDL_SetSurfaceBlendMode(opaque, SDL_BLENDMODE_BLEND));
+    CHECK(SDL_SetSurfaceAlphaMod(opaque, 193));
+    CHECK(SDL_SetSurfaceBlendMode(small, SDL_BLENDMODE_BLEND));
+    CHECK(SDL_SetSurfaceAlphaMod(small, 181));
+    run("over-rgba", bytes, target);
+    run("over-bgra", bytes, bgra);
+    run("over-565", bytes, small);
+    run("over-rgb", bytes, rgb);
+    run("fade-rgb", opaque, bgra);
+    run("fade-565", small, second);
+    SDL_DestroySurface(second);
+    SDL_DestroySurface(opaque);
+    SDL_DestroySurface(rgb);
+    SDL_DestroySurface(bgra);
 #else
     run("rgba-10", bytes, ten);
     run("rgba-f16", bytes, half);
