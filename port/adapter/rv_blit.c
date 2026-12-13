@@ -1,0 +1,141 @@
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+
+#include "SDL_internal.h"
+#include "video/SDL_surface_c.h"
+#include "video/SDL_blit_slow.h"
+#include "video/SDL_pixels_c.h"
+#include "rustv_sdl.h"
+
+SDL_COMPILE_TIME_ASSERT(rv_blit_flags, SDL_COPY_MODULATE_COLOR == 1 && SDL_COPY_MODULATE_ALPHA == 2 &&
+                        SDL_COPY_BLEND_PREMULTIPLIED == 32 && SDL_COPY_ADD_PREMULTIPLIED == 128 &&
+                        SDL_COPY_BLEND_MASK == 0x3f0 && SDL_COPY_COLORKEY == 1024);
+SDL_COMPILE_TIME_ASSERT(rv_transfers, SDL_TRANSFER_CHARACTERISTICS_LINEAR == 8 &&
+                        SDL_TRANSFER_CHARACTERISTICS_SRGB == 13 && SDL_TRANSFER_CHARACTERISTICS_PQ == 16);
+SDL_COMPILE_TIME_ASSERT(rv_detail_layout, sizeof(SDL_PixelFormatDetails) >= 32 &&
+                        offsetof(SDL_PixelFormatDetails, Ashift) == 31 && sizeof(SDL_Color) == 4);
+
+static RustV_View format_view(const SDL_PixelFormatDetails *fmt)
+{
+    const RustV_View view = { (const Uint8 *)fmt, sizeof(*fmt) };
+    return view;
+}
+
+static RustV_View palette_view(const SDL_Palette *pal)
+{
+    const RustV_View view = { pal ? (const Uint8 *)pal->colors : NULL,
+                              pal && pal->ncolors > 0 ? (Uint64)pal->ncolors * sizeof(SDL_Color) : 0 };
+    return view;
+}
+
+static RustV_View matrix_view(const float *matrix)
+{
+    const RustV_View view = { (const Uint8 *)matrix, matrix ? 9 * sizeof(float) : 0 };
+    return view;
+}
+
+static rv_SdlRows rows(int w, int h, int pitch)
+{
+    const rv_SdlRows result = { { (Uint64)w, (Uint64)h, (Uint64)(pitch < 0 ? -(Sint64)pitch : pitch) },
+                               pitch < 0 };
+    return result;
+}
+
+static Uint64 span(rv_SdlRows r, const SDL_PixelFormatDetails *fmt)
+{
+    return (r.p_plane.p_height - 1) * r.p_plane.p_pitch + r.p_plane.p_width * fmt->bytes_per_pixel;
+}
+
+static rv_SdlLight light(SDL_Surface *surface)
+{
+    const rv_SdlLight result = { SDL_COLORSPACETRANSFER(surface->colorspace),
+                                SDL_GetSurfaceSDRWhitePoint(surface, surface->colorspace) };
+    return result;
+}
+
+// SDL owns surface properties, color spaces, and the transform matrices.
+// The RustV routines receive a snapshot valid for this single copy.
+static rv_SdlTone tone_mapping(SDL_Surface *src, SDL_Surface *dst,
+                               const float **to_wide, const float **to_dst)
+{
+    SDL_ColorPrimaries from = SDL_COLORSPACEPRIMARIES(src->colorspace);
+    const SDL_ColorPrimaries to = SDL_COLORSPACEPRIMARIES(dst->colorspace);
+    rv_SdlTone tone = { 0, 1.0f, SDL_GetSurfaceHDRHeadroom(src, src->colorspace),
+                        SDL_GetSurfaceHDRHeadroom(dst, dst->colorspace) };
+    if (tone.p_target == 0.0f) {
+        tone.p_target = tone.p_source;
+        SDL_SetFloatProperty(SDL_GetSurfaceProperties(dst), SDL_PROP_SURFACE_HDR_HEADROOM_FLOAT, tone.p_target);
+    }
+    if (tone.p_source > tone.p_target) {
+        const char *name = SDL_GetStringProperty(SDL_GetSurfaceProperties(src), SDL_PROP_SURFACE_TONEMAP_OPERATOR_STRING, NULL);
+        if (!name || SDL_strcasecmp(name, "chrome") == 0) {
+            tone.p_method = 2;
+            *to_wide = SDL_GetColorPrimariesConversionMatrix(from, SDL_COLOR_PRIMARIES_BT2020);
+            if (*to_wide) {
+                from = SDL_COLOR_PRIMARIES_BT2020;
+            }
+        } else if (SDL_strncmp(name, "*=", 2) == 0) {
+            tone.p_method = 1;
+            tone.p_scale = (float)SDL_atof(name + 2);
+        }
+    }
+    if (from != to) {
+        *to_dst = SDL_GetColorPrimariesConversionMatrix(from, to);
+    }
+    return tone;
+}
+
+static void blit(SDL_BlitInfo *info, bool floating)
+{
+    if (info->dst_h < 0 || info->dst_w < 0) {
+        return;
+    }
+    if (info->src_w > 0 && info->src_h > 0 && info->dst_w && info->dst_h) {
+        const rv_SdlRows from = rows(info->src_w, info->src_h, info->src_pitch);
+        const rv_SdlRows to = rows(info->dst_w, info->dst_h, info->dst_pitch);
+        const Uint8 *src = info->src + (from.p_bottom_up ? (ptrdiff_t)(info->src_h - 1) * info->src_pitch : 0);
+        Uint8 *dst = info->dst + (to.p_bottom_up ? (ptrdiff_t)(info->dst_h - 1) * info->dst_pitch : 0);
+        const RustV_View input = { src, span(from, info->src_fmt) };
+        const RustV_Buffer output = { dst, span(to, info->dst_fmt) };
+        const RustV_View sf = format_view(info->src_fmt), df = format_view(info->dst_fmt);
+        const RustV_View sp = palette_view(info->src_pal), dp = palette_view(info->dst_pal);
+        const Uint32 tint = ((Uint32)info->r << 24) | (info->g << 16) | (info->b << 8) | info->a;
+        const rv_SdlCopy op = { (Uint32)info->flags, tint, info->colorkey };
+        Uint64 scratch[256];
+        const RustV_Buffer cache = { (Uint8 *)scratch, sizeof(scratch) };
+        if (info->dst_fmt->format == SDL_PIXELFORMAT_INDEX8) {
+            // Seed SDL's surface map exactly as the reference does. Some
+            // indexed-to-indexed copies have no map, which is observable
+            // through SDL_GetError even when the copy succeeds.
+            (void)SDL_LookupRGBAColor(info->palette_map, 0, info->dst_pal);
+        }
+        if (floating) {
+            const float *wide = NULL, *target = NULL;
+            const rv_SdlLight a = light(info->src_surface), b = light(info->dst_surface);
+            const rv_SdlTone tone = tone_mapping(info->src_surface, info->dst_surface, &wide, &target);
+            rv_sdl_blit_float(input, from, sf, sp, output, to, df, dp, op, cache,
+                              a, b, tone, matrix_view(wide), matrix_view(target));
+        } else {
+            rv_sdl_blit_pixels(input, from, sf, sp, output, to, df, dp, op, cache);
+        }
+    }
+
+    // The SDL loop consumes dst and tests dst_h with post-decrement.
+    if (info->dst_h) {
+        info->dst += (ptrdiff_t)info->dst_h * info->dst_pitch;
+    }
+    info->dst_h = -1;
+}
+
+void SDL_Blit_Slow(SDL_BlitInfo *info)
+{
+    blit(info, false);
+}
+
+void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
+{
+    blit(info, true);
+}

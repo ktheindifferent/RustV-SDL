@@ -18,18 +18,13 @@ fn draw_pack(native.View fmt, int id, int layout, int color) -> int {
     // has an alpha lane. The RGB555 specialization writes just 15 bits.
     if layout == 1 { return sdl_pack(fmt, color, false); }
     if layout == 555 { return sdl_pack(fmt, color, true) & 0x7fff; }
-    if layout == 565 {
-        return ((color >> 16) & 0xf800) | ((color >> 13) & 0x07e0) | ((color >> 11) & 0x001f);
-    }
-    return face_pack(fmt, id, color, false);
+    if layout == 565 { return blit_pack565(color); }
+    return blit_pack(fmt, id, color, false);
 }
 
 fn draw_unpack(native.View fmt, SdlBrush brush, int pixel) -> int {
-    if brush.layout == 565 {
-        return (wide_byte(pixel >> 11, 5) << 24) | (wide_byte((pixel >> 5) & 63, 6) << 16) |
-               (wide_byte(pixel & 31, 5) << 8) | 255;
-    }
-    return face_unpack(fmt, brush.format, pixel, false);
+    if brush.layout == 565 { return blit_unpack565(pixel); }
+    return blit_unpack(fmt, brush.format, pixel, false);
 }
 
 // Four 8-bit channels in separate 16-bit lanes. A product is at most
@@ -84,7 +79,7 @@ fn draw_brush(native.View fmt, SdlInk ink, bool line) -> SdlBrush {
     if (kind == 1 || kind == 2) && bytes == 4 && native.u32(fmt, 24) == 0x08080808 {
         let keep = if kind == 1 { 255 - (color & 255) } else { 255 };
         let rgba = if kind == 1 { color } else { color & 0xffffff00 };
-        let packed = face_pack(fmt, id, rgba, false);
+        let packed = blit_pack(fmt, id, rgba, false);
         if keep == 0 { return SdlBrush(bytes, id, packed, 0, 0, true, false, 0); }
         return SdlBrush(bytes, id, draw_lanes(packed), kind, 0, true, true, keep);
     }
@@ -108,10 +103,10 @@ fn draw_channel(int s, int d, int inv, int mode) -> int {
 fn draw_converted(native.Buffer dst, native.View fmt, int pos, SdlBrush brush) {
     let src = brush.color;
     if brush.mode == 0 {
-        face_put(dst, pos, brush.bytes, src);
+        blit_put(dst, pos, brush.bytes, src);
         return;
     }
-    let pixel = face_get(native.view(dst), pos, brush.bytes);
+    let pixel = blit_get(native.view(dst), pos, brush.bytes);
     let d = draw_unpack(fmt, brush, pixel);
     let inv = 255 - (src & 255);
     let r = draw_channel(src >> 24, d >> 24, inv, brush.mode);
@@ -119,7 +114,7 @@ fn draw_converted(native.Buffer dst, native.View fmt, int pos, SdlBrush brush) {
     let b = draw_channel(src >> 8, d >> 8, inv, brush.mode);
     let a = if brush.mode == 1 { (src & 255) + inv * (d & 255) / 255 } else { d & 255 };
     let rgba = (r << 24) | (g << 16) | (b << 8) | a;
-    face_put(dst, pos, brush.bytes, draw_pack(fmt, brush.format, brush.layout, rgba));
+    blit_put(dst, pos, brush.bytes, draw_pack(fmt, brush.format, brush.layout, rgba));
 }
 
 // Keep the two common 32-bit paths small enough to inline into each loop.

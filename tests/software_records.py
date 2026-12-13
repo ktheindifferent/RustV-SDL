@@ -22,7 +22,7 @@ def run(path, build, test):
         subprocess.run([binary], stdout=trace, check=True, timeout=90)
 
 
-def compare(test, count, label):
+def compare(test, count, label, *, expect_errors=True):
     parser = argparse.ArgumentParser(description=f"Compare {label} with stock SDL")
     parser.add_argument("reference", type=Path)
     parser.add_argument("ported", type=Path)
@@ -53,5 +53,5 @@ def compare(test, count, label):
                     raise SystemExit(f"{test} {case} {left}\nbyte {first}: {before[first]} vs {after[first]}")
                 total += length
             assert not a.read(1) and not b.read(1)
-        assert errors > 0
+        assert (errors > 0) == expect_errors, errors
     print(f"{count:,} {label} matched SDL across {total:,} bytes, including {errors:,} error cases")
