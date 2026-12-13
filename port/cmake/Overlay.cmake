@@ -53,6 +53,10 @@ function(rustv_source_end name)
 endfunction()
 
 file(MAKE_DIRECTORY "${rustv_gen}")
+rustv_source_begin(time/unix/SDL_systime.c a461ed2d54ce3d395e356c7ab8c75168f5410252eb9366ef9007f920bd43b680)
+rustv_replace("bool SDL_TimeToDateTime(" "#endif // SDL_TIME_UNIX" rv_systime.h)
+rustv_source_end(RustV_systime)
+
 rustv_source_begin(render/SDL_render.c 6338807b452872ed180b60454d4e0dd5ab645469be6545b3944b22ffdb9fc312)
 rustv_replace("static void UpdatePixelViewport(" "static bool QueueCmdSetViewport(" rv_viewport.h)
 rustv_replace("static void UpdatePixelClipRect(" "static bool QueueCmdSetClipRect(" "")

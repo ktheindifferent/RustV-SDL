@@ -57,6 +57,10 @@ The [WAVE writer](port/src/wave_write.rv) adds an SDK operation for saving an in
 
 [Stylus input](port/src/pen.rv) tracks hover, delayed proximity loss, tip and eraser contact, seven axes and five buttons. It selects which pen can drive the mouse and contact stream. SDL still registers each pen, owns the locks and dispatches events.
 
+[Calendar arithmetic](port/src/calendar.rv) replaces `src/time/SDL_time.c`. It counts Gregorian days, weekdays and zero-based ordinals, checks individual date and clock fields, applies signed offsets in seconds and converts Windows FILETIME values. The [adapter](port/adapter/rv_time.c) preserves SDL error reporting and asks the platform for preferred date and clock formats. An invalid day now reports the requested day.
+
+On Unix the [time driver](port/adapter/rv_systime.h) reads UTC components from RustV. Local time uses the system’s timezone transitions. One nanosecond before the epoch is 1969-12-31 23:59:59.999999999 UTC. SDL 3.4.14 produces a negative subsecond field there. A valid timestamp survives a round trip even at the signed 64-bit limits. A valid date outside that range sets the nearest limit and reports failure. Malformed fields leave the caller’s output unchanged.
+
 [Event routing](port/src/events.rv) maps the SDL event type to its category and the location of its window ID. The [C boundary](port/adapter/rv_categories.c) checks the union layout at compile time. Finger events and pinch gestures have distinct fields. SDL 3.4.14 sets the window ID for a pinch but its lookup misses that field. This fork returns the window that received the gesture.
 
 [Window events](port/src/window_events.rv) update focus, visibility, occlusion, display and fullscreen state. A duplicate resize can still require a pixel size check. A move or resize updates the saved windowed and floating rectangles when appropriate, including when a duplicate notification is suppressed. SDL runs early and normal watchers and looks up the window again before calling a platform hook, since a watcher can close the window.
@@ -172,6 +176,7 @@ python3 tests/draw.py build/reference build/port/upstream
 python3 tests/triangle.py build/reference build/port/upstream
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --geometry --cases 10000
 python3 tests/pen.py build/reference build/port/upstream
+python3 tests/calendar.py build/reference build/port/upstream --sanitize
 python3 tests/events.py build/reference build/port/upstream --sanitize
 python3 tests/event_queue.py build/reference build/port/upstream --sanitize
 python3 tests/touch.py build/reference build/port/upstream
@@ -224,6 +229,8 @@ The [triangle probe](tests/triangle.py) compares 49,152 operations across indexe
 The [rotation probe](tests/rotate.py) runs 32,768 operations against each static build. It checks fractional pivots, negative angles, exact quarter-turns, angles just below and above 90 degrees, both flips, alpha, indexed pixels and non-contiguous source rows. It compares the full output along with its bounds, factors, color key and blend mode. A guard-row regression checks that a fill still reaches the last visible row after rotation. Separate calls check short buffers and invalid geometry.
 
 The [pen probe](tests/pen.py) sends 4,096 two-pen strokes, changes proximity and eraser state mid-stroke, and checks polling and event records under all four combinations of mouse and touch emulation.
+
+The [calendar tests](tests/calendar.py) cover eight complete 400-year cycles including year zero. They check 213,503 noon timestamps, offset arithmetic, leap seconds and 100,000 FILETIME pairs against the two static builds. On a Unix host with timezone data, the shared-library checks compare 12,037 UTC timestamps and 48,148 local conversions with Python’s `datetime` and `zoneinfo`. These include fractional hours, changes of daylight-saving time, the first and last signed nanosecond, and the two neighboring dates that must fail.
 
 The [event tests](tests/events.py) compare 65,539 type values, 307,200 window state transitions, queue ordering and both watcher priorities. They check six pinch lookups against the actual target in two windows. With a window manager, pass `--window` to also exercise focus transfer, maximize, minimize, restore, fullscreen and the exact size after returning to windowed mode. The other cases use dummy drivers.
 
