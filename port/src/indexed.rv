@@ -118,3 +118,100 @@ export fn sdl_blit_indexed(native.View src, SdlRows from, SdlBitmap bitmap, nati
     }
     return true;
 }
+
+// Portable sprite data has one tightly packed, byte-aligned row after
+// another. The SDL dimension bound ensures even an RGBA product fits
+// in an unsigned 64-bit integer. A zero result means invalid layout.
+export fn sdl_index_bytes(int width, int height, SdlBitmap bitmap) -> int {
+    let bits = bitmap.bits;
+    if bitmap.leading != 0 || (bits != 1 && bits != 2 && bits != 4 && bits != 8) ||
+       width == 0 || width > 2147483647 || height == 0 || height > 2147483647 { return 0; }
+    return ((width * bits + 7) / 8) * height;
+}
+
+// Reject invalid indices before writing the first byte. Start a fresh
+// accumulator every row so unused bits are always zero.
+export fn sdl_pack_indices(native.View indices, int width, int height, SdlBitmap bitmap,
+                           native.Buffer dst) -> bool {
+    let bytes = sdl_index_bytes(width, height, bitmap);
+    if bytes == 0 || native.length(indices) != width * height || native.capacity(dst) < bytes {
+        return false;
+    }
+    if bitmap.bits == 8 { return native.copy(dst, 0, indices, 0, bytes); }
+    let limit = 1 << bitmap.bits;
+    for i in 0..width * height {
+        if native.u8(indices, i) >= limit { return false; }
+    }
+    let stride = bytes / height;
+    for y in 0..height {
+        let mut byte = 0;
+        for x in 0..width {
+            let start = x * bitmap.bits;
+            let bit = start & 7;
+            let shift = if bitmap.low_first { bit } else { 8 - bitmap.bits - bit };
+            byte = byte | (native.u8(indices, y * width + x) << shift);
+            if bit + bitmap.bits == 8 || x + 1 == width {
+                native.put_u8(dst, y * stride + start / 8, byte);
+                byte = 0;
+            }
+        }
+    }
+    return true;
+}
+
+export fn sdl_unpack_indices(native.View pixels, int width, int height, SdlBitmap bitmap,
+                             native.Buffer dst) -> bool {
+    let bytes = sdl_index_bytes(width, height, bitmap);
+    if bytes == 0 || native.length(pixels) != bytes || native.capacity(dst) < width * height {
+        return false;
+    }
+    if bitmap.bits == 8 { return native.copy(dst, 0, pixels, 0, bytes); }
+    let stride = bytes / height;
+    for y in 0..height {
+        for x in 0..width {
+            native.put_u8(dst, y * width + x, bitmap_index(pixels, y * stride, x, bitmap));
+        }
+    }
+    return true;
+}
+
+// Only used palette indices need entries. A full palette has no gaps
+// and avoids the validation pass. Ignore unused bits at the row ends.
+export fn sdl_expand_indices(native.View pixels, int width, int height, SdlBitmap bitmap,
+                             native.View colors, native.Buffer rgba) -> bool {
+    let bytes = sdl_index_bytes(width, height, bitmap);
+    if bytes == 0 || native.length(pixels) != bytes || native.capacity(rgba) < width * height * 4 ||
+       native.length(colors) == 0 || native.length(colors) % 4 != 0 ||
+       native.length(colors) > (4 << bitmap.bits) { return false; }
+    let stride = bytes / height;
+    let entries = native.length(colors) / 4;
+    if entries < (1 << bitmap.bits) {
+        for y in 0..height {
+            for x in 0..width {
+                if bitmap_index(pixels, y * stride, x, bitmap) >= entries { return false; }
+            }
+        }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let item = bitmap_index(pixels, y * stride, x, bitmap);
+            native.put_u32(rgba, (y * width + x) * 4, native.u32(colors, item * 4));
+        }
+    }
+    return true;
+}
+
+// Choose the nearest palette entry in straight RGBA space. Clear the
+// lookup cache on every call so changing palettes cannot reuse old keys.
+export fn sdl_palette_indices(native.View rgba, native.View colors,
+                              native.Buffer dst, native.Buffer cache) -> bool {
+    if native.length(rgba) % 4 != 0 || native.capacity(dst) < native.length(rgba) / 4 ||
+       native.length(colors) == 0 || native.length(colors) % 4 != 0 ||
+       native.length(colors) > 1024 { return false; }
+    if native.capacity(cache) >= 2048 { native.fill_u8(cache, 0, 2048, 0); }
+    for i in 0..native.length(rgba) / 4 {
+        let pixel = sdl_palette_color(rgba, i);
+        native.put_u8(dst, i, blit_index(colors, cache, pixel));
+    }
+    return true;
+}
