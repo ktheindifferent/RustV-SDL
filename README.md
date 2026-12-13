@@ -9,7 +9,7 @@ Use the [RustV development compiler](https://github.com/ktheindifferent/RustV-de
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DRUSTV_COMPILER=/absolute/path/to/rustv1
-cmake --build build/port --target SDL3-shared testautomation rustv-sdl-smoke
+cmake --build build/port --target SDL3-shared testautomation testyuv rustv-sdl-smoke
 ctest --test-dir build/port --output-on-failure -R '^static-renderer$'
 (cd build/port/upstream && SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy \
   ./test/testautomation --filter Rect --seed RVSDL3414)
@@ -50,6 +50,10 @@ The [keymap](port/src/keymap.rv) handles default physical keys, Unicode characte
 [Scaling](port/src/scale.rv) uses nearest-neighbor or bilinear sampling. [Fixed-point helpers](port/src/sampling.rv) reproduce the full intermediate precision of SDL's SSE2 path and the two rounding steps of the scalar path. Exact 2× and 4× enlargements have specialized loops. Nearest-neighbor skips redundant work only when the source and destination are independent and the step cannot drift across a pixel boundary. [Stretching](port/src/stretch.rv) replaces `SDL_stretch.c`. RustV validates the crop and chooses a path. Nearest-neighbor and pixel-art copies preserve packed 1, 2 and 4-bit indices, as well as whole pixels up to 16 bytes wide. The [adapter](port/adapter/rv_stretch.c) locks the surfaces, requests conversions and takes a snapshot when source and destination storage overlap.
 
 [Video planes](port/src/video.rv) track pitch, component order and the extra chroma samples on odd-sized images. Video stretches convert through RGB. For a partial frame the port writes only the requested luma pixels and their shared chroma samples. A change to a shared sample can affect the color of adjacent pixels.
+
+[Video conversion](port/src/video_convert.rv) replaces `SDL_yuv.c` and its three compiled yuv2rgb backends. It copies and repacks YV12, IYUV, NV12, NV21, YUY2, UYVY, YVYU and P010 with independent pitches. The [encoder](port/src/video_encode.rv) averages RGB values before sampling chroma. The [decoder](port/src/video_decode.rv) applies fixed-point BT.601, BT.709 or full-range BT.2020 coefficients and clamps each channel. The [adapter](port/adapter/rv_yuv.c) checks storage, snapshots overlapping buffers and asks SDL to convert indirect RGB formats. SDL's direct YUV-to-YUV API requires matching color spaces.
+
+The [RustV SDK interface](port/src/frame.rv) can also convert between color spaces. It processes up to 16 rows at a time, including odd final strips. Call `rv_sdl_pixel_bytes` for each tightly packed buffer and `rv_sdl_frame_workspace` for temporary space before calling `rv_sdl_convert_frame`. Input, output and scratch storage must be independent. This path builds with either `build-lib` or `emit-sync --slices` and requires no SDL window.
 
 [Raw pixel conversion](port/src/convert.rv) exposes 47 non-indexed RGB formats, four byte-order aliases and sRGB, linear sRGB and HDR10 buffers without creating an SDL surface. Use one tightly packed row after another. The caller provides disjoint input, output and scratch buffers. Use at least 64 bytes of scratch or 1,088 bytes to enable a cached transfer curve. The [channel permutation](port/src/swizzle.rv) also handles RGB565 expansion and preserves or sets unused bits according to SDL's selected scalar or SIMD path. The RustV SDK chooses the SIMD padding convention on every platform.
 
@@ -135,6 +139,10 @@ python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.
 python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 python3 tests/stretch.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
 python3 tests/video_scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
+SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy SDL_RENDER_DRIVER=software build/port/upstream/test/testyuv --automated
+python3 tests/video.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
+SDL_CPU_FEATURE_MASK=-all python3 tests/video.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
+python3 tests/frame.py /absolute/path/to/rustv1 build/port/upstream
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
 
@@ -180,10 +188,14 @@ The [clip comparison](tests/clip.c) links the standalone RustV object to the unm
 
 The [pixel tests](tests/pixels.py) compare every declared format, synthetic identifiers, historical aliases, packed values, indexed colors, missing channels and invalid input. They also link an [internal color test](tests/colors.c) to each static library to compare single-precision bit patterns, color spaces, alpha masks, dithering and palette properties. It checks 22,528 matrix lookups, including absent combinations, signed zeros, alignment and the lifetime of a previously returned table. Use `--filter Pixels` and `--filter Surface` for SDL's own suites.
 
-The [stretch tests](tests/stretch.py) compare each pixel of 5,184 crops in all 54 indexed, packed and array formats. They include 720 controls against SDL. The port corrected 2,447 copies where a byte-based fallback lost part of a pixel or misread a packed index. The tests also check 2,016 tightly packed crops and 952 overlapping draws. Another 2,592 conversions use aligned rows as the reference for images with unusual padding. The [bounds test](tests/stretch_bounds.c) covers truncated buffers, offsets above 2 GiB and odd-width P010 strides. The [video tests](tests/video_scale.py) compare 252 complete and 756 partial frames in seven formats.
+The [stretch tests](tests/stretch.py) compare each pixel of 5,184 crops in all 54 indexed, packed and array formats. They include 720 controls against SDL. The port corrected 2,447 copies where a byte-based fallback lost part of a pixel or misread a packed index. The tests also check 2,016 tightly packed crops and 952 overlapping draws. Another 2,592 conversions use aligned rows as the reference for images with unusual padding. The [bounds test](tests/stretch_bounds.c) covers truncated buffers, offsets above 2 GiB and odd-width P010 strides. The [video scaling tests](tests/video_scale.py) compare 288 complete and 864 partial frames in eight formats.
+
+[Video conversions](tests/video.py) check 3,456 changes of layout and depth, 8,316 overlapping copies, 7,668 encoded frames and 12,780 decodes. The original P010 copy writes only half of each luma row. For odd-width packed input, the original planar conversion can select the unused second luma slot at the right edge. The tests check actual component positions for each case. They also exercise extreme color samples where a lookup table can wrap or a signed 16-bit sum can overflow. For example, the same row of 33 BT.601 limited-range pixels with Y=255, U=255 and V=128 produced blue values of 0 and 24 on an SSE2 machine. RustV clamps blue to 255 across the row.
+
+[Strip tests](tests/frame.rs) compare the safe Rust and C interfaces with conversions assembled from complete frames. All 6,776 comparisons include a second pass with short buffers. The test also checks sizes beyond 4 GiB without allocating the frames.
 
 The [surface tests](tests/surface.py) check row padding and guard bytes after each fill or flip. They also exercise transparent images, negative strides and linear-light conversions. [Scaling tests](tests/scale.py) cover subrectangles, overlapping copies, one-pixel strips and large dimensions. Compare timings for a 320×180 game canvas with `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --scale 4`. The benchmark reports the median of seven runs per operation and library. Run it on a quiet host.
 
 The [software renderer probe](tests/render.c) runs in a separate process for each library. It compares logical dimensions, viewport bounds, mouse positions, motion vectors, normalized touch input and hashes of read-back RGBA pixels. The three output sizes include portrait and landscape layouts. Use `--filter Render` and `--filter Blending` with the testautomation command above to run SDL's own tests as well.
 
-The RustV implementation in [port](port) is an altered downstream version under the [zlib license](port/LICENSE.txt). No private game sources or assets are included.
+The RustV implementation in [port](port) is an altered downstream version under the [zlib license](port/LICENSE.txt), with video decoding adapted from Adrien Descamps’s [yuv2rgb](port/LICENSE.yuv2rgb.txt) under the BSD 3-Clause license. No private game sources or assets are included.

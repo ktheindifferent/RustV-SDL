@@ -1,103 +1,89 @@
-"""Compare video surface resizing and check the exact area of chroma updates."""
+"""Check full-frame and cropped video scaling, including 10-bit P010."""
 import argparse
-import ctypes as c
 from pathlib import Path
 import random
 
 from stretch import attach, copy, Compare, Rect, I, P, U, equal
-
-RGB = 0x16161804
-FORMATS = ("YV12", "IYUV", "YUY2", "UYVY", "YVYU", "NV12", "NV21")
-PACKED = ("YUY2", "UYVY", "YVYU")
+from video import Frame, SRGB, HDR, SPACES, RGB, RGB10, VIDEO, decode, pack, convert
 
 
-def layout(name, w, h, padding):
-    pitch = 4 * ((w + 1) // 2) if name in PACKED else w
-    return w, h, int.from_bytes(name.encode("ascii"), "little"), pitch + padding
+def surface(f):
+    return f.w, f.h, f.fmt, f.pitch
 
 
-def length(surface):
-    w, h, fmt, pitch = surface
-    name = fmt.to_bytes(4, "little").decode("ascii")
-    return pitch * h + (0 if name in PACKED else 2 * ((pitch + 1) // 2) * ((h + 1) // 2))
+def rgb(ref, data, frame):
+    target = Frame(RGB, frame.w, frame.h, 0)
+    deep = frame.name == "P010"
+    fmt = Frame(RGB10, frame.w, frame.h, 0) if deep else target
+    # The original decoder can wrap on extreme samples. Compute a
+    # saturated reference pixel, then let SDL handle HDR to sRGB.
+    colors = decode(frame, 4 if deep else 1, data[32:-32])
+    pixels = pack(colors, fmt, bytes(fmt.size))
+    if deep:
+        _, pixels = convert(ref, fmt, target, pixels, bytes(target.size), HDR, SRGB)
+    return bytes(32) + pixels + bytes(32), target
 
 
-def convert(lib, source, src, fmt, pitch, size):
-    w, h, original, stride = src
-    data = c.create_string_buffer(source)
-    target = c.create_string_buffer(b"!" * (64 + size))
-    assert lib.SDL_ConvertPixels(w, h, original, c.byref(data, 32), stride, fmt,
-                                 c.byref(target, 32), pitch), lib.SDL_GetError()
-    assert target.raw[:32] == target.raw[-33:-1] == b"!" * 32
-    return target.raw[:-1]
-
-
-def rgba(lib, data, surface):
-    w, h, _, _ = surface
-    return convert(lib, data, surface, RGB, 4 * w, w * h * 4), (w, h, RGB, 4 * w)
-
-
-def samples(name, surface, x, y):
-    # Offsets for one luma value and the two chroma values shared with
-    # the surrounding 2x1 or 2x2 pixels. Pitches can differ between frames.
-    _, height, _, pitch = surface
-    if name in PACKED:
-        group = 32 + y * pitch + 4 * (x // 2)
-        off = int(name == "UYVY")
-        return group + 2 * (x % 2) + off, group + 1 - off, group + 3 - off
-    luma = 32 + y * pitch + x
-    half = (pitch + 1) // 2
-    first = 32 + pitch * height
-    at = (y // 2) * half + x // 2
-    if name.startswith("NV"):
-        return luma, first + 2 * at, first + 2 * at + 1
-    return luma, first + at, first + at + half * ((height + 1) // 2)
+def render(ref, data, frame, to, initial):
+    pixels = data[32:-32]
+    if to.name == "P010":
+        fmt = Frame(RGB10, to.w, to.h, 0)
+        _, pixels = convert(ref, frame, fmt, pixels, bytes(fmt.size), SRGB, HDR)
+        _, result = convert(ref, fmt, to, pixels, initial[32:-32], HDR, SPACES[4])
+    else:
+        _, result = convert(ref, frame, to, pixels, initial[32:-32], SRGB, SPACES[1])
+    return initial[:32] + result + initial[-32:]
 
 
 def run(test):
     ref, port = test.libs
     attach(test)
-    test.bind("ConvertPixels", I, I, U, P, I, U, P, I)
+    test.bind("ConvertPixelsAndColorspace", I, I, U, U, U, P, I, U, U, U, P, I)
     rng = random.Random(0x5c41e)
-    full = part = 0
-    for name in FORMATS:
+    full = part = controls = 0
+    for name in VIDEO:
+        deep = name == "P010"
         for n in range(144):
             sw, sh, w, h = (rng.randint(4, 24) for _ in range(4))
-            s = layout(name, sw, sh, n % 5)
-            d = layout(name, w, h, (n // 2) % 5)
-            before = rng.randbytes(length(s) + 64)
-            original = rng.randbytes(length(d) + 64)
+            src = Frame(name, sw, sh, n % 5)
+            dst = Frame(name, w, h, (n // 2) % 5)
+            before = rng.randbytes(src.size + 64)
+            original = rng.randbytes(dst.size + 64)
             mode = n % 3
             crop = Rect(1, 0, sw - 1, sh - 1) if n % 2 else None
-            if n % 4 == 0:
-                args = (before, original, s, d, crop, None, mode)
-                expected = copy(ref, *args)
-                got = copy(port, *args)
-                assert expected[0], (name, s, d, expected[1])
-                equal("full video", expected, got, (name, n, s, d))
-                full += 1
-            else:
+            area = None
+            if n % 4:
                 x, y = rng.randrange(w), rng.randrange(h)
                 area = Rect(x, y, rng.randint(1, w-x), rng.randint(1, h-y))
-                # Use stock SDL on full RGB frames, then select individual
-                # samples. Never pass a cropped YUV destination to stock SDL.
-                input_rgb, source = rgba(ref, before, s)
-                output_rgb, target = rgba(ref, original, d)
-                ok, msg, frame = copy(ref, input_rgb, output_rgb, source, target, crop, area, mode)
-                assert ok, msg
-                tight = layout(name, w, h, 0)
-                rendered = convert(ref, frame, target, d[2], tight[-1], length(tight))
+            elif n % 8 == 0 and not deep:
+                # Keep the sample values within the scalar reference table.
+                before = bytes(96 + (a & 63) for a in before)
+            source, first = rgb(ref, before, src)
+            target, last = rgb(ref, original, dst)
+            ok, msg, frame = copy(ref, source, target, surface(first), surface(last), crop, area, mode)
+            assert ok, msg
+            rendered = render(ref, frame, last, dst, original)
+            args = before, original, surface(src), surface(dst), crop, area, mode
+            got = copy(port, *args)
+            info = (src, dst, mode, tuple(area) if area else None)
+            if area is None:
+                if n % 8 == 0 and not deep:
+                    equal("full video control", copy(ref, *args), got, info)
+                    controls += 1
+                equal("full video", (1, b"", rendered), got, info)
+                full += 1
+            else:
+                # Overwrite only sample positions shared by the area.
                 want = bytearray(original)
                 for row in range(y, y + area[3]):
                     for col in range(x, x + area[2]):
-                        a = samples(name, tight, col, row)
-                        b = samples(name, d, col, row)
-                        for i, j in zip(a, b):
-                            want[j] = rendered[i]
-                got = copy(port, before, original, s, d, crop, area, mode)
-                equal("video crop", (1, b"", bytes(want)), got, (name, n, s, d, tuple(area)))
+                        for offset in dst.positions(col, row):
+                            a = 32 + offset
+                            end = a + (2 if deep else 1)
+                            want[a:end] = rendered[a:end]
+                equal("video crop", (1, b"", bytes(want)), got, info)
                 part += 1
-    print(f"Verified {full} full and {part} partial frames in {len(FORMATS)} video formats")
+    print(f"Verified {full} full and {part} partial frames in {len(VIDEO)} formats, {controls} SDL controls")
 
 
 if __name__ == "__main__":
