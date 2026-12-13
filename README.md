@@ -47,7 +47,9 @@ The [keymap](port/src/keymap.rv) handles default physical keys, Unicode characte
 
 [Surface fills](port/src/fill.rv) clip rectangles in RustV and fill 8, 16, 24 and 32-bit rows. An entire four-bit surface can also be cleared. [Pixel moves](port/src/surface.rv) copy overlapping rectangles in the correct direction, mirror rows and flip images vertically. The same module handles premultiplication for 8888 and four-channel float images, including in-place conversions. These changes replace `SDL_fillrect.c`, `SDL_blit_copy.c` and the selected parts of `SDL_surface.c`.
 
-[Scaling](port/src/scale.rv) uses nearest-neighbor or bilinear sampling. [Fixed-point helpers](port/src/sampling.rv) reproduce the full intermediate precision of SDL's SSE2 path and the two rounding steps of the scalar path. Exact 2× and 4× enlargements have specialized loops. Nearest-neighbor skips redundant work only when the source and destination are independent and the step cannot drift across a pixel boundary. `SDL_stretch.c` still converts formats, validates dimensions and locks the surfaces.
+[Scaling](port/src/scale.rv) uses nearest-neighbor or bilinear sampling. [Fixed-point helpers](port/src/sampling.rv) reproduce the full intermediate precision of SDL's SSE2 path and the two rounding steps of the scalar path. Exact 2× and 4× enlargements have specialized loops. Nearest-neighbor skips redundant work only when the source and destination are independent and the step cannot drift across a pixel boundary. [Stretching](port/src/stretch.rv) replaces `SDL_stretch.c`. RustV validates the crop and chooses a path. Nearest-neighbor and pixel-art copies preserve packed 1, 2 and 4-bit indices, as well as whole pixels up to 16 bytes wide. The [adapter](port/adapter/rv_stretch.c) locks the surfaces, requests conversions and takes a snapshot when source and destination storage overlap.
+
+[Video planes](port/src/video.rv) track pitch, component order and the extra chroma samples on odd-sized images. Video stretches convert through RGB. For a partial frame the port writes only the requested luma pixels and their shared chroma samples. A change to a shared sample can affect the color of adjacent pixels.
 
 [Raw pixel conversion](port/src/convert.rv) exposes 47 non-indexed RGB formats, four byte-order aliases and sRGB, linear sRGB and HDR10 buffers without creating an SDL surface. Use one tightly packed row after another. The caller provides disjoint input, output and scratch buffers. Use at least 64 bytes of scratch or 1,088 bytes to enable a cached transfer curve. The [channel permutation](port/src/swizzle.rv) also handles RGB565 expansion and preserves or sets unused bits according to SDL's selected scalar or SIMD path. The RustV SDK chooses the SIMD padding convention on every platform.
 
@@ -131,6 +133,8 @@ python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.s
 python3 tests/pixels.py build/reference build/port/upstream --cases 50000
 python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
+python3 tests/stretch.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
+python3 tests/video_scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
 
@@ -175,6 +179,8 @@ The [audio tests](tests/audio.py) link a [probe](tests/audio.c) to each static l
 The [clip comparison](tests/clip.c) links the standalone RustV object to the unmodified reference library. It checks short and multi-block buffers against `SDL_ConvertAudioSamples`, including sizes just below, at and just above the chunk size. It also checks scratch capacity, unaligned IO, buffer guards and invalid layouts.
 
 The [pixel tests](tests/pixels.py) compare every declared format, synthetic identifiers, historical aliases, packed values, indexed colors, missing channels and invalid input. They also link an [internal color test](tests/colors.c) to each static library to compare single-precision bit patterns, color spaces, alpha masks, dithering and palette properties. It checks 22,528 matrix lookups, including absent combinations, signed zeros, alignment and the lifetime of a previously returned table. Use `--filter Pixels` and `--filter Surface` for SDL's own suites.
+
+The [stretch tests](tests/stretch.py) compare each pixel of 5,184 crops in all 54 indexed, packed and array formats. They include 720 controls against SDL. The port corrected 2,447 copies where a byte-based fallback lost part of a pixel or misread a packed index. The tests also check 2,016 tightly packed crops and 952 overlapping draws. Another 2,592 conversions use aligned rows as the reference for images with unusual padding. The [bounds test](tests/stretch_bounds.c) covers truncated buffers, offsets above 2 GiB and odd-width P010 strides. The [video tests](tests/video_scale.py) compare 252 complete and 756 partial frames in seven formats.
 
 The [surface tests](tests/surface.py) check row padding and guard bytes after each fill or flip. They also exercise transparent images, negative strides and linear-light conversions. [Scaling tests](tests/scale.py) cover subrectangles, overlapping copies, one-pixel strips and large dimensions. Compare timings for a 320×180 game canvas with `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --scale 4`. The benchmark reports the median of seven runs per operation and library. Run it on a quiet host.
 

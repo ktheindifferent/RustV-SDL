@@ -42,6 +42,7 @@ function(rustv_sdl_link)
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_auto.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_RLEaccel.c"
+        "${SDL3_SOURCE_DIR}/src/video/SDL_stretch.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_copy.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_slow.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_blit_0.c"

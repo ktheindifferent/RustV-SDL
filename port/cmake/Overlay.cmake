@@ -77,11 +77,6 @@ rustv_replace("static bool SDL_FlipSurfaceHorizontal(" "bool SDL_FlipSurface(" r
 rustv_replace("static void SDL_PremultiplyAlpha_AXYZ8888(" "static bool SDL_PremultiplyAlphaPixelsAndColorspace(" "")
 rustv_source_end(RustV_surface)
 
-# Preserve format conversion and SDL's surface locking contract.
-rustv_source_begin(video/SDL_stretch.c 020b66000b5c8bbfd68c74d6a93a83ac1fdc7d33a86a4f3c11ce2787451a6020)
-rustv_replace("/* bilinear interpolation precision" "" rv_scale.h)
-rustv_source_end(RustV_stretch)
-
 # Keep the SDL_gfx notice, guard rows, surface ownership and blend modes.
 rustv_source_begin(video/SDL_rotate.c 5cfd02459d7bbc384564331dc2883a3ee67525c58a55c7eccd340440e283d10d)
 rustv_replace("// rotate (sx, sy)" "SDL_Surface *SDLgfx_rotateSurface(" rv_rotate.h)

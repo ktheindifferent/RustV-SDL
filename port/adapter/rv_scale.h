@@ -3,54 +3,50 @@
 // SPDX-License-Identifier: Zlib
 // See ../LICENSE.txt.
 
-// SDL checks bounds, locks the surfaces and selects a matching format
-// before either of these routines runs.
-#include "rustv_sdl.h"
 
-static bool RustV_Stretch(SDL_Surface *src, const SDL_Rect *s, SDL_Surface *dst, const SDL_Rect *d, bool linear)
+// The surface adapter holds the locks. All offsets and row lengths have
+// been computed by RustV from the full surfaces and the requested crops.
+static bool RustV_Stretch(SDL_Surface *src, rv_SdlPlane source, rv_SdlRect crop,
+                          SDL_Surface *dst, rv_SdlPlane target, rv_SdlRect area, bool linear)
 {
-    if (s->w <= 0 || s->h <= 0 || d->w <= 0 || d->h <= 0) {
-        return true;
-    }
-    const int stride = SDL_BYTESPERPIXEL(dst->format);
-    // SDL's generic nearest fallback moves single bytes at the format's origin.
-    const int bytes = (stride > 0 && stride <= 4) ? stride : 1;
-    if (src->pitch <= 0 || dst->pitch <= 0 || !src->pixels || !dst->pixels ||
-        (Uint64)s->w * bytes > (Uint64)src->pitch || (Uint64)d->w * bytes > (Uint64)dst->pitch) {
+    const SDL_PixelFormat format = dst->format;
+    const rv_SdlStretchWindow s = rv_sdl_stretch_window(source, crop, format);
+    const rv_SdlStretchWindow d = rv_sdl_stretch_window(target, area, format);
+    if (!src->pixels || !dst->pixels || !s.p_length || !d.p_length ||
+        s.p_offset + s.p_length > PTRDIFF_MAX || d.p_offset + d.p_length > PTRDIFF_MAX) {
         return SDL_SetError("Invalid surface storage");
     }
-    const rv_SdlPlane from = { s->w, s->h, src->pitch };
-    const rv_SdlPlane to = { d->w, d->h, dst->pitch };
-    const RustV_View input = {
-        (const Uint8 *)src->pixels + (size_t)s->y * src->pitch + (size_t)s->x * stride,
-        (Uint64)(s->h - 1) * src->pitch + (Uint64)s->w * bytes
-    };
-    const RustV_Buffer output = {
-        (Uint8 *)dst->pixels + (size_t)d->y * dst->pitch + (size_t)d->x * stride,
-        (Uint64)(d->h - 1) * dst->pitch + (Uint64)d->w * bytes
-    };
-    const uintptr_t a = (uintptr_t)input.data;
-    const uintptr_t b = (uintptr_t)output.data;
-    const bool independent = (a < b) ? b - a >= input.size : a - b >= output.size;
-    if (!linear) {
-        return rv_sdl_nearest(input, from, output, to, bytes, independent);
+
+    RustV_View input = { (const Uint8 *)src->pixels + s.p_offset, s.p_length };
+    const RustV_Buffer output = { (Uint8 *)dst->pixels + d.p_offset, d.p_length };
+    const uintptr_t a = (uintptr_t)input.data, b = (uintptr_t)output.data;
+    const bool shared = a < b ? b - a < input.size : a - b < output.size;
+    void *snapshot = NULL;
+    if (shared) {
+        // A write could otherwise replace a sample needed by a later row.
+        snapshot = SDL_malloc((size_t)input.size);
+        if (!snapshot) return false;
+        SDL_memcpy(snapshot, input.data, (size_t)input.size);
+        input.data = snapshot;
     }
-    bool precise = false;
+
+    bool ok;
+    if (linear) {
+        bool precise = false;
 #ifdef SDL_SSE2_INTRINSICS
-    precise = SDL_HasSSE2();
+        precise = SDL_HasSSE2();
 #endif
 #ifdef SDL_NEON_INTRINSICS
-    precise = precise || SDL_HasNEON();
+        precise = precise || SDL_HasNEON();
 #endif
-    return rv_sdl_bilinear(input, from, output, to, precise, independent);
-}
-
-static bool SDL_StretchSurfaceUncheckedLinear(SDL_Surface *src, const SDL_Rect *s, SDL_Surface *dst, const SDL_Rect *d)
-{
-    return RustV_Stretch(src, s, dst, d, true);
-}
-
-static bool SDL_StretchSurfaceUncheckedNearest(SDL_Surface *src, const SDL_Rect *s, SDL_Surface *dst, const SDL_Rect *d)
-{
-    return RustV_Stretch(src, s, dst, d, false);
+        ok = rv_sdl_bilinear(input, s.p_pixels, output, d.p_pixels, precise, true);
+    } else if (SDL_BITSPERPIXEL(format) < 8) {
+        const rv_SdlBitmap bits = { SDL_BITSPERPIXEL(format),
+                                    SDL_PIXELORDER(format) == SDL_BITMAPORDER_4321, s.p_leading };
+        ok = rv_sdl_scale_indices(input, s.p_pixels, bits, output, d.p_pixels, d.p_leading);
+    } else {
+        ok = rv_sdl_nearest(input, s.p_pixels, output, d.p_pixels, SDL_BYTESPERPIXEL(format), true);
+    }
+    SDL_free(snapshot);
+    return ok || SDL_SetError("Invalid surface storage");
 }
