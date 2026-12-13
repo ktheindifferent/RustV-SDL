@@ -1,0 +1,60 @@
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+
+use native;
+
+// Direct permutations for eight-bit channels and expansion from RGB565.
+// Integer copies, including the optional X byte, follow SDL's chosen
+// 8888 swizzle path. 24-to-XRGB copies can leave the high byte intact.
+copy struct ColorShifts(int r, int g, int b, int a, bool alpha);
+
+fn color_shifts(native.View details) -> ColorShifts {
+    let alpha = native.u32(details, 20) != 0;
+    let g = native.u8(details, 29);
+    let slot = if alpha { native.u8(details, 31) } else if g == 8 { 24 } else { 0 };
+    return ColorShifts(native.u8(details, 28), g, native.u8(details, 30), slot, alpha);
+}
+
+fn swizzle_pixel(int word, ColorShifts s, ColorShifts d) -> int {
+    return (((word >> s.r) & 255) << d.r) |
+           (((word >> s.g) & 255) << d.g) |
+           (((word >> s.b) & 255) << d.b);
+}
+
+// Call after checking both row spans and the size of each format record.
+// A false result leaves the destination untouched.
+fn blit_swizzle(native.View src, SdlRows from, native.View sf, native.Buffer dst, SdlRows to,
+                native.View df, bool simd) -> bool {
+    let id = native.u32(sf, 0);
+    let bpp = native.u8(sf, 5);
+    let expand = id == 0x15151002;
+    if native.u32(df, 0) & 0xff0f00ff != 0x16060004 ||
+       (!expand && bpp != 3 && id & 0xff0f00ff != 0x16060004) { return false; }
+    let s = color_shifts(sf);
+    let d = color_shifts(df);
+    let copy_alpha = d.alpha && s.alpha;
+    let fill = d.alpha || expand || (bpp == 4 && simd);
+    let preserve = !fill && s.g == 8 && d.g == 8 && (bpp == 3 || s.r != d.r);
+    let mask = 255 << d.a;
+    let fixed = if fill { mask } else { 0 };
+    let before = native.view(dst);
+    let rgba = ColorShifts(24, 16, 8, 0, true);
+    for y in 0..to.plane.height {
+        let row = blit_row(from, y);
+        let target = blit_row(to, y);
+        for x in 0..to.plane.width {
+            let word = blit_get(src, row + x * bpp, bpp);
+            let pos = target + x * 4;
+            let rgb = if expand { swizzle_pixel(blit_unpack565(word), rgba, d) }
+                      else { swizzle_pixel(word, s, d) };
+            let a = if copy_alpha { ((word >> s.a) & 255) << d.a }
+                    else if preserve { native.u32(before, pos) & mask }
+                    else { fixed };
+            native.put_u32(dst, pos, rgb | a);
+        }
+    }
+    return true;
+}

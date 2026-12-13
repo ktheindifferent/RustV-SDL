@@ -49,6 +49,8 @@ The [keymap](port/src/keymap.rv) handles default physical keys, Unicode characte
 
 [Scaling](port/src/scale.rv) uses nearest-neighbor or bilinear sampling. [Fixed-point helpers](port/src/sampling.rv) reproduce the full intermediate precision of SDL's SSE2 path and the two rounding steps of the scalar path. Exact 2× and 4× enlargements have specialized loops. Nearest-neighbor skips redundant work only when the source and destination are independent and the step cannot drift across a pixel boundary. `SDL_stretch.c` still converts formats, validates dimensions and locks the surfaces.
 
+[Raw pixel conversion](port/src/convert.rv) exposes 47 non-indexed RGB formats, four byte-order aliases and sRGB, linear sRGB and HDR10 buffers without creating an SDL surface. Use one tightly packed row after another. The caller provides disjoint input, output and scratch buffers. Use at least 64 bytes of scratch or 1,088 bytes to enable a cached transfer curve. The [channel permutation](port/src/swizzle.rv) also handles RGB565 expansion and preserves or sets unused bits according to SDL's selected scalar or SIMD path. The RustV SDK chooses the SIMD padding convention on every platform.
+
 [Surface copies](port/src/blit.rv) replace both entry points in `src/video/SDL_blit_slow.c`. RustV handles nearest-neighbor steps, bottom-up rows, color keys, tint, opacity and blending. The [pixel routines](port/src/blit_pixels.rv) cover palettes, packed integers, 16-bit components, binary16 and binary32. The [floating-point path](port/src/blit_float.rv) works in linear light with sRGB and PQ transfers, color primaries and tone mapping. Larger 8-bit sRGB copies reuse a table for the 256 possible channel values. The [adapter](port/adapter/rv_blit.c) reads surface properties, looks up the required matrices and propagates HDR headroom. SDL still selects the copy routine and provides the specialized fast paths.
 
 [Software strokes](port/src/draw.rv) replace SDL's point, line, blended point, blended line and blended rectangle files. A [C bridge](port/adapter/rv_draw.c) passes the destination, format and clip rectangle to RustV. Point lists and strips accept signed positions. Integer lines include clipped ends and avoid blending shared joints twice. For RGBA8 alpha and additive draws, four independent 16-bit lanes handle integer multiplication and saturation. The software build follows SDL's default Bresenham path. The optional `AA_LINES` preprocessor variant is outside this port.
@@ -87,6 +89,7 @@ python3 tests/channels.py --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
 python3 tests/clip.py build/reference build/port/upstream/rustv
 python3 tests/rotate.py build/reference build/port/upstream
+python3 tests/convert.py build/reference build/port/upstream
 python3 tests/blit.py build/reference build/port/upstream
 python3 tests/blit_public.py build/reference build/port/upstream
 python3 tests/half.py build/port/upstream
@@ -107,6 +110,8 @@ SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so buil
 ```
 
 Run `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --triangles` for median CPU time per pair of triangles on a 320 by 180 target. The workload covers solid fills, gradients, direct copies, alpha blending and per-vertex tints. Each pair uses two separate draw calls to keep SDL's rectangle shortcut out of the measurement.
+
+The [raw conversion test](tests/convert.py) links the RustV object and the original SDL library into one program. It compares all 47 × 47 source and target formats in all nine pairs of color spaces, below and at the transfer table threshold. Each pass checks 39,762 conversions and 32,319,315 output bytes, plus guard bytes. The second pass disables SDL CPU features. Invalid dimensions, partial rows and short workspaces must leave the destination untouched.
 
 The [fallback copy probe](tests/blit.py) compares 94,032 operations, including sRGB copies just below and at the table threshold. The [public API probe](tests/blit_public.py) compares 6,817 conversions and clipped or scaled copies through SDL's usual dispatch, including reuse of a surface mapping. Both check destination bytes, padding and guard regions. The [binary16 probe](tests/half.py) exercises all 65,536 encodings and 190,464 values at or beside rounding boundaries. For comparison timings, run `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --blit`.
 
