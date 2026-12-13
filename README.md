@@ -49,6 +49,8 @@ The [keymap](port/src/keymap.rv) handles default physical keys, Unicode characte
 
 [Scaling](port/src/scale.rv) uses nearest-neighbor or bilinear sampling. [Fixed-point helpers](port/src/sampling.rv) reproduce the full intermediate precision of SDL's SSE2 path and the two rounding steps of the scalar path. Exact 2× and 4× enlargements have specialized loops. Nearest-neighbor skips redundant work only when the source and destination are independent and the step cannot drift across a pixel boundary. `SDL_stretch.c` still converts formats, validates dimensions and locks the surfaces.
 
+[Software strokes](port/src/draw.rv) replace SDL's point, line, blended point, blended line and blended rectangle files. A [C bridge](port/adapter/rv_draw.c) passes the destination, format and clip rectangle to RustV. Point lists and strips accept signed positions. Integer lines include clipped ends and avoid blending shared joints twice. For RGBA8 alpha and additive draws, four independent 16-bit lanes handle integer multiplication and saturation. The software build follows SDL's default Bresenham path. The optional `AA_LINES` preprocessor variant is outside this port.
+
 [Software triangles](port/src/triangle.rv) replace `src/render/software/SDL_triangle.c`. Three oriented edge tests produce a horizontal run for each covered row. The top-left rule covers a shared diagonal exactly once. Uniform colors fill whole runs. Colored vertices interpolate on the same integer weights as texture coordinates. The [surface bridge](port/adapter/rv_triangle.c) holds the SDL locks, handles blend intermediates and preserves SDL's error reporting. Texture sampling, palette lookup, modulation, color keys and blending run in RustV.
 
 [Software rotation](port/src/rotate.rv) maps the four pixel centers around a floating-point pivot. It computes outward-rounded bounds with double-precision trigonometry and handles multiples of 90 degrees by exact pixel moves. For other angles it steps through the input in signed 16.16 coordinates. The 32-bit path supports independent flips and a bilinear filter. Eight-bit indexed surfaces retain their palette and color key. SDL still owns allocation, locking, palettes and blending. These routines are an altered version of Andreas Schiffler’s SDL_gfx rotation code. See [the original notice](port/LICENSE.rotate.txt).
@@ -83,6 +85,7 @@ python3 tests/channels.py --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
 python3 tests/clip.py build/reference build/port/upstream/rustv
 python3 tests/rotate.py build/reference build/port/upstream
+python3 tests/draw.py build/reference build/port/upstream
 python3 tests/triangle.py build/reference build/port/upstream
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --geometry --cases 10000
 python3 tests/pen.py build/reference build/port/upstream
@@ -99,6 +102,10 @@ SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so buil
 ```
 
 Run `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --triangles` for median CPU time per pair of triangles on a 320 by 180 target. The workload covers solid fills, gradients, direct copies, alpha blending and per-vertex tints. Each pair uses two separate draw calls to keep SDL's rectangle shortcut out of the measurement.
+
+The [drawing probe](tests/draw.py) calls all ten point, line and blended fill entry points. It checks 111,360 batches across 29 pixel formats and eight blend settings, including errors, clipped and repeated endpoints, shared corners, multiple overlapping fills, row padding and guard bytes. Each renderer also compares the four ordinary and premultiplied alpha and additive modes with scalar arithmetic for every 8-bit source, destination and opacity combination per channel. The [renderer probe](tests/render.c) selects SDL's three line methods on different outputs to check their interaction with logical scaling, viewports and render targets.
+
+Use `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --draw` for median CPU milliseconds on a 320 by 180 canvas. It draws 1,024 points, a strip of 320 vertices or one full surface. Run the comparison several times under similar load before interpreting small differences.
 
 The [triangle probe](tests/triangle.py) compares 49,152 operations across indexed, RGB332, RGB565, BGR565, 16-bit alpha, RGB24, BGR24, 32-bit and ARGB2101010 surfaces. It compares the result, error, guard bytes, padding and every destination pixel. It includes signed texture coordinates, clamp and wrap addressing, color keys, edge clipping, degenerate triangles and overflow. The [public geometry test](tests/geometry.c) checks the shared edge of two translucent triangles, then compares 10,000 complete frame hashes across 40,000 triangles queued with `SDL_RenderGeometry`.
 

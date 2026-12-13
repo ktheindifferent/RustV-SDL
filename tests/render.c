@@ -63,6 +63,19 @@ static void picture(SDL_Renderer *r)
     CHECK(SDL_RenderFillRect(r, &item));
     CHECK(SDL_SetRenderDrawColor(r, 25, 201, 116, 255));
     CHECK(SDL_RenderLine(r, 0.0f, 55.0f, 165.5f, 4.0f));
+    const SDL_FPoint path[] = {
+        {-3.0f, 24.5f}, {39.0f, 40.0f}, {84.0f, 21.5f},
+        {84.0f, 21.5f}, {39.0f, 2.0f}, {-3.0f, 24.5f}
+    };
+    const SDL_FRect boxes[] = { {7.0f, 29.5f, 76.0f, 28.0f}, {48.0f, 18.0f, 43.0f, 35.0f} };
+    CHECK(SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND));
+    CHECK(SDL_SetRenderDrawColor(r, 43, 94, 208, 129));
+    CHECK(SDL_RenderFillRects(r, boxes, SDL_arraysize(boxes)));
+    CHECK(SDL_SetRenderDrawColor(r, 255, 67, 12, 183));
+    CHECK(SDL_RenderLines(r, path, SDL_arraysize(path)));
+    CHECK(SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_ADD));
+    CHECK(SDL_RenderPoints(r, path, SDL_arraysize(path)));
+    CHECK(SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE));
     CHECK(SDL_SetRenderClipRect(r, NULL));
     CHECK(SDL_SetRenderViewport(r, NULL));
     CHECK(SDL_SetRenderScale(r, 1.0f, 1.0f));
@@ -90,6 +103,9 @@ int main(int argc, char **argv)
     CHECK(count >= 1);
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     for (int i = 0; i < 3; i++) {
+        // Exercise SDL's point, native-line and geometry submission paths.
+        const char *method[] = { "1", "2", "3" };
+        CHECK(SDL_SetHintWithPriority(SDL_HINT_RENDER_LINE_METHOD, method[i], SDL_HINT_OVERRIDE));
         const int width[] = {319, 181, 400};
         const int height[] = {191, 303, 300};
         SDL_Window *window = SDL_CreateWindow("Coordinates", width[i], height[i], 0);

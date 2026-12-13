@@ -1,0 +1,57 @@
+"""Compare software-renderer records including API errors and guard bytes."""
+import argparse
+import os
+from pathlib import Path
+import shlex
+import struct
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+header = struct.Struct("=14i")
+cc = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
+
+
+def run(path, build, test):
+    config, = build.glob("include-config-*/build_config/SDL_build_config.h")
+    binary = path.parent / test
+    subprocess.run([*cc, "-I", ROOT / "upstream/include", "-I", ROOT / "upstream/src",
+                    "-I", config.parent, ROOT / f"tests/{test}.c", build / "libSDL3.a",
+                    "-lm", "-ldl", "-pthread", "-o", binary], check=True)
+    with path.open("wb") as trace:
+        subprocess.run([binary], stdout=trace, check=True, timeout=90)
+
+
+def compare(test, count, label):
+    parser = argparse.ArgumentParser(description=f"Compare {label} with stock SDL")
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("ported", type=Path)
+    options = parser.parse_args()
+    base, port = [d.resolve() for d in (options.reference, options.ported)]
+    if (base / "libSDL3.a").samefile(port / "libSDL3.a"):
+        parser.error("provide separate reference and downstream builds")
+    with tempfile.TemporaryDirectory() as temp:
+        original = Path(temp) / "reference"
+        actual = Path(temp) / "ported"
+        run(original, base, test)
+        run(actual, port, test)
+        total = errors = 0
+        with original.open("rb") as a, actual.open("rb") as b:
+            for case in range(count):
+                left = header.unpack(a.read(header.size))
+                right = header.unpack(b.read(header.size))
+                original_error = a.read(left[-2])
+                port_error = b.read(right[-2])
+                if left != right or original_error != port_error:
+                    raise SystemExit(f"{test} {case} metadata\nSDL  {left} {original_error}\nport {right} {port_error}")
+                errors += int(not left[-3])
+                length = left[-1]
+                before, after = a.read(length), b.read(length)
+                assert left[0] == case and len(before) == len(after) == length
+                if before != after:
+                    first = next(i for i in range(length) if before[i] != after[i])
+                    raise SystemExit(f"{test} {case} {left}\nbyte {first}: {before[first]} vs {after[first]}")
+                total += length
+            assert not a.read(1) and not b.read(1)
+        assert errors > 0
+    print(f"{count:,} {label} matched SDL across {total:,} bytes, including {errors:,} error cases")
