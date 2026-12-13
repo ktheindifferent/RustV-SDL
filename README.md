@@ -49,6 +49,8 @@ The [keymap](port/src/keymap.rv) handles default physical keys, Unicode characte
 
 [Scaling](port/src/scale.rv) uses nearest-neighbor or bilinear sampling. [Fixed-point helpers](port/src/sampling.rv) reproduce the full intermediate precision of SDL's SSE2 path and the two rounding steps of the scalar path. Exact 2× and 4× enlargements have specialized loops. Nearest-neighbor skips redundant work only when the source and destination are independent and the step cannot drift across a pixel boundary. `SDL_stretch.c` still converts formats, validates dimensions and locks the surfaces.
 
+[Software rotation](port/src/rotate.rv) maps the four pixel centers around a floating-point pivot. It computes outward-rounded bounds with double-precision trigonometry and handles multiples of 90 degrees by exact pixel moves. For other angles it steps through the input in signed 16.16 coordinates. The 32-bit path supports independent flips and a bilinear filter. Eight-bit indexed surfaces retain their palette and color key. SDL still owns allocation, locking, palettes and blending. These routines are an altered version of Andreas Schiffler’s SDL_gfx rotation code. See [the original notice](port/LICENSE.rotate.txt).
+
 [Presentation](port/src/presentation.rv) computes destination bounds, scaling and offsets for disabled, stretch, letterbox, overscan and integer-scale views. It also computes pixel viewports and clip rectangles. RustV maps window coordinates into game space, maps them back and scales relative input for SDL's mouse and finger event paths. The main view remains the source of mouse coordinates when rendering into a texture.
 
 [Blending](port/src/blend.rv) composes custom blend modes and decodes their six properties, including the seven short public identifiers. The renderer still submits the draw commands. The [CMake overlay](port/cmake/Overlay.cmake) checks the SHA-256 of each replaced source file, substitutes the selected functions and compiles the result in the build directory. Editing the pinned input causes a configuration error.
@@ -78,6 +80,7 @@ Compare the [two builds](tests/compare.py) from the root. The test loads each li
 python3 tests/channels.py --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
 python3 tests/clip.py build/reference build/port/upstream/rustv
+python3 tests/rotate.py build/reference build/port/upstream
 python3 tests/pen.py build/reference build/port/upstream
 python3 tests/touch.py build/reference build/port/upstream
 python3 tests/mouse.py build/reference build/port/upstream
@@ -90,6 +93,8 @@ python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.
 python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 SDL_CPU_FEATURE_MASK=-all python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 ```
+
+The [rotation probe](tests/rotate.py) runs 32,768 operations against each static build. It checks fractional pivots, negative angles, exact quarter-turns, angles just below and above 90 degrees, both flips, alpha, indexed pixels and non-contiguous source rows. It compares the full output along with its bounds, factors, color key and blend mode. A guard-row regression checks that a fill still reaches the last visible row after rotation. Separate calls check short buffers and invalid geometry.
 
 The [pen probe](tests/pen.py) sends 4,096 two-pen strokes, changes proximity and eraser state mid-stroke, and checks polling and event records under all four combinations of mouse and touch emulation.
 

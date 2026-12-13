@@ -53,7 +53,12 @@ bool SDLCALL SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int c
         return SDL_SetError("Unsupported pixel format");
     }
     const SDL_Rect c = dst->clip_rect;
-    const rv_SdlRect clip = { c.x, c.y, c.w, c.h };
+    // SDL's rotation surface hides its guard rows by shortening h after
+    // allocation, leaving a taller clip. Only expose the visible storage.
+    const rv_SdlRect requested = { c.x, c.y, c.w, c.h };
+    const rv_SdlRect visible = { 0, 0, dst->w, dst->h };
+    // Even an empty clip must validate all input rectangles for overflow.
+    const rv_SdlRect clip = rv_sdl_rect_intersection(requested, visible).p_value;
     const RustV_View boxes = { (const Uint8 *)rects, count > 0 ? (Uint64)count * sizeof(*rects) : 0 };
     switch (rv_sdl_fill_rects(pixels, dst->pitch, bytes, color, clip, boxes)) {
     case 0:

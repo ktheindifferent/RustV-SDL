@@ -83,6 +83,14 @@ rustv_source_begin(video/SDL_stretch.c 020b66000b5c8bbfd68c74d6a93a83ac1fdc7d33a
 rustv_replace("/* bilinear interpolation precision" "" rv_scale.h)
 rustv_source_end(RustV_stretch)
 
+# Keep the SDL_gfx notice, guard rows, surface ownership and blend modes.
+rustv_source_begin(video/SDL_rotate.c 5cfd02459d7bbc384564331dc2883a3ee67525c58a55c7eccd340440e283d10d)
+rustv_replace("// rotate (sx, sy)" "SDL_Surface *SDLgfx_rotateSurface(" rv_rotate.h)
+rustv_replace("    double sangleinv, cangleinv;" "    // Sanity check" "")
+rustv_replace("    // Calculate target factors" "    // Alloc space" "")
+rustv_replace("    /* check if the rotation" "    // Unlock source surface" rv_rotate_copy.h)
+rustv_source_end(RustV_rotate)
+
 # SDL keeps the streaming queues and device state. The frame conversion
 # pipeline, layout mixes and channel maps live in RustV.
 rustv_source_begin(audio/SDL_audiocvt.c 4bfcf6cdab1af144dee9733770b1116a1859ba5d62294bbc4669278c468de9a4)
