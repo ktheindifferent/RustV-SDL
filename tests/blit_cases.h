@@ -43,7 +43,7 @@ typedef struct {
     int pitch, length;
 } Buffer;
 
-static void prepare(Buffer *buf, int index, int reversed, int space, int large)
+static inline void prepare(Buffer *buf, int index, int reversed, int space, int large)
 {
     const SDL_PixelFormat fmt = formats[index];
     int w = 1 + pick(11);

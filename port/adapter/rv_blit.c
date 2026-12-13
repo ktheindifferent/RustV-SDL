@@ -11,6 +11,7 @@
 #include "video/SDL_blit_slow.h"
 #include "video/SDL_pixels_c.h"
 #include "rustv_sdl.h"
+#include "rv_transfer.h"
 
 SDL_COMPILE_TIME_ASSERT(rv_blit_flags, SDL_COPY_MODULATE_COLOR == 1 && SDL_COPY_MODULATE_ALPHA == 2 &&
                         SDL_COPY_BLEND_PREMULTIPLIED == 32 && SDL_COPY_ADD_PREMULTIPLIED == 128 &&
@@ -19,12 +20,6 @@ SDL_COMPILE_TIME_ASSERT(rv_transfers, SDL_TRANSFER_CHARACTERISTICS_LINEAR == 8 &
                         SDL_TRANSFER_CHARACTERISTICS_SRGB == 13 && SDL_TRANSFER_CHARACTERISTICS_PQ == 16);
 SDL_COMPILE_TIME_ASSERT(rv_detail_layout, sizeof(SDL_PixelFormatDetails) >= 32 &&
                         offsetof(SDL_PixelFormatDetails, Ashift) == 31 && sizeof(SDL_Color) == 4);
-
-static RustV_View format_view(const SDL_PixelFormatDetails *fmt)
-{
-    const RustV_View view = { (const Uint8 *)fmt, sizeof(*fmt) };
-    return view;
-}
 
 static RustV_View palette_view(const SDL_Palette *pal)
 {
@@ -37,18 +32,6 @@ static RustV_View matrix_view(const float *matrix)
 {
     const RustV_View view = { (const Uint8 *)matrix, matrix ? 9 * sizeof(float) : 0 };
     return view;
-}
-
-static rv_SdlRows rows(int w, int h, int pitch)
-{
-    const rv_SdlRows result = { { (Uint64)w, (Uint64)h, (Uint64)(pitch < 0 ? -(Sint64)pitch : pitch) },
-                               pitch < 0 };
-    return result;
-}
-
-static Uint64 span(rv_SdlRows r, const SDL_PixelFormatDetails *fmt)
-{
-    return (r.p_plane.p_height - 1) * r.p_plane.p_pitch + r.p_plane.p_width * fmt->bytes_per_pixel;
 }
 
 static rv_SdlLight light(SDL_Surface *surface)
@@ -294,13 +277,6 @@ static void generated(SDL_BlitInfo *info)
     info->dst_h = -1;
 }
 #endif
-
-static rv_SdlBlitOrigin origin(SDL_Surface *surface, const SDL_Rect *area, const SDL_PixelFormatDetails *format)
-{
-    const rv_SdlRect rect = { area->x, area->y, area->w, area->h };
-    return rv_sdl_blit_origin(rect, surface->w, surface->h, surface->pitch,
-                              format->bits_per_pixel, format->bytes_per_pixel);
-}
 
 // SDL retains the surface lifetime, locks and function pointer. RustV
 // calculates the address offsets and sub-byte position of each crop.
