@@ -123,7 +123,9 @@ def compare_internal(reference, port, formats, cases):
         for row, (left, right) in enumerate(zip(lefthand, righthand, strict=True)):
             if left != right:
                 raise AssertionError(f"internal color case {row}\nreference {left!r}\nport      {right!r}")
-        assert len(lefthand) == cases + len(formats) + 1
+        matrices = 32 * 32 + 32 * 16 * 7 * 6
+        assert len(lefthand) == matrices + cases + len(formats) + 1
+        print(f"{matrices:,} color matrices matched, including null results and signed zero")
         print(f"{cases:,} internal transfer, primaries and palette cases matched byte for byte")
 
 

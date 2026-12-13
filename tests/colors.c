@@ -1,6 +1,7 @@
 // Exercise non-exported color functions in a statically linked copy of SDL.
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,6 +11,8 @@ extern float SDL_sRGBtoLinear(float);
 extern float SDL_sRGBfromLinear(float);
 extern float SDL_PQtoNits(float);
 extern float SDL_PQfromNits(float);
+extern const float *SDL_GetColorPrimariesConversionMatrix(SDL_ColorPrimaries, SDL_ColorPrimaries);
+extern const float *SDL_GetYCbCRtoRGBConversionMatrix(SDL_Colorspace, int, int, int);
 extern void SDL_ConvertColorPrimaries(float *, float *, float *, const float *);
 extern bool SDL_IsSamePalette(const SDL_Palette *, const SDL_Palette *);
 extern void SDL_DitherPalette(SDL_Palette *);
@@ -34,12 +37,59 @@ static Uint32 bits(float value)
     return word;
 }
 
+static void matrix(const float *values, int n)
+{
+    if (values) {
+        if ((uintptr_t)values % sizeof(float)) {
+            abort();
+        }
+        for (int i = 0; i < n; ++i) {
+            printf(" %08x", bits(values[i]));
+        }
+    } else {
+        printf(" absent");
+    }
+    printf("\n");
+}
+
+static void conversions(void)
+{
+    const int heights[] = {-1, 0, 1, 575, 576, 577, 2160};
+    const int depths[] = {0, 8, 9, 10, 12, 16};
+    const float *saved = SDL_GetColorPrimariesConversionMatrix(SDL_COLOR_PRIMARIES_BT709,
+                                                               SDL_COLOR_PRIMARIES_BT2020);
+    float expected[9];
+    if (!saved) {
+        abort();
+    }
+    memcpy(expected, saved, sizeof(expected));
+    for (int i = 0; i < 32; ++i) {
+        for (int j = 0; j < 32; ++j) {
+            printf("RGB %d %d", i, j);
+            matrix(SDL_GetColorPrimariesConversionMatrix((SDL_ColorPrimaries)i, (SDL_ColorPrimaries)j), 9);
+        }
+        for (int range = 0; range < 16; ++range) {
+            const SDL_Colorspace cs = (SDL_Colorspace)(0x20fffee0u | (range << 24) | i);
+            for (size_t h = 0; h < SDL_arraysize(heights); ++h) {
+                for (size_t d = 0; d < SDL_arraysize(depths); ++d) {
+                    printf("YCbCr %d %d %d %d", i, range, heights[h], depths[d]);
+                    matrix(SDL_GetYCbCRtoRGBConversionMatrix(cs, 3840, heights[h], depths[d]), 16);
+                }
+            }
+        }
+    }
+    if (memcmp(expected, saved, sizeof(expected))) {
+        abort();
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3 || SDL_GetVersion() != 3004014) {
         return 1;
     }
     const int count = atoi(argv[1]);
+    conversions();
     for (int i = 2; i < argc; ++i) {
         const SDL_PixelFormat format = (SDL_PixelFormat)strtoul(argv[i], NULL, 10);
         const SDL_PixelFormatDetails *details = SDL_GetPixelFormatDetails(format);
