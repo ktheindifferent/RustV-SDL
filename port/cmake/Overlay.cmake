@@ -69,7 +69,7 @@ rustv_replace("bool SDL_GetMasksForPixelFormat(" "static SDL_InitState SDL_forma
 rustv_replace("static bool SDL_InitPixelFormatDetails(" "const SDL_PixelFormatDetails *SDL_GetPixelFormatDetails(" "")
 rustv_replace("void SDL_Get8888AlphaMaskAndShift(" "SDL_Palette *SDL_CreatePalette(" rv_color.h)
 rustv_replace("void SDL_DitherPalette(" "Uint8 SDL_LookupRGBAColor(" rv_palette.h)
-rustv_replace("// Tell whether palette is opaque" "// Map from Palette to Palette" "")
+rustv_replace("// Tell whether palette is opaque" "bool SDL_ValidateMap(" "")
 rustv_source_end(RustV_pixels)
 
 rustv_source_begin(video/SDL_surface.c 3f452f71f4c8e208a37dbbafd51f4d11508d1e899510cdba96add3e547930d9a)

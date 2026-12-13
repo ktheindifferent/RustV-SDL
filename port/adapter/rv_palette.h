@@ -98,3 +98,48 @@ void SDLCALL SDL_GetRGBA(Uint32 pixel, const SDL_PixelFormatDetails *format, con
 {
     RustV_GetColor(pixel, format, palette, r, g, b, a);
 }
+
+// The SDL surface owns both tables. RustV fills all 256 slots, including
+// zeroes for inactive entries in a short source palette.
+static Uint8 *Map1to1(const SDL_Palette *src, const SDL_Palette *dst, int *identical)
+{
+    *identical = SDL_IsSamePalette(src, dst);
+    if (*identical) {
+        return NULL;
+    }
+    Uint8 *table = (Uint8 *)SDL_malloc(256);
+    if (table) {
+        const RustV_Buffer target = { table, 256 };
+        if (!rv_sdl_index_map(RustV_Colors(src), RustV_Colors(dst), target)) {
+            SDL_free(table);
+            SDL_SetError("Invalid indexed palette");
+            return NULL;
+        }
+    }
+    return table;
+}
+
+static Uint8 *Map1toN(const SDL_Palette *src, Uint8 r, Uint8 g, Uint8 b, Uint8 a,
+                      const SDL_PixelFormatDetails *dst)
+{
+    if (!src) {
+        SDL_SetError("src does not have a palette set");
+        return NULL;
+    }
+    const int bytes = SDL_BYTESPERPIXEL(dst->format);
+    const size_t size = 256 * (bytes == 3 ? 4 : bytes);
+    // Float copies bypass the integer table entirely.
+    if (bytes > 4) {
+        return (Uint8 *)SDL_calloc(1, size);
+    }
+    Uint8 *table = (Uint8 *)SDL_malloc(size);
+    if (table) {
+        const RustV_Buffer target = { table, size };
+        if (!rv_sdl_index_colors(RustV_Colors(src), RustV_Format(dst), RustV_RGBA(r, g, b, a), target)) {
+            SDL_free(table);
+            SDL_SetError("Invalid pixel format or indexed palette");
+            return NULL;
+        }
+    }
+    return table;
+}

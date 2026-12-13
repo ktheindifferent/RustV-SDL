@@ -139,3 +139,59 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
 {
     blit(info, true);
 }
+
+#if defined(SDL_HAVE_BLIT_0) || defined(SDL_HAVE_BLIT_1)
+SDL_COMPILE_TIME_ASSERT(rv_indexed, SDL_COPY_RLE_MASK == 0x7000 && SDL_COPY_BLEND == 16);
+
+static void indexed(SDL_BlitInfo *info)
+{
+    if (info->dst_w <= 0 || info->dst_h <= 0 ||
+        info->dst_w != info->src_w || info->dst_h != info->src_h) {
+        return;
+    }
+    const int bits = info->src_fmt->bits_per_pixel;
+    const int leading = bits == 8 ? 0 : info->leading_skip;
+    const int bytes = info->dst_fmt->bytes_per_pixel;
+    if (bits < 1 || bits > 8 || leading < 0 || leading >= 8 / bits || bytes < 1 || bytes > 4) {
+        return;
+    }
+    const rv_SdlRows from = rows(info->src_w, info->src_h, info->src_pitch);
+    const rv_SdlRows to = rows(info->dst_w, info->dst_h, info->dst_pitch);
+    const Uint8 *src = info->src + (from.p_bottom_up ? (ptrdiff_t)(info->src_h - 1) * info->src_pitch : 0);
+    Uint8 *dst = info->dst + (to.p_bottom_up ? (ptrdiff_t)(info->dst_h - 1) * info->dst_pitch : 0);
+    const Uint64 row = ((from.p_plane.p_width + leading) * bits + 7) / 8;
+    const RustV_View input = { src, (from.p_plane.p_height - 1) * from.p_plane.p_pitch + row };
+    const RustV_Buffer output = { dst, span(to, info->dst_fmt) };
+    const RustV_View map = { info->table, info->table ? (Uint64)256 * (bytes == 3 ? 4 : bytes) : 0 };
+    const rv_SdlBitmap bitmap = { (Uint64)bits, SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321,
+                                  (Uint64)leading };
+    const rv_SdlCopy op = { (Uint32)info->flags, info->a, info->colorkey };
+    rv_sdl_blit_indexed(input, from, bitmap, palette_view(info->src_pal), map,
+                        output, to, format_view(info->dst_fmt), op);
+}
+
+static SDL_BlitFunc choose_indexed(SDL_Surface *surface, bool bitmap)
+{
+    const SDL_BlitInfo *info = &surface->map.info;
+    const int bits = SDL_BITSPERPIXEL(surface->format);
+    const int bytes = SDL_BYTESPERPIXEL(info->dst_fmt->format);
+    if (!SDL_ISPIXELFORMAT_INDEXED(surface->format) || (bits < 8) != bitmap) {
+        return NULL;
+    }
+    return rv_sdl_index_mode(bits, bytes, (Uint32)info->flags, info->a) ? indexed : NULL;
+}
+
+#ifdef SDL_HAVE_BLIT_0
+SDL_BlitFunc SDL_CalculateBlit0(SDL_Surface *surface)
+{
+    return choose_indexed(surface, true);
+}
+#endif
+
+#ifdef SDL_HAVE_BLIT_1
+SDL_BlitFunc SDL_CalculateBlit1(SDL_Surface *surface)
+{
+    return choose_indexed(surface, false);
+}
+#endif
+#endif
