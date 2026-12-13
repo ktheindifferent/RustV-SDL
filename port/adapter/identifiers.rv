@@ -1,0 +1,96 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+use core::{ffi::{c_char, c_int, CStr}, ptr};
+
+// SDL_GUID passes a 16-byte array by value. Its textual form is in array
+// order and independent of the machine's integer byte order.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct Guid {
+    [u8; 16] data,
+}
+
+fn hex_digit(u8 nibble) -> u8 {
+    if nibble < 10 { b'0' + nibble } else { b'a' + (nibble - 10) }
+}
+
+fn nibble(u8 c) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        b'A'..=b'F' => c - b'A' + 10,
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GUIDToString_REAL(Guid guid, *mut c_char output, c_int capacity) {
+    if output.is_null() || capacity <= 0 { return; }
+    let mut dst = output.cast::<u8>();
+    // Write complete pairs only. Reserve the terminator even at size one.
+    for value in guid.data.into_iter().take((capacity as usize - 1) / 2) {
+        unsafe {
+            dst.write(hex_digit(value >> 4));
+            dst.add(1).write(hex_digit(value & 15));
+            dst = dst.add(2);
+        }
+    }
+    unsafe { dst.write(0) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_StringToGUID_REAL(*const c_char input) -> Guid {
+    let mut guid = Guid::default();
+    if !input.is_null() {
+        let mut next = input.cast::<u8>();
+        for value in &mut guid.data {
+            unsafe {
+                let high = next.read();
+                if high == 0 { break; }
+                let low = next.add(1).read();
+                if low == 0 { break; }
+                *value = (nibble(high) << 4) | nibble(low);
+                next = next.add(2);
+            }
+        }
+    }
+    guid
+}
+
+// The delimiter set can change between calls. A caller-owned cursor keeps
+// simultaneous tokenizations independent, including nested parsing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strtok_r_REAL(
+    *mut c_char text, *const c_char delimiters, *mut *mut c_char saved,
+) -> *mut c_char {
+    if saved.is_null() || delimiters.is_null() { return ptr::null_mut(); }
+    let mut next = if text.is_null() { unsafe { *saved } } else { text };
+    if next.is_null() { return ptr::null_mut(); }
+    let mut set = [0u64; 4];
+    for &c in unsafe { CStr::from_ptr(delimiters) }.to_bytes() {
+        set[(c >> 6) as usize] |= 1u64 << (c & 63);
+    }
+    let mut token = ptr::null_mut::<c_char>();
+    unsafe {
+        loop {
+            let c = next.read() as u8;
+            if c == 0 { break; }
+            if set[(c >> 6) as usize] & (1u64 << (c & 63)) != 0 {
+                if !token.is_null() {
+                    next.write(0);
+                    next = next.add(1);
+                    break;
+                }
+            } else if token.is_null() {
+                token = next;
+            }
+            next = next.add(1);
+        }
+        *saved = next;
+    }
+    token
+}

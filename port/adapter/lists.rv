@@ -1,0 +1,76 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+use super::{SDL_free_REAL, SDL_malloc_REAL};
+use core::{ffi::c_void, mem::size_of, ptr};
+
+// Internal layout shared with SDL_list.h. The list owns the nodes only.
+#[repr(C)]
+pub struct Node {
+    *mut c_void entry,
+    *mut Node next,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ListAdd(*mut *mut Node head, *mut c_void entry) -> bool {
+    if head.is_null() { return false; }
+    let node = unsafe { SDL_malloc_REAL(size_of::<Node>()) }.cast::<Node>();
+    if node.is_null() { return false; }
+    unsafe {
+        node.write(Node { entry, next: *head });
+        *head = node;
+    }
+    true
+}
+
+// New items are linked at the front. Remove the last item for FIFO order.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ListPop(*mut *mut Node head, *mut *mut c_void entry) {
+    if head.is_null() { return; }
+    let mut link = head;
+    unsafe {
+        while !(*link).is_null() {
+            let node = *link;
+            if (*node).next.is_null() {
+                if !entry.is_null() { *entry = (*node).entry; }
+                *link = ptr::null_mut();
+                SDL_free_REAL(node.cast());
+                return;
+            }
+            link = &raw mut (*node).next;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ListRemove(*mut *mut Node head, *mut c_void entry) {
+    if head.is_null() { return; }
+    let mut link = head;
+    unsafe {
+        while !(*link).is_null() {
+            let node = *link;
+            if (*node).entry == entry {
+                *link = (*node).next;
+                SDL_free_REAL(node.cast());
+                return;
+            }
+            link = &raw mut (*node).next;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ListClear(*mut *mut Node head) {
+    if head.is_null() { return; }
+    unsafe {
+        let mut node = head.replace(ptr::null_mut());
+        while !node.is_null() {
+            let next = (*node).next;
+            SDL_free_REAL(node.cast());
+            node = next;
+        }
+    }
+}

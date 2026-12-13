@@ -35,6 +35,7 @@ add_custom_target(rustv_sdl_kernels DEPENDS "${rustv_object}" "${rustv_header}")
 set_source_files_properties("${rustv_object}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
 include("${rustv_port}/cmake/Overlay.cmake")
+include("${rustv_port}/cmake/Native.cmake")
 
 function(rustv_sdl_link)
     set_source_files_properties("${SDL3_SOURCE_DIR}/src/video/SDL_rect.c"
@@ -75,7 +76,7 @@ function(rustv_sdl_link)
     foreach(library SDL3-static SDL3-shared)
         if(TARGET ${library})
             add_dependencies(${library} rustv_sdl_kernels)
-            target_sources(${library} PRIVATE ${rustv_adapters} ${rustv_overlays} "${rustv_object}")
+            target_sources(${library} PRIVATE ${rustv_adapters} ${rustv_overlays} "${rustv_object}" ${rustv_native_object})
             target_include_directories(${library} PRIVATE "${rustv_gen}")
         endif()
     endforeach()

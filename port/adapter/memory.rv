@@ -1,0 +1,76 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+use super::{SDL_free_REAL, SDL_malloc_REAL};
+use core::{ffi::{c_int, c_void}, mem::size_of, ptr};
+
+// As in the public API, an empty operation never accesses either pointer.
+// The caller supplies readable/writable ranges. Only memmove may overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_memcpy_REAL(*mut c_void dst, *const c_void src, usize len) -> *mut c_void {
+    if len != 0 && !ptr::eq(dst, src) {
+        unsafe { ptr::copy_nonoverlapping(src.cast::<u8>(), dst.cast(), len) };
+    }
+    dst
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_memmove_REAL(*mut c_void dst, *const c_void src, usize len) -> *mut c_void {
+    if len != 0 {
+        unsafe { ptr::copy(src.cast::<u8>(), dst.cast(), len) };
+    }
+    dst
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_memset_REAL(*mut c_void dst, c_int value, usize len) -> *mut c_void {
+    if len != 0 {
+        unsafe { ptr::write_bytes(dst.cast::<u8>(), value as u8, len) };
+    }
+    dst
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_memset4_REAL(*mut c_void dst, u32 word, usize words) -> *mut c_void {
+    for i in 0..words {
+        unsafe { dst.cast::<u32>().add(i).write_unaligned(word) };
+    }
+    dst
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_aligned_alloc_REAL(usize alignment, usize size) -> *mut c_void {
+    let header = size_of::<*mut c_void>();
+    let align = alignment.max(header);
+    // Always provide zeroed trailing padding, even for aligned input sizes.
+    let padding = align - size % align;
+    let total = size.checked_add(align)
+        .and_then(|n| n.checked_add(header))
+        .and_then(|n| n.checked_add(padding));
+    let Some(bytes) = total else { return ptr::null_mut() };
+    let original = unsafe { SDL_malloc_REAL(bytes) };
+    if original.is_null() { return original; }
+
+    // Work relative to the original allocation. Arbitrary alignment may
+    // leave the hidden header unaligned for a pointer-sized operation.
+    unsafe {
+        let first = original.cast::<u8>().add(header);
+        let data = first.add(align - first.addr() % align);
+        data.sub(header).cast::<*mut c_void>().write_unaligned(original);
+        ptr::write_bytes(data.add(size), 0, padding);
+        data.cast()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_aligned_free_REAL(*mut c_void memory) {
+    if !memory.is_null() {
+        unsafe {
+            let original = memory.cast::<*mut c_void>().sub(1).read_unaligned();
+            SDL_free_REAL(original);
+        }
+    }
+}

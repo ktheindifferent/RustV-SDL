@@ -1,0 +1,140 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+//! In-place ordering and search over C records. Retain SDLCALL callback
+//! signatures and userdata without converting a function pointer to data.
+use core::{ffi::{c_int, c_void}, ptr};
+
+type Compare = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
+type CompareWith = unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) -> c_int;
+
+enum Order {
+    Plain(Compare),
+    With(CompareWith, *mut c_void),
+}
+
+impl Order {
+    unsafe fn compare(&self, *const c_void a, *const c_void b) -> c_int {
+        unsafe {
+            match *self {
+                Self::Plain(call) => call(a, b),
+                Self::With(call, data) => call(data, a, b),
+            }
+        }
+    }
+}
+
+struct Records {
+    *mut u8 data,
+    usize width,
+    Order order,
+}
+
+impl Records {
+    // The caller supplies count writable records. Only indices below count
+    // reach these operations, even if a comparator is inconsistent.
+    unsafe fn less(&self, usize a, usize b) -> bool {
+        unsafe {
+            let left = self.data.add(a * self.width);
+            let right = self.data.add(b * self.width);
+            self.order.compare(left.cast(), right.cast()) < 0
+        }
+    }
+
+    unsafe fn swap(&self, usize a, usize b) {
+        // Byte-wise movement also supports misaligned and padded records.
+        unsafe {
+            ptr::swap_nonoverlapping(self.data.add(a * self.width),
+                                     self.data.add(b * self.width), self.width);
+        }
+    }
+
+    unsafe fn sift(&self, usize start, usize count) {
+        let mut parent = start;
+        while parent < count / 2 {
+            let mut child = parent * 2 + 1;
+            unsafe {
+                if child + 1 < count && self.less(child, child + 1) { child += 1; }
+                if !self.less(parent, child) { break; }
+                self.swap(parent, child);
+            }
+            parent = child;
+        }
+    }
+
+    unsafe fn sort(&self, usize count) {
+        if count < 2 || self.data.is_null() || self.width == 0 ||
+           count > (isize::MAX as usize) / self.width { return; }
+        // Tiny arrays are common in event and display enumeration. Larger
+        // arrays use a binary heap with bounded comparisons and no allocation.
+        unsafe {
+            if count <= 16 {
+                for i in 1..count {
+                    let mut j = i;
+                    while j > 0 && self.less(j, j - 1) {
+                        self.swap(j, j - 1);
+                        j -= 1;
+                    }
+                }
+            } else {
+                for i in (0..count / 2).rev() { self.sift(i, count); }
+                for end in (1..count).rev() {
+                    self.swap(0, end);
+                    self.sift(0, end);
+                }
+            }
+        }
+    }
+}
+
+unsafe fn search(*const c_void key, *const c_void base, usize count, usize width, Order order) -> *mut c_void {
+    if base.is_null() || width == 0 || count > (isize::MAX as usize) / width {
+        return ptr::null_mut();
+    }
+    let mut lo = 0;
+    let mut hi = count;
+    while lo < hi {
+        // Match SDL's upper middle choice for an even number of candidates.
+        let mid = lo + (hi - lo) / 2;
+        let pivot = unsafe { base.cast::<u8>().add(mid * width).cast() };
+        let cmp = unsafe { order.compare(key, pivot) };
+        if cmp == 0 { return pivot.cast_mut(); }
+        if cmp < 0 { hi = mid; } else { lo = mid + 1; }
+    }
+    ptr::null_mut()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_qsort_REAL(*mut c_void base, usize count, usize width, option<Compare> compare) {
+    if let Some(call) = compare {
+        let records = Records { data: base.cast(), width, order: Order::Plain(call) };
+        unsafe { records.sort(count) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_qsort_r_REAL(*mut c_void base, usize count, usize width,
+                                          option<CompareWith> compare, *mut c_void data) {
+    if let Some(call) = compare {
+        let records = Records { data: base.cast(), width, order: Order::With(call, data) };
+        unsafe { records.sort(count) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_bsearch_REAL(*const c_void key, *const c_void base, usize count,
+                                          usize width, option<Compare> compare) -> *mut c_void {
+    let Some(call) = compare else { return ptr::null_mut() };
+    unsafe { search(key, base, count, width, Order::Plain(call)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_bsearch_r_REAL(*const c_void key, *const c_void base, usize count,
+                                            usize width, option<CompareWith> compare,
+                                            *mut c_void data) -> *mut c_void {
+    let Some(call) = compare else { return ptr::null_mut() };
+    unsafe { search(key, base, count, width, Order::With(call, data)) }
+}

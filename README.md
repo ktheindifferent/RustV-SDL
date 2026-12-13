@@ -4,13 +4,13 @@ A private downstream port of SDL3 for RustV and LanternEngine. This is an indepe
 
 ## Build RustV-SDL
 
-Use [RustV 0.0.2](https://github.com/ktheindifferent/RustV/releases/tag/v0.0.2) with `build-lib`, `emit-header` and the native buffer and Unicode operations. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain and SDL3's Linux build dependencies. No Cargo project is required to build RustV-SDL.
+Use [RustV 0.0.2](https://github.com/ktheindifferent/RustV/releases/tag/v0.0.2) with `rustv1` and `rustv-import` from the same SDK. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain, an edition 2024 `rustc` and SDL3's Linux build dependencies. The build uses no Cargo project or external Rust crates.
 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DRUSTV_COMPILER=/absolute/path/to/rustv1
-cmake --build build/port --target SDL3-shared testautomation testyuv rustv-sdl-smoke
-ctest --test-dir build/port --output-on-failure -R '^static-renderer$'
+cmake --build build/port --target SDL3-shared testautomation testyuv rustv-sdl-smoke rustv-sdl-native-abi
+ctest --test-dir build/port --output-on-failure -R '^(static-renderer|native-abi)$'
 (cd build/port/upstream && SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy \
   ./test/testautomation --filter Rect --seed RVSDL3414)
 (cd build/port/upstream && SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy \
@@ -20,6 +20,18 @@ ctest --test-dir build/port --output-on-failure -R '^static-renderer$'
 Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers. The [CMake integration](port/cmake/RustVSDL.cmake) builds the RustV functions, extracts their position-independent object, and inserts it into the SDL static and shared libraries. The [C adapters](port/adapter) translate SDL's pointers, report parameter errors and write results. The original implementations of ported files are excluded from the link.
 
 ## What runs in RustV
+
+The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [Linux build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles one position-independent `no_std` object for both libraries. It calls SDL’s allocator and platform math library. The public dynamic API table stays in place.
+
+- [Memory](port/adapter/memory.rv) handles overlapping moves, byte and word fills, aligned allocations, padding and overflow checks.
+- [Ordering](port/adapter/sort.rv) handles ordinary and userdata callbacks on arbitrary records. Short arrays use insertion sort and larger arrays use an in-place heap. Search returns a pointer into the caller’s original records.
+- [Lists](port/adapter/lists.rv) manage SDL nodes, preserving caller ownership of entries. [Identifiers](port/adapter/identifiers.rv) implement GUID conversion and independent tokenizer cursors. [Standard operations](port/adapter/standard.rv) implement ASCII classification and single and double precision math.
+
+Run the [native ABI probe](tests/native_abi.c) through CTest. After building the original libraries below, compare exported symbol versions, static archive membership and numeric results with
+
+```sh
+python3 tests/native_abi.py build/reference build/port/upstream
+```
 
 [String operations](port/src/string.rv) and [Unicode](port/src/unicode.rv) handle narrow and wide comparisons, searches, bounded copies, UTF-8 stepping, case folding, character conversion, byte transformations and integer formatting. The [C boundary](port/adapter/rv_string.h) measures NUL-terminated strings, manages SDL allocations, and returns pointers into the original storage. RustV compares streams of folded scalars directly, including expansions of up to three code points. It reproduces SDL 3.4.14’s five-bit second-byte mask for four-byte sequences and its truncation behavior. For strict scalar validation use `native.utf8_codepoint` directly.
 

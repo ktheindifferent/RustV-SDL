@@ -1,0 +1,108 @@
+"""Check SDL's public symbol versions, native archive members and numeric API."""
+# SPDX-License-Identifier: Zlib
+import argparse
+from collections import defaultdict
+import ctypes as c
+import math
+from pathlib import Path
+import random
+import subprocess
+
+
+def symbols(library, *options):
+    return subprocess.check_output(["nm", *options, library], text=True).splitlines()
+
+
+def members(archive):
+    result = defaultdict(set)
+    for line in symbols(archive, "-A", "-g", "--defined-only"):
+        _, member, description = line.rsplit(":", 2)
+        result[member].add(description.split()[-1])
+    return result
+
+
+def check_link(reference, port):
+    # Include the ELF symbol version and binding in the comparison.
+    def exports(directory):
+        return {tuple(line.split()[-2:]) for line in
+                symbols(directory / "libSDL3.so", "-D", "--defined-only")}
+
+    want, got = exports(reference), exports(port)
+    if want != got:
+        raise AssertionError(f"missing {want - got}, added {got - want}")
+    old, new = members(reference / "libSDL3.a"), members(port / "libSDL3.a")
+    required = set()
+    for name in ("guid", "list", "memcpy", "memmove", "memset", "qsort", "stdlib", "strtokr"):
+        member = f"SDL_{name}.c.o"
+        if member not in old or member in new:
+            raise AssertionError(f"unexpected archive membership for {member}")
+        required.update(old[member])
+    provided = new["rustv_native.o"]
+    if required - provided:
+        raise AssertionError(f"missing native symbols {required - provided}")
+    for line in symbols(port / "libSDL3.a", "-A", "-u"):
+        if ":rustv_native.o:" in line and line.split()[-1].startswith(("_R", "_ZN", "rust_")):
+            raise AssertionError(f"unresolved Rust runtime dependency {line}")
+    print(f"Matched {len(want)} shared symbols and {len(required)} native replacements")
+
+
+def compare(libraries):
+    rng = random.Random(0x3414)
+    count = 0
+
+    def test(name, kind, arguments, cases, fraction=False):
+        nonlocal count
+        functions = [getattr(lib, "SDL_" + name) for lib in libraries]
+        for function in functions:
+            function.restype = kind
+            function.argtypes = arguments
+
+        def call(function, values):
+            if fraction:
+                whole = kind()
+                part = function(*values, c.byref(whole))
+                return bytes(kind(part)), bytes(whole)
+            return bytes(kind(function(*values)))
+
+        for values in cases:
+            left, right = (call(function, values) for function in functions)
+            if left != right:
+                raise AssertionError(f"SDL_{name}{values}: {left!r} != {right!r}")
+            count += 1
+
+    for name in ("abs isalpha isalnum isdigit isxdigit ispunct isupper islower isgraph "
+                 "iscntrl isspace isprint isblank toupper tolower").split():
+        test(name, c.c_int, [c.c_int], ((i,) for i in range(-1024, 1025)))
+
+    for kind, suffix in [(c.c_double, ""), (c.c_float, "f")]:
+        values = [-0.0, 0.0, 1.0, -1.0, -0.5, 0.5, math.pi, 1e-35, -1e-35,
+                  1e30, -1e30, math.inf, -math.inf, math.nan]
+        values += [rng.uniform(-16, 16) for _ in range(1024)]
+        single = [(x,) for x in values]
+        pairs = list(zip(values, reversed(values)))
+        pairs += [(x, y) for x in values[:14] for y in values[:14]]
+        for name in ("acos asin atan ceil cos exp fabs floor log log10 "
+                     "round sin sqrt tan trunc").split():
+            test(name + suffix, kind, [kind], single)
+        for name in ("atan2", "copysign", "fmod", "pow"):
+            test(name + suffix, kind, [kind, kind], pairs)
+        for name in ("isinf", "isnan"):
+            test(name + suffix, c.c_int, [kind], single)
+        test("lround" + suffix, c.c_long, [kind], [(x,) for x in values if abs(x) < 1e12])
+        test("scalbn" + suffix, kind, [kind, c.c_int],
+             [(x, rng.randrange(-1100, 1101)) for x in values])
+        test("modf" + suffix, kind, [kind, c.POINTER(kind)], single, True)
+    print(f"Matched {count} math and character classification results")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path, help="original SDL build directory")
+    parser.add_argument("port", type=Path, help="RustV-SDL build directory containing libSDL3.so")
+    args = parser.parse_args()
+    check_link(args.reference, args.port)
+    compare([c.CDLL(str((path / "libSDL3.so").resolve())) for path in (args.reference, args.port)])
+
+
+if __name__ == "__main__":
+    main()
