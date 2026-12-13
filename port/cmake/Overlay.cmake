@@ -57,6 +57,11 @@ rustv_source_begin(time/unix/SDL_systime.c a461ed2d54ce3d395e356c7ab8c75168f5410
 rustv_replace("bool SDL_TimeToDateTime(" "#endif // SDL_TIME_UNIX" rv_systime.h)
 rustv_source_end(RustV_systime)
 
+rustv_source_begin(timer/SDL_timer.c c7092989829f2470a582e1fde9bcc65db72446b8be0da45969da98aaecf4e197)
+rustv_replace("#ifdef USE_128BIT_MATH" "#if defined(SDL_TIMER_WINDOWS)" rv_tick_state.h)
+rustv_replace("void SDL_InitTicks(void)" "" rv_ticks.h)
+rustv_source_end(RustV_timer)
+
 rustv_source_begin(render/SDL_render.c 6338807b452872ed180b60454d4e0dd5ab645469be6545b3944b22ffdb9fc312)
 rustv_replace("static void UpdatePixelViewport(" "static bool QueueCmdSetViewport(" rv_viewport.h)
 rustv_replace("static void UpdatePixelClipRect(" "static bool QueueCmdSetClipRect(" "")
