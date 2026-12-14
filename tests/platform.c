@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define CHECK(expr) do { \
@@ -111,15 +112,37 @@ static int check_async(const char *path)
     return 0;
 }
 
+static int check_paths(int fd, const char *path)
+{
+    SDL_PathInfo info;
+    struct stat st;
+    /* A sparse file also checks the width of the size and offset fields. */
+    const off_t length = ((off_t)1 << 33) + 19;
+    const struct timespec times[2] = { { 1234567890, 123456789 }, { 1700000000, 876543210 } };
+    CHECK(ftruncate(fd, length) == 0);
+    CHECK(futimens(fd, times) == 0);
+    CHECK(fstat(fd, &st) == 0);
+    CHECK(SDL_GetPathInfo(path, &info));
+    CHECK(info.type == SDL_PATHTYPE_FILE && info.size == (Uint64)length);
+    CHECK(info.access_time == st.st_atim.tv_sec * SDL_NS_PER_SECOND + st.st_atim.tv_nsec);
+    CHECK(info.modify_time == st.st_mtim.tv_sec * SDL_NS_PER_SECOND + st.st_mtim.tv_nsec);
+    CHECK(SDL_GetPathInfo("/tmp", &info));
+    CHECK(info.type == SDL_PATHTYPE_DIRECTORY);
+    CHECK(ftruncate(fd, 0) == 0);
+    return 0;
+}
+
 static int check_process(const char *self)
 {
-    const char *args[] = { self, "--echo", NULL };
+    /* With user-mode emulation a spawned child may need its own interpreter. */
+    const char *runner = getenv("RUSTV_SDL_TEST_EMULATOR");
+    const char *args[] = { runner, self, "--echo", NULL };
     struct sigaction disposition = {0};
     sigemptyset(&disposition.sa_mask);
     disposition.sa_handler = application_handler;
     CHECK(sigaction(SIGPIPE, &disposition, NULL) == 0);
     CHECK(SDL_Init(0));
-    SDL_Process *child = SDL_CreateProcess(args, true);
+    SDL_Process *child = SDL_CreateProcess(runner ? args : args + 1, true);
     CHECK(child);
     CHECK(sigaction(SIGPIPE, NULL, &disposition) == 0);
     CHECK(disposition.sa_handler == application_handler);
@@ -156,10 +179,13 @@ int main(int argc, char **argv)
     char path[] = "/tmp/rustv-async-XXXXXX";
     int fd = mkstemp(path);
     CHECK(fd >= 0);
+    int result = check_paths(fd, path);
     close(fd);
-    int result = check_async(path);
+    if (result == 0) {
+        result = check_async(path);
+    }
     unlink(path);
     CHECK(result == 0);
-    puts("Signal dispositions, quit events, child process I/O and asynchronous reads passed");
+    puts("Signal dispositions, quit events, child process I/O, path metadata and asynchronous reads passed");
     return 0;
 }

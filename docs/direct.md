@@ -34,6 +34,7 @@ selects its own target packs.
 | `RUSTV_SDL_TARGET` | Backend target | Other tools | Output beside `libSDL3.a` |
 | --- | --- | --- | --- |
 | `linux` | `x86_64-unknown-linux-gnu` | glibc, `ar` and `cc` | `libSDL3.so.0.4.14` and symlinks |
+| [`linux-arm64`](linux-arm64.md) | `aarch64-unknown-linux-gnu` | ARM64 glibc, cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
 | `windows` | `x86_64-pc-windows-gnu` | MinGW-w64 GCC and binutils | `SDL3.dll` and `libSDL3.dll.a` |
 | `android` | `aarch64-linux-android` | NDK r27, `ANDROID_NDK_HOME` | `libSDL3.so` for arm64-v8a, API 21 |
 | `wasm` | `wasm32-unknown-emscripten` | active Emscripten SDK and Python 3 | static library only |
@@ -55,8 +56,9 @@ Emscripten build. Reconfigure and rebuild to switch profiles. CMake
 recreates the archive to prevent disabled devices from surviving the switch.
 
 The direct profiles fix the SDL version, driver configuration and platform
-ABI. The Linux build can use the stable System V entry points or native
-variadic functions. It rejects a request for a C fallback. For custom SDL
+ABI. Linux x86-64 can use the stable System V entry points or native
+variadic functions. Linux ARM64 shares its AAPCS64 variadic entry points
+with Android. Both architectures build the full API in RustV. For custom SDL
 options and compile-time header comparisons see the [Linux](linux.md)
 and [cross-build](cross.md) guides.
 
@@ -77,6 +79,9 @@ invocation. Set `RUSTV_SDL_PROFILE=full` for the full driver set. Select
 a cache with `RUSTV_SDL_TARGET_DIR`. Set `RUSTV_SDL_DIRECT_DIR` to reuse an
 existing matching direct build directory. With `RUSTV_SDL_DIRECT=0` or
 the variable unset, the helper uses the upstream CMake integration.
+Use `RUSTV_SDL_VARIADIC=SYSV` if you need to select the stable System V
+entry points on Linux x86-64. With `--target aarch64-unknown-linux-gnu` the
+helper selects [Linux ARM64](linux-arm64.md) and its AAPCS64 entry points.
 
 On Android, `tools/cargo.sh rustc --target aarch64-linux-android --lib
 --crate-type cdylib` links a dynamic SDL. Package the build directory's

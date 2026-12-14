@@ -1,0 +1,87 @@
+# Linux ARM64
+
+Cross-compile SDL 3.4.14 for little-endian Linux on ARM64 with glibc. Use
+a Linux x86-64 host, the RustV 0.0.2 development SDK, a matching backend
+with `aarch64-unknown-linux-gnu` installed, CMake, Ninja and the ARM64 GNU
+toolchain with its target libc. No target headers or C sources from SDL are
+needed for the library.
+
+```sh
+export RUSTV_COMPILER=/absolute/path/to/rustv1
+export RUSTV_NATIVE_RUSTC="$(command -v rustc)"
+cmake -S port/cmake -B build/arm64 -G Ninja \
+  -DRUSTV_SDL_TARGET=linux-arm64 -DRUSTV_SDL_PROFILE=full
+cmake --build build/arm64 --parallel 4
+cmake --install build/arm64 --prefix "$PWD/build/arm64-install"
+```
+
+The full build provides 36 RustV objects, `libSDL3.a` and a versioned
+`libSDL3.so.0`. CMake finds `aarch64-linux-gnu-ar` or `llvm-ar` and
+`aarch64-linux-gnu-gcc`. To use a different linker driver, set
+`-Drv_link=/path/to/driver` to a compiler wrapper with the ARM64 target,
+linker and sysroot configured. See [direct builds](direct.md) for profiles,
+installation and common options.
+
+## Build a client
+
+A Cargo project with the SDL 3.4.14 bindings can use the [helper](../tools/cargo.sh).
+From the client checkout, provide cross compilers for any other dependencies.
+
+```sh
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+export CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
+export RUSTV_SDL_DIRECT=1
+/absolute/path/to/RustV-SDL/tools/cargo.sh build --target aarch64-unknown-linux-gnu
+```
+
+The helper defaults to the 29-object engine profile. Set
+`RUSTV_SDL_PROFILE=full` to enable additional devices. A separate output
+directory per target keeps incompatible archives apart.
+
+## Verify the ABI
+
+The [ARM64 probes](../tests/linux_arm64.py) compare to an unmodified
+ARM64 build of the SDL sources in `upstream/`. The reference directory
+must contain the static and shared libraries and, for `--automation`,
+`libSDL3_test.a`. Use a cross CMake configuration with the same toolchain
+and target libc as the port. For a headless reference build run
+
+```sh
+export PKG_CONFIG_LIBDIR=/usr/aarch64-linux-gnu/lib/pkgconfig
+cmake -S upstream -B build/reference-arm64 -G Ninja \
+  -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+  -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+  -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ -DCMAKE_BUILD_TYPE=Release \
+  -DSDL_SHARED=ON -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=ON -DSDL_TESTS=ON \
+  -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF \
+  -DSDL_KMSDRM=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_VULKAN=OFF \
+  -DSDL_LIBUDEV=OFF -DSDL_DBUS=OFF
+cmake --build build/reference-arm64 --parallel 4 \
+  --target SDL3-shared SDL3-static SDL3_test
+export QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
+python3 tests/linux_arm64.py build/reference-arm64 build/arm64 --automation
+```
+
+Set `QEMU_LD_PREFIX` to a complete ARM64 userland with the loader, glibc,
+character converters and driver libraries. It must remain available to
+the subprocess launched by the process test. Use `--cc` to pass a
+different driver, `--runner` to select a QEMU wrapper, or `--runner ''`
+for native execution. A wrapper must propagate SDL's CPU masks, expose
+the adjacent `libSDL3.so.0` to the automation client, and set
+`RUSTV_SDL_TEST_EMULATOR` to a runnable interpreter inside its environment.
+
+The probes compare the 1,271 versioned functions, CPU masks, PNG output,
+variadic calls, floating-point results, hash operations, filesystem,
+processes and startup. The full test builds one automation executable
+and exercises it against each shared library. With dummy audio and video
+under QEMU, both reported 362 passes and the same 14 skips out of 376 tests.
+
+## Target details
+
+[AAPCS64](../port/adapter/aapcs64.rv) supplies the variadic register frame
+and argument cursor on Linux ARM64 and Android. Linux uses its own glibc
+[pthread](../port/adapter/SDL_sysmutex.rv) and [file layouts](../port/adapter/linux_stat.rv), native syscall
+numbers, unsigned C `char` and ARM SIMD feature detection. The architecture
+also affects floating-point contraction and the choice of NaN payload.
+Keep the bitwise math comparison enabled when changing the backend.

@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/cpuinfo/SDL_cpuinfo.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/cpuinfo/SDL_cpuinfo.c (Linux glibc).
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -118,6 +118,7 @@ static mut CPU_CPUIDFeatures: [c_int; 4] = [0; 4];
 static mut CPU_CPUIDMaxFunction: c_int = 0i32;
 static mut CPU_OSSavesYMM: bool = false;
 static mut CPU_OSSavesZMM: bool = false;
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn CPU_calcCPUIDFeatures() {
     static mut checked: bool = false;
     if !checked {
@@ -173,6 +174,7 @@ unsafe extern "C" fn CPU_readCPUCFG() -> c_int {
     let cfg2: u32 = 0u32;
     return cfg2 as c_int;
 }
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn CPU_haveAVX2() -> c_int {
     if CPU_OSSavesYMM as c_int != 0 && CPU_CPUIDMaxFunction >= 7i32 {
         let mut a: c_int = 0;
@@ -188,6 +190,7 @@ unsafe extern "C" fn CPU_haveAVX2() -> c_int {
     }
     return 0i32;
 }
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn CPU_haveAVX512F() -> c_int {
     if CPU_OSSavesZMM as c_int != 0 && CPU_CPUIDMaxFunction >= 7i32 {
         let mut a: c_int = 0;
@@ -216,6 +219,7 @@ pub unsafe extern "C" fn SDL_GetNumLogicalCPUCores_REAL() -> c_int {
     }
     return SDL_NumLogicalCPUCores;
 }
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn SDL_GetCPUType() -> *const c_char {
     static mut SDL_CPUType: [c_char; 13] = [0; 13];
     if SDL_CPUType[0i32 as usize] == 0 {
@@ -287,6 +291,35 @@ unsafe extern "C" fn SDL_GetCPUType() -> *const c_char {
     }
     return &raw mut SDL_CPUType as *mut c_char;
 }
+// glibc supplies this on ARM64 and on x86 processors without a known CPUID vendor.
+unsafe fn cache_line_size() -> c_int {
+    let mut cacheline_size = sysconf(_SC_LEVEL1_DCACHE_LINESIZE as c_int) as c_int;
+    if cacheline_size > 0i32 {
+        return cacheline_size
+    } else {
+        cacheline_size = SDL_CACHELINE_SIZE;
+    }
+    let f: *mut FILE = fopen(
+        c"/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size".as_ptr(),
+        c"r".as_ptr(),
+    ) as *mut FILE;
+    if !f.is_null() {
+        let mut size: c_int = 0;
+        if fscanf(f, c"%d".as_ptr(), &raw mut size) == 1i32 {
+            cacheline_size = size;
+        }
+        fclose(f);
+    }
+    cacheline_size
+}
+
+#[cfg(target_arch = "aarch64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetCPUCacheLineSize_REAL() -> c_int {
+    cache_line_size()
+}
+
+#[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_GetCPUCacheLineSize_REAL() -> c_int {
     let cpuType: *const c_char = SDL_GetCPUType();
@@ -315,23 +348,7 @@ pub unsafe extern "C" fn SDL_GetCPUCacheLineSize_REAL() -> c_int {
         d = regs.edx as c_int;
         cacheline_size = c & 0xffi32;
     } else {
-        cacheline_size = sysconf(_SC_LEVEL1_DCACHE_LINESIZE as c_int) as c_int;
-        if cacheline_size > 0i32 {
-            return cacheline_size
-        } else {
-            cacheline_size = SDL_CACHELINE_SIZE;
-        }
-        let f: *mut FILE = fopen(
-            c"/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size".as_ptr(),
-            c"r".as_ptr(),
-        ) as *mut FILE;
-        if !f.is_null() {
-            let mut size: c_int = 0;
-            if fscanf(f, c"%d".as_ptr(), &raw mut size) == 1i32 {
-                cacheline_size = size;
-            }
-            fclose(f);
-        }
+        cacheline_size = cache_line_size();
     }
     return cacheline_size;
 }
@@ -437,6 +454,18 @@ unsafe extern "C" fn SDL_CPUFeatureMaskFromHint() -> u32 {
     }
     return result_mask;
 }
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" fn SDL_GetCPUFeatures() -> u32 {
+    if SDL_CPUFeatures == SDL_CPUFEATURES_RESET_VALUE as u32 {
+        // SDL 3.4.14 enables both ARM SIMD and NEON unconditionally on ARMv8.
+        // The feature hint masks capabilities without changing allocation alignment.
+        SDL_SIMDAlignment = 16;
+        SDL_CPUFeatures = (CPU_HAS_ARM_SIMD | CPU_HAS_NEON) as u32 & SDL_CPUFeatureMaskFromHint();
+    }
+    SDL_CPUFeatures
+}
+
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn SDL_GetCPUFeatures() -> u32 {
     if SDL_CPUFeatures == SDL_CPUFEATURES_RESET_VALUE as u32 {
         CPU_calcCPUIDFeatures();

@@ -1,6 +1,6 @@
 # Linux platform port
 
-The supported native target is x86-64 Linux with glibc. Use the [direct build](direct.md) for a fixed device profile. The [integration build](../README.md#build-with-the-upstream-headers-and-tests) and [Cargo toolchain](../port/cmake/Cargo.cmake) with RustV 0.0.2 share the same SDL headers and use the usual C calling convention.
+The [direct build](direct.md) supports glibc on x86-64 and [ARM64](linux-arm64.md) with fixed device profiles. The following upstream integration instructions target x86-64. The [integration build](../README.md#build-with-the-upstream-headers-and-tests) and [Cargo toolchain](../port/cmake/Cargo.cmake) with RustV 0.0.2 share the same SDL headers and use the usual C calling convention.
 
 ## Following a call
 

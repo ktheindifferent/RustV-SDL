@@ -1,6 +1,12 @@
-# Fixed glibc x86-64 ABI. Optional graphics, input and audio libraries
+# Fixed x86-64 and ARM64 glibc ABIs. Optional graphics, input and audio libraries
 # are loaded by the drivers at run time, without host development headers.
-include(Variadic.cmake)
+if(RUSTV_SDL_TARGET STREQUAL "linux-arm64")
+    # The C va_list type and the stable entry trampolines are shared with Android.
+    set(rv_variadic ON)
+    set(rv_sysv ON)
+else()
+    include(Variadic.cmake)
+endif()
 if(NOT rv_variadic)
     message(FATAL_ERROR "The direct build needs native variadic functions. Use AUTO or SYSV.")
 endif()

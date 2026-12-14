@@ -16,7 +16,7 @@ cmake --build build/direct
 cmake --install build/direct --prefix "$PWD/build/local"
 ```
 
-Choose `windows`, `android` or `wasm` with a matching cross toolchain.
+Choose [`linux-arm64`](docs/linux-arm64.md), `windows`, `android` or `wasm` with a matching cross toolchain.
 The [guide](docs/direct.md) also shows how to select the smaller engine
 profile and link the static build directly into an existing Cargo application.
 

@@ -54,6 +54,7 @@ case ${RUSTV_SDL_DIRECT:-0} in
         triple=${triple:-${CARGO_BUILD_TARGET:-x86_64-unknown-linux-gnu}}
         case "$triple" in
             x86_64-unknown-linux-gnu) target=linux ;;
+            aarch64-unknown-linux-gnu) target=linux-arm64 ;;
             aarch64-linux-android) target=android ;;
             wasm32-unknown-emscripten) target=wasm ;;
             *) echo "No direct Cargo binding for $triple." >&2; exit 2 ;;
@@ -68,7 +69,7 @@ case ${RUSTV_SDL_DIRECT:-0} in
         # digest before Cargo decides which bindings and programs to reuse.
         env -u CMAKE_TOOLCHAIN_FILE cmake -S "$root/port/cmake" -B "$build" -G Ninja \
             -DRUSTV_SDL_TARGET="$target" -DRUSTV_SDL_PROFILE="$profile" \
-            -DRUSTV_COMPILER="$RUSTV_COMPILER" >&2
+            -DRUSTV_COMPILER="$RUSTV_COMPILER" -DRUSTV_SDL_CARGO_BUILD=ON >&2
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" \
             --target SDL3-static SDL3-cargo >&2
         exec cargo --config "$build/rustv-sdl.toml" "$@" ;;
