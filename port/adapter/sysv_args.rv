@@ -1,0 +1,107 @@
+use rust native;
+// AMD64 System V variadic entries for RustV-SDL. SPDX-License-Identifier: Zlib
+// This module is only used by the x86-64 Linux driver group on backends
+// without native C variadic definitions. Each wrapper immediately forwards
+// to the same typed V function as the compiler's own variadic lowering.
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_pointer_width = "64")))]
+compile_error!("The System V SDL adapters require x86-64 Linux.");
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub(crate) struct Arguments {
+    gp: u32,
+    fp: u32,
+    overflow: *mut u8,
+    registers: *mut u8,
+}
+const _: [(); 24] = [(); core::mem::size_of::<Arguments>()];
+const _: [(); 8] = [(); core::mem::align_of::<Arguments>()];
+
+// D-Bus and the debug-text fast path only pull an int or a pointer.
+// The argument is promoted and occupies one eight-byte slot in either case.
+pub(crate) unsafe fn next_slot(*mut Arguments args) -> *mut u8 {
+    // The entry frame and its caller's stack live until the V call returns.
+    unsafe {
+        if (*args).gp < 48 {
+            let slot = (*args).registers.add((*args).gp as usize);
+            (*args).gp += 8;
+            slot
+        } else {
+            let slot = (*args).overflow;
+            (*args).overflow = slot.add(8);
+            slot
+        }
+    }
+}
+
+// Entry stack, after subtracting 216 bytes (RSP is now 16-byte aligned)
+//   0..8      seventh V argument for a call with six fixed integers
+//   8..32     va_list, with cursor offsets relative to the register area
+//   32..80    rdi, rsi, rdx, rcx, r8, r9
+//   80..208   xmm0 through xmm7
+//   208..216  padding
+//   216..224  return address
+//   224..     caller's first argument passed in memory
+// No SDL entry in this group takes a fixed stack argument. Keep all named
+// registers live for the V call, including the two floats for debug text.
+macro_rules! sysv_call {
+    ($name:ident, $target:ident, $gp:literal, $fp:literal, $output:literal) => {
+        core::arch::global_asm!(
+            concat!(
+                ".text\n.p2align 4\n.globl ", stringify!($name), "\n",
+                ".type ", stringify!($name), ",@function\n",
+                stringify!($name), ":\n.cfi_startproc\n",
+                "endbr64\nsub rsp, 216\n.cfi_def_cfa_offset 224\n",
+                "mov [rsp+32], rdi\nmov [rsp+40], rsi\nmov [rsp+48], rdx\n",
+                "mov [rsp+56], rcx\nmov [rsp+64], r8\nmov [rsp+72], r9\n",
+                "test al, al\njz 2f\n",
+                "movaps [rsp+80], xmm0\nmovaps [rsp+96], xmm1\n",
+                "movaps [rsp+112], xmm2\nmovaps [rsp+128], xmm3\n",
+                "movaps [rsp+144], xmm4\nmovaps [rsp+160], xmm5\n",
+                "movaps [rsp+176], xmm6\nmovaps [rsp+192], xmm7\n",
+                "2:\nmov dword ptr [rsp+8], ", stringify!($gp), "\n",
+                "mov dword ptr [rsp+12], ", stringify!($fp), "\n",
+                "lea rax, [rsp+224]\nmov [rsp+16], rax\n",
+                "lea rax, [rsp+32]\nmov [rsp+24], rax\n",
+                "lea rax, [rsp+8]\nmov ", $output, ", rax\n",
+                "call {target}\nadd rsp, 216\n.cfi_def_cfa_offset 8\nret\n",
+                ".cfi_endproc\n.size ", stringify!($name), ", .-", stringify!($name), "\n",
+            ),
+            target = sym $target,
+        );
+    };
+}
+
+macro_rules! sysv_entry {
+    (SDL_RenderDebugTextFormat, $target:ident, $a:ident, $b:ident, $c:ident, $d:ident) => {
+        sysv_call!(SDL_RenderDebugTextFormat, $target, 16, 80, "rdx");
+    };
+    (SDL_RenderDebugTextFormat_REAL, $target:ident, $a:ident, $b:ident, $c:ident, $d:ident) => {
+        sysv_call!(SDL_RenderDebugTextFormat_REAL, $target, 16, 80, "rdx");
+    };
+    ($name:ident, $target:ident, $a:ident) => {
+        sysv_call!($name, $target, 8, 48, "rsi");
+    };
+    ($name:ident, $target:ident, $a:ident, $b:ident) => {
+        sysv_call!($name, $target, 16, 48, "rdx");
+    };
+    ($name:ident, $target:ident, $a:ident, $b:ident, $c:ident) => {
+        sysv_call!($name, $target, 24, 48, "rcx");
+    };
+    ($name:ident, $target:ident, $a:ident, $b:ident, $c:ident, $d:ident) => {
+        sysv_call!($name, $target, 32, 48, "r8");
+    };
+    ($name:ident, $target:ident, $a:ident, $b:ident, $c:ident, $d:ident, $e:ident) => {
+        sysv_call!($name, $target, 40, 48, "r9");
+    };
+    ($name:ident, $target:ident, $a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident) => {
+        sysv_call!($name, $target, 48, 48, "[rsp]");
+    };
+}
+
+macro_rules! variadic_api {
+    ($($name:ident($($arg:ident: $ty:ty),+) -> $result:ty => $target:ident;)+) => {
+        $(sysv_entry!($name, $target, $($arg),+);)+
+    };
+}

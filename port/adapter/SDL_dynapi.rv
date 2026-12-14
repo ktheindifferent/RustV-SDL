@@ -3315,41 +3315,55 @@ mod variadic {
         SDL_swprintf(dst: *mut wchar_t, size: usize, fmt: *const wchar_t) -> c_int => SDL_vswprintf;
         SDL_asprintf(dst: *mut *mut c_char, fmt: *const c_char) -> c_int => SDL_vasprintf;
         SDL_LogMessage(category: c_int, priority: SDL_LogPriority, fmt: *const c_char) -> () => SDL_LogMessageV;
+        SDL_Log(fmt: *const c_char) -> () => log;
+        SDL_SetError(fmt: *const c_char) -> bool => report;
+        SDL_RenderDebugTextFormat(renderer: *mut SDL_Renderer, x: f32, y: f32, fmt: *const c_char)
+            -> bool => draw;
     }
 
     // Forward to the active provider's V entries, including on the first
     // call into SDL. The priorities are checked against SDL_log.h.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn SDL_Log(*const c_char fmt, mut args: ...) {
-        SDL_LogMessageV(0, 4, fmt, (&raw mut args).cast());
+    unsafe extern "C" fn log(*const c_char fmt, *mut c_void args) {
+        SDL_LogMessageV(0, 4, fmt, args);
     }
 
-    macro_rules! log_levels {
-        ($($name:ident = $priority:literal),+) => {
-            $(
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn $name(category: c_int, fmt: *const c_char, mut args: ...) {
-                    SDL_LogMessageV(category, $priority, fmt, (&raw mut args).cast());
-                }
-            )+
+    macro_rules! log_level {
+        ($name:ident, $handler:ident, $priority:literal) => {
+            unsafe extern "C" fn $handler(category: c_int, fmt: *const c_char, args: *mut c_void) {
+                SDL_LogMessageV(category, $priority, fmt, args);
+            }
+            variadic_api! {
+                $name(category: c_int, fmt: *const c_char) -> () => $handler;
+            }
         };
     }
-    log_levels!(SDL_LogTrace = 1, SDL_LogVerbose = 2, SDL_LogDebug = 3, SDL_LogInfo = 4,
-                SDL_LogWarn = 5, SDL_LogError = 6, SDL_LogCritical = 7);
+    log_level!(SDL_LogTrace, trace, 1);
+    log_level!(SDL_LogVerbose, verbose, 2);
+    log_level!(SDL_LogDebug, debug, 3);
+    log_level!(SDL_LogInfo, info, 4);
+    log_level!(SDL_LogWarn, warn, 5);
+    log_level!(SDL_LogError, error, 6);
+    log_level!(SDL_LogCritical, critical, 7);
 
-    // A long message must be formatted a second time from a fresh list.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn SDL_SetError(*const c_char fmt, mut args: ...) -> bool {
-        let mut copy = args.clone();
-        RustV_DynamicFormat(false, core::ptr::null_mut(), 0.0, 0.0, fmt,
-                            (&raw mut args).cast(), (&raw mut copy).cast())
+    // Save the original cursor before the first formatting pass consumes
+    // arguments. Keep the copy alive for the entire call into the provider.
+    unsafe fn format(
+        bool render, *mut SDL_Renderer renderer, f32 x, f32 y, *const c_char fmt, *mut c_void args,
+    ) -> bool {
+        #[cfg(rv_sysv)]
+        let mut copy = *args.cast::<crate::varargs::sysv::Arguments>();
+        #[cfg(not(rv_sysv))]
+        let mut copy = (*args.cast::<core::ffi::VaList<'_>>()).clone();
+        RustV_DynamicFormat(render, renderer, x, y, fmt, args, (&raw mut copy).cast())
     }
 
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn SDL_RenderDebugTextFormat(
-        *mut SDL_Renderer renderer, f32 x, f32 y, *const c_char fmt, mut args: ...,
+    unsafe extern "C" fn report(*const c_char fmt, *mut c_void args) -> bool {
+        format(false, core::ptr::null_mut(), 0.0, 0.0, fmt, args)
+    }
+
+    unsafe extern "C" fn draw(
+        *mut SDL_Renderer renderer, f32 x, f32 y, *const c_char fmt, *mut c_void args,
     ) -> bool {
-        let mut copy = args.clone();
-        RustV_DynamicFormat(true, renderer, x, y, fmt, (&raw mut args).cast(), (&raw mut copy).cast())
+        format(true, renderer, x, y, fmt, args)
     }
 }

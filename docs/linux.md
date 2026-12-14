@@ -18,7 +18,7 @@ The [fallback math functions](../port/adapter/math.rv) use the word order of the
 
 A desktop build with the libraries listed in [Desktop.cmake](../port/cmake/Desktop.cmake) selects `X11`, `Wayland`, `Protocols`, `Kms` and `Video` together. Check the `RustV-SDL Linux subsystems` line in CMake's output. For example, disabling X11 keeps SDL's configured video drivers. The combination matters because drivers share records and a registry of the enabled backends. The [video inputs](../port/cmake/VideoSources.cmake) include the shader data compiled into the renderers.
 
-[SDL_video.rv](../port/adapter/SDL_video.rv) selects a display driver. The [Wayland loader](../port/adapter/SDL_waylanddyn.rv) resolves required and optional functions, shares loaded libraries across callers and clears slots on the last unload. [RustV_render.rv](../port/adapter/RustV_render.rv) owns the renderer state and texture commands. The [variadic bridge](../port/adapter/bridge_RustV_render.h) passes a C argument list to the debug text formatter.
+[SDL_video.rv](../port/adapter/SDL_video.rv) selects a display driver. The [Wayland loader](../port/adapter/SDL_waylanddyn.rv) resolves required and optional functions, shares loaded libraries across callers and clears slots on the last unload. [RustV_render.rv](../port/adapter/RustV_render.rv) owns the renderer state and texture commands. The [rendering ABI checks](../port/adapter/bridge_RustV_render.h) verify the debug text formatter's interface and supply a C adapter when explicitly selected or needed.
 
 [Protocols](../port/adapter/protocols.rv) supplies immutable Wayland interface and message tables. Run `python3 tools/wayland.py --check` to compare them with SDL's 24 XML files. After reviewing an XML change, run the command without `--check` to update [the data](../port/adapter/protocol_data.rv) and [digests](../port/cmake/ProtocolsSources.cmake). The [protocol probe](../tests/protocols.c) reads the compiled descriptors using the system Wayland headers. It compares all 91 interfaces and 442 request and event signatures, including object references by identity.
 
@@ -43,7 +43,25 @@ SDL_VIDEO_DRIVER=x11 build/port/rustv-sdl-gpu
 
 The Linux audio drivers are separate RustV compilation units for [ALSA](../port/adapter/alsa.rv), [PulseAudio](../port/adapter/pulse.rv), [sndio](../port/adapter/sndio.rv) and [PipeWire](../port/adapter/pipewire.rv). The PipeWire driver retains the notices for the inline PipeWire and SPA routines. The [image implementation](../port/adapter/SDL_stb.rv) includes SDL's adaptations of stb_image and miniz. The [CPU probe](../port/adapter/SDL_cpuinfo.rv) uses x86-64 intrinsics and honors `SDL_CPU_FEATURE_MASK`.
 
-[Streams](../port/adapter/streams.rv) and [Surface](../port/adapter/surface.rv) replace all the executable code in their earlier partial overlays. Their C translation units verify function types and record layouts at compile time against the real headers. The [C contracts](../port/adapter/rv_contract.h) pair with RustV size, alignment and offset checks. [I/O](../port/adapter/io.rv), [logging](../port/adapter/logging.rv), [D-Bus](../port/adapter/dbus.rv), HID, rendering and public dispatch share the [RustV variadic definitions](../port/adapter/varargs.rv). The [configure probe](../port/cmake/Variadic.cmake) checks typed argument access, size and alignment and a copy of the argument list. Public entry points forward to the selected provider. Long formatted messages retry with a fresh list. The tests compare mixed integer and floating-point calls, wide strings, log output and rendered text.
+[Streams](../port/adapter/streams.rv) and [Surface](../port/adapter/surface.rv) replace all the executable code in their earlier partial overlays. Their C translation units verify function types and record layouts at compile time against the real headers. The [C contracts](../port/adapter/rv_contract.h) pair with RustV size, alignment and offset checks. [I/O](../port/adapter/io.rv), [logging](../port/adapter/logging.rv), [D-Bus](../port/adapter/dbus.rv), HID, rendering and public dispatch share the [RustV variadic definitions](../port/adapter/varargs.rv). The [configure probe](../port/cmake/Variadic.cmake) checks the selected backend for native C variadic syntax, typed access, copying, size and alignment. Public entry points forward to the selected provider. Long formatted messages retry with a fresh list. The tests compare mixed integer and floating-point calls, wide strings, log output and rendered text.
+
+On Linux x86-64 the [System V implementation](../port/adapter/sysv_args.rv)
+also works with stable edition 2024 backends. It saves the six integer and
+eight floating-point argument registers, accounts for the named parameters
+and passes a cursor to the matching V function. The debug text entry takes two
+fixed floats. D-Bus calls can exhaust the integer registers before the first
+optional argument. The tests cover both cases and arguments on the stack.
+
+| `RUSTV_SDL_VARIADIC` | Selection |
+| --- | --- |
+| `AUTO` (default) | Try compiler support, then System V, then C compatibility adapters. |
+| `ON` | Require either RustV implementation. |
+| `SYSV` | Require the System V implementation. |
+| `OFF` | Use the seven C adapters for comparison. |
+
+Use `python3 tests/native_abi.py --require-rustv build/reference build/port/upstream`
+to reject residual SDL implementation code in either original or generated
+C objects. The compile-time header checks should have no executable symbols.
 
 [Software](../port/adapter/software.rv) supplies the native entry points for the portable RustV kernels. Its [source manifest](../port/cmake/SoftwareSources.cmake) includes 18 adapters for audio, bitmap and WAVE files, calendar arithmetic, pixel formats, drawing, blits, scaling, YUV and other software routines. The corresponding `.c.in` files support alternate SDL configurations. Sanitizer probes link the selected native object when it is present. In that case the sanitizers apply to the probe and its C dependencies.
 

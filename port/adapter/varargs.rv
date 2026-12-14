@@ -3,20 +3,37 @@ use rust native;
 // These functions own a VaList for the duration of one call. The existing
 // v-functions borrow its SysV representation and never keep the address.
 #![cfg_attr(rv_check_varargs, no_std)]
+#[cfg(rv_sysv)]
+#[macro_use]
+#[path = "sysv_args.rs"]
+pub(crate) mod sysv;
+
+#[cfg(not(rv_sysv))]
 use core::ffi::VaList;
 
+#[cfg(not(rv_sysv))]
 const _: [(); 24] = [(); core::mem::size_of::<VaList<'_>>()];
+#[cfg(not(rv_sysv))]
 const _: [(); 8] = [(); core::mem::align_of::<VaList<'_>>()];
 
 // CMake checks actual syntax, copying and typed argument access with the
-// selected backend. Older backends retain the corresponding C entry points.
-#[cfg(rv_check_varargs)]
+// selected backend. Older backends use the System V module above.
+#[cfg(all(rv_check_varargs, not(rv_sysv)))]
 pub unsafe extern "C" fn probe(i32 fixed, values: ...) -> i32 {
     let mut copy = values.clone();
     fixed.wrapping_add(unsafe { copy.next_arg::<i32>() })
 }
 
-#[cfg(not(rv_check_varargs))]
+#[cfg(all(rv_check_varargs, rv_sysv))]
+unsafe extern "C" fn probe_list(i32 fixed, *mut sysv::Arguments values) -> i32 {
+    fixed.wrapping_add(unsafe { sysv::next_slot(values).cast::<i32>().read() })
+}
+#[cfg(all(rv_check_varargs, rv_sysv))]
+variadic_api! {
+    probe(fixed: i32) -> i32 => probe_list;
+}
+
+#[cfg(not(any(rv_check_varargs, rv_sysv)))]
 macro_rules! variadic_api {
     ($($name:ident($($arg:ident: $ty:ty),+) -> $result:ty => $target:ident;)+) => {
         $(

@@ -1,33 +1,48 @@
-# Probe the actual RustV lowering and backend together. Variadic definitions
-# and VaList::next_arg are newer than the edition required by SDL's core.
-set(RUSTV_SDL_VARIADIC AUTO CACHE STRING "Use RustV for variadic C entry points (AUTO, ON or OFF)")
-set_property(CACHE RUSTV_SDL_VARIADIC PROPERTY STRINGS AUTO ON OFF)
+# Linux.cmake has already checked Linux, x86-64, 64-bit pointers and glibc.
+# Prefer compiler-provided va_list support. Older edition 2024 backends can
+# implement the same ABI in RustV through the System V register-save frame.
+set(RUSTV_SDL_VARIADIC AUTO CACHE STRING "SDL variadic entry points (AUTO, ON, SYSV or OFF)")
+set_property(CACHE RUSTV_SDL_VARIADIC PROPERTY STRINGS AUTO ON SYSV OFF)
 if(RUSTV_SDL_CARGO_BUILD AND NOT "$ENV{RUSTV_SDL_VARIADIC}" STREQUAL "")
     set(RUSTV_SDL_VARIADIC "$ENV{RUSTV_SDL_VARIADIC}")
 endif()
-if(NOT RUSTV_SDL_VARIADIC MATCHES "^(AUTO|ON|OFF)$")
-    message(FATAL_ERROR "RUSTV_SDL_VARIADIC must be AUTO, ON or OFF")
+if(NOT RUSTV_SDL_VARIADIC MATCHES "^(AUTO|ON|SYSV|OFF)$")
+    message(FATAL_ERROR "RUSTV_SDL_VARIADIC must be AUTO, ON, SYSV or OFF")
 endif()
 set(rv_variadic FALSE)
+set(rv_sysv FALSE)
 if(NOT RUSTV_SDL_VARIADIC STREQUAL "OFF")
-    set(input "${rustv_port}/adapter/varargs.rv")
     set(probe "${rustv_gen}/check_variadic")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}" ${native_deps})
     file(MAKE_DIRECTORY "${probe}")
-    execute_process(COMMAND "${RUSTV_COMPILER}" project lower "${input}"
-        OUTPUT_FILE "${probe}/varargs.rs" COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND "${RUSTV_NATIVE_RUSTC}" --edition=2024 --crate-type=lib
-        --cfg rv_check_varargs --emit=metadata -o "${probe}/varargs.rmeta" "${probe}/varargs.rs"
-        RESULT_VARIABLE status ERROR_VARIABLE diagnostic)
-    if(status EQUAL 0)
-        set(rv_variadic TRUE)
-    elseif(RUSTV_SDL_VARIADIC STREQUAL "ON")
-        message(FATAL_ERROR "The selected RustV backend cannot define C variadic functions.\n${diagnostic}")
+    foreach(unit varargs sysv_args)
+        set(input "${rustv_port}/adapter/${unit}.rv")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}" ${native_deps})
+        execute_process(COMMAND "${RUSTV_COMPILER}" project lower "${input}"
+            OUTPUT_FILE "${probe}/${unit}.rs" COMMAND_ERROR_IS_FATAL ANY)
+    endforeach()
+    set(check_args --edition=2024 --crate-type=lib --cfg rv_check_varargs
+        --emit=obj -o "${probe}/varargs.o" "${probe}/varargs.rs")
+    if(NOT RUSTV_SDL_VARIADIC STREQUAL "SYSV")
+        execute_process(COMMAND "${RUSTV_NATIVE_RUSTC}" ${check_args}
+            RESULT_VARIABLE status ERROR_VARIABLE diagnostic)
+        if(status EQUAL 0)
+            set(rv_variadic TRUE)
+            message(STATUS "RustV-SDL using compiler variadic functions")
+        endif()
+    endif()
+    if(NOT rv_variadic)
+        execute_process(COMMAND "${RUSTV_NATIVE_RUSTC}" --cfg rv_sysv ${check_args}
+            RESULT_VARIABLE status ERROR_VARIABLE sysv_diagnostic)
+        if(status EQUAL 0)
+            set(rv_variadic TRUE)
+            set(rv_sysv TRUE)
+            message(STATUS "RustV-SDL using System V variadic functions")
+        elseif(NOT RUSTV_SDL_VARIADIC STREQUAL "AUTO")
+            message(FATAL_ERROR "The selected RustV backend cannot implement the SDL variadic ABI.\n${diagnostic}\n${sysv_diagnostic}")
+        endif()
     endif()
 endif()
-if(rv_variadic)
-    message(STATUS "RustV-SDL variadic functions enabled")
-else()
+if(NOT rv_variadic)
     message(STATUS "RustV-SDL using C variadic adapters")
 endif()
 
