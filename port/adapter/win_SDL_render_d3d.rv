@@ -1,0 +1,4106 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/render/direct3d/SDL_render_d3d.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_ceilf_REAL(c_float x) -> c_float;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_SetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_SetNumberProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 value,
+    ) -> bool;
+    fn SDL_GetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_GetDisplayForWindow_REAL(*mut SDL_Window window) -> SDL_DisplayID;
+    fn SDL_GetWindowFullscreenMode_REAL(
+        *mut SDL_Window window,
+    ) -> *const SDL_DisplayMode;
+    fn SDL_GetWindowID_REAL(*mut SDL_Window window) -> SDL_WindowID;
+    fn SDL_GetWindowProperties_REAL(*mut SDL_Window window) -> SDL_PropertiesID;
+    fn SDL_GetWindowFlags_REAL(*mut SDL_Window window) -> SDL_WindowFlags;
+    fn SDL_GetWindowSizeInPixels_REAL(
+        *mut SDL_Window window,
+        *mut c_int w,
+        *mut c_int h,
+    ) -> bool;
+    fn SDL_PushEvent_REAL(*mut SDL_Event event) -> bool;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+    fn SDL_LogError_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_GetRenderWindow_REAL(*mut SDL_Renderer renderer) -> *mut SDL_Window;
+    fn SDL_GetRendererProperties_REAL(*mut SDL_Renderer renderer) -> SDL_PropertiesID;
+    fn SDL_GetDirect3D9AdapterIndex_REAL(SDL_DisplayID displayID) -> c_int;
+    fn SDL_AddSupportedTextureFormat(
+        *mut SDL_Renderer renderer,
+        SDL_PixelFormat format,
+    ) -> bool;
+    fn SDL_SetupRendererColorspace(*mut SDL_Renderer renderer, SDL_PropertiesID props);
+    fn SDL_GetBlendModeSrcColorFactor(SDL_BlendMode blendMode) -> SDL_BlendFactor;
+    fn SDL_GetBlendModeDstColorFactor(SDL_BlendMode blendMode) -> SDL_BlendFactor;
+    fn SDL_GetBlendModeColorOperation(SDL_BlendMode blendMode) -> SDL_BlendOperation;
+    fn SDL_GetBlendModeSrcAlphaFactor(SDL_BlendMode blendMode) -> SDL_BlendFactor;
+    fn SDL_GetBlendModeDstAlphaFactor(SDL_BlendMode blendMode) -> SDL_BlendFactor;
+    fn SDL_GetBlendModeAlphaOperation(SDL_BlendMode blendMode) -> SDL_BlendOperation;
+    fn SDL_AllocateRenderVertices(
+        *mut SDL_Renderer renderer,
+        usize numbytes,
+        usize alignment,
+        *mut usize offset,
+    ) -> *mut c_void;
+    fn D3D_LoadDLL(
+        *mut *mut c_void pD3DDLL,
+        *mut *mut IDirect3D9 pDirect3D9Interface,
+    ) -> bool;
+    fn SDL_GetYCbCRtoRGBConversionMatrix(
+        SDL_Colorspace colorspace,
+        c_int w,
+        c_int h,
+        c_int bits_per_pixel,
+    ) -> *const c_float;
+    fn SDL_DuplicatePixels(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+        SDL_Colorspace colorspace,
+        *mut c_void pixels,
+        c_int pitch,
+    ) -> *mut SDL_Surface;
+    fn D3D9_CreatePixelShader(
+        *mut IDirect3DDevice9 d3dDevice,
+        D3D9_Shader shader,
+        *mut *mut IDirect3DPixelShader9 pixelShader,
+    ) -> HRESULT;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Window {
+    pub SDL_WindowID id,
+    pub *mut c_char title,
+    pub *mut SDL_Surface icon,
+    pub c_int x,
+    pub c_int y,
+    pub c_int w,
+    pub c_int h,
+    pub c_int min_w,
+    pub c_int min_h,
+    pub c_int max_w,
+    pub c_int max_h,
+    pub c_float min_aspect,
+    pub c_float max_aspect,
+    pub c_int last_pixel_w,
+    pub c_int last_pixel_h,
+    pub SDL_WindowFlags flags,
+    pub SDL_WindowFlags pending_flags,
+    pub c_float display_scale,
+    pub bool external_graphics_context,
+    pub bool fullscreen_exclusive,
+    pub SDL_DisplayID last_fullscreen_exclusive_display,
+    pub SDL_DisplayID displayID,
+    pub SDL_DisplayID pending_displayID,
+    pub SDL_Rect windowed,
+    pub SDL_Rect floating,
+    pub SDL_Rect pending,
+    pub bool tiled,
+    pub bool undefined_x,
+    pub bool undefined_y,
+    pub SDL_DisplayMode requested_fullscreen_mode,
+    pub SDL_DisplayMode current_fullscreen_mode,
+    pub SDL_HDROutputProperties HDR,
+    pub c_float opacity,
+    pub *mut SDL_Surface surface,
+    pub bool surface_valid,
+    pub bool is_hiding,
+    pub bool restore_on_show,
+    pub bool last_position_pending,
+    pub bool last_size_pending,
+    pub bool update_fullscreen_on_display_changed,
+    pub bool constrain_popup,
+    pub bool is_destroying,
+    pub bool is_dropping,
+    pub c_int safe_inset_left,
+    pub c_int safe_inset_right,
+    pub c_int safe_inset_top,
+    pub c_int safe_inset_bottom,
+    pub SDL_Rect safe_rect,
+    pub SDL_PropertiesID text_input_props,
+    pub bool text_input_active,
+    pub SDL_Rect text_input_rect,
+    pub c_int text_input_cursor,
+    pub SDL_Rect mouse_rect,
+    pub SDL_HitTest hit_test,
+    pub *mut c_void hit_test_data,
+    pub SDL_ProgressState progress_state,
+    pub c_float progress_value,
+    pub SDL_PropertiesID props,
+    pub c_int num_renderers,
+    pub *mut *mut SDL_Renderer renderers,
+    pub *mut SDL_WindowData internal,
+    pub *mut SDL_Window keyboard_focus,
+    pub *mut SDL_Window prev,
+    pub *mut SDL_Window next,
+    pub *mut SDL_Window parent,
+    pub *mut SDL_Window first_child,
+    pub *mut SDL_Window prev_sibling,
+    pub *mut SDL_Window next_sibling,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_WindowData {
+    pub *mut SDL_Window window,
+    pub HWND hwnd,
+    pub HWND parent,
+    pub HDC hdc,
+    pub HDC mdc,
+    pub HINSTANCE hinstance,
+    pub HBITMAP hbm,
+    pub HICON hicon,
+    pub WNDPROC wndproc,
+    pub HHOOK keyboard_hook,
+    pub WPARAM mouse_button_flags,
+    pub LPARAM last_pointer_update,
+    pub WCHAR high_surrogate,
+    pub bool initializing,
+    pub bool expected_resize,
+    pub bool in_border_change,
+    pub bool in_title_click,
+    pub u8 focus_click_pending,
+    pub bool postpone_clipcursor,
+    pub bool clipcursor_queued,
+    pub bool windowed_mode_was_maximized,
+    pub bool in_window_deactivation,
+    pub bool force_ws_maximizebox,
+    pub bool disable_move_size_events,
+    pub bool showing_window,
+    pub c_int in_modal_loop,
+    pub c_int last_modal_width,
+    pub c_int last_modal_height,
+    pub RECT initial_size_rect,
+    pub RECT cursor_clipped_rect,
+    pub RECT cursor_ctrlock_rect,
+    pub bool mouse_tracked,
+    pub bool destroy_parent_with_window,
+    pub *mut WCHAR ICMFileName,
+    pub SDL_WindowEraseBackgroundMode hint_erase_background_mode,
+    pub bool taskbar_button_created,
+    pub *mut SDL_VideoData videodata,
+    pub EGLSurface egl_surface,
+    pub UINT copybits_flag,
+    pub *mut SDLDropTarget drop_target,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDLDropTarget {
+    pub *mut *mut c_void lpVtbl,
+    pub c_int refcount,
+    pub *mut SDL_Window window,
+    pub HWND hwnd,
+    pub UINT format_text,
+    pub UINT format_file,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Renderer {
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *const SDL_WindowEvent),
+    > WindowEvent,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *mut c_int, *mut c_int) -> bool,
+    > GetOutputSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, SDL_BlendMode) -> bool,
+    > SupportsBlendMode,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_Texture,
+            SDL_PropertiesID,
+        ) -> bool,
+    > CreateTexture,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_RenderCommand) -> bool,
+    > QueueSetViewport,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_RenderCommand) -> bool,
+    > QueueSetDrawColor,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_RenderCommand,
+            *const SDL_FPoint,
+            c_int,
+        ) -> bool,
+    > QueueDrawPoints,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_RenderCommand,
+            *const SDL_FPoint,
+            c_int,
+        ) -> bool,
+    > QueueDrawLines,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_RenderCommand,
+            *const SDL_FRect,
+            c_int,
+        ) -> bool,
+    > QueueFillRects,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_RenderCommand,
+            *mut SDL_Texture,
+            *const SDL_FRect,
+            *const SDL_FRect,
+        ) -> bool,
+    > QueueCopy,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_RenderCommand,
+            *mut SDL_Texture,
+            *const SDL_FRect,
+            *const SDL_FRect,
+            c_double,
+            *const SDL_FPoint,
+            SDL_FlipMode,
+            c_float,
+            c_float,
+        ) -> bool,
+    > QueueCopyEx,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_RenderCommand,
+            *mut SDL_Texture,
+            *const c_float,
+            c_int,
+            *const SDL_FColor,
+            c_int,
+            *const c_float,
+            c_int,
+            c_int,
+            *const c_void,
+            c_int,
+            c_int,
+            c_float,
+            c_float,
+        ) -> bool,
+    > QueueGeometry,
+    pub option<unsafe extern "C" fn(*mut SDL_Renderer)> InvalidateCachedState,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_RenderCommand,
+            *mut c_void,
+            usize,
+        ) -> bool,
+    > RunCommandQueue,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_TexturePalette) -> bool,
+    > CreatePalette,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_TexturePalette,
+            c_int,
+            *mut SDL_Color,
+        ) -> bool,
+    > UpdatePalette,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_TexturePalette),
+    > DestroyPalette,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture) -> bool,
+    > ChangeTexturePalette,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_Texture,
+            *const SDL_Rect,
+            *const c_void,
+            c_int,
+        ) -> bool,
+    > UpdateTexture,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_Texture,
+            *const SDL_Rect,
+            *const u8,
+            c_int,
+            *const u8,
+            c_int,
+            *const u8,
+            c_int,
+        ) -> bool,
+    > UpdateTextureYUV,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_Texture,
+            *const SDL_Rect,
+            *const u8,
+            c_int,
+            *const u8,
+            c_int,
+        ) -> bool,
+    > UpdateTextureNV,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_Texture,
+            *const SDL_Rect,
+            *mut *mut c_void,
+            *mut c_int,
+        ) -> bool,
+    > LockTexture,
+    pub option<unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture)> UnlockTexture,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture) -> bool,
+    > SetRenderTarget,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *const SDL_Rect) -> *mut SDL_Surface,
+    > RenderReadPixels,
+    pub option<unsafe extern "C" fn(*mut SDL_Renderer) -> bool> RenderPresent,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture),
+    > DestroyTexture,
+    pub option<unsafe extern "C" fn(*mut SDL_Renderer)> DestroyRenderer,
+    pub option<unsafe extern "C" fn(*mut SDL_Renderer, c_int) -> bool> SetVSync,
+    pub option<unsafe extern "C" fn(*mut SDL_Renderer) -> *mut c_void> GetMetalLayer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer) -> *mut c_void,
+    > GetMetalCommandEncoder,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Renderer, u32, i64, i64) -> bool,
+    > AddVulkanRenderSemaphores,
+    pub *const c_char name,
+    pub *mut SDL_PixelFormat texture_formats,
+    pub c_int num_texture_formats,
+    pub bool software,
+    pub bool npot_texture_wrap_unsupported,
+    pub *mut SDL_Window window,
+    pub bool hidden,
+    pub bool wanted_vsync,
+    pub bool simulate_vsync,
+    pub int simulate_vsync_interval_ns,
+    pub int last_present,
+    pub *mut SDL_RenderViewState view,
+    pub SDL_RenderViewState main_view,
+    pub SDL_FPoint dpi_scale,
+    pub SDL_RenderLineMethod line_method,
+    pub SDL_ScaleMode scale_mode,
+    pub *mut SDL_Texture textures,
+    pub *mut SDL_Texture target,
+    pub *mut SDL_Mutex target_mutex,
+    pub *mut SDL_HashTable palettes,
+    pub SDL_Colorspace output_colorspace,
+    pub c_float SDR_white_point,
+    pub c_float HDR_headroom,
+    pub c_float desired_color_scale,
+    pub c_float color_scale,
+    pub SDL_FColor color,
+    pub SDL_BlendMode blendMode,
+    pub SDL_TextureAddressMode texture_address_mode_u,
+    pub SDL_TextureAddressMode texture_address_mode_v,
+    pub *mut SDL_GPURenderState gpu_render_state,
+    pub *mut SDL_RenderCommand render_commands,
+    pub *mut SDL_RenderCommand render_commands_tail,
+    pub *mut SDL_RenderCommand render_commands_pool,
+    pub u32 render_command_generation,
+    pub SDL_FColor last_queued_color,
+    pub c_float last_queued_color_scale,
+    pub SDL_Rect last_queued_viewport,
+    pub SDL_Rect last_queued_cliprect,
+    pub bool last_queued_cliprect_enabled,
+    pub bool color_queued,
+    pub bool viewport_queued,
+    pub bool cliprect_queued,
+    pub *mut c_void vertex_data,
+    pub usize vertex_data_used,
+    pub usize vertex_data_allocation,
+    pub bool transparent_window,
+    pub *mut SDL_Surface shape_surface,
+    pub *mut SDL_Texture shape_texture,
+    pub SDL_PropertiesID props,
+    pub *mut SDL_Texture debug_char_texture_atlas,
+    pub bool destroyed,
+    pub *mut c_void internal,
+    pub *mut SDL_Renderer next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Texture {
+    pub SDL_PixelFormat format,
+    pub c_int w,
+    pub c_int h,
+    pub c_int refcount,
+    pub *mut SDL_Renderer renderer,
+    pub SDL_Colorspace colorspace,
+    pub c_float SDR_white_point,
+    pub c_float HDR_headroom,
+    pub SDL_TextureAccess access,
+    pub SDL_BlendMode blendMode,
+    pub SDL_ScaleMode scaleMode,
+    pub SDL_FColor color,
+    pub SDL_RenderViewState view,
+    pub *mut SDL_Palette public_palette,
+    pub *mut SDL_TexturePalette palette,
+    pub u32 palette_version,
+    pub *mut SDL_Surface palette_surface,
+    pub *mut SDL_Texture native,
+    pub *mut SDL_SW_YUVTexture yuv,
+    pub *mut c_void pixels,
+    pub c_int pitch,
+    pub SDL_Rect locked_rect,
+    pub *mut SDL_Surface locked_surface,
+    pub u32 last_command_generation,
+    pub SDL_PropertiesID props,
+    pub *mut c_void internal,
+    pub *mut SDL_Texture prev,
+    pub *mut SDL_Texture next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_RenderCommand {
+    pub SDL_RenderCommandType command,
+    pub SDL_RenderCommand_Data data,
+    pub *mut SDL_RenderCommand next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union SDL_RenderCommand_Data {
+    pub viewport: SDL_RenderCommand_Data_Viewport,
+    pub cliprect: SDL_RenderCommand_Data_Cliprect,
+    pub draw: SDL_RenderCommand_Data_Draw,
+    pub color: SDL_RenderCommand_Data_Color,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_RenderCommand_Data_Draw {
+    pub usize first,
+    pub usize count,
+    pub c_float color_scale,
+    pub SDL_FColor color,
+    pub SDL_BlendMode blend,
+    pub *mut SDL_Texture texture,
+    pub SDL_ScaleMode texture_scale_mode,
+    pub SDL_TextureAddressMode texture_address_mode_u,
+    pub SDL_TextureAddressMode texture_address_mode_v,
+    pub *mut SDL_GPURenderState gpu_render_state,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_GPURenderState {
+    pub *mut SDL_Renderer renderer,
+    pub u32 last_command_generation,
+    pub *mut SDL_GPUShader fragment_shader,
+    pub c_int num_sampler_bindings,
+    pub *mut SDL_GPUTextureSamplerBinding sampler_bindings,
+    pub c_int num_storage_textures,
+    pub *mut *mut SDL_GPUTexture storage_textures,
+    pub c_int num_storage_buffers,
+    pub *mut *mut SDL_GPUBuffer storage_buffers,
+    pub c_int num_uniform_buffers,
+    pub *mut SDL_GPURenderStateUniformBuffer uniform_buffers,
+}
+pub const SDL_EVENT_RENDER_TARGETS_RESET: SDL_EventType = 8192;
+pub type SDL_HitTest = option<
+    unsafe extern "C" fn(
+        *mut SDL_Window,
+        *const SDL_Point,
+        *mut c_void,
+    ) -> SDL_HitTestResult,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_RenderDriver {
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_Renderer,
+            *mut SDL_Window,
+            SDL_PropertiesID,
+        ) -> bool,
+    > CreateRenderer,
+    pub *const c_char name,
+}
+pub const D3DPOOL_SYSTEMMEM: _D3DPOOL = 2;
+pub const D3DPOOL_DEFAULT: _D3DPOOL = 0;
+pub const D3DFMT_L8: _D3DFORMAT = 50;
+pub const D3DFMT_R5G6B5: _D3DFORMAT = 23;
+pub const D3DFMT_X8R8G8B8: _D3DFORMAT = 22;
+pub const D3DFMT_A8R8G8B8: _D3DFORMAT = 21;
+pub const D3DFMT_UNKNOWN: _D3DFORMAT = 0;
+pub const D3DPT_TRIANGLELIST: _D3DPRIMITIVETYPE = 4;
+pub const D3DPT_LINESTRIP: _D3DPRIMITIVETYPE = 3;
+pub const D3DPT_LINELIST: _D3DPRIMITIVETYPE = 2;
+pub const D3DPT_POINTLIST: _D3DPRIMITIVETYPE = 1;
+pub const D3DSAMP_MINFILTER: _D3DSAMPLERSTATETYPE = 6;
+pub const D3DSAMP_MAGFILTER: _D3DSAMPLERSTATETYPE = 5;
+pub const D3DSAMP_ADDRESSV: _D3DSAMPLERSTATETYPE = 2;
+pub const D3DSAMP_ADDRESSU: _D3DSAMPLERSTATETYPE = 1;
+pub const D3DTSS_ALPHAARG2: _D3DTEXTURESTAGESTATETYPE = 6;
+pub const D3DTSS_ALPHAARG1: _D3DTEXTURESTAGESTATETYPE = 5;
+pub const D3DTSS_ALPHAOP: _D3DTEXTURESTAGESTATETYPE = 4;
+pub const D3DTSS_COLORARG2: _D3DTEXTURESTAGESTATETYPE = 3;
+pub const D3DTSS_COLORARG1: _D3DTEXTURESTAGESTATETYPE = 2;
+pub const D3DTSS_COLOROP: _D3DTEXTURESTAGESTATETYPE = 1;
+pub const D3DTEXF_LINEAR: _D3DTEXTUREFILTERTYPE = 2;
+pub const D3DTEXF_POINT: _D3DTEXTUREFILTERTYPE = 1;
+pub const D3DRS_BLENDOPALPHA: _D3DRENDERSTATETYPE = 209;
+pub const D3DRS_DESTBLENDALPHA: _D3DRENDERSTATETYPE = 208;
+pub const D3DRS_SRCBLENDALPHA: _D3DRENDERSTATETYPE = 207;
+pub const D3DRS_SEPARATEALPHABLENDENABLE: _D3DRENDERSTATETYPE = 206;
+pub const D3DRS_SCISSORTESTENABLE: _D3DRENDERSTATETYPE = 174;
+pub const D3DRS_BLENDOP: _D3DRENDERSTATETYPE = 171;
+pub const D3DRS_LIGHTING: _D3DRENDERSTATETYPE = 137;
+pub const D3DRS_ALPHABLENDENABLE: _D3DRENDERSTATETYPE = 27;
+pub const D3DRS_CULLMODE: _D3DRENDERSTATETYPE = 22;
+pub const D3DRS_DESTBLEND: _D3DRENDERSTATETYPE = 20;
+pub const D3DRS_SRCBLEND: _D3DRENDERSTATETYPE = 19;
+pub const D3DRS_ZENABLE: _D3DRENDERSTATETYPE = 7;
+pub const D3DTS_PROJECTION: _D3DTRANSFORMSTATETYPE = 3;
+pub const D3DTS_VIEW: _D3DTRANSFORMSTATETYPE = 2;
+pub const D3DMULTISAMPLE_NONE: _D3DMULTISAMPLE_TYPE = 0;
+pub const D3DSWAPEFFECT_DISCARD: _D3DSWAPEFFECT = 1;
+pub const D3DDEVTYPE_HAL: _D3DDEVTYPE = 1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct D3D_RenderData {
+    pub *mut c_void d3dDLL,
+    pub *mut IDirect3D9 d3d,
+    pub *mut IDirect3DDevice9 device,
+    pub UINT adapter,
+    pub D3DPRESENT_PARAMETERS pparams,
+    pub bool updateSize,
+    pub bool beginScene,
+    pub bool enableSeparateAlphaBlend,
+    pub [SDL_ScaleMode; 3] scaleMode,
+    pub [SDL_TextureAddressMode; 3] addressModeU,
+    pub [SDL_TextureAddressMode; 3] addressModeV,
+    pub *mut IDirect3DSurface9 defaultRenderTarget,
+    pub *mut IDirect3DSurface9 currentRenderTarget,
+    pub *mut c_void d3dxDLL,
+    pub [LPDIRECT3DPIXELSHADER9; 4] shaders,
+    pub [LPDIRECT3DVERTEXBUFFER9; 8] vertexBuffers,
+    pub [usize; 8] vertexBufferSize,
+    pub c_int currentVertexBuffer,
+    pub bool reportedVboProblem,
+    pub D3D_DrawStateCache drawstate,
+    pub *mut D3D_PaletteData palettes,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct D3D_PaletteData {
+    pub D3D_TextureRep texture,
+    pub *mut D3D_PaletteData prev,
+    pub *mut D3D_PaletteData next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct D3D_TextureRep {
+    pub bool dirty,
+    pub c_int w,
+    pub c_int h,
+    pub DWORD usage,
+    pub u32 format,
+    pub D3DFORMAT d3dfmt,
+    pub *mut IDirect3DTexture9 texture,
+    pub *mut IDirect3DTexture9 staging,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct D3D_DrawStateCache {
+    pub SDL_Rect viewport,
+    pub bool viewport_dirty,
+    pub *mut SDL_Texture texture,
+    pub SDL_BlendMode blend,
+    pub bool cliprect_enabled,
+    pub bool cliprect_enabled_dirty,
+    pub SDL_Rect cliprect,
+    pub bool cliprect_dirty,
+    pub D3D9_Shader shader,
+    pub *const c_float shader_params,
+    pub bool texture_state_dirty,
+}
+pub const SHADER_YUV: D3D9_Shader = 3;
+pub const SHADER_PALETTE_LINEAR: D3D9_Shader = 2;
+pub const SHADER_PALETTE_NEAREST: D3D9_Shader = 1;
+pub const SHADER_NONE: D3D9_Shader = 0;
+pub type LPDIRECT3DVERTEXBUFFER9 = *mut IDirect3DVertexBuffer9;
+pub type LPDIRECT3DPIXELSHADER9 = *mut IDirect3DPixelShader9;
+pub const D3DTOP_DISABLE: _D3DTEXTUREOP = 1;
+pub const D3DTOP_MODULATE: _D3DTEXTUREOP = 4;
+pub const D3DCULL_NONE: _D3DCULL = 1;
+pub const D3DZB_FALSE: _D3DZBUFFERTYPE = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct D3D_TextureData {
+    pub D3D_TextureRep texture,
+    pub UINT shader_params_length,
+    pub *const c_float shader_params,
+    pub [c_float; 4] palette_shader_params,
+    pub bool yuv,
+    pub D3D_TextureRep utexture,
+    pub D3D_TextureRep vtexture,
+    pub *mut u8 pixels,
+    pub c_int pitch,
+    pub SDL_Rect locked_rect,
+}
+pub type LPDIRECT3DSURFACE9 = *mut IDirect3DSurface9;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Vertex {
+    pub c_float x,
+    pub c_float y,
+    pub c_float z,
+    pub DWORD color,
+    pub c_float u,
+    pub c_float v,
+}
+pub type D3DBLENDOP = _D3DBLENDOP;
+pub type _D3DBLENDOP = c_uint;
+pub const D3DBLENDOP_MAX: _D3DBLENDOP = 5;
+pub const D3DBLENDOP_MIN: _D3DBLENDOP = 4;
+pub const D3DBLENDOP_REVSUBTRACT: _D3DBLENDOP = 3;
+pub const D3DBLENDOP_SUBTRACT: _D3DBLENDOP = 2;
+pub const D3DBLENDOP_ADD: _D3DBLENDOP = 1;
+pub type D3DBLEND = _D3DBLEND;
+pub type _D3DBLEND = c_uint;
+pub const D3DBLEND_INVDESTCOLOR: _D3DBLEND = 10;
+pub const D3DBLEND_DESTCOLOR: _D3DBLEND = 9;
+pub const D3DBLEND_INVDESTALPHA: _D3DBLEND = 8;
+pub const D3DBLEND_DESTALPHA: _D3DBLEND = 7;
+pub const D3DBLEND_INVSRCALPHA: _D3DBLEND = 6;
+pub const D3DBLEND_SRCALPHA: _D3DBLEND = 5;
+pub const D3DBLEND_INVSRCCOLOR: _D3DBLEND = 4;
+pub const D3DBLEND_SRCCOLOR: _D3DBLEND = 3;
+pub const D3DBLEND_ONE: _D3DBLEND = 2;
+pub const D3DBLEND_ZERO: _D3DBLEND = 1;
+pub const D3DTADDRESS_CLAMP: _D3DTEXTUREADDRESS = 3;
+pub const D3DTADDRESS_WRAP: _D3DTEXTUREADDRESS = 1;
+pub type _D3DCULL = c_uint;
+pub type _D3DTEXTUREADDRESS = c_uint;
+pub type _D3DTEXTUREOP = c_uint;
+pub type _D3DZBUFFERTYPE = c_uint;
+pub const SDL_BLENDMODE_NONE: c_uint = 0u32;
+pub const SDL_PROP_RENDERER_D3D9_DEVICE_POINTER: [c_char; 25] = unsafe {
+    core::mem::transmute::<[u8; 25], [c_char; 25]>(*b"SDL.renderer.d3d9.device\0")
+};
+#[inline]
+unsafe extern "C" fn MatrixIdentity() -> Float4X4 {
+    let mut m: Float4X4 = Float4X4 {
+        c2rust_unnamed: Float4X4_C2rustUnnamed {
+            v: Float4X4_C2rustUnnamed_V {
+                _11: 0.,
+                _12: 0.,
+                _13: 0.,
+                _14: 0.,
+                _21: 0.,
+                _22: 0.,
+                _23: 0.,
+                _24: 0.,
+                _31: 0.,
+                _32: 0.,
+                _33: 0.,
+                _34: 0.,
+                _41: 0.,
+                _42: 0.,
+                _43: 0.,
+                _44: 0.,
+            },
+        },
+    };
+    memset(&raw mut m as *mut c_void, 0i32, core::mem::size_of::<Float4X4>() as usize);
+    m.c2rust_unnamed.v._11 = 1.0f32;
+    m.c2rust_unnamed.v._22 = 1.0f32;
+    m.c2rust_unnamed.v._33 = 1.0f32;
+    m.c2rust_unnamed.v._44 = 1.0f32;
+    return m;
+}
+pub const D3DFVF_XYZ: c_int = 0x2i32;
+pub const D3DFVF_DIFFUSE: c_int = 0x40i32;
+pub const D3DFVF_TEX1: c_int = 0x100i32;
+pub const D3DDEVCAPS_HWTRANSFORMANDLIGHT: c_int = 0x10000i32;
+pub const D3DPRESENT_INTERVAL_ONE: c_int = 0x1i32;
+pub const D3DPRESENT_INTERVAL_TWO: c_int = 0x2i32;
+pub const D3DPRESENT_INTERVAL_THREE: c_int = 0x4i32;
+pub const D3DPRESENT_INTERVAL_FOUR: c_int = 0x8i32;
+pub const D3DPRESENT_INTERVAL_IMMEDIATE: c_uint = 0x80000000u32;
+pub const D3DERR_WRONGTEXTUREFORMAT: HRESULT = -2005530600;
+pub const D3DERR_UNSUPPORTEDCOLOROPERATION: HRESULT = -2005530599;
+pub const D3DERR_UNSUPPORTEDCOLORARG: HRESULT = -2005530598;
+pub const D3DERR_UNSUPPORTEDALPHAOPERATION: HRESULT = -2005530597;
+pub const D3DERR_UNSUPPORTEDALPHAARG: HRESULT = -2005530596;
+pub const D3DERR_TOOMANYOPERATIONS: HRESULT = -2005530595;
+pub const D3DERR_CONFLICTINGTEXTUREFILTER: HRESULT = -2005530594;
+pub const D3DERR_UNSUPPORTEDFACTORVALUE: HRESULT = -2005530593;
+pub const D3DERR_CONFLICTINGRENDERSTATE: HRESULT = -2005530591;
+pub const D3DERR_UNSUPPORTEDTEXTUREFILTER: HRESULT = -2005530590;
+pub const D3DERR_CONFLICTINGTEXTUREPALETTE: HRESULT = -2005530586;
+pub const D3DERR_DRIVERINTERNALERROR: HRESULT = -2005530585;
+pub const D3DERR_NOTFOUND: HRESULT = -2005530522;
+pub const D3DERR_MOREDATA: HRESULT = -2005530521;
+pub const D3DERR_DEVICELOST: HRESULT = -2005530520;
+pub const D3DERR_DEVICENOTRESET: HRESULT = -2005530519;
+pub const D3DERR_NOTAVAILABLE: HRESULT = -2005530518;
+pub const D3DERR_OUTOFVIDEOMEMORY: HRESULT = -2005532292;
+pub const D3DERR_INVALIDDEVICE: HRESULT = -2005530517;
+pub const D3DERR_INVALIDCALL: HRESULT = -2005530516;
+pub const D3DERR_DRIVERINVALIDCALL: HRESULT = -2005530515;
+pub const D3DERR_WASSTILLDRAWING: HRESULT = -2005532132;
+unsafe extern "C" fn D3D_SetError(*const c_char prefix, HRESULT result) -> bool {
+    let mut error: *const c_char = core::ptr::null::<c_char>();
+    match result {
+        D3DERR_WRONGTEXTUREFORMAT => {
+            error = c"WRONGTEXTUREFORMAT".as_ptr();
+        }
+        D3DERR_UNSUPPORTEDCOLOROPERATION => {
+            error = c"UNSUPPORTEDCOLOROPERATION".as_ptr();
+        }
+        D3DERR_UNSUPPORTEDCOLORARG => {
+            error = c"UNSUPPORTEDCOLORARG".as_ptr();
+        }
+        D3DERR_UNSUPPORTEDALPHAOPERATION => {
+            error = c"UNSUPPORTEDALPHAOPERATION".as_ptr();
+        }
+        D3DERR_UNSUPPORTEDALPHAARG => {
+            error = c"UNSUPPORTEDALPHAARG".as_ptr();
+        }
+        D3DERR_TOOMANYOPERATIONS => {
+            error = c"TOOMANYOPERATIONS".as_ptr();
+        }
+        D3DERR_CONFLICTINGTEXTUREFILTER => {
+            error = c"CONFLICTINGTEXTUREFILTER".as_ptr();
+        }
+        D3DERR_UNSUPPORTEDFACTORVALUE => {
+            error = c"UNSUPPORTEDFACTORVALUE".as_ptr();
+        }
+        D3DERR_CONFLICTINGRENDERSTATE => {
+            error = c"CONFLICTINGRENDERSTATE".as_ptr();
+        }
+        D3DERR_UNSUPPORTEDTEXTUREFILTER => {
+            error = c"UNSUPPORTEDTEXTUREFILTER".as_ptr();
+        }
+        D3DERR_CONFLICTINGTEXTUREPALETTE => {
+            error = c"CONFLICTINGTEXTUREPALETTE".as_ptr();
+        }
+        D3DERR_DRIVERINTERNALERROR => {
+            error = c"DRIVERINTERNALERROR".as_ptr();
+        }
+        D3DERR_NOTFOUND => {
+            error = c"NOTFOUND".as_ptr();
+        }
+        D3DERR_MOREDATA => {
+            error = c"MOREDATA".as_ptr();
+        }
+        D3DERR_DEVICELOST => {
+            error = c"DEVICELOST".as_ptr();
+        }
+        D3DERR_DEVICENOTRESET => {
+            error = c"DEVICENOTRESET".as_ptr();
+        }
+        D3DERR_NOTAVAILABLE => {
+            error = c"NOTAVAILABLE".as_ptr();
+        }
+        D3DERR_OUTOFVIDEOMEMORY => {
+            error = c"OUTOFVIDEOMEMORY".as_ptr();
+        }
+        D3DERR_INVALIDDEVICE => {
+            error = c"INVALIDDEVICE".as_ptr();
+        }
+        D3DERR_INVALIDCALL => {
+            error = c"INVALIDCALL".as_ptr();
+        }
+        D3DERR_DRIVERINVALIDCALL => {
+            error = c"DRIVERINVALIDCALL".as_ptr();
+        }
+        D3DERR_WASSTILLDRAWING => {
+            error = c"WASSTILLDRAWING".as_ptr();
+        }
+        _ => {
+            error = c"UNKNOWN".as_ptr();
+        }
+    }
+    return SDL_SetError_REAL(c"%s: %s".as_ptr(), prefix, error);
+}
+unsafe extern "C" fn PixelFormatToD3DFMT(u32 format) -> D3DFORMAT {
+    match format {
+        353701890 => return D3DFMT_R5G6B5,
+        370546692 => return D3DFMT_X8R8G8B8,
+        372645892 => return D3DFMT_A8R8G8B8,
+        318769153 | 842094169 | 1448433993 | 842094158 | 825382478 => return D3DFMT_L8,
+        _ => return D3DFMT_UNKNOWN,
+    };
+}
+unsafe extern "C" fn D3DFMTToPixelFormat(D3DFORMAT format) -> SDL_PixelFormat {
+    match format as c_uint {
+        23 => return SDL_PIXELFORMAT_RGB565,
+        22 => return SDL_PIXELFORMAT_XRGB8888,
+        21 => return SDL_PIXELFORMAT_ARGB8888,
+        _ => return SDL_PIXELFORMAT_UNKNOWN,
+    };
+}
+unsafe extern "C" fn D3D_InitRenderState(mut *mut D3D_RenderData data) {
+    let mut matrix: D3DMATRIX = _D3DMATRIX {
+        c2rust_unnamed: _D3DMATRIX_C2rustUnnamed {
+            c2rust_unnamed: _D3DMATRIX_C2rustUnnamed_C2rustUnnamed {
+                _11: 0.,
+                _12: 0.,
+                _13: 0.,
+                _14: 0.,
+                _21: 0.,
+                _22: 0.,
+                _23: 0.,
+                _24: 0.,
+                _31: 0.,
+                _32: 0.,
+                _33: 0.,
+                _34: 0.,
+                _41: 0.,
+                _42: 0.,
+                _43: 0.,
+                _44: 0.,
+            },
+        },
+    };
+    let device: *mut IDirect3DDevice9 = (*data).device;
+    (*(*device).lpVtbl)
+        .SetPixelShader
+        .unwrap_or_else(|| abort_process())(
+        device,
+        core::ptr::null_mut::<IDirect3DPixelShader9>(),
+    );
+    (*(*device).lpVtbl)
+        .SetTexture
+        .unwrap_or_else(|| abort_process())(
+        device,
+        0 as DWORD,
+        core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+    );
+    (*(*device).lpVtbl)
+        .SetTexture
+        .unwrap_or_else(|| abort_process())(
+        device,
+        1 as DWORD,
+        core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+    );
+    (*(*device).lpVtbl)
+        .SetTexture
+        .unwrap_or_else(|| abort_process())(
+        device,
+        2 as DWORD,
+        core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+    );
+    (*(*device).lpVtbl)
+        .SetFVF
+        .unwrap_or_else(|| abort_process())(
+        device,
+        (0x2i32 | 0x40i32 | 0x100i32) as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetVertexShader
+        .unwrap_or_else(|| abort_process())(
+        device,
+        core::ptr::null_mut::<IDirect3DVertexShader9>(),
+    );
+    (*(*device).lpVtbl)
+        .SetRenderState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        D3DRS_ZENABLE,
+        D3DZB_FALSE as c_int as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetRenderState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        D3DRS_CULLMODE,
+        D3DCULL_NONE as c_int as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetRenderState
+        .unwrap_or_else(|| abort_process())(device, D3DRS_LIGHTING, 0 as DWORD);
+    (*(*device).lpVtbl)
+        .SetTextureStageState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        0 as DWORD,
+        D3DTSS_COLOROP,
+        D3DTOP_MODULATE as c_int as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetTextureStageState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        0 as DWORD,
+        D3DTSS_COLORARG1,
+        0x2 as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetTextureStageState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        0 as DWORD,
+        D3DTSS_COLORARG2,
+        0 as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetTextureStageState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        0 as DWORD,
+        D3DTSS_ALPHAOP,
+        D3DTOP_MODULATE as c_int as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetTextureStageState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        0 as DWORD,
+        D3DTSS_ALPHAARG1,
+        0x2 as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetTextureStageState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        0 as DWORD,
+        D3DTSS_ALPHAARG2,
+        0 as DWORD,
+    );
+    if (*data).enableSeparateAlphaBlend {
+        (*(*device).lpVtbl)
+            .SetRenderState
+            .unwrap_or_else(|| abort_process())(
+            device,
+            D3DRS_SEPARATEALPHABLENDENABLE,
+            1 as DWORD,
+        );
+    }
+    (*(*device).lpVtbl)
+        .SetTextureStageState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        1 as DWORD,
+        D3DTSS_COLOROP,
+        D3DTOP_DISABLE as c_int as DWORD,
+    );
+    (*(*device).lpVtbl)
+        .SetTextureStageState
+        .unwrap_or_else(|| abort_process())(
+        device,
+        1 as DWORD,
+        D3DTSS_ALPHAOP,
+        D3DTOP_DISABLE as c_int as DWORD,
+    );
+    memset(
+        &raw mut matrix as *mut c_void,
+        0i32,
+        core::mem::size_of::<D3DMATRIX>() as usize,
+    );
+    matrix.c2rust_unnamed.m[0i32 as usize][0i32 as usize] = 1.0f32;
+    matrix.c2rust_unnamed.m[1i32 as usize][1i32 as usize] = 1.0f32;
+    matrix.c2rust_unnamed.m[2i32 as usize][2i32 as usize] = 1.0f32;
+    matrix.c2rust_unnamed.m[3i32 as usize][3i32 as usize] = 1.0f32;
+    (*(*device).lpVtbl)
+        .SetTransform
+        .unwrap_or_else(|| abort_process())(
+        device,
+        (0i32 + 256i32) as D3DTRANSFORMSTATETYPE,
+        &raw mut matrix,
+    );
+    (*(*device).lpVtbl)
+        .SetTransform
+        .unwrap_or_else(|| abort_process())(device, D3DTS_VIEW, &raw mut matrix);
+    let mut i: c_int = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_ScaleMode; 3]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_ScaleMode>() as usize)
+    {
+        (*data).scaleMode[i as usize] = SDL_SCALEMODE_INVALID;
+        i += 1;
+    }
+    let mut i_0: c_int = 0i32;
+    while (i_0 as usize)
+        < (core::mem::size_of::<[SDL_TextureAddressMode; 3]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_TextureAddressMode>() as usize)
+    {
+        (*data).addressModeU[i_0 as usize] = SDL_TEXTURE_ADDRESS_INVALID;
+        i_0 += 1;
+    }
+    let mut i_1: c_int = 0i32;
+    while (i_1 as usize)
+        < (core::mem::size_of::<[SDL_TextureAddressMode; 3]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_TextureAddressMode>() as usize)
+    {
+        (*data).addressModeV[i_1 as usize] = SDL_TEXTURE_ADDRESS_INVALID;
+        i_1 += 1;
+    }
+    (*data).beginScene = true;
+}
+unsafe extern "C" fn D3D_ActivateRenderer(*mut SDL_Renderer renderer) -> bool {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut result: HRESULT = 0;
+    if (*data).updateSize {
+        let window: *mut SDL_Window = (*renderer).window;
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        let mut fullscreen_mode: *const SDL_DisplayMode = core::ptr::null::<
+            SDL_DisplayMode,
+        >();
+        SDL_GetWindowSizeInPixels_REAL(window, &raw mut w, &raw mut h);
+        (*data).pparams.BackBufferWidth = w as UINT;
+        (*data).pparams.BackBufferHeight = h as UINT;
+        if SDL_GetWindowFlags_REAL(window) & 0x1 as SDL_WindowFlags != 0 {
+            fullscreen_mode = SDL_GetWindowFullscreenMode_REAL(window);
+        }
+        if !fullscreen_mode.is_null() {
+            (*data).pparams.Windowed = FALSE as WINBOOL;
+            (*data).pparams.BackBufferFormat = PixelFormatToD3DFMT(
+                (*fullscreen_mode).format as u32,
+            );
+            (*data).pparams.FullScreen_RefreshRateInHz = SDL_ceilf_REAL(
+                (*fullscreen_mode).refresh_rate,
+            ) as UINT;
+        } else {
+            (*data).pparams.Windowed = TRUE as WINBOOL;
+            (*data).pparams.BackBufferFormat = D3DFMT_UNKNOWN;
+            (*data).pparams.FullScreen_RefreshRateInHz = 0 as UINT;
+        }
+        if !D3D_Reset(renderer) {
+            return false;
+        }
+        (*data).updateSize = false;
+    }
+    if (*data).beginScene {
+        result = (*(*(*data).device).lpVtbl)
+            .BeginScene
+            .unwrap_or_else(|| abort_process())((*data).device);
+        if result == D3DERR_DEVICELOST {
+            if !D3D_Reset(renderer) {
+                return false;
+            }
+            result = (*(*(*data).device).lpVtbl)
+                .BeginScene
+                .unwrap_or_else(|| abort_process())((*data).device);
+        }
+        if result < 0 as HRESULT {
+            return D3D_SetError(c"BeginScene()".as_ptr(), result);
+        }
+        (*data).beginScene = false;
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_WindowEvent(
+    *mut SDL_Renderer renderer,
+    *const SDL_WindowEvent event,
+) {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    if (*event).r#type as c_uint
+        == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED as c_int as c_uint
+    {
+        (*data).updateSize = true;
+    }
+}
+unsafe extern "C" fn GetBlendFunc(SDL_BlendFactor factor) -> D3DBLEND {
+    match factor as c_uint {
+        1 => return D3DBLEND_ZERO,
+        2 => return D3DBLEND_ONE,
+        3 => return D3DBLEND_SRCCOLOR,
+        4 => return D3DBLEND_INVSRCCOLOR,
+        5 => return D3DBLEND_SRCALPHA,
+        6 => return D3DBLEND_INVSRCALPHA,
+        7 => return D3DBLEND_DESTCOLOR,
+        8 => return D3DBLEND_INVDESTCOLOR,
+        9 => return D3DBLEND_DESTALPHA,
+        10 => return D3DBLEND_INVDESTALPHA,
+        _ => {}
+    }
+    return 0 as D3DBLEND;
+}
+unsafe extern "C" fn GetBlendEquation(SDL_BlendOperation operation) -> D3DBLENDOP {
+    match operation as c_uint {
+        1 => return D3DBLENDOP_ADD,
+        2 => return D3DBLENDOP_SUBTRACT,
+        3 => return D3DBLENDOP_REVSUBTRACT,
+        4 => return D3DBLENDOP_MIN,
+        5 => return D3DBLENDOP_MAX,
+        _ => {}
+    }
+    return 0 as D3DBLENDOP;
+}
+unsafe extern "C" fn D3D_SupportsBlendMode(
+    *mut SDL_Renderer renderer,
+    SDL_BlendMode blendMode,
+) -> bool {
+    let data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let srcColorFactor: SDL_BlendFactor = SDL_GetBlendModeSrcColorFactor(blendMode);
+    let srcAlphaFactor: SDL_BlendFactor = SDL_GetBlendModeSrcAlphaFactor(blendMode);
+    let colorOperation: SDL_BlendOperation = SDL_GetBlendModeColorOperation(blendMode);
+    let dstColorFactor: SDL_BlendFactor = SDL_GetBlendModeDstColorFactor(blendMode);
+    let dstAlphaFactor: SDL_BlendFactor = SDL_GetBlendModeDstAlphaFactor(blendMode);
+    let alphaOperation: SDL_BlendOperation = SDL_GetBlendModeAlphaOperation(blendMode);
+    if GetBlendFunc(srcColorFactor) as int == 0
+        || GetBlendFunc(srcAlphaFactor) as int == 0
+        || GetBlendEquation(colorOperation) as int == 0
+        || GetBlendFunc(dstColorFactor) as int == 0
+        || GetBlendFunc(dstAlphaFactor) as int == 0
+        || GetBlendEquation(alphaOperation) as int == 0
+    {
+        return false;
+    }
+    if !(*data).enableSeparateAlphaBlend {
+        if srcColorFactor as c_uint != srcAlphaFactor as c_uint
+            || dstColorFactor as c_uint != dstAlphaFactor as c_uint
+            || colorOperation as c_uint != alphaOperation as c_uint
+        {
+            return false;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_CreateTextureRep(
+    *mut IDirect3DDevice9 device,
+    mut *mut D3D_TextureRep texture,
+    mut DWORD usage,
+    mut u32 format,
+    mut D3DFORMAT d3dfmt,
+    mut c_int w,
+    mut c_int h,
+) -> bool {
+    let mut result: HRESULT = 0;
+    (*texture).dirty = false;
+    (*texture).w = w;
+    (*texture).h = h;
+    (*texture).usage = usage;
+    (*texture).format = format;
+    (*texture).d3dfmt = d3dfmt;
+    result = (*(*device).lpVtbl)
+        .CreateTexture
+        .unwrap_or_else(|| abort_process())(
+        device,
+        w as UINT,
+        h as UINT,
+        1 as UINT,
+        usage,
+        PixelFormatToD3DFMT(format),
+        D3DPOOL_DEFAULT,
+        &raw mut (*texture).texture,
+        core::ptr::null_mut::<HANDLE>(),
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"CreateTexture(D3DPOOL_DEFAULT)".as_ptr(), result);
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_CreateStagingTexture(
+    *mut IDirect3DDevice9 device,
+    mut *mut D3D_TextureRep texture,
+) -> bool {
+    let mut result: HRESULT = 0;
+    if (*texture).staging.is_null() {
+        result = (*(*device).lpVtbl)
+            .CreateTexture
+            .unwrap_or_else(|| abort_process())(
+            device,
+            (*texture).w as UINT,
+            (*texture).h as UINT,
+            1 as UINT,
+            0 as DWORD,
+            (*texture).d3dfmt,
+            D3DPOOL_SYSTEMMEM,
+            &raw mut (*texture).staging,
+            core::ptr::null_mut::<HANDLE>(),
+        );
+        if result < 0 as HRESULT {
+            return D3D_SetError(c"CreateTexture(D3DPOOL_SYSTEMMEM)".as_ptr(), result);
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_RecreateTextureRep(
+    *mut IDirect3DDevice9 device,
+    mut *mut D3D_TextureRep texture,
+) -> bool {
+    if !(*texture).texture.is_null() {
+        (*(*(*texture).texture).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())((*texture).texture);
+        (*texture).texture = core::ptr::null_mut::<IDirect3DTexture9>();
+    }
+    if !(*texture).staging.is_null() {
+        (*(*(*texture).staging).lpVtbl)
+            .AddDirtyRect
+            .unwrap_or_else(|| abort_process())(
+            (*texture).staging,
+            core::ptr::null::<RECT>(),
+        );
+        (*texture).dirty = true;
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_UpdateTextureRep(
+    *mut IDirect3DDevice9 device,
+    mut *mut D3D_TextureRep texture,
+    c_int x,
+    c_int y,
+    c_int w,
+    c_int h,
+    *const c_void pixels,
+    c_int pitch,
+) -> bool {
+    let mut d3drect: RECT = tagRECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut locked: D3DLOCKED_RECT = _D3DLOCKED_RECT {
+        Pitch: 0,
+        pBits: core::ptr::null_mut::<c_void>(),
+    };
+    let mut src: *const u8 = core::ptr::null::<u8>();
+    let mut dst: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut row: c_int = 0;
+    let mut length: c_int = 0;
+    let mut result: HRESULT = 0;
+    if !D3D_CreateStagingTexture(device, texture) {
+        return false;
+    }
+    d3drect.left = x as LONG;
+    d3drect.right = x as LONG + w as LONG;
+    d3drect.top = y as LONG;
+    d3drect.bottom = y as LONG + h as LONG;
+    result = (*(*(*texture).staging).lpVtbl)
+        .LockRect
+        .unwrap_or_else(|| abort_process())(
+        (*texture).staging,
+        0 as UINT,
+        &raw mut locked,
+        &raw mut d3drect,
+        0 as DWORD,
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"LockRect()".as_ptr(), result);
+    }
+    src = pixels as *const u8;
+    dst = locked.pBits as *mut u8;
+    length = (w as u32)
+        .wrapping_mul(
+            (if (*texture).format != 0 && (*texture).format >> 28i32 & 0xfu32 != 1u32 {
+                (if (*texture).format == SDL_PIXELFORMAT_YUY2 as c_int as u32
+                    || (*texture).format == SDL_PIXELFORMAT_UYVY as c_int as u32
+                    || (*texture).format == SDL_PIXELFORMAT_YVYU as c_int as u32
+                    || (*texture).format == SDL_PIXELFORMAT_P010 as c_int as u32
+                {
+                    2i32
+                } else {
+                    1i32
+                }) as u32
+            } else {
+                (*texture).format >> 0i32 & 0xffu32
+            }),
+        ) as c_int;
+    if length == pitch && length == locked.Pitch {
+        memcpy(
+            dst as *mut c_void,
+            src as *const c_void,
+            (length as usize).wrapping_mul(h as usize),
+        );
+    } else {
+        if length > pitch {
+            length = pitch;
+        }
+        if length > locked.Pitch {
+            length = locked.Pitch as c_int;
+        }
+        row = 0i32;
+        while row < h {
+            memcpy(dst as *mut c_void, src as *const c_void, length as usize);
+            src = src.offset(pitch as isize);
+            dst = dst.offset(locked.Pitch as isize);
+            row += 1;
+        }
+    }
+    result = (*(*(*texture).staging).lpVtbl)
+        .UnlockRect
+        .unwrap_or_else(|| abort_process())((*texture).staging, 0 as UINT);
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"UnlockRect()".as_ptr(), result);
+    }
+    (*texture).dirty = true;
+    return true;
+}
+unsafe extern "C" fn D3D_DestroyTextureRep(mut *mut D3D_TextureRep texture) {
+    if !(*texture).texture.is_null() {
+        (*(*(*texture).texture).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())((*texture).texture);
+        (*texture).texture = core::ptr::null_mut::<IDirect3DTexture9>();
+    }
+    if !(*texture).staging.is_null() {
+        (*(*(*texture).staging).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())((*texture).staging);
+        (*texture).staging = core::ptr::null_mut::<IDirect3DTexture9>();
+    }
+}
+unsafe extern "C" fn D3D_CreatePalette(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_TexturePalette palette,
+) -> bool {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut palettedata: *mut D3D_PaletteData = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<D3D_PaletteData>() as usize,
+    ) as *mut D3D_PaletteData;
+    if palettedata.is_null() {
+        return false;
+    }
+    (*palette).internal = palettedata as *mut c_void;
+    if !D3D_CreateTextureRep(
+        (*data).device,
+        &raw mut (*palettedata).texture,
+        0 as DWORD,
+        SDL_PIXELFORMAT_ARGB8888 as c_int as u32,
+        D3DFMT_A8R8G8B8,
+        256i32,
+        1i32,
+    ) {
+        SDL_free_REAL(palettedata as *mut c_void);
+        return false;
+    }
+    if !(*data).palettes.is_null() {
+        (*palettedata).next = (*data).palettes as *mut D3D_PaletteData;
+        (*(*data).palettes).prev = palettedata as *mut D3D_PaletteData;
+    }
+    (*data).palettes = palettedata;
+    return true;
+}
+unsafe extern "C" fn D3D_UpdatePalette(
+    *mut SDL_Renderer renderer,
+    *mut SDL_TexturePalette palette,
+    c_int ncolors,
+    *mut SDL_Color colors,
+) -> bool {
+    let data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut palettedata: *mut D3D_PaletteData = (*palette).internal
+        as *mut D3D_PaletteData;
+    let mut retval: bool = false;
+    // Indexed textures use at most eight bits per pixel.
+    let mut palette_entries = [0u32; 256];
+    if ncolors < 0 || ncolors as usize > len(palette_entries) {
+        return false;
+    }
+    let entries = palette_entries.as_mut_ptr();
+    let mut i: c_int = 0i32;
+    while i < ncolors {
+        *entries.offset(i as isize) = (((*colors.offset(i as isize)).a as c_int) << 24i32
+            | ((*colors.offset(i as isize)).r as c_int) << 16i32
+            | ((*colors.offset(i as isize)).g as c_int) << 8i32
+            | (*colors.offset(i as isize)).b as c_int) as u32;
+        i += 1;
+    }
+    retval = D3D_UpdateTextureRep(
+        (*data).device,
+        &raw mut (*palettedata).texture,
+        0i32,
+        0i32,
+        ncolors,
+        1i32,
+        entries as *const c_void,
+        (ncolors as usize).wrapping_mul(core::mem::size_of::<u32>() as usize) as c_int,
+    );
+    return retval;
+}
+unsafe extern "C" fn D3D_DestroyPalette(
+    *mut SDL_Renderer renderer,
+    *mut SDL_TexturePalette palette,
+) {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut palettedata: *mut D3D_PaletteData = (*palette).internal
+        as *mut D3D_PaletteData;
+    if !palettedata.is_null() {
+        D3D_DestroyTextureRep(&raw mut (*palettedata).texture);
+        if (*data).palettes == palettedata {
+            (*data).palettes = (*palettedata).next as *mut D3D_PaletteData;
+        } else if !(*palettedata).prev.is_null() {
+            (*(*palettedata).prev).next = (*palettedata).next;
+        }
+        if !(*palettedata).next.is_null() {
+            (*(*palettedata).next).prev = (*palettedata).prev;
+        }
+        SDL_free_REAL(palettedata as *mut c_void);
+    }
+}
+unsafe extern "C" fn D3D_UpdateTexture(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_Texture texture,
+    *const SDL_Rect rect,
+    mut *const c_void pixels,
+    c_int pitch,
+) -> bool {
+    let data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut texturedata: *mut D3D_TextureData = (*texture).internal
+        as *mut D3D_TextureData;
+    if texturedata.is_null() {
+        return SDL_SetError_REAL(c"Texture is not currently available".as_ptr());
+    }
+    if !D3D_UpdateTextureRep(
+        (*data).device,
+        &raw mut (*texturedata).texture,
+        (*rect).x,
+        (*rect).y,
+        (*rect).w,
+        (*rect).h,
+        pixels,
+        pitch,
+    ) {
+        return false;
+    }
+    if (*texturedata).yuv {
+        pixels = (pixels as *const u8).offset(((*rect).h * pitch) as isize)
+            as *const c_void;
+        if !D3D_UpdateTextureRep(
+            (*data).device,
+            if (*texture).format as c_uint == SDL_PIXELFORMAT_YV12 as c_int as c_uint {
+                &raw mut (*texturedata).vtexture
+            } else {
+                &raw mut (*texturedata).utexture
+            },
+            (*rect).x / 2i32,
+            (*rect).y / 2i32,
+            ((*rect).w + 1i32) / 2i32,
+            ((*rect).h + 1i32) / 2i32,
+            pixels,
+            (pitch + 1i32) / 2i32,
+        ) {
+            return false;
+        }
+        pixels = (pixels as *const u8)
+            .offset((((*rect).h + 1i32) / 2i32 * ((pitch + 1i32) / 2i32)) as isize)
+            as *const c_void;
+        if !D3D_UpdateTextureRep(
+            (*data).device,
+            if (*texture).format as c_uint == SDL_PIXELFORMAT_YV12 as c_int as c_uint {
+                &raw mut (*texturedata).utexture
+            } else {
+                &raw mut (*texturedata).vtexture
+            },
+            (*rect).x / 2i32,
+            ((*rect).y + 1i32) / 2i32,
+            ((*rect).w + 1i32) / 2i32,
+            ((*rect).h + 1i32) / 2i32,
+            pixels,
+            (pitch + 1i32) / 2i32,
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_CreateTexture(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_Texture texture,
+    SDL_PropertiesID create_props,
+) -> bool {
+    let data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut texturedata: *mut D3D_TextureData = core::ptr::null_mut::<D3D_TextureData>();
+    let mut usage: DWORD = 0;
+    texturedata = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<D3D_TextureData>() as usize,
+    ) as *mut D3D_TextureData;
+    if texturedata.is_null() {
+        return false;
+    }
+    (*texture).internal = texturedata as *mut c_void;
+    if (*texture).access as c_uint == SDL_TEXTUREACCESS_TARGET as c_int as c_uint {
+        usage = 0x1 as DWORD;
+    } else {
+        usage = 0 as DWORD;
+    }
+    if !D3D_CreateTextureRep(
+        (*data).device,
+        &raw mut (*texturedata).texture,
+        usage,
+        (*texture).format as u32,
+        PixelFormatToD3DFMT((*texture).format as u32),
+        (*texture).w,
+        (*texture).h,
+    ) {
+        return false;
+    }
+    if (*texture).format as c_uint == SDL_PIXELFORMAT_INDEX8 as c_int as c_uint {
+        (*texturedata).shader_params_length = 1 as UINT;
+        (*texturedata).shader_params = &raw mut (*texturedata).palette_shader_params
+            as *mut c_float;
+        (*texturedata).palette_shader_params[0i32 as usize] = 1.0f32
+            / (*texture).w as c_float;
+        (*texturedata).palette_shader_params[1i32 as usize] = 1.0f32
+            / (*texture).h as c_float;
+        (*texturedata).palette_shader_params[2i32 as usize] = (*texture).w as c_float;
+        (*texturedata).palette_shader_params[3i32 as usize] = (*texture).h as c_float;
+    }
+    if (*texture).format as c_uint == SDL_PIXELFORMAT_YV12 as c_int as c_uint
+        || (*texture).format as c_uint == SDL_PIXELFORMAT_IYUV as c_int as c_uint
+    {
+        (*texturedata).yuv = true;
+        if !D3D_CreateTextureRep(
+            (*data).device,
+            &raw mut (*texturedata).utexture,
+            usage,
+            (*texture).format as u32,
+            PixelFormatToD3DFMT((*texture).format as u32),
+            ((*texture).w + 1i32) / 2i32,
+            ((*texture).h + 1i32) / 2i32,
+        ) {
+            return false;
+        }
+        if !D3D_CreateTextureRep(
+            (*data).device,
+            &raw mut (*texturedata).vtexture,
+            usage,
+            (*texture).format as u32,
+            PixelFormatToD3DFMT((*texture).format as u32),
+            ((*texture).w + 1i32) / 2i32,
+            ((*texture).h + 1i32) / 2i32,
+        ) {
+            return false;
+        }
+        (*texturedata).shader_params_length = 4 as UINT;
+        (*texturedata).shader_params = SDL_GetYCbCRtoRGBConversionMatrix(
+            (*texture).colorspace,
+            (*texture).w,
+            (*texture).h,
+            8i32,
+        );
+        if (*texturedata).shader_params.is_null() {
+            return SDL_SetError_REAL(c"Unsupported YUV colorspace".as_ptr());
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_RecreateTexture(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_Texture texture,
+) -> bool {
+    let data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut texturedata: *mut D3D_TextureData = (*texture).internal
+        as *mut D3D_TextureData;
+    if texturedata.is_null() {
+        return true;
+    }
+    if !D3D_RecreateTextureRep((*data).device, &raw mut (*texturedata).texture) {
+        return false;
+    }
+    if (*texturedata).yuv {
+        if !D3D_RecreateTextureRep((*data).device, &raw mut (*texturedata).utexture) {
+            return false;
+        }
+        if !D3D_RecreateTextureRep((*data).device, &raw mut (*texturedata).vtexture) {
+            return false;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_UpdateTextureYUV(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_Texture texture,
+    *const SDL_Rect rect,
+    *const u8 Yplane,
+    c_int Ypitch,
+    *const u8 Uplane,
+    c_int Upitch,
+    *const u8 Vplane,
+    c_int Vpitch,
+) -> bool {
+    let data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut texturedata: *mut D3D_TextureData = (*texture).internal
+        as *mut D3D_TextureData;
+    if texturedata.is_null() {
+        return SDL_SetError_REAL(c"Texture is not currently available".as_ptr());
+    }
+    if !D3D_UpdateTextureRep(
+        (*data).device,
+        &raw mut (*texturedata).texture,
+        (*rect).x,
+        (*rect).y,
+        (*rect).w,
+        (*rect).h,
+        Yplane as *const c_void,
+        Ypitch,
+    ) {
+        return false;
+    }
+    if !D3D_UpdateTextureRep(
+        (*data).device,
+        &raw mut (*texturedata).utexture,
+        (*rect).x / 2i32,
+        (*rect).y / 2i32,
+        ((*rect).w + 1i32) / 2i32,
+        ((*rect).h + 1i32) / 2i32,
+        Uplane as *const c_void,
+        Upitch,
+    ) {
+        return false;
+    }
+    if !D3D_UpdateTextureRep(
+        (*data).device,
+        &raw mut (*texturedata).vtexture,
+        (*rect).x / 2i32,
+        (*rect).y / 2i32,
+        ((*rect).w + 1i32) / 2i32,
+        ((*rect).h + 1i32) / 2i32,
+        Vplane as *const c_void,
+        Vpitch,
+    ) {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_LockTexture(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_Texture texture,
+    *const SDL_Rect rect,
+    mut *mut *mut c_void pixels,
+    mut *mut c_int pitch,
+) -> bool {
+    let data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut texturedata: *mut D3D_TextureData = (*texture).internal
+        as *mut D3D_TextureData;
+    let device: *mut IDirect3DDevice9 = (*data).device;
+    if texturedata.is_null() {
+        return SDL_SetError_REAL(c"Texture is not currently available".as_ptr());
+    }
+    (*texturedata).locked_rect = *rect;
+    if (*texturedata).yuv {
+        if (*texturedata).pixels.is_null() {
+            (*texturedata).pitch = (*texture).w;
+            (*texturedata).pixels = SDL_malloc_REAL(
+                ((*texture).h * (*texturedata).pitch * 3i32 / 2i32) as usize,
+            ) as *mut u8;
+            if (*texturedata).pixels.is_null() {
+                return false;
+            }
+        }
+        *pixels = (*texturedata)
+            .pixels
+            .offset(((*rect).y * (*texturedata).pitch) as isize)
+            .offset(
+                ((*rect).x as c_uint)
+                    .wrapping_mul(
+                        (if (*texture).format as c_uint != 0
+                            && (*texture).format as c_uint >> 28i32 & 0xfu32 != 1u32
+                        {
+                            (if (*texture).format as c_uint
+                                == SDL_PIXELFORMAT_YUY2 as c_int as c_uint
+                                || (*texture).format as c_uint
+                                    == SDL_PIXELFORMAT_UYVY as c_int as c_uint
+                                || (*texture).format as c_uint
+                                    == SDL_PIXELFORMAT_YVYU as c_int as c_uint
+                                || (*texture).format as c_uint
+                                    == SDL_PIXELFORMAT_P010 as c_int as c_uint
+                            {
+                                2i32
+                            } else {
+                                1i32
+                            }) as c_uint
+                        } else {
+                            (*texture).format as c_uint >> 0i32 & 0xffu32
+                        }),
+                    ) as isize,
+            ) as *mut c_void;
+        *pitch = (*texturedata).pitch;
+    } else {
+        let mut d3drect: RECT = tagRECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let mut locked: D3DLOCKED_RECT = _D3DLOCKED_RECT {
+            Pitch: 0,
+            pBits: core::ptr::null_mut::<c_void>(),
+        };
+        let mut result: HRESULT = 0;
+        if !D3D_CreateStagingTexture(device, &raw mut (*texturedata).texture) {
+            return false;
+        }
+        d3drect.left = (*rect).x as LONG;
+        d3drect.right = (*rect).x as LONG + (*rect).w as LONG;
+        d3drect.top = (*rect).y as LONG;
+        d3drect.bottom = (*rect).y as LONG + (*rect).h as LONG;
+        result = (*(*(*texturedata).texture.staging).lpVtbl)
+            .LockRect
+            .unwrap_or_else(|| abort_process())(
+            (*texturedata).texture.staging,
+            0 as UINT,
+            &raw mut locked,
+            &raw mut d3drect,
+            0 as DWORD,
+        );
+        if result < 0 as HRESULT {
+            return D3D_SetError(c"LockRect()".as_ptr(), result);
+        }
+        *pixels = locked.pBits;
+        *pitch = locked.Pitch as c_int;
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_UnlockTexture(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_Texture texture,
+) {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut texturedata: *mut D3D_TextureData = (*texture).internal
+        as *mut D3D_TextureData;
+    if texturedata.is_null() {
+        return;
+    }
+    if (*texturedata).yuv {
+        let rect: *const SDL_Rect = &raw mut (*texturedata).locked_rect;
+        let pixels: *mut c_void = (*texturedata)
+            .pixels
+            .offset(((*rect).y * (*texturedata).pitch) as isize)
+            .offset(
+                ((*rect).x as c_uint)
+                    .wrapping_mul(
+                        (if (*texture).format as c_uint != 0
+                            && (*texture).format as c_uint >> 28i32 & 0xfu32 != 1u32
+                        {
+                            (if (*texture).format as c_uint
+                                == SDL_PIXELFORMAT_YUY2 as c_int as c_uint
+                                || (*texture).format as c_uint
+                                    == SDL_PIXELFORMAT_UYVY as c_int as c_uint
+                                || (*texture).format as c_uint
+                                    == SDL_PIXELFORMAT_YVYU as c_int as c_uint
+                                || (*texture).format as c_uint
+                                    == SDL_PIXELFORMAT_P010 as c_int as c_uint
+                            {
+                                2i32
+                            } else {
+                                1i32
+                            }) as c_uint
+                        } else {
+                            (*texture).format as c_uint >> 0i32 & 0xffu32
+                        }),
+                    ) as isize,
+            ) as *mut c_void;
+        D3D_UpdateTexture(renderer, texture, rect, pixels, (*texturedata).pitch);
+    } else {
+        (*(*(*texturedata).texture.staging).lpVtbl)
+            .UnlockRect
+            .unwrap_or_else(|| abort_process())(
+            (*texturedata).texture.staging,
+            0 as UINT,
+        );
+        (*texturedata).texture.dirty = true;
+        if (*data).drawstate.texture == texture {
+            (*data).drawstate.texture = core::ptr::null_mut::<SDL_Texture>();
+            (*data).drawstate.shader = SHADER_NONE;
+            (*data).drawstate.shader_params = core::ptr::null::<c_float>();
+            (*data).drawstate.texture_state_dirty = false;
+            (*(*(*data).device).lpVtbl)
+                .SetPixelShader
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                core::ptr::null_mut::<IDirect3DPixelShader9>(),
+            );
+            (*(*(*data).device).lpVtbl)
+                .SetTexture
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                0 as DWORD,
+                core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+            );
+        }
+    };
+}
+unsafe extern "C" fn D3D_SetRenderTargetInternal(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_Texture texture,
+) -> bool {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut texturedata: *mut D3D_TextureData = core::ptr::null_mut::<D3D_TextureData>();
+    let mut texturerep: *mut D3D_TextureRep = core::ptr::null_mut::<D3D_TextureRep>();
+    let mut result: HRESULT = 0;
+    let device: *mut IDirect3DDevice9 = (*data).device;
+    if !(*data).currentRenderTarget.is_null() {
+        (*(*(*data).currentRenderTarget).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())((*data).currentRenderTarget);
+        (*data).currentRenderTarget = core::ptr::null_mut::<IDirect3DSurface9>();
+    }
+    if texture.is_null() {
+        (*(*(*data).device).lpVtbl)
+            .SetRenderTarget
+            .unwrap_or_else(|| abort_process())(
+            (*data).device,
+            0 as DWORD,
+            (*data).defaultRenderTarget,
+        );
+        return true;
+    }
+    texturedata = (*texture).internal as *mut D3D_TextureData;
+    if texturedata.is_null() {
+        return SDL_SetError_REAL(c"Texture is not currently available".as_ptr());
+    }
+    texturerep = &raw mut (*texturedata).texture;
+    if (*texturerep).dirty as c_int != 0 && !(*texturerep).staging.is_null() {
+        if (*texturerep).texture.is_null() {
+            result = (*(*device).lpVtbl)
+                .CreateTexture
+                .unwrap_or_else(|| abort_process())(
+                device,
+                (*texturerep).w as UINT,
+                (*texturerep).h as UINT,
+                1 as UINT,
+                (*texturerep).usage,
+                PixelFormatToD3DFMT((*texturerep).format),
+                D3DPOOL_DEFAULT,
+                &raw mut (*texturerep).texture,
+                core::ptr::null_mut::<HANDLE>(),
+            );
+            if result < 0 as HRESULT {
+                return D3D_SetError(c"CreateTexture(D3DPOOL_DEFAULT)".as_ptr(), result);
+            }
+        }
+        result = (*(*device).lpVtbl)
+            .UpdateTexture
+            .unwrap_or_else(|| abort_process())(
+            device,
+            (*texturerep).staging as *mut IDirect3DBaseTexture9,
+            (*texturerep).texture as *mut IDirect3DBaseTexture9,
+        );
+        if result < 0 as HRESULT {
+            return D3D_SetError(c"UpdateTexture()".as_ptr(), result);
+        }
+        (*texturerep).dirty = false;
+    }
+    result = (*(*(*texturedata).texture.texture).lpVtbl)
+        .GetSurfaceLevel
+        .unwrap_or_else(|| abort_process())(
+        (*texturedata).texture.texture,
+        0 as UINT,
+        &raw mut (*data).currentRenderTarget,
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"GetSurfaceLevel()".as_ptr(), result);
+    }
+    result = (*(*(*data).device).lpVtbl)
+        .SetRenderTarget
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        0 as DWORD,
+        (*data).currentRenderTarget,
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"SetRenderTarget()".as_ptr(), result);
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_SetRenderTarget(
+    *mut SDL_Renderer renderer,
+    *mut SDL_Texture texture,
+) -> bool {
+    if !D3D_ActivateRenderer(renderer) {
+        return false;
+    }
+    return D3D_SetRenderTargetInternal(renderer, texture);
+}
+unsafe extern "C" fn D3D_QueueNoOp(
+    *mut SDL_Renderer renderer,
+    *mut SDL_RenderCommand cmd,
+) -> bool {
+    return true;
+}
+unsafe extern "C" fn D3D_QueueDrawPoints(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_RenderCommand cmd,
+    mut *const SDL_FPoint points,
+    mut c_int count,
+) -> bool {
+    let color: DWORD = (((*cmd).data.draw.color.a * 255.0f32) as DWORD & 0xff as DWORD)
+        << 24i32
+        | (((*cmd).data.draw.color.r * (*cmd).data.draw.color_scale * 255.0f32) as DWORD
+            & 0xff as DWORD) << 16i32
+        | (((*cmd).data.draw.color.g * (*cmd).data.draw.color_scale * 255.0f32) as DWORD
+            & 0xff as DWORD) << 8i32
+        | ((*cmd).data.draw.color.b * (*cmd).data.draw.color_scale * 255.0f32) as DWORD
+            & 0xff as DWORD;
+    let vertslen: usize = (count as usize)
+        .wrapping_mul(core::mem::size_of::<Vertex>() as usize);
+    let mut verts: *mut Vertex = SDL_AllocateRenderVertices(
+        renderer,
+        vertslen,
+        0usize,
+        &raw mut (*cmd).data.draw.first,
+    ) as *mut Vertex;
+    let mut i: c_int = 0;
+    if verts.is_null() {
+        return false;
+    }
+    memset(verts as *mut c_void, '\0' as i32, vertslen);
+    (*cmd).data.draw.count = count as usize;
+    i = 0i32;
+    while i < count {
+        (*verts).x = (*points).x;
+        (*verts).y = (*points).y;
+        (*verts).color = color;
+        i += 1;
+        verts = verts.offset(1);
+        points = points.offset(1);
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_QueueGeometry(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_RenderCommand cmd,
+    *mut SDL_Texture texture,
+    *const c_float xy,
+    c_int xy_stride,
+    mut *const SDL_FColor color,
+    c_int color_stride,
+    *const c_float uv,
+    c_int uv_stride,
+    c_int num_vertices,
+    *const c_void indices,
+    c_int num_indices,
+    mut c_int size_indices,
+    c_float scale_x,
+    c_float scale_y,
+) -> bool {
+    let mut i: c_int = 0;
+    let mut count: c_int = if !indices.is_null() { num_indices } else { num_vertices };
+    let mut verts: *mut Vertex = SDL_AllocateRenderVertices(
+        renderer,
+        (count as usize).wrapping_mul(core::mem::size_of::<Vertex>() as usize),
+        0usize,
+        &raw mut (*cmd).data.draw.first,
+    ) as *mut Vertex;
+    let color_scale: c_float = (*cmd).data.draw.color_scale;
+    if verts.is_null() {
+        return false;
+    }
+    (*cmd).data.draw.count = count as usize;
+    size_indices = if !indices.is_null() { size_indices } else { 0i32 };
+    i = 0i32;
+    while i < count {
+        let mut j: c_int = 0;
+        let mut xy_: *mut c_float = core::ptr::null_mut::<c_float>();
+        let mut col_: *mut SDL_FColor = core::ptr::null_mut::<SDL_FColor>();
+        if size_indices == 4i32 {
+            j = *(indices as *const u32).offset(i as isize) as c_int;
+        } else if size_indices == 2i32 {
+            j = *(indices as *const u16).offset(i as isize) as c_int;
+        } else if size_indices == 1i32 {
+            j = *(indices as *const u8).offset(i as isize) as c_int;
+        } else {
+            j = i;
+        }
+        xy_ = (xy as *mut c_char).offset((j * xy_stride) as isize) as *mut c_float;
+        col_ = (color as *mut c_char).offset((j * color_stride) as isize)
+            as *mut SDL_FColor;
+        (*verts).x = *xy_.offset(0i32 as isize) * scale_x - 0.5f32;
+        (*verts).y = *xy_.offset(1i32 as isize) * scale_y - 0.5f32;
+        (*verts).z = 0.0f32;
+        (*verts).color = ((((*col_).a * 255.0f32) as DWORD & 0xff as DWORD) << 24i32
+            | (((*col_).r * color_scale * 255.0f32) as DWORD & 0xff as DWORD) << 16i32
+            | (((*col_).g * color_scale * 255.0f32) as DWORD & 0xff as DWORD) << 8i32
+            | ((*col_).b * color_scale * 255.0f32) as DWORD & 0xff as DWORD) as DWORD;
+        if !texture.is_null() {
+            let uv_: *mut c_float = (uv as *mut c_char).offset((j * uv_stride) as isize)
+                as *mut c_float;
+            (*verts).u = *uv_.offset(0i32 as isize);
+            (*verts).v = *uv_.offset(1i32 as isize);
+        } else {
+            (*verts).u = 0.0f32;
+            (*verts).v = 0.0f32;
+        }
+        verts = verts.offset(1i32 as isize);
+        i += 1;
+    }
+    return true;
+}
+unsafe extern "C" fn UpdateDirtyTexture(
+    *mut IDirect3DDevice9 device,
+    mut *mut D3D_TextureRep texture,
+) -> bool {
+    if (*texture).dirty as c_int != 0 && !(*texture).staging.is_null() {
+        let mut result: HRESULT = 0;
+        if (*texture).texture.is_null() {
+            result = (*(*device).lpVtbl)
+                .CreateTexture
+                .unwrap_or_else(|| abort_process())(
+                device,
+                (*texture).w as UINT,
+                (*texture).h as UINT,
+                1 as UINT,
+                (*texture).usage,
+                PixelFormatToD3DFMT((*texture).format),
+                D3DPOOL_DEFAULT,
+                &raw mut (*texture).texture,
+                core::ptr::null_mut::<HANDLE>(),
+            );
+            if result < 0 as HRESULT {
+                return D3D_SetError(c"CreateTexture(D3DPOOL_DEFAULT)".as_ptr(), result);
+            }
+        }
+        result = (*(*device).lpVtbl)
+            .UpdateTexture
+            .unwrap_or_else(|| abort_process())(
+            device,
+            (*texture).staging as *mut IDirect3DBaseTexture9,
+            (*texture).texture as *mut IDirect3DBaseTexture9,
+        );
+        if result < 0 as HRESULT {
+            return D3D_SetError(c"UpdateTexture()".as_ptr(), result);
+        }
+        (*texture).dirty = false;
+    }
+    return true;
+}
+unsafe extern "C" fn BindTextureRep(
+    *mut IDirect3DDevice9 device,
+    *mut D3D_TextureRep texture,
+    DWORD sampler,
+) -> bool {
+    let mut result: HRESULT = 0;
+    UpdateDirtyTexture(device, texture);
+    result = (*(*device).lpVtbl)
+        .SetTexture
+        .unwrap_or_else(|| abort_process())(
+        device,
+        sampler,
+        (*texture).texture as *mut IDirect3DBaseTexture9,
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"SetTexture()".as_ptr(), result);
+    }
+    return true;
+}
+unsafe extern "C" fn UpdateTextureScaleMode(
+    mut *mut D3D_RenderData data,
+    mut SDL_ScaleMode scaleMode,
+    mut c_uint index,
+) {
+    if scaleMode as c_int != (*data).scaleMode[index as usize] as c_int {
+        match scaleMode as c_int {
+            2 | 0 => {
+                (*(*(*data).device).lpVtbl)
+                    .SetSamplerState
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).device,
+                    index as DWORD,
+                    D3DSAMP_MINFILTER,
+                    D3DTEXF_POINT as c_int as DWORD,
+                );
+                (*(*(*data).device).lpVtbl)
+                    .SetSamplerState
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).device,
+                    index as DWORD,
+                    D3DSAMP_MAGFILTER,
+                    D3DTEXF_POINT as c_int as DWORD,
+                );
+            }
+            1 => {
+                (*(*(*data).device).lpVtbl)
+                    .SetSamplerState
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).device,
+                    index as DWORD,
+                    D3DSAMP_MINFILTER,
+                    D3DTEXF_LINEAR as c_int as DWORD,
+                );
+                (*(*(*data).device).lpVtbl)
+                    .SetSamplerState
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).device,
+                    index as DWORD,
+                    D3DSAMP_MAGFILTER,
+                    D3DTEXF_LINEAR as c_int as DWORD,
+                );
+            }
+            _ => {}
+        }
+        (*data).scaleMode[index as usize] = scaleMode;
+    }
+}
+unsafe extern "C" fn TranslateAddressMode(SDL_TextureAddressMode addressMode) -> DWORD {
+    match addressMode as c_int {
+        1 => return D3DTADDRESS_CLAMP as c_int as DWORD,
+        2 => return D3DTADDRESS_WRAP as c_int as DWORD,
+        _ => return D3DTADDRESS_CLAMP as c_int as DWORD,
+    };
+}
+unsafe extern "C" fn UpdateTextureAddressMode(
+    mut *mut D3D_RenderData data,
+    mut SDL_TextureAddressMode addressModeU,
+    mut SDL_TextureAddressMode addressModeV,
+    mut c_uint index,
+) {
+    if addressModeU as c_int != (*data).addressModeU[index as usize] as c_int {
+        (*(*(*data).device).lpVtbl)
+            .SetSamplerState
+            .unwrap_or_else(|| abort_process())(
+            (*data).device,
+            index as DWORD,
+            D3DSAMP_ADDRESSU,
+            TranslateAddressMode(addressModeU),
+        );
+        (*data).addressModeU[index as usize] = addressModeU;
+    }
+    if addressModeV as c_int != (*data).addressModeV[index as usize] as c_int {
+        (*(*(*data).device).lpVtbl)
+            .SetSamplerState
+            .unwrap_or_else(|| abort_process())(
+            (*data).device,
+            index as DWORD,
+            D3DSAMP_ADDRESSV,
+            TranslateAddressMode(addressModeV),
+        );
+        (*data).addressModeV[index as usize] = addressModeV;
+    }
+}
+unsafe extern "C" fn SetupTextureState(
+    *mut D3D_RenderData data,
+    mut *mut SDL_Texture texture,
+    SDL_ScaleMode scale_mode,
+    mut *mut D3D9_Shader shader,
+    mut *mut *const c_float shader_params,
+) -> bool {
+    let mut texturedata: *mut D3D_TextureData = (*texture).internal
+        as *mut D3D_TextureData;
+    if texturedata.is_null() {
+        return SDL_SetError_REAL(c"Texture is not currently available".as_ptr());
+    }
+    if (*texture).format as c_uint == SDL_PIXELFORMAT_INDEX8 as c_int as c_uint {
+        if scale_mode as c_int == SDL_SCALEMODE_LINEAR as c_int {
+            *shader = SHADER_PALETTE_LINEAR;
+        } else {
+            *shader = SHADER_PALETTE_NEAREST;
+        }
+    } else if (*texturedata).yuv {
+        *shader = SHADER_YUV;
+    }
+    *shader_params = (*texturedata).shader_params;
+    if !BindTextureRep((*data).device, &raw mut (*texturedata).texture, 0 as DWORD) {
+        return false;
+    }
+    if !(*texture).palette.is_null() {
+        let mut palette: *mut D3D_PaletteData = (*(*texture).palette).internal
+            as *mut D3D_PaletteData;
+        if !BindTextureRep((*data).device, &raw mut (*palette).texture, 1 as DWORD) {
+            return false;
+        }
+    }
+    if (*texturedata).yuv {
+        if !BindTextureRep(
+            (*data).device,
+            &raw mut (*texturedata).utexture,
+            1 as DWORD,
+        ) {
+            return false;
+        }
+        if !BindTextureRep(
+            (*data).device,
+            &raw mut (*texturedata).vtexture,
+            2 as DWORD,
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn SetDrawState(
+    mut *mut D3D_RenderData data,
+    *const SDL_RenderCommand cmd,
+) -> bool {
+    let mut texture: *mut SDL_Texture = (*cmd).data.draw.texture;
+    let blend: SDL_BlendMode = (*cmd).data.draw.blend;
+    if texture != (*data).drawstate.texture
+        || (*data).drawstate.texture_state_dirty as c_int != 0
+    {
+        let oldtexturedata: *mut D3D_TextureData = if !(*data)
+            .drawstate
+            .texture
+            .is_null()
+        {
+            (*(*data).drawstate.texture).internal as *mut D3D_TextureData
+        } else {
+            core::ptr::null_mut::<D3D_TextureData>()
+        };
+        let newtexturedata: *mut D3D_TextureData = if !texture.is_null() {
+            (*texture).internal as *mut D3D_TextureData
+        } else {
+            core::ptr::null_mut::<D3D_TextureData>()
+        };
+        let mut shader: D3D9_Shader = SHADER_NONE;
+        let mut shader_params: *const c_float = core::ptr::null::<c_float>();
+        if texture.is_null() {
+            (*(*(*data).device).lpVtbl)
+                .SetTexture
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                0 as DWORD,
+                core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+            );
+        }
+        if (newtexturedata.is_null() || (*texture).palette.is_null())
+            && (!oldtexturedata.is_null()
+                && !(*(*data).drawstate.texture).palette.is_null()
+                || (*data).drawstate.texture_state_dirty as c_int != 0)
+        {
+            (*(*(*data).device).lpVtbl)
+                .SetTexture
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                1 as DWORD,
+                core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+            );
+        }
+        if (newtexturedata.is_null() || !(*newtexturedata).yuv)
+            && (!oldtexturedata.is_null() && (*oldtexturedata).yuv as c_int != 0
+                || (*data).drawstate.texture_state_dirty as c_int != 0)
+        {
+            (*(*(*data).device).lpVtbl)
+                .SetTexture
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                1 as DWORD,
+                core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+            );
+            (*(*(*data).device).lpVtbl)
+                .SetTexture
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                2 as DWORD,
+                core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+            );
+        }
+        if !texture.is_null()
+            && !SetupTextureState(
+                data,
+                texture,
+                (*cmd).data.draw.texture_scale_mode,
+                &raw mut shader,
+                &raw mut shader_params,
+            )
+        {
+            return false;
+        }
+        if shader as c_uint != (*data).drawstate.shader as c_uint
+            || (*data).drawstate.texture_state_dirty as c_int != 0
+        {
+            let result: HRESULT = (*(*(*data).device).lpVtbl)
+                .SetPixelShader
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                (*data).shaders[shader as usize],
+            ) as HRESULT;
+            if result < 0 as HRESULT {
+                return D3D_SetError(
+                    c"IDirect3DDevice9_SetPixelShader()".as_ptr(),
+                    result,
+                );
+            }
+            (*data).drawstate.shader = shader;
+        }
+        if shader_params != (*data).drawstate.shader_params
+            || (*data).drawstate.texture_state_dirty as c_int != 0
+        {
+            if !shader_params.is_null() {
+                let shader_params_length: UINT = 4 as UINT;
+                let result_0: HRESULT = (*(*(*data).device).lpVtbl)
+                    .SetPixelShaderConstantF
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).device,
+                    0 as UINT,
+                    shader_params,
+                    shader_params_length,
+                ) as HRESULT;
+                if result_0 < 0 as HRESULT {
+                    return D3D_SetError(
+                        c"IDirect3DDevice9_SetPixelShaderConstantF()".as_ptr(),
+                        result_0,
+                    );
+                }
+            }
+            (*data).drawstate.shader_params = shader_params;
+        }
+        (*data).drawstate.texture = texture;
+        (*data).drawstate.texture_state_dirty = false;
+    } else if !texture.is_null() {
+        let mut texturedata: *mut D3D_TextureData = (*texture).internal
+            as *mut D3D_TextureData;
+        if !texturedata.is_null() {
+            UpdateDirtyTexture((*data).device, &raw mut (*texturedata).texture);
+            if !(*texture).palette.is_null() {
+                let mut palettedata: *mut D3D_PaletteData = (*(*texture).palette)
+                    .internal as *mut D3D_PaletteData;
+                UpdateDirtyTexture((*data).device, &raw mut (*palettedata).texture);
+            }
+            if (*texturedata).yuv {
+                UpdateDirtyTexture((*data).device, &raw mut (*texturedata).utexture);
+                UpdateDirtyTexture((*data).device, &raw mut (*texturedata).vtexture);
+            }
+        }
+    }
+    if !texture.is_null() {
+        UpdateTextureScaleMode(data, (*cmd).data.draw.texture_scale_mode, 0u32);
+        UpdateTextureAddressMode(
+            data,
+            (*cmd).data.draw.texture_address_mode_u,
+            (*cmd).data.draw.texture_address_mode_v,
+            0u32,
+        );
+        let texturedata_0: *mut D3D_TextureData = (*texture).internal
+            as *mut D3D_TextureData;
+        if !texturedata_0.is_null() && (*texturedata_0).yuv as c_int != 0 {
+            UpdateTextureScaleMode(data, (*cmd).data.draw.texture_scale_mode, 1u32);
+            UpdateTextureScaleMode(data, (*cmd).data.draw.texture_scale_mode, 2u32);
+            UpdateTextureAddressMode(
+                data,
+                (*cmd).data.draw.texture_address_mode_u,
+                (*cmd).data.draw.texture_address_mode_v,
+                1u32,
+            );
+            UpdateTextureAddressMode(
+                data,
+                (*cmd).data.draw.texture_address_mode_u,
+                (*cmd).data.draw.texture_address_mode_v,
+                2u32,
+            );
+        }
+    }
+    if blend != (*data).drawstate.blend {
+        if blend == SDL_BLENDMODE_NONE as SDL_BlendMode {
+            (*(*(*data).device).lpVtbl)
+                .SetRenderState
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                D3DRS_ALPHABLENDENABLE,
+                0 as DWORD,
+            );
+        } else {
+            (*(*(*data).device).lpVtbl)
+                .SetRenderState
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                D3DRS_ALPHABLENDENABLE,
+                1 as DWORD,
+            );
+            (*(*(*data).device).lpVtbl)
+                .SetRenderState
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                D3DRS_SRCBLEND,
+                GetBlendFunc(SDL_GetBlendModeSrcColorFactor(blend)) as DWORD,
+            );
+            (*(*(*data).device).lpVtbl)
+                .SetRenderState
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                D3DRS_DESTBLEND,
+                GetBlendFunc(SDL_GetBlendModeDstColorFactor(blend)) as DWORD,
+            );
+            (*(*(*data).device).lpVtbl)
+                .SetRenderState
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                D3DRS_BLENDOP,
+                GetBlendEquation(SDL_GetBlendModeColorOperation(blend)) as DWORD,
+            );
+            if (*data).enableSeparateAlphaBlend {
+                (*(*(*data).device).lpVtbl)
+                    .SetRenderState
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).device,
+                    D3DRS_SRCBLENDALPHA,
+                    GetBlendFunc(SDL_GetBlendModeSrcAlphaFactor(blend)) as DWORD,
+                );
+                (*(*(*data).device).lpVtbl)
+                    .SetRenderState
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).device,
+                    D3DRS_DESTBLENDALPHA,
+                    GetBlendFunc(SDL_GetBlendModeDstAlphaFactor(blend)) as DWORD,
+                );
+                (*(*(*data).device).lpVtbl)
+                    .SetRenderState
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).device,
+                    D3DRS_BLENDOPALPHA,
+                    GetBlendEquation(SDL_GetBlendModeAlphaOperation(blend)) as DWORD,
+                );
+            }
+        }
+        (*data).drawstate.blend = blend;
+    }
+    if (*data).drawstate.viewport_dirty {
+        let mut viewport: *const SDL_Rect = &raw mut (*data).drawstate.viewport;
+        let mut d3dviewport: D3DVIEWPORT9 = _D3DVIEWPORT9 {
+            X: 0,
+            Y: 0,
+            Width: 0,
+            Height: 0,
+            MinZ: 0.,
+            MaxZ: 0.,
+        };
+        d3dviewport.X = (*viewport).x as DWORD;
+        d3dviewport.Y = (*viewport).y as DWORD;
+        d3dviewport.Width = (*viewport).w as DWORD;
+        d3dviewport.Height = (*viewport).h as DWORD;
+        d3dviewport.MinZ = 0.0f32;
+        d3dviewport.MaxZ = 1.0f32;
+        (*(*(*data).device).lpVtbl)
+            .SetViewport
+            .unwrap_or_else(|| abort_process())(
+            (*data).device,
+            &raw mut d3dviewport,
+        );
+        if (*viewport).w != 0 && (*viewport).h != 0 {
+            let mut d3dmatrix: D3DMATRIX = _D3DMATRIX {
+                c2rust_unnamed: _D3DMATRIX_C2rustUnnamed {
+                    c2rust_unnamed: _D3DMATRIX_C2rustUnnamed_C2rustUnnamed {
+                        _11: 0.,
+                        _12: 0.,
+                        _13: 0.,
+                        _14: 0.,
+                        _21: 0.,
+                        _22: 0.,
+                        _23: 0.,
+                        _24: 0.,
+                        _31: 0.,
+                        _32: 0.,
+                        _33: 0.,
+                        _34: 0.,
+                        _41: 0.,
+                        _42: 0.,
+                        _43: 0.,
+                        _44: 0.,
+                    },
+                },
+            };
+            memset(
+                &raw mut d3dmatrix as *mut c_void,
+                0i32,
+                core::mem::size_of::<D3DMATRIX>() as usize,
+            );
+            d3dmatrix.c2rust_unnamed.m[0i32 as usize][0i32 as usize] = 2.0f32
+                / (*viewport).w as c_float;
+            d3dmatrix.c2rust_unnamed.m[1i32 as usize][1i32 as usize] = -2.0f32
+                / (*viewport).h as c_float;
+            d3dmatrix.c2rust_unnamed.m[2i32 as usize][2i32 as usize] = 1.0f32;
+            d3dmatrix.c2rust_unnamed.m[3i32 as usize][0i32 as usize] = -1.0f32;
+            d3dmatrix.c2rust_unnamed.m[3i32 as usize][1i32 as usize] = 1.0f32;
+            d3dmatrix.c2rust_unnamed.m[3i32 as usize][3i32 as usize] = 1.0f32;
+            (*(*(*data).device).lpVtbl)
+                .SetTransform
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                D3DTS_PROJECTION,
+                &raw mut d3dmatrix,
+            );
+        }
+        (*data).drawstate.viewport_dirty = false;
+    }
+    if (*data).drawstate.cliprect_enabled_dirty {
+        (*(*(*data).device).lpVtbl)
+            .SetRenderState
+            .unwrap_or_else(|| abort_process())(
+            (*data).device,
+            D3DRS_SCISSORTESTENABLE,
+            (if (*data).drawstate.cliprect_enabled as c_int != 0 { 1i32 } else { 0i32 })
+                as DWORD,
+        );
+        (*data).drawstate.cliprect_enabled_dirty = false;
+    }
+    if (*data).drawstate.cliprect_dirty {
+        let viewport_0: *const SDL_Rect = &raw mut (*data).drawstate.viewport;
+        let rect: *const SDL_Rect = &raw mut (*data).drawstate.cliprect;
+        let mut d3drect: RECT = tagRECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        d3drect.left = (*viewport_0).x as LONG + (*rect).x as LONG;
+        d3drect.top = (*viewport_0).y as LONG + (*rect).y as LONG;
+        d3drect.right = (*viewport_0).x as LONG + (*rect).x as LONG + (*rect).w as LONG;
+        d3drect.bottom = (*viewport_0).y as LONG + (*rect).y as LONG + (*rect).h as LONG;
+        (*(*(*data).device).lpVtbl)
+            .SetScissorRect
+            .unwrap_or_else(|| abort_process())((*data).device, &raw mut d3drect);
+        (*data).drawstate.cliprect_dirty = false;
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_InvalidateCachedState(*mut SDL_Renderer renderer) {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    (*data).drawstate.viewport_dirty = true;
+    (*data).drawstate.cliprect_enabled_dirty = true;
+    (*data).drawstate.cliprect_dirty = true;
+    (*data).drawstate.blend = SDL_BLENDMODE_INVALID as SDL_BlendMode;
+    (*data).drawstate.texture = core::ptr::null_mut::<SDL_Texture>();
+    (*data).drawstate.shader = SHADER_NONE;
+    (*data).drawstate.shader_params = core::ptr::null::<c_float>();
+    (*data).drawstate.texture_state_dirty = true;
+}
+unsafe extern "C" fn D3D_RunCommandQueue(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_RenderCommand cmd,
+    *mut c_void vertices,
+    usize vertsize,
+) -> bool {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let vboidx: c_int = (*data).currentVertexBuffer;
+    let mut vbo: *mut IDirect3DVertexBuffer9 = core::ptr::null_mut::<
+        IDirect3DVertexBuffer9,
+    >();
+    let istarget: bool = !(*renderer).target.is_null();
+    if !D3D_ActivateRenderer(renderer) {
+        return false;
+    }
+    if vertsize > 0usize {
+        vbo = (*data).vertexBuffers[vboidx as usize] as *mut IDirect3DVertexBuffer9;
+        if (*data).vertexBufferSize[vboidx as usize] < vertsize {
+            let usage: DWORD = (0x200i32 | 0x8i32) as DWORD;
+            let fvf: DWORD = (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1) as DWORD;
+            if !vbo.is_null() {
+                (*(*vbo).lpVtbl).Release.unwrap_or_else(|| abort_process())(vbo);
+            }
+            if (*(*(*data).device).lpVtbl)
+                .CreateVertexBuffer
+                .unwrap_or_else(|| abort_process())(
+                (*data).device,
+                vertsize as UINT,
+                usage,
+                fvf,
+                D3DPOOL_DEFAULT,
+                &raw mut vbo,
+                core::ptr::null_mut::<HANDLE>(),
+            ) < 0 as HRESULT
+            {
+                vbo = core::ptr::null_mut::<IDirect3DVertexBuffer9>();
+            }
+            (*data).vertexBuffers[vboidx as usize] = vbo as LPDIRECT3DVERTEXBUFFER9;
+            (*data).vertexBufferSize[vboidx as usize] = if !vbo.is_null() {
+                vertsize
+            } else {
+                0usize
+            };
+        }
+        if !vbo.is_null() {
+            let mut ptr: *mut c_void = core::ptr::null_mut::<c_void>();
+            if (*(*vbo).lpVtbl)
+                .Lock
+                .unwrap_or_else(|| abort_process())(
+                vbo,
+                0 as UINT,
+                vertsize as UINT,
+                &raw mut ptr,
+                0x2000 as DWORD,
+            ) < 0 as HRESULT
+            {
+                vbo = core::ptr::null_mut::<IDirect3DVertexBuffer9>();
+            } else {
+                memcpy(ptr, vertices, vertsize);
+                if (*(*vbo).lpVtbl).Unlock.unwrap_or_else(|| abort_process())(vbo)
+                    < 0 as HRESULT
+                {
+                    vbo = core::ptr::null_mut::<IDirect3DVertexBuffer9>();
+                }
+            }
+        }
+        if !vbo.is_null() {
+            (*data).currentVertexBuffer += 1;
+            if (*data).currentVertexBuffer as usize
+                >= (core::mem::size_of::<[LPDIRECT3DVERTEXBUFFER9; 8]>() as usize)
+                    .wrapping_div(
+                        core::mem::size_of::<LPDIRECT3DVERTEXBUFFER9>() as usize,
+                    )
+            {
+                (*data).currentVertexBuffer = 0i32;
+            }
+        } else if !(*data).reportedVboProblem {
+            SDL_LogError_REAL(
+                SDL_LOG_CATEGORY_RENDER as c_int,
+                c"SDL failed to get a vertex buffer for this Direct3D 9 rendering batch!"
+                    .as_ptr(),
+            );
+            SDL_LogError_REAL(
+                SDL_LOG_CATEGORY_RENDER as c_int,
+                c"Dropping back to a slower method.".as_ptr(),
+            );
+            SDL_LogError_REAL(
+                SDL_LOG_CATEGORY_RENDER as c_int,
+                c"This might be a brief hiccup, but if performance is bad, this is probably why."
+                    .as_ptr(),
+            );
+            SDL_LogError_REAL(
+                SDL_LOG_CATEGORY_RENDER as c_int,
+                c"This error will not be logged again for this renderer.".as_ptr(),
+            );
+            (*data).reportedVboProblem = true;
+        }
+    }
+    (*(*(*data).device).lpVtbl)
+        .SetStreamSource
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        0 as UINT,
+        vbo,
+        0 as UINT,
+        core::mem::size_of::<Vertex>() as UINT,
+    );
+    while !cmd.is_null() {
+        match (*cmd).command as c_uint {
+            1 => {
+                let mut viewport: *mut SDL_Rect = &raw mut (*data).drawstate.viewport;
+                if SDL_memcmp_REAL(
+                    viewport as *const c_void,
+                    &raw mut (*cmd).data.viewport.rect as *const c_void,
+                    core::mem::size_of::<SDL_Rect>() as usize,
+                ) != 0i32
+                {
+                    memcpy(
+                        viewport as *mut c_void,
+                        &raw mut (*cmd).data.viewport.rect as *const c_void,
+                        core::mem::size_of::<SDL_Rect>() as usize,
+                    );
+                    (*data).drawstate.viewport_dirty = true;
+                    (*data).drawstate.cliprect_dirty = true;
+                }
+            }
+            2 => {
+                let mut rect: *const SDL_Rect = &raw mut (*cmd).data.cliprect.rect;
+                if (*data).drawstate.cliprect_enabled as c_int
+                    != (*cmd).data.cliprect.enabled as c_int
+                {
+                    (*data).drawstate.cliprect_enabled = (*cmd).data.cliprect.enabled;
+                    (*data).drawstate.cliprect_enabled_dirty = true;
+                }
+                if SDL_memcmp_REAL(
+                    &raw mut (*data).drawstate.cliprect as *const c_void,
+                    rect as *const c_void,
+                    core::mem::size_of::<SDL_Rect>() as usize,
+                ) != 0i32
+                {
+                    memcpy(
+                        &raw mut (*data).drawstate.cliprect as *mut c_void,
+                        rect as *const c_void,
+                        core::mem::size_of::<SDL_Rect>() as usize,
+                    );
+                    (*data).drawstate.cliprect_dirty = true;
+                }
+            }
+            4 => {
+                let color: DWORD = (((*cmd).data.color.color.a * 255.0f32) as DWORD
+                    & 0xff as DWORD) << 24i32
+                    | (((*cmd).data.color.color.r * (*cmd).data.color.color_scale
+                        * 255.0f32) as DWORD & 0xff as DWORD) << 16i32
+                    | (((*cmd).data.color.color.g * (*cmd).data.color.color_scale
+                        * 255.0f32) as DWORD & 0xff as DWORD) << 8i32
+                    | ((*cmd).data.color.color.b * (*cmd).data.color.color_scale
+                        * 255.0f32) as DWORD & 0xff as DWORD;
+                let viewport_0: *const SDL_Rect = &raw mut (*data).drawstate.viewport;
+                let backw: c_int = (if istarget as c_int != 0 {
+                    (*(*renderer).target).w as UINT
+                } else {
+                    (*data).pparams.BackBufferWidth
+                }) as c_int;
+                let backh: c_int = (if istarget as c_int != 0 {
+                    (*(*renderer).target).h as UINT
+                } else {
+                    (*data).pparams.BackBufferHeight
+                }) as c_int;
+                let viewport_equal: bool = (*viewport_0).x == 0i32
+                    && (*viewport_0).y == 0i32 && (*viewport_0).w == backw
+                    && (*viewport_0).h == backh;
+                if (*data).drawstate.cliprect_enabled as c_int != 0
+                    || (*data).drawstate.cliprect_enabled_dirty as c_int != 0
+                {
+                    (*(*(*data).device).lpVtbl)
+                        .SetRenderState
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).device,
+                        D3DRS_SCISSORTESTENABLE,
+                        0 as DWORD,
+                    );
+                    (*data).drawstate.cliprect_enabled_dirty = (*data)
+                        .drawstate
+                        .cliprect_enabled;
+                }
+                if !(*data).drawstate.viewport_dirty && viewport_equal as c_int != 0 {
+                    (*(*(*data).device).lpVtbl)
+                        .Clear
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).device,
+                        0 as DWORD,
+                        core::ptr::null::<D3DRECT>(),
+                        0x1 as DWORD,
+                        color as D3DCOLOR,
+                        0.0f32,
+                        0 as DWORD,
+                    );
+                } else {
+                    let mut wholeviewport: D3DVIEWPORT9 = _D3DVIEWPORT9 {
+                        X: 0 as DWORD,
+                        Y: 0 as DWORD,
+                        Width: 0 as DWORD,
+                        Height: 0 as DWORD,
+                        MinZ: 0.0f32,
+                        MaxZ: 1.0f32,
+                    };
+                    wholeviewport.Width = backw as DWORD;
+                    wholeviewport.Height = backh as DWORD;
+                    (*(*(*data).device).lpVtbl)
+                        .SetViewport
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).device,
+                        &raw mut wholeviewport,
+                    );
+                    (*data).drawstate.viewport_dirty = true;
+                    (*(*(*data).device).lpVtbl)
+                        .Clear
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).device,
+                        0 as DWORD,
+                        core::ptr::null::<D3DRECT>(),
+                        0x1 as DWORD,
+                        color as D3DCOLOR,
+                        0.0f32,
+                        0 as DWORD,
+                    );
+                }
+            }
+            6 => {
+                let mut count: usize = (*cmd).data.draw.count;
+                let first: usize = (*cmd).data.draw.first;
+                let start: usize = first
+                    .wrapping_div(core::mem::size_of::<Vertex>() as usize);
+                let verts: *const Vertex = (vertices as *mut u8).offset(first as isize)
+                    as *mut Vertex;
+                SetDrawState(data, cmd);
+                let mut line_start: usize = 0usize;
+                let mut line_end: usize = line_start
+                    .wrapping_add(count)
+                    .wrapping_sub(1usize);
+                if count == 2usize
+                    || (*verts.offset(line_start as isize)).x
+                        != (*verts.offset(line_end as isize)).x
+                    || (*verts.offset(line_start as isize)).y
+                        != (*verts.offset(line_end as isize)).y
+                {
+                    if !vbo.is_null() {
+                        (*(*(*data).device).lpVtbl)
+                            .DrawPrimitive
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).device,
+                            D3DPT_POINTLIST,
+                            start.wrapping_add(line_end) as UINT,
+                            1 as UINT,
+                        );
+                    } else {
+                        (*(*(*data).device).lpVtbl)
+                            .DrawPrimitiveUP
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).device,
+                            D3DPT_POINTLIST,
+                            1 as UINT,
+                            verts.offset(line_end as isize) as *const Vertex
+                                as *const c_void,
+                            core::mem::size_of::<Vertex>() as UINT,
+                        );
+                    }
+                }
+                if count > 2usize {
+                    if !vbo.is_null() {
+                        (*(*(*data).device).lpVtbl)
+                            .DrawPrimitive
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).device,
+                            D3DPT_LINESTRIP,
+                            start as UINT,
+                            count.wrapping_sub(1usize) as UINT,
+                        );
+                    } else {
+                        (*(*(*data).device).lpVtbl)
+                            .DrawPrimitiveUP
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).device,
+                            D3DPT_LINESTRIP,
+                            count.wrapping_sub(1usize) as UINT,
+                            verts as *const c_void,
+                            core::mem::size_of::<Vertex>() as UINT,
+                        );
+                    }
+                } else {
+                    let mut finalcmd: *mut SDL_RenderCommand = cmd;
+                    let mut nextcmd: *mut SDL_RenderCommand = core::ptr::null_mut::<
+                        SDL_RenderCommand,
+                    >();
+                    let thisblend: SDL_BlendMode = (*cmd).data.draw.blend;
+                    nextcmd = (*cmd).next as *mut SDL_RenderCommand;
+                    while !nextcmd.is_null() {
+                        let nextcmdtype: SDL_RenderCommandType = (*nextcmd).command;
+                        if nextcmdtype as c_uint
+                            != SDL_RENDERCMD_DRAW_LINES as c_int as c_uint
+                        {
+                            if !(nextcmdtype as c_uint
+                                == SDL_RENDERCMD_SETDRAWCOLOR as c_int as c_uint)
+                            {
+                                break;
+                            }
+                        } else {
+                            if (*nextcmd).data.draw.count != 2usize {
+                                break;
+                            }
+                            if (*nextcmd).data.draw.blend != thisblend {
+                                break;
+                            }
+                            finalcmd = nextcmd;
+                            line_start = count;
+                            line_end = line_start
+                                .wrapping_add((*nextcmd).data.draw.count)
+                                .wrapping_sub(1usize);
+                            if (*verts.offset(line_start as isize)).x
+                                != (*verts.offset(line_end as isize)).x
+                                || (*verts.offset(line_start as isize)).y
+                                    != (*verts.offset(line_end as isize)).y
+                            {
+                                if !vbo.is_null() {
+                                    (*(*(*data).device).lpVtbl)
+                                        .DrawPrimitive
+                                        .unwrap_or_else(|| abort_process())(
+                                        (*data).device,
+                                        D3DPT_POINTLIST,
+                                        start.wrapping_add(line_end) as UINT,
+                                        1 as UINT,
+                                    );
+                                } else {
+                                    (*(*(*data).device).lpVtbl)
+                                        .DrawPrimitiveUP
+                                        .unwrap_or_else(|| abort_process())(
+                                        (*data).device,
+                                        D3DPT_POINTLIST,
+                                        1 as UINT,
+                                        verts.offset(line_end as isize) as *const Vertex
+                                            as *const c_void,
+                                        core::mem::size_of::<Vertex>() as UINT,
+                                    );
+                                }
+                            }
+                            count = count.wrapping_add((*nextcmd).data.draw.count);
+                        }
+                        nextcmd = (*nextcmd).next as *mut SDL_RenderCommand;
+                    }
+                    if !vbo.is_null() {
+                        (*(*(*data).device).lpVtbl)
+                            .DrawPrimitive
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).device,
+                            D3DPT_LINELIST,
+                            start as UINT,
+                            count.wrapping_sub(1usize) as UINT,
+                        );
+                    } else {
+                        (*(*(*data).device).lpVtbl)
+                            .DrawPrimitiveUP
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).device,
+                            D3DPT_LINELIST,
+                            count.wrapping_sub(1usize) as UINT,
+                            verts as *const c_void,
+                            core::mem::size_of::<Vertex>() as UINT,
+                        );
+                    }
+                    cmd = finalcmd;
+                }
+            }
+            5 | 10 => {
+                let thistexture: *mut SDL_Texture = (*cmd).data.draw.texture;
+                let thisblend_0: SDL_BlendMode = (*cmd).data.draw.blend;
+                let thisscalemode: SDL_ScaleMode = (*cmd).data.draw.texture_scale_mode;
+                let thisaddressmode_u: SDL_TextureAddressMode = (*cmd)
+                    .data
+                    .draw
+                    .texture_address_mode_u;
+                let thisaddressmode_v: SDL_TextureAddressMode = (*cmd)
+                    .data
+                    .draw
+                    .texture_address_mode_v;
+                let thiscmdtype: SDL_RenderCommandType = (*cmd).command;
+                let mut finalcmd_0: *mut SDL_RenderCommand = cmd;
+                let mut nextcmd_0: *mut SDL_RenderCommand = core::ptr::null_mut::<
+                    SDL_RenderCommand,
+                >();
+                let mut count_0: usize = (*cmd).data.draw.count;
+                let first_0: usize = (*cmd).data.draw.first;
+                let start_0: usize = first_0
+                    .wrapping_div(core::mem::size_of::<Vertex>() as usize);
+                let verts_0: *const Vertex = (vertices as *mut u8)
+                    .offset(first_0 as isize) as *mut Vertex;
+                nextcmd_0 = (*cmd).next as *mut SDL_RenderCommand;
+                while !nextcmd_0.is_null() {
+                    let nextcmdtype_0: SDL_RenderCommandType = (*nextcmd_0).command;
+                    if nextcmdtype_0 as c_uint != thiscmdtype as c_uint {
+                        if !(nextcmdtype_0 as c_uint
+                            == SDL_RENDERCMD_SETDRAWCOLOR as c_int as c_uint)
+                        {
+                            break;
+                        }
+                    } else {
+                        if (*nextcmd_0).data.draw.texture != thistexture
+                            || (*nextcmd_0).data.draw.texture_scale_mode as c_int
+                                != thisscalemode as c_int
+                            || (*nextcmd_0).data.draw.texture_address_mode_u as c_int
+                                != thisaddressmode_u as c_int
+                            || (*nextcmd_0).data.draw.texture_address_mode_v as c_int
+                                != thisaddressmode_v as c_int
+                            || (*nextcmd_0).data.draw.blend != thisblend_0
+                        {
+                            break;
+                        }
+                        finalcmd_0 = nextcmd_0;
+                        count_0 = count_0.wrapping_add((*nextcmd_0).data.draw.count);
+                    }
+                    nextcmd_0 = (*nextcmd_0).next as *mut SDL_RenderCommand;
+                }
+                SetDrawState(data, cmd);
+                if thiscmdtype as c_uint == SDL_RENDERCMD_GEOMETRY as c_int as c_uint {
+                    if !vbo.is_null() {
+                        (*(*(*data).device).lpVtbl)
+                            .DrawPrimitive
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).device,
+                            D3DPT_TRIANGLELIST,
+                            start_0 as UINT,
+                            (count_0 as UINT).wrapping_div(3 as UINT),
+                        );
+                    } else {
+                        (*(*(*data).device).lpVtbl)
+                            .DrawPrimitiveUP
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).device,
+                            D3DPT_TRIANGLELIST,
+                            (count_0 as UINT).wrapping_div(3 as UINT),
+                            verts_0 as *const c_void,
+                            core::mem::size_of::<Vertex>() as UINT,
+                        );
+                    }
+                } else if !vbo.is_null() {
+                    (*(*(*data).device).lpVtbl)
+                        .DrawPrimitive
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).device,
+                        D3DPT_POINTLIST,
+                        start_0 as UINT,
+                        count_0 as UINT,
+                    );
+                } else {
+                    (*(*(*data).device).lpVtbl)
+                        .DrawPrimitiveUP
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).device,
+                        D3DPT_POINTLIST,
+                        count_0 as UINT,
+                        verts_0 as *const c_void,
+                        core::mem::size_of::<Vertex>() as UINT,
+                    );
+                }
+                cmd = finalcmd_0;
+            }
+            3 | 7 | 8 | 9 | 0 | _ => {}
+        }
+        cmd = (*cmd).next as *mut SDL_RenderCommand;
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_RenderReadPixels(
+    *mut SDL_Renderer renderer,
+    *const SDL_Rect rect,
+) -> *mut SDL_Surface {
+    let data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut desc: D3DSURFACE_DESC = _D3DSURFACE_DESC {
+        Format: D3DFMT_UNKNOWN,
+        Type: 0 as D3DRESOURCETYPE,
+        Usage: 0,
+        Pool: D3DPOOL_DEFAULT,
+        MultiSampleType: D3DMULTISAMPLE_NONE,
+        MultiSampleQuality: 0,
+        Width: 0,
+        Height: 0,
+    };
+    let mut backBuffer: LPDIRECT3DSURFACE9 = core::ptr::null_mut::<IDirect3DSurface9>();
+    let mut surface: LPDIRECT3DSURFACE9 = core::ptr::null_mut::<IDirect3DSurface9>();
+    let mut d3drect: RECT = tagRECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut locked: D3DLOCKED_RECT = _D3DLOCKED_RECT {
+        Pitch: 0,
+        pBits: core::ptr::null_mut::<c_void>(),
+    };
+    let mut result: HRESULT = 0;
+    let mut output: *mut SDL_Surface = core::ptr::null_mut::<SDL_Surface>();
+    if !(*data).currentRenderTarget.is_null() {
+        backBuffer = (*data).currentRenderTarget as LPDIRECT3DSURFACE9;
+    } else {
+        backBuffer = (*data).defaultRenderTarget as LPDIRECT3DSURFACE9;
+    }
+    result = (*(*backBuffer).lpVtbl)
+        .GetDesc
+        .unwrap_or_else(|| abort_process())(
+        backBuffer as *mut IDirect3DSurface9,
+        &raw mut desc,
+    );
+    if result < 0 as HRESULT {
+        D3D_SetError(c"GetDesc()".as_ptr(), result);
+        return core::ptr::null_mut::<SDL_Surface>();
+    }
+    result = (*(*(*data).device).lpVtbl)
+        .CreateOffscreenPlainSurface
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        desc.Width,
+        desc.Height,
+        desc.Format,
+        D3DPOOL_SYSTEMMEM,
+        &raw mut surface,
+        core::ptr::null_mut::<HANDLE>(),
+    );
+    if result < 0 as HRESULT {
+        D3D_SetError(c"CreateOffscreenPlainSurface()".as_ptr(), result);
+        return core::ptr::null_mut::<SDL_Surface>();
+    }
+    result = (*(*(*data).device).lpVtbl)
+        .GetRenderTargetData
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        backBuffer as *mut IDirect3DSurface9,
+        surface as *mut IDirect3DSurface9,
+    );
+    if result < 0 as HRESULT {
+        (*(*surface).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(surface as *mut IDirect3DSurface9);
+        D3D_SetError(c"GetRenderTargetData()".as_ptr(), result);
+        return core::ptr::null_mut::<SDL_Surface>();
+    }
+    d3drect.left = (*rect).x as LONG;
+    d3drect.right = (*rect).x as LONG + (*rect).w as LONG;
+    d3drect.top = (*rect).y as LONG;
+    d3drect.bottom = (*rect).y as LONG + (*rect).h as LONG;
+    result = (*(*surface).lpVtbl)
+        .LockRect
+        .unwrap_or_else(|| abort_process())(
+        surface as *mut IDirect3DSurface9,
+        &raw mut locked,
+        &raw mut d3drect,
+        0x10 as DWORD,
+    );
+    if result < 0 as HRESULT {
+        (*(*surface).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(surface as *mut IDirect3DSurface9);
+        D3D_SetError(c"LockRect()".as_ptr(), result);
+        return core::ptr::null_mut::<SDL_Surface>();
+    }
+    output = SDL_DuplicatePixels(
+        (*rect).w,
+        (*rect).h,
+        D3DFMTToPixelFormat(desc.Format),
+        SDL_COLORSPACE_SRGB,
+        locked.pBits,
+        locked.Pitch as c_int,
+    );
+    (*(*surface).lpVtbl)
+        .UnlockRect
+        .unwrap_or_else(|| abort_process())(surface as *mut IDirect3DSurface9);
+    (*(*surface).lpVtbl)
+        .Release
+        .unwrap_or_else(|| abort_process())(surface as *mut IDirect3DSurface9);
+    return output;
+}
+unsafe extern "C" fn D3D_RenderPresent(*mut SDL_Renderer renderer) -> bool {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut result: HRESULT = 0;
+    if !(*data).beginScene {
+        (*(*(*data).device).lpVtbl)
+            .EndScene
+            .unwrap_or_else(|| abort_process())((*data).device);
+        (*data).beginScene = true;
+    }
+    result = (*(*(*data).device).lpVtbl)
+        .TestCooperativeLevel
+        .unwrap_or_else(|| abort_process())((*data).device);
+    if result == D3DERR_DEVICELOST {
+        return false;
+    }
+    if result == D3DERR_DEVICENOTRESET {
+        D3D_Reset(renderer);
+    }
+    result = (*(*(*data).device).lpVtbl)
+        .Present
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        core::ptr::null::<RECT>(),
+        core::ptr::null::<RECT>(),
+        core::ptr::null_mut::<HWND__>(),
+        core::ptr::null::<RGNDATA>(),
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"Present()".as_ptr(), result);
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_DestroyTexture(
+    *mut SDL_Renderer renderer,
+    mut *mut SDL_Texture texture,
+) {
+    let mut renderdata: *mut D3D_RenderData = (*renderer).internal
+        as *mut D3D_RenderData;
+    let mut data: *mut D3D_TextureData = (*texture).internal as *mut D3D_TextureData;
+    if (*renderdata).drawstate.texture == texture {
+        (*renderdata).drawstate.texture = core::ptr::null_mut::<SDL_Texture>();
+        (*renderdata).drawstate.shader = SHADER_NONE;
+        (*renderdata).drawstate.shader_params = core::ptr::null::<c_float>();
+        (*renderdata).drawstate.texture_state_dirty = false;
+        (*(*(*renderdata).device).lpVtbl)
+            .SetPixelShader
+            .unwrap_or_else(|| abort_process())(
+            (*renderdata).device,
+            core::ptr::null_mut::<IDirect3DPixelShader9>(),
+        );
+        (*(*(*renderdata).device).lpVtbl)
+            .SetTexture
+            .unwrap_or_else(|| abort_process())(
+            (*renderdata).device,
+            0 as DWORD,
+            core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+        );
+        if !(*texture).palette.is_null() {
+            (*(*(*renderdata).device).lpVtbl)
+                .SetTexture
+                .unwrap_or_else(|| abort_process())(
+                (*renderdata).device,
+                1 as DWORD,
+                core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+            );
+        }
+        if !data.is_null() && (*data).yuv as c_int != 0 {
+            (*(*(*renderdata).device).lpVtbl)
+                .SetTexture
+                .unwrap_or_else(|| abort_process())(
+                (*renderdata).device,
+                1 as DWORD,
+                core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+            );
+            (*(*(*renderdata).device).lpVtbl)
+                .SetTexture
+                .unwrap_or_else(|| abort_process())(
+                (*renderdata).device,
+                2 as DWORD,
+                core::ptr::null_mut::<IDirect3DBaseTexture9>(),
+            );
+        }
+    }
+    if data.is_null() {
+        return;
+    }
+    D3D_DestroyTextureRep(&raw mut (*data).texture);
+    D3D_DestroyTextureRep(&raw mut (*data).utexture);
+    D3D_DestroyTextureRep(&raw mut (*data).vtexture);
+    SDL_free_REAL((*data).pixels as *mut c_void);
+    SDL_free_REAL(data as *mut c_void);
+    (*texture).internal = NULL;
+}
+unsafe extern "C" fn D3D_DestroyRenderer(*mut SDL_Renderer renderer) {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    if !data.is_null() {
+        let mut i: c_int = 0;
+        if !(*data).defaultRenderTarget.is_null() {
+            (*(*(*data).defaultRenderTarget).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())((*data).defaultRenderTarget);
+            (*data).defaultRenderTarget = core::ptr::null_mut::<IDirect3DSurface9>();
+        }
+        if !(*data).currentRenderTarget.is_null() {
+            (*(*(*data).currentRenderTarget).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())((*data).currentRenderTarget);
+            (*data).currentRenderTarget = core::ptr::null_mut::<IDirect3DSurface9>();
+        }
+        i = 0i32;
+        while (i as usize)
+            < (core::mem::size_of::<[LPDIRECT3DPIXELSHADER9; 4]>() as usize)
+                .wrapping_div(core::mem::size_of::<LPDIRECT3DPIXELSHADER9>() as usize)
+        {
+            if !(*data).shaders[i as usize].is_null() {
+                (*(*(*data).shaders[i as usize]).lpVtbl)
+                    .Release
+                    .unwrap_or_else(|| abort_process())((*data).shaders[i as usize]);
+                (*data).shaders[i as usize] = core::ptr::null_mut::<
+                    IDirect3DPixelShader9,
+                >();
+            }
+            i += 1;
+        }
+        i = 0i32;
+        while (i as usize)
+            < (core::mem::size_of::<[LPDIRECT3DVERTEXBUFFER9; 8]>() as usize)
+                .wrapping_div(core::mem::size_of::<LPDIRECT3DVERTEXBUFFER9>() as usize)
+        {
+            if !(*data).vertexBuffers[i as usize].is_null() {
+                (*(*(*data).vertexBuffers[i as usize]).lpVtbl)
+                    .Release
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).vertexBuffers[i as usize],
+                );
+            }
+            (*data).vertexBuffers[i as usize] = core::ptr::null_mut::<
+                IDirect3DVertexBuffer9,
+            >();
+            i += 1;
+        }
+        if !(*data).device.is_null() {
+            (*(*(*data).device).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())((*data).device);
+            (*data).device = core::ptr::null_mut::<IDirect3DDevice9>();
+        }
+        if !(*data).d3d.is_null() {
+            (*(*(*data).d3d).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())((*data).d3d);
+            SDL_UnloadObject_REAL((*data).d3dDLL as *mut SDL_SharedObject);
+        }
+        SDL_free_REAL(data as *mut c_void);
+    }
+}
+unsafe extern "C" fn D3D_Reset(*mut SDL_Renderer renderer) -> bool {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let d3dmatrix: Float4X4 = MatrixIdentity() as Float4X4;
+    let mut result: HRESULT = 0;
+    let mut texture: *mut SDL_Texture = core::ptr::null_mut::<SDL_Texture>();
+    let mut palette: *mut D3D_PaletteData = core::ptr::null_mut::<D3D_PaletteData>();
+    let mut i: c_int = 0;
+    if !(*data).beginScene {
+        (*(*(*data).device).lpVtbl)
+            .EndScene
+            .unwrap_or_else(|| abort_process())((*data).device);
+        (*data).beginScene = true;
+    }
+    if !(*data).defaultRenderTarget.is_null() {
+        (*(*(*data).defaultRenderTarget).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())((*data).defaultRenderTarget);
+        (*data).defaultRenderTarget = core::ptr::null_mut::<IDirect3DSurface9>();
+    }
+    if !(*data).currentRenderTarget.is_null() {
+        (*(*(*data).currentRenderTarget).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())((*data).currentRenderTarget);
+        (*data).currentRenderTarget = core::ptr::null_mut::<IDirect3DSurface9>();
+    }
+    texture = (*renderer).textures;
+    while !texture.is_null() {
+        if (*texture).access as c_uint == SDL_TEXTUREACCESS_TARGET as c_int as c_uint {
+            D3D_DestroyTexture(renderer, texture);
+        } else {
+            D3D_RecreateTexture(renderer, texture);
+        }
+        texture = (*texture).next;
+    }
+    palette = (*data).palettes;
+    while !palette.is_null() {
+        D3D_RecreateTextureRep((*data).device, &raw mut (*palette).texture);
+        palette = (*palette).next as *mut D3D_PaletteData;
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[LPDIRECT3DVERTEXBUFFER9; 8]>() as usize)
+            .wrapping_div(core::mem::size_of::<LPDIRECT3DVERTEXBUFFER9>() as usize)
+    {
+        if !(*data).vertexBuffers[i as usize].is_null() {
+            (*(*(*data).vertexBuffers[i as usize]).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())(
+                (*data).vertexBuffers[i as usize],
+            );
+        }
+        (*data).vertexBuffers[i as usize] = core::ptr::null_mut::<
+            IDirect3DVertexBuffer9,
+        >();
+        (*data).vertexBufferSize[i as usize] = 0usize;
+        i += 1;
+    }
+    result = (*(*(*data).device).lpVtbl)
+        .Reset
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        &raw mut (*data).pparams,
+    );
+    if result < 0 as HRESULT {
+        if result == D3DERR_DEVICELOST {
+            return true
+        } else {
+            return D3D_SetError(c"Reset()".as_ptr(), result)
+        }
+    }
+    texture = (*renderer).textures;
+    while !texture.is_null() {
+        if (*texture).access as c_uint == SDL_TEXTUREACCESS_TARGET as c_int as c_uint {
+            D3D_CreateTexture(renderer, texture, 0 as SDL_PropertiesID);
+        }
+        texture = (*texture).next;
+    }
+    (*(*(*data).device).lpVtbl)
+        .GetRenderTarget
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        0 as DWORD,
+        &raw mut (*data).defaultRenderTarget,
+    );
+    D3D_InitRenderState(data);
+    D3D_SetRenderTargetInternal(renderer, (*renderer).target);
+    D3D_InvalidateCachedState(renderer);
+    (*(*(*data).device).lpVtbl)
+        .SetTransform
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        D3DTS_VIEW,
+        &raw const d3dmatrix as *mut D3DMATRIX,
+    );
+    let mut event: SDL_Event = SDL_Event { r#type: 0 };
+    memset(
+        &raw mut event as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_Event>() as usize,
+    );
+    event.r#type = SDL_EVENT_RENDER_TARGETS_RESET as c_int as u32;
+    event.render.windowID = SDL_GetWindowID_REAL(SDL_GetRenderWindow_REAL(renderer));
+    SDL_PushEvent_REAL(&raw mut event);
+    return true;
+}
+unsafe extern "C" fn D3D_SetVSync(*mut SDL_Renderer renderer, c_int vsync) -> bool {
+    let mut data: *mut D3D_RenderData = (*renderer).internal as *mut D3D_RenderData;
+    let mut PresentationInterval: DWORD = 0;
+    match vsync {
+        0 => {
+            PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE as DWORD;
+        }
+        1 => {
+            PresentationInterval = D3DPRESENT_INTERVAL_ONE as DWORD;
+        }
+        2 => {
+            PresentationInterval = D3DPRESENT_INTERVAL_TWO as DWORD;
+        }
+        3 => {
+            PresentationInterval = D3DPRESENT_INTERVAL_THREE as DWORD;
+        }
+        4 => {
+            PresentationInterval = D3DPRESENT_INTERVAL_FOUR as DWORD;
+        }
+        _ => {
+            return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        }
+    }
+    let mut caps: D3DCAPS9 = _D3DCAPS9 {
+        DeviceType: 0 as D3DDEVTYPE,
+        AdapterOrdinal: 0,
+        Caps: 0,
+        Caps2: 0,
+        Caps3: 0,
+        PresentationIntervals: 0,
+        CursorCaps: 0,
+        DevCaps: 0,
+        PrimitiveMiscCaps: 0,
+        RasterCaps: 0,
+        ZCmpCaps: 0,
+        SrcBlendCaps: 0,
+        DestBlendCaps: 0,
+        AlphaCmpCaps: 0,
+        ShadeCaps: 0,
+        TextureCaps: 0,
+        TextureFilterCaps: 0,
+        CubeTextureFilterCaps: 0,
+        VolumeTextureFilterCaps: 0,
+        TextureAddressCaps: 0,
+        VolumeTextureAddressCaps: 0,
+        LineCaps: 0,
+        MaxTextureWidth: 0,
+        MaxTextureHeight: 0,
+        MaxVolumeExtent: 0,
+        MaxTextureRepeat: 0,
+        MaxTextureAspectRatio: 0,
+        MaxAnisotropy: 0,
+        MaxVertexW: 0.,
+        GuardBandLeft: 0.,
+        GuardBandTop: 0.,
+        GuardBandRight: 0.,
+        GuardBandBottom: 0.,
+        ExtentsAdjust: 0.,
+        StencilCaps: 0,
+        FVFCaps: 0,
+        TextureOpCaps: 0,
+        MaxTextureBlendStages: 0,
+        MaxSimultaneousTextures: 0,
+        VertexProcessingCaps: 0,
+        MaxActiveLights: 0,
+        MaxUserClipPlanes: 0,
+        MaxVertexBlendMatrices: 0,
+        MaxVertexBlendMatrixIndex: 0,
+        MaxPointSize: 0.,
+        MaxPrimitiveCount: 0,
+        MaxVertexIndex: 0,
+        MaxStreams: 0,
+        MaxStreamStride: 0,
+        VertexShaderVersion: 0,
+        MaxVertexShaderConst: 0,
+        PixelShaderVersion: 0,
+        PixelShader1xMaxValue: 0.,
+        DevCaps2: 0,
+        MaxNpatchTessellationLevel: 0.,
+        Reserved5: 0,
+        MasterAdapterOrdinal: 0,
+        AdapterOrdinalInGroup: 0,
+        NumberOfAdaptersInGroup: 0,
+        DeclTypes: 0,
+        NumSimultaneousRTs: 0,
+        StretchRectFilterCaps: 0,
+        VS20Caps: _D3DVSHADERCAPS2_0 {
+            Caps: 0,
+            DynamicFlowControlDepth: 0,
+            NumTemps: 0,
+            StaticFlowControlDepth: 0,
+        },
+        PS20Caps: _D3DPSHADERCAPS2_0 {
+            Caps: 0,
+            DynamicFlowControlDepth: 0,
+            NumTemps: 0,
+            StaticFlowControlDepth: 0,
+            NumInstructionSlots: 0,
+        },
+        VertexTextureFilterCaps: 0,
+        MaxVShaderInstructionsExecuted: 0,
+        MaxPShaderInstructionsExecuted: 0,
+        MaxVertexShader30InstructionSlots: 0,
+        MaxPixelShader30InstructionSlots: 0,
+    };
+    let result: HRESULT = (*(*(*data).d3d).lpVtbl)
+        .GetDeviceCaps
+        .unwrap_or_else(|| abort_process())(
+        (*data).d3d,
+        (*data).adapter,
+        D3DDEVTYPE_HAL,
+        &raw mut caps,
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"GetDeviceCaps()".as_ptr(), result);
+    }
+    if caps.PresentationIntervals & PresentationInterval == 0 {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    (*data).pparams.PresentationInterval = PresentationInterval as UINT;
+    if !D3D_Reset(renderer) {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn D3D_CreateRenderer(
+    mut *mut SDL_Renderer renderer,
+    *mut SDL_Window window,
+    SDL_PropertiesID create_props,
+) -> bool {
+    let mut data: *mut D3D_RenderData = core::ptr::null_mut::<D3D_RenderData>();
+    let mut result: HRESULT = 0;
+    let mut hwnd: HWND = core::ptr::null_mut::<HWND__>();
+    let mut pparams: D3DPRESENT_PARAMETERS = _D3DPRESENT_PARAMETERS_ {
+        BackBufferWidth: 0,
+        BackBufferHeight: 0,
+        BackBufferFormat: D3DFMT_UNKNOWN,
+        BackBufferCount: 0,
+        MultiSampleType: D3DMULTISAMPLE_NONE,
+        MultiSampleQuality: 0,
+        SwapEffect: 0 as D3DSWAPEFFECT,
+        hDeviceWindow: core::ptr::null_mut::<HWND__>(),
+        Windowed: 0,
+        EnableAutoDepthStencil: 0,
+        AutoDepthStencilFormat: D3DFMT_UNKNOWN,
+        Flags: 0,
+        FullScreen_RefreshRateInHz: 0,
+        PresentationInterval: 0,
+    };
+    let mut chain: *mut IDirect3DSwapChain9 = core::ptr::null_mut::<
+        IDirect3DSwapChain9,
+    >();
+    let mut caps: D3DCAPS9 = _D3DCAPS9 {
+        DeviceType: 0 as D3DDEVTYPE,
+        AdapterOrdinal: 0,
+        Caps: 0,
+        Caps2: 0,
+        Caps3: 0,
+        PresentationIntervals: 0,
+        CursorCaps: 0,
+        DevCaps: 0,
+        PrimitiveMiscCaps: 0,
+        RasterCaps: 0,
+        ZCmpCaps: 0,
+        SrcBlendCaps: 0,
+        DestBlendCaps: 0,
+        AlphaCmpCaps: 0,
+        ShadeCaps: 0,
+        TextureCaps: 0,
+        TextureFilterCaps: 0,
+        CubeTextureFilterCaps: 0,
+        VolumeTextureFilterCaps: 0,
+        TextureAddressCaps: 0,
+        VolumeTextureAddressCaps: 0,
+        LineCaps: 0,
+        MaxTextureWidth: 0,
+        MaxTextureHeight: 0,
+        MaxVolumeExtent: 0,
+        MaxTextureRepeat: 0,
+        MaxTextureAspectRatio: 0,
+        MaxAnisotropy: 0,
+        MaxVertexW: 0.,
+        GuardBandLeft: 0.,
+        GuardBandTop: 0.,
+        GuardBandRight: 0.,
+        GuardBandBottom: 0.,
+        ExtentsAdjust: 0.,
+        StencilCaps: 0,
+        FVFCaps: 0,
+        TextureOpCaps: 0,
+        MaxTextureBlendStages: 0,
+        MaxSimultaneousTextures: 0,
+        VertexProcessingCaps: 0,
+        MaxActiveLights: 0,
+        MaxUserClipPlanes: 0,
+        MaxVertexBlendMatrices: 0,
+        MaxVertexBlendMatrixIndex: 0,
+        MaxPointSize: 0.,
+        MaxPrimitiveCount: 0,
+        MaxVertexIndex: 0,
+        MaxStreams: 0,
+        MaxStreamStride: 0,
+        VertexShaderVersion: 0,
+        MaxVertexShaderConst: 0,
+        PixelShaderVersion: 0,
+        PixelShader1xMaxValue: 0.,
+        DevCaps2: 0,
+        MaxNpatchTessellationLevel: 0.,
+        Reserved5: 0,
+        MasterAdapterOrdinal: 0,
+        AdapterOrdinalInGroup: 0,
+        NumberOfAdaptersInGroup: 0,
+        DeclTypes: 0,
+        NumSimultaneousRTs: 0,
+        StretchRectFilterCaps: 0,
+        VS20Caps: _D3DVSHADERCAPS2_0 {
+            Caps: 0,
+            DynamicFlowControlDepth: 0,
+            NumTemps: 0,
+            StaticFlowControlDepth: 0,
+        },
+        PS20Caps: _D3DPSHADERCAPS2_0 {
+            Caps: 0,
+            DynamicFlowControlDepth: 0,
+            NumTemps: 0,
+            StaticFlowControlDepth: 0,
+            NumInstructionSlots: 0,
+        },
+        VertexTextureFilterCaps: 0,
+        MaxVShaderInstructionsExecuted: 0,
+        MaxPShaderInstructionsExecuted: 0,
+        MaxVertexShader30InstructionSlots: 0,
+        MaxPixelShader30InstructionSlots: 0,
+    };
+    let mut device_flags: DWORD = 0;
+    let mut w: c_int = 0;
+    let mut h: c_int = 0;
+    let mut displayID: SDL_DisplayID = 0;
+    let mut fullscreen_mode: *const SDL_DisplayMode = core::ptr::null::<
+        SDL_DisplayMode,
+    >();
+    hwnd = SDL_GetPointerProperty_REAL(
+        SDL_GetWindowProperties_REAL(window),
+        SDL_PROP_WINDOW_WIN32_HWND_POINTER.as_ptr(),
+        NULL,
+    ) as HWND;
+    if hwnd.is_null() {
+        return SDL_SetError_REAL(c"Couldn't get window handle".as_ptr());
+    }
+    SDL_SetupRendererColorspace(renderer, create_props);
+    if (*renderer).output_colorspace as c_uint != SDL_COLORSPACE_SRGB as c_int as c_uint
+    {
+        return SDL_SetError_REAL(c"Unsupported output colorspace".as_ptr());
+    }
+    data = SDL_calloc_REAL(1usize, core::mem::size_of::<D3D_RenderData>() as usize)
+        as *mut D3D_RenderData;
+    if data.is_null() {
+        return false;
+    }
+    if !D3D_LoadDLL(&raw mut (*data).d3dDLL, &raw mut (*data).d3d) {
+        SDL_free_REAL(data as *mut c_void);
+        return SDL_SetError_REAL(c"Unable to create Direct3D interface".as_ptr());
+    }
+    (*renderer).WindowEvent = some(
+        D3D_WindowEvent
+            as unsafe extern "C" fn(*mut SDL_Renderer, *const SDL_WindowEvent),
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, *const SDL_WindowEvent)>;
+    (*renderer).SupportsBlendMode = some(
+        D3D_SupportsBlendMode
+            as unsafe extern "C" fn(*mut SDL_Renderer, SDL_BlendMode) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, SDL_BlendMode) -> bool>;
+    (*renderer).CreatePalette = some(
+        D3D_CreatePalette
+            as unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_TexturePalette) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_TexturePalette) -> bool,
+        >;
+    (*renderer).UpdatePalette = some(
+        D3D_UpdatePalette
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_TexturePalette,
+                c_int,
+                *mut SDL_Color,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_TexturePalette,
+                c_int,
+                *mut SDL_Color,
+            ) -> bool,
+        >;
+    (*renderer).DestroyPalette = some(
+        D3D_DestroyPalette
+            as unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_TexturePalette),
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_TexturePalette)>;
+    (*renderer).CreateTexture = some(
+        D3D_CreateTexture
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_Texture,
+                SDL_PropertiesID,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_Texture,
+                SDL_PropertiesID,
+            ) -> bool,
+        >;
+    (*renderer).UpdateTexture = some(
+        D3D_UpdateTexture
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_Texture,
+                *const SDL_Rect,
+                *const c_void,
+                c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_Texture,
+                *const SDL_Rect,
+                *const c_void,
+                c_int,
+            ) -> bool,
+        >;
+    (*renderer).UpdateTextureYUV = some(
+        D3D_UpdateTextureYUV
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_Texture,
+                *const SDL_Rect,
+                *const u8,
+                c_int,
+                *const u8,
+                c_int,
+                *const u8,
+                c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_Texture,
+                *const SDL_Rect,
+                *const u8,
+                c_int,
+                *const u8,
+                c_int,
+                *const u8,
+                c_int,
+            ) -> bool,
+        >;
+    (*renderer).LockTexture = some(
+        D3D_LockTexture
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_Texture,
+                *const SDL_Rect,
+                *mut *mut c_void,
+                *mut c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_Texture,
+                *const SDL_Rect,
+                *mut *mut c_void,
+                *mut c_int,
+            ) -> bool,
+        >;
+    (*renderer).UnlockTexture = some(
+        D3D_UnlockTexture as unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture),
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture)>;
+    (*renderer).SetRenderTarget = some(
+        D3D_SetRenderTarget
+            as unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture) -> bool>;
+    (*renderer).QueueSetViewport = some(
+        D3D_QueueNoOp
+            as unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_RenderCommand) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_RenderCommand) -> bool>;
+    (*renderer).QueueSetDrawColor = some(
+        D3D_QueueNoOp
+            as unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_RenderCommand) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_RenderCommand) -> bool>;
+    (*renderer).QueueDrawPoints = some(
+        D3D_QueueDrawPoints
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_RenderCommand,
+                *const SDL_FPoint,
+                c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_RenderCommand,
+                *const SDL_FPoint,
+                c_int,
+            ) -> bool,
+        >;
+    (*renderer).QueueDrawLines = some(
+        D3D_QueueDrawPoints
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_RenderCommand,
+                *const SDL_FPoint,
+                c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_RenderCommand,
+                *const SDL_FPoint,
+                c_int,
+            ) -> bool,
+        >;
+    (*renderer).QueueGeometry = some(
+        D3D_QueueGeometry
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_RenderCommand,
+                *mut SDL_Texture,
+                *const c_float,
+                c_int,
+                *const SDL_FColor,
+                c_int,
+                *const c_float,
+                c_int,
+                c_int,
+                *const c_void,
+                c_int,
+                c_int,
+                c_float,
+                c_float,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_RenderCommand,
+                *mut SDL_Texture,
+                *const c_float,
+                c_int,
+                *const SDL_FColor,
+                c_int,
+                *const c_float,
+                c_int,
+                c_int,
+                *const c_void,
+                c_int,
+                c_int,
+                c_float,
+                c_float,
+            ) -> bool,
+        >;
+    (*renderer).InvalidateCachedState = some(
+        D3D_InvalidateCachedState as unsafe extern "C" fn(*mut SDL_Renderer),
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer)>;
+    (*renderer).RunCommandQueue = some(
+        D3D_RunCommandQueue
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_RenderCommand,
+                *mut c_void,
+                usize,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *mut SDL_RenderCommand,
+                *mut c_void,
+                usize,
+            ) -> bool,
+        >;
+    (*renderer).RenderReadPixels = some(
+        D3D_RenderReadPixels
+            as unsafe extern "C" fn(
+                *mut SDL_Renderer,
+                *const SDL_Rect,
+            ) -> *mut SDL_Surface,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_Renderer, *const SDL_Rect) -> *mut SDL_Surface,
+        >;
+    (*renderer).RenderPresent = some(
+        D3D_RenderPresent as unsafe extern "C" fn(*mut SDL_Renderer) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer) -> bool>;
+    (*renderer).DestroyTexture = some(
+        D3D_DestroyTexture as unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture),
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, *mut SDL_Texture)>;
+    (*renderer).DestroyRenderer = some(
+        D3D_DestroyRenderer as unsafe extern "C" fn(*mut SDL_Renderer),
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer)>;
+    (*renderer).SetVSync = some(
+        D3D_SetVSync as unsafe extern "C" fn(*mut SDL_Renderer, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Renderer, c_int) -> bool>;
+    (*renderer).internal = data as *mut c_void;
+    D3D_InvalidateCachedState(renderer);
+    (*renderer).name = D3D_RenderDriver.name;
+    SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_ARGB8888);
+    SDL_GetWindowSizeInPixels_REAL(window, &raw mut w, &raw mut h);
+    if SDL_GetWindowFlags_REAL(window) & 0x1 as SDL_WindowFlags != 0 {
+        fullscreen_mode = SDL_GetWindowFullscreenMode_REAL(window);
+    }
+    memset(
+        &raw mut pparams as *mut c_void,
+        0i32,
+        core::mem::size_of::<D3DPRESENT_PARAMETERS>() as usize,
+    );
+    pparams.hDeviceWindow = hwnd;
+    pparams.BackBufferWidth = w as UINT;
+    pparams.BackBufferHeight = h as UINT;
+    pparams.BackBufferCount = 1 as UINT;
+    pparams.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    if !fullscreen_mode.is_null() {
+        pparams.Windowed = FALSE as WINBOOL;
+        pparams.BackBufferFormat = PixelFormatToD3DFMT((*fullscreen_mode).format as u32);
+        pparams.FullScreen_RefreshRateInHz = SDL_ceilf_REAL(
+            (*fullscreen_mode).refresh_rate,
+        ) as UINT;
+    } else {
+        pparams.Windowed = TRUE as WINBOOL;
+        pparams.BackBufferFormat = D3DFMT_UNKNOWN;
+        pparams.FullScreen_RefreshRateInHz = 0 as UINT;
+    }
+    pparams.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE as UINT;
+    displayID = SDL_GetDisplayForWindow_REAL(window);
+    (*data).adapter = SDL_GetDirect3D9AdapterIndex_REAL(displayID) as UINT;
+    result = (*(*(*data).d3d).lpVtbl)
+        .GetDeviceCaps
+        .unwrap_or_else(|| abort_process())(
+        (*data).d3d,
+        (*data).adapter,
+        D3DDEVTYPE_HAL,
+        &raw mut caps,
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"GetDeviceCaps()".as_ptr(), result);
+    }
+    device_flags = 0x2 as DWORD;
+    if caps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT as DWORD != 0 {
+        device_flags |= 0x40 as DWORD;
+    } else {
+        device_flags |= 0x20 as DWORD;
+    }
+    if caps.TextureCaps & 0x2 as DWORD != 0 {
+        if caps.TextureCaps & 0x100 as DWORD != 0 {
+            (*renderer).npot_texture_wrap_unsupported = true;
+        } else {
+            return SDL_SetError_REAL(
+                c"Non-power-of-two textures are not supported".as_ptr(),
+            )
+        }
+    }
+    if SDL_GetHintBoolean_REAL(SDL_HINT_RENDER_DIRECT3D_THREADSAFE.as_ptr(), false) {
+        device_flags |= 0x4 as DWORD;
+    }
+    result = (*(*(*data).d3d).lpVtbl)
+        .CreateDevice
+        .unwrap_or_else(|| abort_process())(
+        (*data).d3d,
+        (*data).adapter,
+        D3DDEVTYPE_HAL,
+        pparams.hDeviceWindow,
+        device_flags,
+        &raw mut pparams,
+        &raw mut (*data).device,
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"CreateDevice()".as_ptr(), result);
+    }
+    result = (*(*(*data).device).lpVtbl)
+        .GetSwapChain
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        0 as UINT,
+        &raw mut chain,
+    );
+    if result < 0 as HRESULT {
+        return D3D_SetError(c"GetSwapChain()".as_ptr(), result);
+    }
+    result = (*(*chain).lpVtbl)
+        .GetPresentParameters
+        .unwrap_or_else(|| abort_process())(chain, &raw mut pparams);
+    if result < 0 as HRESULT {
+        (*(*chain).lpVtbl).Release.unwrap_or_else(|| abort_process())(chain);
+        return D3D_SetError(c"GetPresentParameters()".as_ptr(), result);
+    }
+    (*(*chain).lpVtbl).Release.unwrap_or_else(|| abort_process())(chain);
+    (*data).pparams = pparams;
+    (*(*(*data).device).lpVtbl)
+        .GetDeviceCaps
+        .unwrap_or_else(|| abort_process())((*data).device, &raw mut caps);
+    SDL_SetNumberProperty_REAL(
+        SDL_GetRendererProperties_REAL(renderer),
+        SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER.as_ptr(),
+        (if caps.MaxTextureWidth < caps.MaxTextureHeight {
+            caps.MaxTextureWidth
+        } else {
+            caps.MaxTextureHeight
+        }) as i64,
+    );
+    if caps.PrimitiveMiscCaps & 0x20000 as DWORD != 0 {
+        (*data).enableSeparateAlphaBlend = true;
+    }
+    (*(*(*data).device).lpVtbl)
+        .GetRenderTarget
+        .unwrap_or_else(|| abort_process())(
+        (*data).device,
+        0 as DWORD,
+        &raw mut (*data).defaultRenderTarget,
+    );
+    (*data).currentRenderTarget = core::ptr::null_mut::<IDirect3DSurface9>();
+    D3D_InitRenderState(data);
+    let mut i: c_int = SHADER_NONE as c_int + 1i32;
+    while (i as usize)
+        < (core::mem::size_of::<[LPDIRECT3DPIXELSHADER9; 4]>() as usize)
+            .wrapping_div(core::mem::size_of::<LPDIRECT3DPIXELSHADER9>() as usize)
+    {
+        result = D3D9_CreatePixelShader(
+            (*data).device,
+            i as D3D9_Shader,
+            (&raw mut (*data).shaders as *mut LPDIRECT3DPIXELSHADER9).offset(i as isize)
+                as *mut *mut IDirect3DPixelShader9,
+        );
+        if result < 0 as HRESULT {
+            D3D_SetError(c"CreatePixelShader()".as_ptr(), result);
+        }
+        i += 1;
+    }
+    if caps.MaxSimultaneousTextures >= 2 as DWORD
+        && !(*data).shaders[SHADER_PALETTE_NEAREST as c_int as usize].is_null()
+        && !(*data).shaders[SHADER_PALETTE_LINEAR as c_int as usize].is_null()
+    {
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_INDEX8);
+    }
+    if caps.MaxSimultaneousTextures >= 3 as DWORD
+        && !(*data).shaders[SHADER_YUV as c_int as usize].is_null()
+    {
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_YV12);
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_IYUV);
+    }
+    SDL_SetPointerProperty_REAL(
+        SDL_GetRendererProperties_REAL(renderer),
+        SDL_PROP_RENDERER_D3D9_DEVICE_POINTER.as_ptr(),
+        (*data).device as *mut c_void,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub static mut D3D_RenderDriver: SDL_RenderDriver = unsafe {
+    SDL_RenderDriver {
+        CreateRenderer: some(
+            D3D_CreateRenderer
+                as unsafe extern "C" fn(
+                    *mut SDL_Renderer,
+                    *mut SDL_Window,
+                    SDL_PropertiesID,
+                ) -> bool,
+        ),
+        name: c"direct3d".as_ptr(),
+    }
+};

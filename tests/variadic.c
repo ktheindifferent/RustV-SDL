@@ -1,4 +1,4 @@
-/* System V vararg forwarding through SDL's public API and internal bridges.
+/* Vararg forwarding through SDL's public API and internal bridges.
    SPDX-License-Identifier: Zlib */
 #undef NDEBUG
 #include <SDL3/SDL.h>
@@ -88,6 +88,17 @@ int main(void)
     wchar_t wide[64];
     const int length = (int)sizeof(expected) - 1;
     assert(SDL_Init(0));
+    /* The Win64 ABI also copies unnamed floating-point values into integer
+       registers. Exercise this with one, two and three fixed arguments. */
+    assert(!SDL_SetError("%.1f/%d", 1.5, 7));
+    assert(!strcmp(SDL_GetError(), "1.5/7"));
+    assert(SDL_ClearError());
+    assert(SDL_asprintf(&allocated, "%.1f/%d", 2.5, 8) == 5);
+    assert(allocated && !strcmp(allocated, "2.5/8"));
+    SDL_free(allocated);
+    allocated = NULL;
+    assert(SDL_snprintf(output, sizeof(output), "%.1f/%d", 3.5, 9) == 5);
+    assert(!strcmp(output, "3.5/9"));
     assert(SDL_snprintf(output, sizeof(output), FORMAT, VALUES) == length);
     assert(!strcmp(output, expected));
     assert(SDL_snprintf(partial, sizeof(partial), FORMAT, VALUES) == length);

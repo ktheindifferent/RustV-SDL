@@ -1,0 +1,2388 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/SDL_egl.c (Windows x86-64).
+/*
+ *  Simple DirectMedia Layer
+ *  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+ *
+ *  This software is provided 'as-is', without any express or implied
+ *  warranty.  In no event will the authors be held liable for any damages
+ *  arising from the use of this software.
+ *
+ *  Permission is granted to anyone to use this software for any purpose,
+ *  including commercial applications, and to alter it and redistribute it
+ *  freely, subject to the following restrictions:
+ *
+ *  1. The origin of this software must not be misrepresented; you must not
+ *     claim that you wrote the original software. If you use this software
+ *     in a product, an acknowledgment in the product documentation would be
+ *     appreciated but is not required.
+ *  2. Altered source versions must be plainly marked as such, and must not be
+ *     misrepresented as being the original software.
+ *  3. This notice may not be removed or altered from any source distribution.
+ */
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct SDL_WindowData {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct SDL_Renderer {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memmove(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strchr_REAL(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_atoi_REAL(*const c_char str) -> c_int;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strcasecmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_sscanf_REAL(*const c_char text, *const c_char fmt, ...) -> c_int;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_ClearError_REAL() -> bool;
+    fn SDL_GL_GetProcAddress_REAL(*const c_char proc_0) -> SDL_FunctionPointer;
+    fn SDL_GL_ExtensionSupported_REAL(*const c_char extension) -> bool;
+    fn SDL_GL_GetCurrentContext_REAL() -> SDL_GLContext;
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_LoadObject_REAL(*const c_char sofile) -> *mut SDL_SharedObject;
+    fn SDL_LoadFunction_REAL(
+        *mut SDL_SharedObject handle,
+        *const c_char name,
+    ) -> SDL_FunctionPointer;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+    fn SDL_Log_REAL(*const c_char fmt, ...);
+    fn SDL_LogWarn_REAL(c_int category, *const c_char fmt, ...);
+    fn WIN_IsWindowsVistaOrGreater() -> BOOL;
+    fn SDL_GetStringBoolean(*const c_char value, bool default_value) -> bool;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Window {
+    pub SDL_WindowID id,
+    pub *mut c_char title,
+    pub *mut SDL_Surface icon,
+    pub c_int x,
+    pub c_int y,
+    pub c_int w,
+    pub c_int h,
+    pub c_int min_w,
+    pub c_int min_h,
+    pub c_int max_w,
+    pub c_int max_h,
+    pub c_float min_aspect,
+    pub c_float max_aspect,
+    pub c_int last_pixel_w,
+    pub c_int last_pixel_h,
+    pub SDL_WindowFlags flags,
+    pub SDL_WindowFlags pending_flags,
+    pub c_float display_scale,
+    pub bool external_graphics_context,
+    pub bool fullscreen_exclusive,
+    pub SDL_DisplayID last_fullscreen_exclusive_display,
+    pub SDL_DisplayID displayID,
+    pub SDL_DisplayID pending_displayID,
+    pub SDL_Rect windowed,
+    pub SDL_Rect floating,
+    pub SDL_Rect pending,
+    pub bool tiled,
+    pub bool undefined_x,
+    pub bool undefined_y,
+    pub SDL_DisplayMode requested_fullscreen_mode,
+    pub SDL_DisplayMode current_fullscreen_mode,
+    pub SDL_HDROutputProperties HDR,
+    pub c_float opacity,
+    pub *mut SDL_Surface surface,
+    pub bool surface_valid,
+    pub bool is_hiding,
+    pub bool restore_on_show,
+    pub bool last_position_pending,
+    pub bool last_size_pending,
+    pub bool update_fullscreen_on_display_changed,
+    pub bool constrain_popup,
+    pub bool is_destroying,
+    pub bool is_dropping,
+    pub c_int safe_inset_left,
+    pub c_int safe_inset_right,
+    pub c_int safe_inset_top,
+    pub c_int safe_inset_bottom,
+    pub SDL_Rect safe_rect,
+    pub SDL_PropertiesID text_input_props,
+    pub bool text_input_active,
+    pub SDL_Rect text_input_rect,
+    pub c_int text_input_cursor,
+    pub SDL_Rect mouse_rect,
+    pub SDL_HitTest hit_test,
+    pub *mut c_void hit_test_data,
+    pub SDL_ProgressState progress_state,
+    pub c_float progress_value,
+    pub SDL_PropertiesID props,
+    pub c_int num_renderers,
+    pub *mut *mut SDL_Renderer renderers,
+    pub *mut SDL_WindowData internal,
+    pub *mut SDL_Window keyboard_focus,
+    pub *mut SDL_Window prev,
+    pub *mut SDL_Window next,
+    pub *mut SDL_Window parent,
+    pub *mut SDL_Window first_child,
+    pub *mut SDL_Window prev_sibling,
+    pub *mut SDL_Window next_sibling,
+}
+pub type SDL_HitTest = option<
+    unsafe extern "C" fn(
+        *mut SDL_Window,
+        *const SDL_Point,
+        *mut c_void,
+    ) -> SDL_HitTestResult,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_MessageBoxData {
+    pub SDL_MessageBoxFlags flags,
+    pub *mut SDL_Window window,
+    pub *const c_char title,
+    pub *const c_char message,
+    pub c_int numbuttons,
+    pub *const SDL_MessageBoxButtonData buttons,
+    pub *const SDL_MessageBoxColorScheme colorScheme,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_VideoDisplay {
+    pub SDL_DisplayID id,
+    pub *mut c_char name,
+    pub c_int max_fullscreen_modes,
+    pub c_int num_fullscreen_modes,
+    pub *mut SDL_DisplayMode fullscreen_modes,
+    pub SDL_DisplayMode desktop_mode,
+    pub *const SDL_DisplayMode current_mode,
+    pub SDL_DisplayOrientation natural_orientation,
+    pub SDL_DisplayOrientation current_orientation,
+    pub c_float content_scale,
+    pub SDL_HDROutputProperties HDR,
+    pub bool fullscreen_active,
+    pub *mut SDL_Window fullscreen_window,
+    pub *mut SDL_VideoDevice device,
+    pub SDL_PropertiesID props,
+    pub *mut SDL_DisplayData internal,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_VideoDevice {
+    pub *const c_char name,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> VideoInit,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> VideoQuit,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> ResetTouch,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> RefreshDisplays,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_Rect,
+        ) -> bool,
+    > GetDisplayBounds,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_Rect,
+        ) -> bool,
+    > GetDisplayUsableBounds,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_VideoDisplay) -> bool,
+    > GetDisplayModes,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_DisplayMode,
+        ) -> bool,
+    > SetDisplayMode,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_PropertiesID,
+        ) -> bool,
+    > CreateSDLWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowTitle,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Surface,
+        ) -> bool,
+    > SetWindowIcon,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SetWindowPosition,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowMinimumSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowMaximumSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowAspectRatio,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+        ) -> bool,
+    > GetWindowBordersSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> c_float,
+    > GetWindowContentScale,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut c_int,
+            *mut c_int,
+        ),
+    > GetWindowSizeInPixels,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, c_float) -> bool,
+    > SetWindowOpacity,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Window,
+        ) -> bool,
+    > SetWindowParent,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowModal,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> ShowWindow,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> HideWindow,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> RaiseWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > MaximizeWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > MinimizeWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > RestoreWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowBordered,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowResizable,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowAlwaysOnTop,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_VideoDisplay,
+            SDL_FullscreenOp,
+        ) -> SDL_FullscreenResult,
+    > SetWindowFullscreen,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut usize,
+        ) -> *mut c_void,
+    > GetWindowICCProfile,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_DisplayID,
+    > GetDisplayForWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SetWindowMouseRect,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowMouseGrab,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowKeyboardGrab,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > DestroyWindow,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_PixelFormat,
+            *mut *mut c_void,
+            *mut c_int,
+        ) -> bool,
+    > CreateWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, c_int) -> bool,
+    > SetWindowFramebufferVSync,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, *mut c_int) -> bool,
+    > GetWindowFramebufferVSync,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *const SDL_Rect,
+            c_int,
+        ) -> bool,
+    > UpdateWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > DestroyWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > OnWindowEnter,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Surface,
+        ) -> bool,
+    > UpdateWindowShape,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_FlashOperation,
+        ) -> bool,
+    > FlashWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > ApplyWindowProgress,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowFocusable,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowFillDocument,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SyncWindow,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_WindowFlags,
+        ) -> bool,
+    > ReconfigureWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > GL_LoadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> SDL_FunctionPointer,
+    > GL_GetProcAddress,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> GL_UnloadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_GLContext,
+    > GL_CreateContext,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_GLContext,
+        ) -> bool,
+    > GL_MakeCurrent,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_EGLSurface,
+    > GL_GetEGLSurface,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool,
+    > GL_SetSwapInterval,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool,
+    > GL_GetSwapInterval,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > GL_SwapWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool,
+    > GL_DestroyContext,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int, *mut c_int, *mut c_int),
+    > GL_DefaultProfileConfig,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > Vulkan_LoadLibrary,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> Vulkan_UnloadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut u32) -> *const *const c_char,
+    > Vulkan_GetInstanceExtensions,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            VkInstance,
+            *const VkAllocationCallbacks,
+            *mut VkSurfaceKHR,
+        ) -> bool,
+    > Vulkan_CreateSurface,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            VkInstance,
+            VkSurfaceKHR,
+            *const VkAllocationCallbacks,
+        ),
+    > Vulkan_DestroySurface,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            VkInstance,
+            VkPhysicalDevice,
+            u32,
+        ) -> bool,
+    > Vulkan_GetPresentationSupport,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_MetalView,
+    > Metal_CreateView,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_MetalView),
+    > Metal_DestroyView,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_MetalView) -> *mut c_void,
+    > Metal_GetLayer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, i64) -> c_int,
+    > WaitEventTimeout,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SendWakeupEvent,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> PumpEvents,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> SuspendScreenSaver,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_PropertiesID,
+        ) -> bool,
+    > StartTextInput,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > StopTextInput,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > UpdateTextInputArea,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > ClearComposition,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    > HasScreenKeyboardSupport,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, SDL_PropertiesID),
+    > ShowScreenKeyboard,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > HideScreenKeyboard,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, SDL_PropertiesID),
+    > SetTextInputProperties,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut usize) -> *const *const c_char,
+    > GetTextMimeTypes,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> SetClipboardData,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *const c_char,
+            *mut usize,
+        ) -> *mut c_void,
+    > GetClipboardData,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > HasClipboardData,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > SetClipboardText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char,
+    > GetClipboardText,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> HasClipboardText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > SetPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char,
+    > GetPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    > HasPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *const SDL_MessageBoxData,
+            *mut c_int,
+        ) -> bool,
+    > ShowMessageBox,
+    pub option<unsafe extern "C" fn(*mut SDL_Window, bool) -> bool> SetWindowHitTest,
+    pub option<unsafe extern "C" fn(*mut SDL_Window, bool)> AcceptDragAndDrop,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Window, c_int, c_int),
+    > ShowWindowSystemMenu,
+    pub SDL_ThreadID thread,
+    pub bool checked_texture_framebuffer,
+    pub bool is_dummy,
+    pub bool suspend_screensaver,
+    pub *mut c_void wakeup_window,
+    pub c_int num_displays,
+    pub *mut *mut SDL_VideoDisplay displays,
+    pub SDL_Rect desktop_bounds,
+    pub *mut SDL_Window windows,
+    pub *mut SDL_Window grabbed_window,
+    pub u32 clipboard_sequence,
+    pub SDL_ClipboardDataCallback clipboard_callback,
+    pub SDL_ClipboardCleanupCallback clipboard_cleanup,
+    pub *mut c_void clipboard_userdata,
+    pub *mut *mut c_char clipboard_mime_types,
+    pub usize num_clipboard_mime_types,
+    pub *mut c_char primary_selection_text,
+    pub bool setting_display_mode,
+    pub u32 device_caps,
+    pub SDL_SystemTheme system_theme,
+    pub bool screen_keyboard_shown,
+    pub bool is_quitting,
+    pub SDL_VideoDevice_GlConfig gl_config,
+    pub SDL_EGLAttribArrayCallback egl_platformattrib_callback,
+    pub SDL_EGLIntArrayCallback egl_surfaceattrib_callback,
+    pub SDL_EGLIntArrayCallback egl_contextattrib_callback,
+    pub *mut c_void egl_attrib_callback_userdata,
+    pub *mut SDL_Window current_glwin,
+    pub SDL_GLContext current_glctx,
+    pub SDL_TLSID current_glwin_tls,
+    pub SDL_TLSID current_glctx_tls,
+    pub bool gl_allow_no_surface,
+    pub SDL_VideoDevice_VulkanConfig vulkan_config,
+    pub *mut SDL_VideoData internal,
+    pub *mut SDL_GLDriverData gl_data,
+    pub *mut SDL_EGL_VideoData egl_data,
+    pub *mut SDL_PrivateGLESData gles_data,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> free,
+}
+pub type SDL_EGL_ExtensionType = c_uint;
+pub const SDL_EGL_CLIENT_EXTENSION: SDL_EGL_ExtensionType = 1;
+pub const SDL_EGL_DISPLAY_EXTENSION: SDL_EGL_ExtensionType = 0;
+pub const SDL_HINT_EGL_LIBRARY: [c_char; 16] = unsafe {
+    core::mem::transmute::<[u8; 16], [c_char; 16]>(*b"SDL_EGL_LIBRARY\0")
+};
+pub const SDL_HINT_VIDEO_EGL_ALLOW_GETDISPLAY_FALLBACK: [c_char; 40] = unsafe {
+    core::mem::transmute::<
+        [u8; 40],
+        [c_char; 40],
+    >(*b"SDL_VIDEO_EGL_ALLOW_GETDISPLAY_FALLBACK\0")
+};
+pub const SDL_HINT_VIDEO_WIN_D3DCOMPILER: [c_char; 26] = unsafe {
+    core::mem::transmute::<[u8; 26], [c_char; 26]>(*b"SDL_VIDEO_WIN_D3DCOMPILER\0")
+};
+pub const EGL_ALPHA_SIZE: c_int = 0x3021i32;
+pub const EGL_BAD_ATTRIBUTE: c_int = 0x3004i32;
+pub const EGL_BLUE_SIZE: c_int = 0x3022i32;
+pub const EGL_BUFFER_SIZE: c_int = 0x3020i32;
+pub const EGL_CONFIG_CAVEAT: c_int = 0x3027i32;
+pub const EGL_DEPTH_SIZE: c_int = 0x3025i32;
+pub const EGL_DONT_CARE: EGLint = -(1i32) as EGLint;
+pub const EGL_EXTENSIONS: c_int = 0x3055i32;
+pub const EGL_FALSE: c_int = 0i32;
+pub const EGL_GREEN_SIZE: c_int = 0x3023i32;
+pub const EGL_HEIGHT: c_int = 0x3056i32;
+pub const EGL_NATIVE_VISUAL_ID: c_int = 0x302ei32;
+pub const EGL_NONE: c_int = 0x3038i32;
+pub const EGL_NO_CONTEXT: EGLContext = core::ptr::null_mut::<c_void>();
+pub const EGL_PBUFFER_BIT: c_int = 0x1i32;
+pub const EGL_RED_SIZE: c_int = 0x3024i32;
+pub const EGL_SAMPLES: c_int = 0x3031i32;
+pub const EGL_SAMPLE_BUFFERS: c_int = 0x3032i32;
+pub const EGL_STENCIL_SIZE: c_int = 0x3026i32;
+pub const EGL_SURFACE_TYPE: c_int = 0x3033i32;
+pub const EGL_TRUE: c_int = 1i32;
+pub const EGL_VERSION: c_int = 0x3054i32;
+pub const EGL_WIDTH: c_int = 0x3057i32;
+pub const EGL_OPENGL_ES_BIT: c_int = 0x1i32;
+pub const EGL_OPENGL_ES_API: c_int = 0x30a0i32;
+pub const EGL_RENDERABLE_TYPE: c_int = 0x3040i32;
+pub const EGL_CONTEXT_CLIENT_VERSION: c_int = 0x3098i32;
+pub const EGL_OPENGL_ES2_BIT: c_int = 0x4i32;
+pub const EGL_OPENGL_API: c_int = 0x30a2i32;
+pub const EGL_OPENGL_BIT: c_int = 0x8i32;
+pub const EGL_CONTEXT_MAJOR_VERSION_KHR: c_int = 0x3098i32;
+pub const EGL_CONTEXT_MINOR_VERSION_KHR: c_int = 0x30fbi32;
+pub const EGL_CONTEXT_FLAGS_KHR: c_int = 0x30fci32;
+pub const EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR: c_int = 0x30fdi32;
+pub const EGL_OPENGL_ES3_BIT_KHR: c_int = 0x40i32;
+pub const EGL_CONTEXT_OPENGL_NO_ERROR_KHR: c_int = 0x31b3i32;
+pub const EGL_GL_COLORSPACE_KHR: c_int = 0x309di32;
+pub const EGL_GL_COLORSPACE_SRGB_KHR: c_int = 0x3089i32;
+pub const EGL_GL_COLORSPACE_LINEAR_KHR: c_int = 0x308ai32;
+pub const EGL_COLOR_COMPONENT_TYPE_EXT: c_int = 0x3339i32;
+pub const EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT: c_int = 0x333bi32;
+pub const EGL_PLATFORM_DEVICE_EXT: c_int = 0x313fi32;
+pub const EGL_PRESENT_OPAQUE_EXT: c_int = 0x31dfi32;
+pub const SDL_EGL_MAX_DEVICES: c_int = 8i32;
+pub const DEFAULT_EGL: [c_char; 11] = unsafe {
+    core::mem::transmute::<[u8; 11], [c_char; 11]>(*b"libEGL.dll\0")
+};
+pub const DEFAULT_OGL: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"opengl32.dll\0")
+};
+pub const DEFAULT_OGL_ES2: [c_char; 14] = unsafe {
+    core::mem::transmute::<[u8; 14], [c_char; 14]>(*b"libGLESv2.dll\0")
+};
+pub const DEFAULT_OGL_ES_PVR: [c_char; 15] = unsafe {
+    core::mem::transmute::<[u8; 15], [c_char; 15]>(*b"libGLES_CM.dll\0")
+};
+pub const DEFAULT_OGL_ES: [c_char; 17] = unsafe {
+    core::mem::transmute::<[u8; 17], [c_char; 17]>(*b"libGLESv1_CM.dll\0")
+};
+pub const GL_MAJOR_VERSION: c_int = 0x821bi32;
+unsafe extern "C" fn SDL_EGL_GetErrorName(EGLint eglErrorCode) -> *const c_char {
+    match eglErrorCode {
+        12288 => return c"EGL_SUCCESS".as_ptr(),
+        12289 => {
+            return c"EGL_NOT_INITIALIZED".as_ptr();
+        }
+        12290 => return c"EGL_BAD_ACCESS".as_ptr(),
+        12291 => return c"EGL_BAD_ALLOC".as_ptr(),
+        12292 => return c"EGL_BAD_ATTRIBUTE".as_ptr(),
+        12294 => return c"EGL_BAD_CONTEXT".as_ptr(),
+        12293 => return c"EGL_BAD_CONFIG".as_ptr(),
+        12295 => {
+            return c"EGL_BAD_CURRENT_SURFACE".as_ptr();
+        }
+        12296 => return c"EGL_BAD_DISPLAY".as_ptr(),
+        12301 => return c"EGL_BAD_SURFACE".as_ptr(),
+        12297 => return c"EGL_BAD_MATCH".as_ptr(),
+        12300 => return c"EGL_BAD_PARAMETER".as_ptr(),
+        12298 => {
+            return c"EGL_BAD_NATIVE_PIXMAP".as_ptr();
+        }
+        12299 => {
+            return c"EGL_BAD_NATIVE_WINDOW".as_ptr();
+        }
+        12302 => return c"EGL_CONTEXT_LOST".as_ptr(),
+        _ => {}
+    }
+    return c"".as_ptr();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_SetErrorEx(
+    *const c_char message,
+    *const c_char eglFunctionName,
+    EGLint eglErrorCode,
+) -> bool {
+    let mut errorText: *const c_char = SDL_EGL_GetErrorName(eglErrorCode);
+    let mut altErrorText: [c_char; 32] = [0; 32];
+    if *errorText.offset(0i32 as isize) as c_int == '\0' as i32 {
+        SDL_snprintf_REAL(
+            &raw mut altErrorText as *mut c_char,
+            (core::mem::size_of::<[c_char; 32]>() as usize)
+                .wrapping_div(core::mem::size_of::<c_char>() as usize),
+            c"0x%x".as_ptr(),
+            eglErrorCode as c_uint,
+        );
+        errorText = &raw mut altErrorText as *mut c_char;
+    }
+    return SDL_SetError_REAL(
+        c"%s (call to %s failed, reporting an error of %s)".as_ptr(),
+        message,
+        eglFunctionName,
+        errorText,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_HasExtension(
+    *mut SDL_VideoDevice _this,
+    SDL_EGL_ExtensionType r#type,
+    *const c_char ext,
+) -> bool {
+    let mut ext_len: usize = 0;
+    let mut ext_override: *const c_char = core::ptr::null::<c_char>();
+    let mut egl_extstr: *const c_char = core::ptr::null::<c_char>();
+    let mut ext_start: *const c_char = core::ptr::null::<c_char>();
+    if ext.is_null() || *ext as c_int == 0i32
+        || !SDL_strchr_REAL(ext, ' ' as i32).is_null()
+    {
+        return false;
+    }
+    ext_override = SDL_GetHint_REAL(ext);
+    if !ext_override.is_null() {
+        let disable_ext: c_int = SDL_atoi_REAL(ext_override);
+        if disable_ext & 0x1i32 != 0
+            && r#type as c_uint == SDL_EGL_DISPLAY_EXTENSION as c_int as c_uint
+        {
+            return false
+        } else if disable_ext & 0x2i32 != 0
+            && r#type as c_uint == SDL_EGL_CLIENT_EXTENSION as c_int as c_uint
+        {
+            return false
+        }
+    }
+    ext_len = SDL_strlen_REAL(ext);
+    match r#type as c_uint {
+        0 => {
+            egl_extstr = (*(*_this).egl_data)
+                .eglQueryString
+                .unwrap_or_else(|| abort_process())(
+                (*(*_this).egl_data).egl_display,
+                EGL_EXTENSIONS as EGLint,
+            );
+        }
+        1 => {
+            egl_extstr = (*(*_this).egl_data)
+                .eglQueryString
+                .unwrap_or_else(|| abort_process())(
+                EGL_NO_DISPLAY,
+                EGL_EXTENSIONS as EGLint,
+            );
+        }
+        _ => return false,
+    }
+    if !egl_extstr.is_null() {
+        ext_start = egl_extstr;
+        while *ext_start != 0 {
+            ext_start = SDL_strstr_REAL(ext_start, ext);
+            if ext_start.is_null() {
+                return false;
+            }
+            if ext_start == egl_extstr
+                || *ext_start.offset(-(1i32 as isize)) as c_int == ' ' as i32
+            {
+                if *ext_start.offset(ext_len as isize) as c_int == ' ' as i32
+                    || *ext_start.offset(ext_len as isize) as c_int == 0i32
+                {
+                    return true;
+                }
+            }
+            ext_start = ext_start.offset(ext_len as isize);
+            while *ext_start as c_int != ' ' as i32 && *ext_start as c_int != 0i32 {
+                ext_start = ext_start.offset(1);
+            }
+        }
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_GetProcAddressInternal(
+    *mut SDL_VideoDevice _this,
+    *const c_char proc_0,
+) -> SDL_FunctionPointer {
+    let mut result: SDL_FunctionPointer = none();
+    if !(*_this).egl_data.is_null() {
+        let eglver: u32 = ((*(*_this).egl_data).egl_version_major as u32) << 16i32
+            | (*(*_this).egl_data).egl_version_minor as u32;
+        let is_egl_15_or_later: bool = eglver >= (1i32 as u32) << 16i32 | 5u32;
+        if is_none(result) && is_egl_15_or_later as c_int != 0
+            && is_some((*(*_this).egl_data).eglGetProcAddress)
+        {
+            result = (*(*_this).egl_data)
+                .eglGetProcAddress
+                .unwrap_or_else(|| abort_process())(proc_0) as SDL_FunctionPointer;
+        }
+        if is_none(result) {
+            result = SDL_LoadFunction_REAL(
+                (*(*_this).egl_data).opengl_dll_handle,
+                proc_0,
+            );
+        }
+        if is_none(result) && !is_egl_15_or_later
+            && is_some((*(*_this).egl_data).eglGetProcAddress)
+        {
+            result = (*(*_this).egl_data)
+                .eglGetProcAddress
+                .unwrap_or_else(|| abort_process())(proc_0) as SDL_FunctionPointer;
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_UnloadLibrary(mut *mut SDL_VideoDevice _this) {
+    if !(*_this).egl_data.is_null() {
+        if !(*(*_this).egl_data).egl_display.is_null() {
+            (*(*_this).egl_data)
+                .eglTerminate
+                .unwrap_or_else(|| abort_process())(
+                (*(*_this).egl_data).egl_display,
+            );
+            (*(*_this).egl_data).egl_display = NULL as EGLDisplay;
+        }
+        if !(*(*_this).egl_data).egl_dll_handle.is_null() {
+            SDL_UnloadObject_REAL((*(*_this).egl_data).egl_dll_handle);
+            (*(*_this).egl_data).egl_dll_handle = core::ptr::null_mut::<
+                SDL_SharedObject,
+            >();
+        }
+        if !(*(*_this).egl_data).opengl_dll_handle.is_null() {
+            SDL_UnloadObject_REAL((*(*_this).egl_data).opengl_dll_handle);
+            (*(*_this).egl_data).opengl_dll_handle = core::ptr::null_mut::<
+                SDL_SharedObject,
+            >();
+        }
+        SDL_free_REAL((*_this).egl_data as *mut c_void);
+        (*_this).egl_data = core::ptr::null_mut::<SDL_EGL_VideoData>();
+    }
+}
+unsafe extern "C" fn SDL_EGL_LoadLibraryInternal(
+    mut *mut SDL_VideoDevice _this,
+    *const c_char egl_path,
+) -> bool {
+    let mut egl_dll_handle: *mut SDL_SharedObject = core::ptr::null_mut::<
+        SDL_SharedObject,
+    >();
+    let mut opengl_dll_handle: *mut SDL_SharedObject = core::ptr::null_mut::<
+        SDL_SharedObject,
+    >();
+    let mut path: *const c_char = core::ptr::null::<c_char>();
+    let mut d3dcompiler: *const c_char = SDL_GetHint_REAL(
+        SDL_HINT_VIDEO_WIN_D3DCOMPILER.as_ptr(),
+    );
+    if !d3dcompiler.is_null() {
+        if SDL_strcasecmp_REAL(d3dcompiler, c"none".as_ptr()) != 0i32 {
+            if SDL_LoadObject_REAL(d3dcompiler).is_null() {
+                SDL_ClearError_REAL();
+            }
+        }
+    } else if WIN_IsWindowsVistaOrGreater() != 0 {
+        let d3dcompiler_list: [*const c_char; 2] = [
+            c"d3dcompiler_47.dll".as_ptr(),
+            c"d3dcompiler_46.dll".as_ptr(),
+        ];
+        let mut i: c_int = 0i32;
+        while (i as usize)
+            < (core::mem::size_of::<[*const c_char; 2]>() as usize)
+                .wrapping_div(core::mem::size_of::<*const c_char>() as usize)
+        {
+            if !SDL_LoadObject_REAL(d3dcompiler_list[i as usize]).is_null() {
+                break;
+            }
+            SDL_ClearError_REAL();
+            i += 1;
+        }
+    } else if SDL_LoadObject_REAL(c"d3dcompiler_43.dll".as_ptr()).is_null() {
+        SDL_ClearError_REAL();
+    }
+    path = SDL_GetHint_REAL(SDL_HINT_OPENGL_LIBRARY.as_ptr());
+    if !path.is_null() {
+        opengl_dll_handle = SDL_LoadObject_REAL(path);
+    }
+    if opengl_dll_handle.is_null() {
+        if (*_this).gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES {
+            if (*_this).gl_config.major_version > 1i32 {
+                path = DEFAULT_OGL_ES2.as_ptr();
+                opengl_dll_handle = SDL_LoadObject_REAL(path);
+            } else {
+                path = DEFAULT_OGL_ES.as_ptr();
+                opengl_dll_handle = SDL_LoadObject_REAL(path);
+                if opengl_dll_handle.is_null() {
+                    path = DEFAULT_OGL_ES_PVR.as_ptr();
+                    opengl_dll_handle = SDL_LoadObject_REAL(path);
+                }
+            }
+        } else {
+            path = DEFAULT_OGL.as_ptr();
+            opengl_dll_handle = SDL_LoadObject_REAL(path);
+        }
+    }
+    (*(*_this).egl_data).opengl_dll_handle = opengl_dll_handle;
+    if opengl_dll_handle.is_null() {
+        return SDL_SetError_REAL(c"Could not initialize OpenGL / GLES library".as_ptr());
+    }
+    if !egl_path.is_null() {
+        egl_dll_handle = SDL_LoadObject_REAL(egl_path);
+    }
+    if egl_dll_handle.is_null()
+        || is_none(SDL_LoadFunction_REAL(egl_dll_handle, c"eglChooseConfig".as_ptr()))
+    {
+        if !egl_dll_handle.is_null() {
+            SDL_UnloadObject_REAL(egl_dll_handle);
+        }
+        path = SDL_GetHint_REAL(SDL_HINT_EGL_LIBRARY.as_ptr());
+        if path.is_null() {
+            path = DEFAULT_EGL.as_ptr();
+        }
+        egl_dll_handle = SDL_LoadObject_REAL(path);
+        if egl_dll_handle.is_null()
+            || SDL_LoadFunction_REAL(egl_dll_handle, c"eglChooseConfig".as_ptr())
+                .is_none()
+        {
+            if !egl_dll_handle.is_null() {
+                SDL_UnloadObject_REAL(egl_dll_handle);
+            }
+            return SDL_SetError_REAL(c"Could not load EGL library".as_ptr());
+        }
+        SDL_ClearError_REAL();
+    }
+    (*(*_this).egl_data).egl_dll_handle = egl_dll_handle;
+    (*(*_this).egl_data).eglGetDisplay = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLGETDISPLAYPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglGetDisplay".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglGetDisplay) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglGetDisplay".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglInitialize = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLINITIALIZEPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglInitialize".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglInitialize) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglInitialize".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglTerminate = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLTERMINATEPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglTerminate".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglTerminate) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglTerminate".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglGetProcAddress = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLGETPROCADDRESSPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglGetProcAddress".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglGetProcAddress) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglGetProcAddress".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglChooseConfig = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLCHOOSECONFIGPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglChooseConfig".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglChooseConfig) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglChooseConfig".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglCreateContext = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLCREATECONTEXTPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglCreateContext".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglCreateContext) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglCreateContext".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglDestroyContext = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLDESTROYCONTEXTPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglDestroyContext".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglDestroyContext) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglDestroyContext".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglCreatePbufferSurface = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLCREATEPBUFFERSURFACEPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglCreatePbufferSurface".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglCreatePbufferSurface) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglCreatePbufferSurface".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglCreateWindowSurface = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLCREATEWINDOWSURFACEPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglCreateWindowSurface".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglCreateWindowSurface) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglCreateWindowSurface".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglDestroySurface = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLDESTROYSURFACEPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglDestroySurface".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglDestroySurface) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglDestroySurface".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglMakeCurrent = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLMAKECURRENTPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglMakeCurrent".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglMakeCurrent) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglMakeCurrent".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglSwapBuffers = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLSWAPBUFFERSPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglSwapBuffers".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglSwapBuffers) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglSwapBuffers".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglSwapInterval = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLSWAPINTERVALPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglSwapInterval".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglSwapInterval) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglSwapInterval".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglQueryString = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLQUERYSTRINGPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglQueryString".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglQueryString) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglQueryString".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglGetConfigAttrib = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLGETCONFIGATTRIBPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglGetConfigAttrib".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglGetConfigAttrib) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglGetConfigAttrib".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglWaitNative = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLWAITNATIVEPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglWaitNative".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglWaitNative) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglWaitNative".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglWaitGL = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLWAITGLPROC,
+    >(SDL_LoadFunction_REAL((*(*_this).egl_data).egl_dll_handle, c"eglWaitGL".as_ptr()));
+    if is_none((*(*_this).egl_data).eglWaitGL) {
+        return SDL_SetError_REAL(c"Could not retrieve EGL function eglWaitGL".as_ptr());
+    }
+    (*(*_this).egl_data).eglBindAPI = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLBINDAPIPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglBindAPI".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglBindAPI) {
+        return SDL_SetError_REAL(c"Could not retrieve EGL function eglBindAPI".as_ptr());
+    }
+    (*(*_this).egl_data).eglGetError = core::mem::transmute::<
+        SDL_FunctionPointer,
+        PFNEGLGETERRORPROC,
+    >(
+        SDL_LoadFunction_REAL(
+            (*(*_this).egl_data).egl_dll_handle,
+            c"eglGetError".as_ptr(),
+        ),
+    );
+    if is_none((*(*_this).egl_data).eglGetError) {
+        return SDL_SetError_REAL(
+            c"Could not retrieve EGL function eglGetError".as_ptr(),
+        );
+    }
+    (*(*_this).egl_data).eglQueryDevicesEXT = core::mem::transmute::<
+        __eglMustCastToProperFunctionPointerType,
+        PFNEGLQUERYDEVICESEXTPROC,
+    >(
+        (*(*_this).egl_data)
+            .eglGetProcAddress
+            .unwrap_or_else(|| abort_process())(c"eglQueryDevicesEXT".as_ptr()),
+    );
+    (*(*_this).egl_data).eglGetPlatformDisplayEXT = core::mem::transmute::<
+        __eglMustCastToProperFunctionPointerType,
+        PFNEGLGETPLATFORMDISPLAYEXTPROC,
+    >(
+        (*(*_this).egl_data)
+            .eglGetProcAddress
+            .unwrap_or_else(|| abort_process())(c"eglGetPlatformDisplayEXT".as_ptr()),
+    );
+    (*(*_this).egl_data).eglCreateSyncKHR = core::mem::transmute::<
+        __eglMustCastToProperFunctionPointerType,
+        PFNEGLCREATESYNCKHRPROC,
+    >(
+        (*(*_this).egl_data)
+            .eglGetProcAddress
+            .unwrap_or_else(|| abort_process())(c"eglCreateSyncKHR".as_ptr()),
+    );
+    (*(*_this).egl_data).eglDestroySyncKHR = core::mem::transmute::<
+        __eglMustCastToProperFunctionPointerType,
+        PFNEGLDESTROYSYNCKHRPROC,
+    >(
+        (*(*_this).egl_data)
+            .eglGetProcAddress
+            .unwrap_or_else(|| abort_process())(c"eglDestroySyncKHR".as_ptr()),
+    );
+    (*(*_this).egl_data).eglDupNativeFenceFDANDROID = core::mem::transmute::<
+        __eglMustCastToProperFunctionPointerType,
+        PFNEGLDUPNATIVEFENCEFDANDROIDPROC,
+    >(
+        (*(*_this).egl_data)
+            .eglGetProcAddress
+            .unwrap_or_else(|| abort_process())(
+            c"eglDupNativeFenceFDANDROID".as_ptr(),
+        ),
+    );
+    (*(*_this).egl_data).eglWaitSyncKHR = core::mem::transmute::<
+        __eglMustCastToProperFunctionPointerType,
+        PFNEGLWAITSYNCKHRPROC,
+    >(
+        (*(*_this).egl_data)
+            .eglGetProcAddress
+            .unwrap_or_else(|| abort_process())(c"eglWaitSyncKHR".as_ptr()),
+    );
+    (*(*_this).egl_data).eglClientWaitSyncKHR = core::mem::transmute::<
+        __eglMustCastToProperFunctionPointerType,
+        PFNEGLCLIENTWAITSYNCKHRPROC,
+    >(
+        (*(*_this).egl_data)
+            .eglGetProcAddress
+            .unwrap_or_else(|| abort_process())(c"eglClientWaitSyncKHR".as_ptr()),
+    );
+    if !path.is_null() {
+        SDL_strlcpy_REAL(
+            &raw mut (*_this).gl_config.driver_path as *mut c_char,
+            path,
+            (core::mem::size_of::<[c_char; 256]>() as usize).wrapping_sub(1usize),
+        );
+    } else {
+        *(&raw mut (*_this).gl_config.driver_path as *mut c_char) = '\0' as i32
+            as c_char;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_LoadLibraryOnly(
+    mut *mut SDL_VideoDevice _this,
+    *const c_char egl_path,
+) -> bool {
+    if !(*_this).egl_data.is_null() {
+        return SDL_SetError_REAL(c"EGL context already created".as_ptr());
+    }
+    (*_this).egl_data = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_EGL_VideoData>() as usize,
+    ) as *mut SDL_EGL_VideoData;
+    if (*_this).egl_data.is_null() {
+        return false;
+    }
+    if !SDL_EGL_LoadLibraryInternal(_this, egl_path) {
+        SDL_free_REAL((*_this).egl_data as *mut c_void);
+        (*_this).egl_data = core::ptr::null_mut::<SDL_EGL_VideoData>();
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn SDL_EGL_GetVersion(mut *mut SDL_VideoDevice _this) {
+    if is_some((*(*_this).egl_data).eglQueryString) {
+        let egl_version: *const c_char = (*(*_this).egl_data)
+            .eglQueryString
+            .unwrap_or_else(|| abort_process())(
+            (*(*_this).egl_data).egl_display,
+            EGL_VERSION as EGLint,
+        );
+        if !egl_version.is_null() {
+            let mut major: c_int = 0i32;
+            let mut minor: c_int = 0i32;
+            if SDL_sscanf_REAL(
+                egl_version,
+                c"%d.%d".as_ptr(),
+                &raw mut major,
+                &raw mut minor,
+            ) == 2i32
+            {
+                (*(*_this).egl_data).egl_version_major = major;
+                (*(*_this).egl_data).egl_version_minor = minor;
+            } else {
+                SDL_LogWarn_REAL(
+                    SDL_LOG_CATEGORY_VIDEO as c_int,
+                    c"Could not parse EGL version string: %s".as_ptr(),
+                    egl_version,
+                );
+            }
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_LoadLibrary(
+    mut *mut SDL_VideoDevice _this,
+    *const c_char egl_path,
+    NativeDisplayType native_display,
+    EGLenum platform,
+) -> bool {
+    if !SDL_EGL_LoadLibraryOnly(_this, egl_path) {
+        return false;
+    }
+    (*(*_this).egl_data).egl_display = EGL_NO_DISPLAY;
+    if platform != 0 {
+        SDL_EGL_GetVersion(_this);
+        if (*(*_this).egl_data).egl_version_major == 1i32
+            && (*(*_this).egl_data).egl_version_minor == 5i32
+        {
+            (*(*_this).egl_data).eglGetPlatformDisplay = core::mem::transmute::<
+                SDL_FunctionPointer,
+                PFNEGLGETPLATFORMDISPLAYPROC,
+            >(
+                SDL_LoadFunction_REAL(
+                    (*(*_this).egl_data).egl_dll_handle,
+                    c"eglGetPlatformDisplay".as_ptr(),
+                ),
+            );
+            if is_none((*(*_this).egl_data).eglGetPlatformDisplay) {
+                return SDL_SetError_REAL(
+                    c"Could not retrieve EGL function eglGetPlatformDisplay".as_ptr(),
+                );
+            }
+        }
+        if is_some((*(*_this).egl_data).eglGetPlatformDisplay) {
+            let mut attribs: *mut EGLAttrib = core::ptr::null_mut::<EGLAttrib>();
+            if is_some((*_this).egl_platformattrib_callback) {
+                attribs = (*_this)
+                    .egl_platformattrib_callback
+                    .unwrap_or_else(|| abort_process())(
+                    (*_this).egl_attrib_callback_userdata,
+                ) as *mut EGLAttrib;
+                if attribs.is_null() {
+                    (*_this).gl_config.driver_loaded = 0i32;
+                    *(&raw mut (*_this).gl_config.driver_path as *mut c_char) = '\0'
+                        as i32 as c_char;
+                    return SDL_SetError_REAL(
+                        c"EGL platform attribute callback returned NULL pointer".as_ptr(),
+                    );
+                }
+            }
+            (*(*_this).egl_data).egl_display = (*(*_this).egl_data)
+                .eglGetPlatformDisplay
+                .unwrap_or_else(|| abort_process())(
+                platform,
+                native_display as usize as *mut c_void,
+                attribs,
+            );
+            SDL_free_REAL(attribs as *mut c_void);
+        } else if SDL_EGL_HasExtension(
+            _this,
+            SDL_EGL_CLIENT_EXTENSION,
+            c"EGL_EXT_platform_base".as_ptr(),
+        ) {
+            (*(*_this).egl_data).eglGetPlatformDisplayEXT = core::mem::transmute::<
+                SDL_FunctionPointer,
+                PFNEGLGETPLATFORMDISPLAYEXTPROC,
+            >(
+                SDL_EGL_GetProcAddressInternal(
+                    _this,
+                    c"eglGetPlatformDisplayEXT".as_ptr(),
+                ),
+            );
+            if is_some((*(*_this).egl_data).eglGetPlatformDisplayEXT) {
+                (*(*_this).egl_data).egl_display = (*(*_this).egl_data)
+                    .eglGetPlatformDisplayEXT
+                    .unwrap_or_else(|| abort_process())(
+                    platform,
+                    native_display as usize as *mut c_void,
+                    core::ptr::null::<EGLint>(),
+                );
+            }
+        }
+    }
+    if (*(*_this).egl_data).egl_display.is_null()
+        && is_some((*(*_this).egl_data).eglGetDisplay)
+        && SDL_GetHintBoolean_REAL(
+            SDL_HINT_VIDEO_EGL_ALLOW_GETDISPLAY_FALLBACK.as_ptr(),
+            true,
+        ) as c_int != 0
+    {
+        (*(*_this).egl_data).egl_display = (*(*_this).egl_data)
+            .eglGetDisplay
+            .unwrap_or_else(|| abort_process())(
+            native_display as EGLNativeDisplayType,
+        );
+    }
+    if (*(*_this).egl_data).egl_display.is_null() {
+        (*_this).gl_config.driver_loaded = 0i32;
+        *(&raw mut (*_this).gl_config.driver_path as *mut c_char) = '\0' as i32
+            as c_char;
+        return SDL_SetError_REAL(c"Could not get EGL display".as_ptr());
+    }
+    if (*(*_this).egl_data)
+        .eglInitialize
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        core::ptr::null_mut::<EGLint>(),
+        core::ptr::null_mut::<EGLint>(),
+    ) != EGL_TRUE as EGLBoolean
+    {
+        (*_this).gl_config.driver_loaded = 0i32;
+        *(&raw mut (*_this).gl_config.driver_path as *mut c_char) = '\0' as i32
+            as c_char;
+        return SDL_SetError_REAL(c"Could not initialize EGL".as_ptr());
+    }
+    SDL_EGL_GetVersion(_this);
+    (*(*_this).egl_data).is_offscreen = false;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_InitializeOffscreen(
+    mut *mut SDL_VideoDevice _this,
+    mut c_int device,
+) -> bool {
+    let mut egl_devices: [*mut c_void; 8] = [core::ptr::null_mut::<c_void>(); 8];
+    let mut num_egl_devices: EGLint = 0 as EGLint;
+    let mut egl_device_hint: *const c_char = core::ptr::null::<c_char>();
+    if (*_this).gl_config.driver_loaded <= 0i32 {
+        return SDL_SetError_REAL(
+            c"SDL_EGL_LoadLibraryOnly() has not been called or has failed.".as_ptr(),
+        );
+    }
+    if is_none((*(*_this).egl_data).eglQueryDevicesEXT) {
+        return SDL_SetError_REAL(
+            c"eglQueryDevicesEXT is missing (EXT_device_enumeration not supported by the drivers?)"
+                .as_ptr(),
+        );
+    }
+    if is_none((*(*_this).egl_data).eglGetPlatformDisplayEXT) {
+        return SDL_SetError_REAL(
+            c"eglGetPlatformDisplayEXT is missing (EXT_platform_base not supported by the drivers?)"
+                .as_ptr(),
+        );
+    }
+    if (*(*_this).egl_data)
+        .eglQueryDevicesEXT
+        .unwrap_or_else(|| abort_process())(
+        SDL_EGL_MAX_DEVICES as EGLint,
+        &raw mut egl_devices as *mut EGLDeviceEXT,
+        &raw mut num_egl_devices,
+    ) != EGL_TRUE as EGLBoolean
+    {
+        return SDL_SetError_REAL(c"eglQueryDevicesEXT() failed".as_ptr());
+    }
+    egl_device_hint = SDL_GetHint_REAL(c"SDL_HINT_EGL_DEVICE".as_ptr());
+    if !egl_device_hint.is_null() {
+        device = SDL_atoi_REAL(egl_device_hint);
+        if device as EGLint >= num_egl_devices {
+            return SDL_SetError_REAL(c"Invalid EGL device is requested.".as_ptr());
+        }
+        (*(*_this).egl_data).egl_display = (*(*_this).egl_data)
+            .eglGetPlatformDisplayEXT
+            .unwrap_or_else(|| abort_process())(
+            EGL_PLATFORM_DEVICE_EXT as EGLenum,
+            egl_devices[device as usize],
+            core::ptr::null::<EGLint>(),
+        );
+        if (*(*_this).egl_data).egl_display.is_null() {
+            return SDL_SetError_REAL(c"eglGetPlatformDisplayEXT() failed.".as_ptr());
+        }
+        if (*(*_this).egl_data)
+            .eglInitialize
+            .unwrap_or_else(|| abort_process())(
+            (*(*_this).egl_data).egl_display,
+            core::ptr::null_mut::<EGLint>(),
+            core::ptr::null_mut::<EGLint>(),
+        ) != EGL_TRUE as EGLBoolean
+        {
+            return SDL_SetError_REAL(c"Could not initialize EGL".as_ptr());
+        }
+    } else {
+        let mut i: c_int = 0;
+        let mut found: bool = false;
+        let mut attempted_egl_display: EGLDisplay = core::ptr::null_mut::<c_void>();
+        i = 0i32;
+        while (i as EGLint) < num_egl_devices {
+            attempted_egl_display = (*(*_this).egl_data)
+                .eglGetPlatformDisplayEXT
+                .unwrap_or_else(|| abort_process())(
+                EGL_PLATFORM_DEVICE_EXT as EGLenum,
+                egl_devices[i as usize],
+                core::ptr::null::<EGLint>(),
+            );
+            if !attempted_egl_display.is_null() {
+                if (*(*_this).egl_data)
+                    .eglInitialize
+                    .unwrap_or_else(|| abort_process())(
+                    attempted_egl_display,
+                    core::ptr::null_mut::<EGLint>(),
+                    core::ptr::null_mut::<EGLint>(),
+                ) != EGL_TRUE as EGLBoolean
+                {
+                    (*(*_this).egl_data)
+                        .eglTerminate
+                        .unwrap_or_else(|| abort_process())(attempted_egl_display);
+                } else {
+                    (*(*_this).egl_data).egl_display = attempted_egl_display;
+                    found = true;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if !found {
+            return SDL_SetError_REAL(
+                c"Could not find a valid EGL device to initialize".as_ptr(),
+            );
+        }
+    }
+    SDL_EGL_GetVersion(_this);
+    (*(*_this).egl_data).is_offscreen = true;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_SetRequiredVisualId(
+    mut *mut SDL_VideoDevice _this,
+    c_int visual_id,
+) {
+    (*(*_this).egl_data).egl_required_visual_id = visual_id as EGLint;
+}
+unsafe extern "C" fn SDL_EGL_PrivateChooseConfig(
+    mut *mut SDL_VideoDevice _this,
+    bool set_config_caveat_none,
+) -> bool {
+    let mut attribs: [EGLint; 64] = [0; 64];
+    let mut found_configs: EGLint = 0 as EGLint;
+    let mut value: EGLint = 0;
+    let mut configs: [EGLConfig; 128] = [core::ptr::null_mut::<c_void>(); 128];
+    let mut has_matching_format: bool = false;
+    let mut i: c_int = 0;
+    let mut j: c_int = 0;
+    let mut best_bitdiff: c_int = -(1i32);
+    let mut best_truecolor_bitdiff: c_int = -(1i32);
+    let mut truecolor_config_idx: c_int = -(1i32);
+    i = 0i32;
+    let fresh0 = i;
+    i = i + 1;
+    attribs[fresh0 as usize] = EGL_RED_SIZE as EGLint;
+    let fresh1 = i;
+    i = i + 1;
+    attribs[fresh1 as usize] = (*_this).gl_config.red_size as EGLint;
+    let fresh2 = i;
+    i = i + 1;
+    attribs[fresh2 as usize] = EGL_GREEN_SIZE as EGLint;
+    let fresh3 = i;
+    i = i + 1;
+    attribs[fresh3 as usize] = (*_this).gl_config.green_size as EGLint;
+    let fresh4 = i;
+    i = i + 1;
+    attribs[fresh4 as usize] = EGL_BLUE_SIZE as EGLint;
+    let fresh5 = i;
+    i = i + 1;
+    attribs[fresh5 as usize] = (*_this).gl_config.blue_size as EGLint;
+    if set_config_caveat_none {
+        let fresh6 = i;
+        i = i + 1;
+        attribs[fresh6 as usize] = EGL_CONFIG_CAVEAT as EGLint;
+        let fresh7 = i;
+        i = i + 1;
+        attribs[fresh7 as usize] = EGL_NONE as EGLint;
+    }
+    if (*_this).gl_config.alpha_size != 0 {
+        let fresh8 = i;
+        i = i + 1;
+        attribs[fresh8 as usize] = EGL_ALPHA_SIZE as EGLint;
+        let fresh9 = i;
+        i = i + 1;
+        attribs[fresh9 as usize] = (*_this).gl_config.alpha_size as EGLint;
+    }
+    if (*_this).gl_config.buffer_size != 0 {
+        let fresh10 = i;
+        i = i + 1;
+        attribs[fresh10 as usize] = EGL_BUFFER_SIZE as EGLint;
+        let fresh11 = i;
+        i = i + 1;
+        attribs[fresh11 as usize] = (*_this).gl_config.buffer_size as EGLint;
+    }
+    if (*_this).gl_config.depth_size != 0 {
+        let fresh12 = i;
+        i = i + 1;
+        attribs[fresh12 as usize] = EGL_DEPTH_SIZE as EGLint;
+        let fresh13 = i;
+        i = i + 1;
+        attribs[fresh13 as usize] = (*_this).gl_config.depth_size as EGLint;
+    }
+    if (*_this).gl_config.stencil_size != 0 {
+        let fresh14 = i;
+        i = i + 1;
+        attribs[fresh14 as usize] = EGL_STENCIL_SIZE as EGLint;
+        let fresh15 = i;
+        i = i + 1;
+        attribs[fresh15 as usize] = (*_this).gl_config.stencil_size as EGLint;
+    }
+    if (*_this).gl_config.multisamplebuffers != 0 {
+        let fresh16 = i;
+        i = i + 1;
+        attribs[fresh16 as usize] = EGL_SAMPLE_BUFFERS as EGLint;
+        let fresh17 = i;
+        i = i + 1;
+        attribs[fresh17 as usize] = (*_this).gl_config.multisamplebuffers as EGLint;
+    }
+    if (*_this).gl_config.multisamplesamples != 0 {
+        let fresh18 = i;
+        i = i + 1;
+        attribs[fresh18 as usize] = EGL_SAMPLES as EGLint;
+        let fresh19 = i;
+        i = i + 1;
+        attribs[fresh19 as usize] = (*_this).gl_config.multisamplesamples as EGLint;
+    }
+    if (*_this).gl_config.floatbuffers != 0 {
+        let fresh20 = i;
+        i = i + 1;
+        attribs[fresh20 as usize] = EGL_COLOR_COMPONENT_TYPE_EXT as EGLint;
+        let fresh21 = i;
+        i = i + 1;
+        attribs[fresh21 as usize] = EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT as EGLint;
+    }
+    if (*(*_this).egl_data).is_offscreen {
+        let fresh22 = i;
+        i = i + 1;
+        attribs[fresh22 as usize] = EGL_SURFACE_TYPE as EGLint;
+        let fresh23 = i;
+        i = i + 1;
+        attribs[fresh23 as usize] = EGL_PBUFFER_BIT as EGLint;
+    }
+    let fresh24 = i;
+    i = i + 1;
+    attribs[fresh24 as usize] = EGL_RENDERABLE_TYPE as EGLint;
+    if (*_this).gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES {
+        if (*_this).gl_config.major_version >= 3i32
+            && SDL_EGL_HasExtension(
+                _this,
+                SDL_EGL_DISPLAY_EXTENSION,
+                c"EGL_KHR_create_context".as_ptr(),
+            ) as c_int != 0
+        {
+            let fresh25 = i;
+            i = i + 1;
+            attribs[fresh25 as usize] = EGL_OPENGL_ES3_BIT_KHR as EGLint;
+        } else if (*_this).gl_config.major_version >= 2i32 {
+            let fresh26 = i;
+            i = i + 1;
+            attribs[fresh26 as usize] = EGL_OPENGL_ES2_BIT as EGLint;
+        } else {
+            let fresh27 = i;
+            i = i + 1;
+            attribs[fresh27 as usize] = EGL_OPENGL_ES_BIT as EGLint;
+        }
+        (*(*_this).egl_data)
+            .eglBindAPI
+            .unwrap_or_else(|| abort_process())(EGL_OPENGL_ES_API as EGLenum);
+    } else {
+        let fresh28 = i;
+        i = i + 1;
+        attribs[fresh28 as usize] = EGL_OPENGL_BIT as EGLint;
+        (*(*_this).egl_data)
+            .eglBindAPI
+            .unwrap_or_else(|| abort_process())(EGL_OPENGL_API as EGLenum);
+    }
+    if (*(*_this).egl_data).egl_surfacetype != 0 {
+        let fresh29 = i;
+        i = i + 1;
+        attribs[fresh29 as usize] = EGL_SURFACE_TYPE as EGLint;
+        let fresh30 = i;
+        i = i + 1;
+        attribs[fresh30 as usize] = (*(*_this).egl_data).egl_surfacetype as EGLint;
+    }
+    let fresh31 = i;
+    i = i + 1;
+    attribs[fresh31 as usize] = EGL_NONE as EGLint;
+    if (*(*_this).egl_data)
+        .eglChooseConfig
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        &raw mut attribs as *mut EGLint,
+        &raw mut configs as *mut EGLConfig,
+        (core::mem::size_of::<[EGLConfig; 128]>() as usize)
+            .wrapping_div(core::mem::size_of::<EGLConfig>() as usize) as EGLint,
+        &raw mut found_configs,
+    ) == EGL_FALSE as EGLBoolean || found_configs == 0 as EGLint
+    {
+        return false;
+    }
+    if (*(*_this).egl_data).egl_required_visual_id != 0 {
+        i = 0i32;
+        while (i as EGLint) < found_configs {
+            let mut format: EGLint = 0;
+            (*(*_this).egl_data)
+                .eglGetConfigAttrib
+                .unwrap_or_else(|| abort_process())(
+                (*(*_this).egl_data).egl_display,
+                configs[i as usize],
+                EGL_NATIVE_VISUAL_ID as EGLint,
+                &raw mut format,
+            );
+            if (*(*_this).egl_data).egl_required_visual_id == format {
+                has_matching_format = true;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    let mut current_block_100: int;
+    i = 0i32;
+    while (i as EGLint) < found_configs {
+        let mut is_truecolor: bool = false;
+        let mut bitdiff: c_int = 0i32;
+        if has_matching_format as c_int != 0
+            && (*(*_this).egl_data).egl_required_visual_id != 0
+        {
+            let mut format_0: EGLint = 0;
+            (*(*_this).egl_data)
+                .eglGetConfigAttrib
+                .unwrap_or_else(|| abort_process())(
+                (*(*_this).egl_data).egl_display,
+                configs[i as usize],
+                EGL_NATIVE_VISUAL_ID as EGLint,
+                &raw mut format_0,
+            );
+            if (*(*_this).egl_data).egl_required_visual_id != format_0 {
+                current_block_100 = 1;
+            } else {
+                current_block_100 = 2;
+            }
+        } else {
+            current_block_100 = 2;
+        }
+        match current_block_100 {
+            2 => {
+                (*(*_this).egl_data)
+                    .eglGetConfigAttrib
+                    .unwrap_or_else(|| abort_process())(
+                    (*(*_this).egl_data).egl_display,
+                    configs[i as usize],
+                    EGL_RED_SIZE as EGLint,
+                    &raw mut value,
+                );
+                if value == 8 as EGLint {
+                    (*(*_this).egl_data)
+                        .eglGetConfigAttrib
+                        .unwrap_or_else(|| abort_process())(
+                        (*(*_this).egl_data).egl_display,
+                        configs[i as usize],
+                        EGL_GREEN_SIZE as EGLint,
+                        &raw mut value,
+                    );
+                    if value == 8 as EGLint {
+                        (*(*_this).egl_data)
+                            .eglGetConfigAttrib
+                            .unwrap_or_else(|| abort_process())(
+                            (*(*_this).egl_data).egl_display,
+                            configs[i as usize],
+                            EGL_BLUE_SIZE as EGLint,
+                            &raw mut value,
+                        );
+                        if value == 8 as EGLint {
+                            is_truecolor = true;
+                        }
+                    }
+                }
+                j = 0i32;
+                while (j as usize)
+                    < (core::mem::size_of::<[EGLint; 64]>() as usize)
+                        .wrapping_div(core::mem::size_of::<EGLint>() as usize)
+                        .wrapping_sub(1usize)
+                {
+                    if attribs[j as usize] == EGL_NONE as EGLint {
+                        break;
+                    }
+                    if attribs[(j + 1i32) as usize] != EGL_DONT_CARE
+                        && (attribs[j as usize] == EGL_RED_SIZE as EGLint
+                            || attribs[j as usize] == EGL_GREEN_SIZE as EGLint
+                            || attribs[j as usize] == EGL_BLUE_SIZE as EGLint
+                            || attribs[j as usize] == EGL_ALPHA_SIZE as EGLint
+                            || attribs[j as usize] == EGL_DEPTH_SIZE as EGLint
+                            || attribs[j as usize] == EGL_STENCIL_SIZE as EGLint)
+                    {
+                        (*(*_this).egl_data)
+                            .eglGetConfigAttrib
+                            .unwrap_or_else(|| abort_process())(
+                            (*(*_this).egl_data).egl_display,
+                            configs[i as usize],
+                            attribs[j as usize],
+                            &raw mut value,
+                        );
+                        bitdiff += (value - attribs[(j + 1i32) as usize]) as c_int;
+                    }
+                    j += 2i32;
+                }
+                if bitdiff < best_bitdiff || best_bitdiff == -(1i32) {
+                    (*(*_this).egl_data).egl_config = configs[i as usize];
+                    best_bitdiff = bitdiff;
+                }
+                if is_truecolor as c_int != 0
+                    && (bitdiff < best_truecolor_bitdiff
+                        || best_truecolor_bitdiff == -(1i32))
+                {
+                    truecolor_config_idx = i;
+                    best_truecolor_bitdiff = bitdiff;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if (*_this).gl_config.red_size + (*_this).gl_config.blue_size
+        + (*_this).gl_config.green_size <= 16i32
+    {
+        if truecolor_config_idx != -(1i32) {
+            (*(*_this).egl_data).egl_config = configs[truecolor_config_idx as usize];
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_ChooseConfig(*mut SDL_VideoDevice _this) -> bool {
+    if (*_this).egl_data.is_null() {
+        return SDL_SetError_REAL(c"EGL not initialized".as_ptr());
+    }
+    if SDL_EGL_PrivateChooseConfig(_this, true) {
+        return true;
+    }
+    if SDL_EGL_PrivateChooseConfig(_this, false) {
+        SDL_Log_REAL(c"SDL_EGL_ChooseConfig: found a slow EGL config".as_ptr());
+        return true;
+    }
+    return SDL_EGL_SetErrorEx(
+        c"Couldn't find matching EGL config".as_ptr(),
+        c"eglChooseConfig".as_ptr(),
+        (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_CreateContext(
+    mut *mut SDL_VideoDevice _this,
+    EGLSurface egl_surface,
+) -> SDL_GLContext {
+    let mut attribs: [EGLint; 33] = [0; 33];
+    let mut attr: c_int = 0i32;
+    let mut egl_context: EGLContext = core::ptr::null_mut::<c_void>();
+    let mut share_context: EGLContext = EGL_NO_CONTEXT;
+    let profile_mask: EGLint = (*_this).gl_config.profile_mask as EGLint;
+    let major_version: EGLint = (*_this).gl_config.major_version as EGLint;
+    let minor_version: EGLint = (*_this).gl_config.minor_version as EGLint;
+    let profile_es: bool = profile_mask == SDL_GL_CONTEXT_PROFILE_ES as EGLint;
+    if (*_this).egl_data.is_null() {
+        SDL_SetError_REAL(c"EGL not initialized".as_ptr());
+        return core::ptr::null_mut::<SDL_GLContextState>();
+    }
+    if (*_this).gl_config.share_with_current_context != 0 {
+        share_context = SDL_GL_GetCurrentContext_REAL() as EGLContext;
+    }
+    if (major_version < 3 as EGLint
+        || minor_version == 0 as EGLint && profile_es as c_int != 0)
+        && (*_this).gl_config.flags == 0i32
+        && (profile_mask == 0 as EGLint || profile_es as c_int != 0)
+    {
+        if profile_es {
+            let fresh43 = attr;
+            attr = attr + 1;
+            attribs[fresh43 as usize] = EGL_CONTEXT_CLIENT_VERSION as EGLint;
+            let fresh44 = attr;
+            attr = attr + 1;
+            attribs[fresh44 as usize] = if major_version > 1 as EGLint {
+                major_version
+            } else {
+                1 as EGLint
+            };
+        }
+    } else if SDL_EGL_HasExtension(
+        _this,
+        SDL_EGL_DISPLAY_EXTENSION,
+        c"EGL_KHR_create_context".as_ptr(),
+    ) {
+        let fresh45 = attr;
+        attr = attr + 1;
+        attribs[fresh45 as usize] = EGL_CONTEXT_MAJOR_VERSION_KHR as EGLint;
+        let fresh46 = attr;
+        attr = attr + 1;
+        attribs[fresh46 as usize] = major_version;
+        let fresh47 = attr;
+        attr = attr + 1;
+        attribs[fresh47 as usize] = EGL_CONTEXT_MINOR_VERSION_KHR as EGLint;
+        let fresh48 = attr;
+        attr = attr + 1;
+        attribs[fresh48 as usize] = minor_version;
+        if profile_mask != 0 as EGLint
+            && profile_mask != SDL_GL_CONTEXT_PROFILE_ES as EGLint
+        {
+            let fresh49 = attr;
+            attr = attr + 1;
+            attribs[fresh49 as usize] = EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR as EGLint;
+            let fresh50 = attr;
+            attr = attr + 1;
+            attribs[fresh50 as usize] = profile_mask;
+        }
+        if (*_this).gl_config.flags != 0i32 {
+            let fresh51 = attr;
+            attr = attr + 1;
+            attribs[fresh51 as usize] = EGL_CONTEXT_FLAGS_KHR as EGLint;
+            let fresh52 = attr;
+            attr = attr + 1;
+            attribs[fresh52 as usize] = (*_this).gl_config.flags as EGLint;
+        }
+    } else {
+        SDL_SetError_REAL(
+            c"Could not create EGL context (context attributes are not supported)"
+                .as_ptr(),
+        );
+        return core::ptr::null_mut::<SDL_GLContextState>();
+    }
+    if (*_this).gl_config.no_error != 0 {
+        if SDL_EGL_HasExtension(
+            _this,
+            SDL_EGL_DISPLAY_EXTENSION,
+            c"EGL_KHR_create_context_no_error".as_ptr(),
+        ) {
+            let fresh53 = attr;
+            attr = attr + 1;
+            attribs[fresh53 as usize] = EGL_CONTEXT_OPENGL_NO_ERROR_KHR as EGLint;
+            let fresh54 = attr;
+            attr = attr + 1;
+            attribs[fresh54 as usize] = (*_this).gl_config.no_error as EGLint;
+        }
+    }
+    if is_some((*_this).egl_contextattrib_callback) {
+        let maxAttribs: c_int = (core::mem::size_of::<[EGLint; 33]>() as usize)
+            .wrapping_div(core::mem::size_of::<EGLint>() as usize) as c_int;
+        let mut userAttribs: *mut EGLint = core::ptr::null_mut::<EGLint>();
+        let mut userAttribP: *mut EGLint = core::ptr::null_mut::<EGLint>();
+        userAttribs = (*_this)
+            .egl_contextattrib_callback
+            .unwrap_or_else(|| abort_process())(
+            (*_this).egl_attrib_callback_userdata,
+            (*(*_this).egl_data).egl_display as SDL_EGLDisplay,
+            (*(*_this).egl_data).egl_config as SDL_EGLConfig,
+        ) as *mut EGLint;
+        if userAttribs.is_null() {
+            (*_this).gl_config.driver_loaded = 0i32;
+            *(&raw mut (*_this).gl_config.driver_path as *mut c_char) = '\0' as i32
+                as c_char;
+            SDL_SetError_REAL(
+                c"EGL context attribute callback returned NULL pointer".as_ptr(),
+            );
+            return core::ptr::null_mut::<SDL_GLContextState>();
+        }
+        userAttribP = userAttribs;
+        while *userAttribP != EGL_NONE as EGLint {
+            if attr + 3i32 >= maxAttribs {
+                (*_this).gl_config.driver_loaded = 0i32;
+                *(&raw mut (*_this).gl_config.driver_path as *mut c_char) = '\0' as i32
+                    as c_char;
+                SDL_SetError_REAL(
+                    c"EGL context attribute callback returned too many attributes"
+                        .as_ptr(),
+                );
+                return core::ptr::null_mut::<SDL_GLContextState>();
+            }
+            let fresh55 = userAttribP;
+            userAttribP = userAttribP.offset(1);
+            let fresh56 = attr;
+            attr = attr + 1;
+            attribs[fresh56 as usize] = *fresh55;
+            let fresh57 = userAttribP;
+            userAttribP = userAttribP.offset(1);
+            let fresh58 = attr;
+            attr = attr + 1;
+            attribs[fresh58 as usize] = *fresh57;
+        }
+        SDL_free_REAL(userAttribs as *mut c_void);
+    }
+    let fresh59 = attr;
+    attr = attr + 1;
+    attribs[fresh59 as usize] = EGL_NONE as EGLint;
+    if profile_es {
+        (*(*_this).egl_data).apitype = EGL_OPENGL_ES_API as EGLenum;
+    } else {
+        (*(*_this).egl_data).apitype = EGL_OPENGL_API as EGLenum;
+    }
+    if (*(*_this).egl_data)
+        .eglBindAPI
+        .unwrap_or_else(|| abort_process())((*(*_this).egl_data).apitype) == 0
+    {
+        SDL_SetError_REAL(c"Could not bind EGL API".as_ptr());
+        return core::ptr::null_mut::<SDL_GLContextState>();
+    }
+    egl_context = (*(*_this).egl_data)
+        .eglCreateContext
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*(*_this).egl_data).egl_config,
+        share_context,
+        &raw mut attribs as *mut EGLint,
+    );
+    if egl_context.is_null() {
+        SDL_EGL_SetErrorEx(
+            c"Could not create EGL context".as_ptr(),
+            c"eglCreateContext".as_ptr(),
+            (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+        );
+        return core::ptr::null_mut::<SDL_GLContextState>();
+    }
+    (*(*_this).egl_data).egl_swapinterval = 0i32;
+    if !SDL_EGL_MakeCurrent(_this, egl_surface, egl_context as SDL_GLContext) {
+        SDL_EGL_DestroyContext(_this, egl_context as SDL_GLContext);
+        return core::ptr::null_mut::<SDL_GLContextState>();
+    }
+    if (*(*_this).egl_data).egl_version_major > 1i32
+        || (*(*_this).egl_data).egl_version_major == 1i32
+            && (*(*_this).egl_data).egl_version_minor >= 5i32
+        || SDL_EGL_HasExtension(
+            _this,
+            SDL_EGL_DISPLAY_EXTENSION,
+            c"EGL_KHR_surfaceless_context".as_ptr(),
+        ) as c_int != 0
+    {
+        if profile_es {
+            if SDL_GL_ExtensionSupported_REAL(c"GL_OES_surfaceless_context".as_ptr()) {
+                (*_this).gl_allow_no_surface = true;
+            }
+        } else {
+            let glGetIntegervFunc: PFNGLGETINTEGERVPROC = core::mem::transmute::<
+                SDL_FunctionPointer,
+                PFNGLGETINTEGERVPROC,
+            >(SDL_GL_GetProcAddress_REAL(c"glGetIntegerv".as_ptr()));
+            if is_some(glGetIntegervFunc) {
+                let mut v: GLint = 0 as GLint;
+                glGetIntegervFunc
+                    .unwrap_or_else(|| abort_process())(
+                    GL_MAJOR_VERSION as GLenum,
+                    &raw mut v,
+                );
+                if v >= 3i32 {
+                    (*_this).gl_allow_no_surface = true;
+                }
+            }
+        }
+    }
+    SDL_EGL_SetSwapInterval(_this, 0i32);
+    return egl_context as SDL_GLContext;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_MakeCurrent(
+    *mut SDL_VideoDevice _this,
+    EGLSurface egl_surface,
+    SDL_GLContext context,
+) -> bool {
+    let egl_context: EGLContext = context as EGLContext;
+    if (*_this).egl_data.is_null() {
+        return SDL_SetError_REAL(c"EGL not initialized".as_ptr());
+    }
+    if is_none((*(*_this).egl_data).eglMakeCurrent) {
+        if egl_surface.is_null() && context.is_null() {
+            return true
+        } else {
+            return SDL_SetError_REAL(c"EGL not initialized".as_ptr())
+        }
+    }
+    if is_some((*(*_this).egl_data).eglBindAPI) {
+        (*(*_this).egl_data)
+            .eglBindAPI
+            .unwrap_or_else(|| abort_process())((*(*_this).egl_data).apitype);
+    }
+    if egl_context.is_null() || egl_surface.is_null() && !(*_this).gl_allow_no_surface {
+        (*(*_this).egl_data)
+            .eglMakeCurrent
+            .unwrap_or_else(|| abort_process())(
+            (*(*_this).egl_data).egl_display,
+            EGL_NO_SURFACE,
+            EGL_NO_SURFACE,
+            EGL_NO_CONTEXT,
+        );
+    } else if (*(*_this).egl_data)
+        .eglMakeCurrent
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        egl_surface,
+        egl_surface,
+        egl_context,
+    ) == 0
+    {
+        return SDL_EGL_SetErrorEx(
+            c"Unable to make EGL context current".as_ptr(),
+            c"eglMakeCurrent".as_ptr(),
+            (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+        )
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_SetSwapInterval(
+    mut *mut SDL_VideoDevice _this,
+    c_int interval,
+) -> bool {
+    let mut status: EGLBoolean = 0;
+    if (*_this).egl_data.is_null() {
+        return SDL_SetError_REAL(c"EGL not initialized".as_ptr());
+    }
+    if interval < 0i32 {
+        return SDL_SetError_REAL(c"Late swap tearing currently unsupported".as_ptr());
+    }
+    status = (*(*_this).egl_data)
+        .eglSwapInterval
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        interval as EGLint,
+    );
+    if status == EGL_TRUE as EGLBoolean {
+        (*(*_this).egl_data).egl_swapinterval = interval;
+        return true;
+    }
+    return SDL_EGL_SetErrorEx(
+        c"Unable to set the EGL swap interval".as_ptr(),
+        c"eglSwapInterval".as_ptr(),
+        (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_GetSwapInterval(
+    *mut SDL_VideoDevice _this,
+    mut *mut c_int interval,
+) -> bool {
+    if (*_this).egl_data.is_null() {
+        return SDL_SetError_REAL(c"EGL not initialized".as_ptr());
+    }
+    *interval = (*(*_this).egl_data).egl_swapinterval;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_SwapBuffers(
+    *mut SDL_VideoDevice _this,
+    EGLSurface egl_surface,
+) -> bool {
+    if (*(*_this).egl_data)
+        .eglSwapBuffers
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        egl_surface,
+    ) == 0
+    {
+        return SDL_EGL_SetErrorEx(
+            c"unable to show color buffer in an OS-native window".as_ptr(),
+            c"eglSwapBuffers".as_ptr(),
+            (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+        );
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_DestroyContext(
+    *mut SDL_VideoDevice _this,
+    SDL_GLContext context,
+) -> bool {
+    let egl_context: EGLContext = context as EGLContext;
+    if (*_this).egl_data.is_null() {
+        return true;
+    }
+    if !egl_context.is_null() && !egl_context.is_null() {
+        (*(*_this).egl_data)
+            .eglDestroyContext
+            .unwrap_or_else(|| abort_process())(
+            (*(*_this).egl_data).egl_display,
+            egl_context,
+        );
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_CreateSurface(
+    mut *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    NativeWindowType nw,
+) -> EGLSurface {
+    let mut attribs: [EGLint; 33] = [0; 33];
+    let mut attr: c_int = 0i32;
+    let mut surface: EGLSurface = core::ptr::null_mut::<c_void>();
+    if !SDL_EGL_ChooseConfig(_this) {
+        return EGL_NO_SURFACE;
+    }
+    if SDL_EGL_HasExtension(
+        _this,
+        SDL_EGL_DISPLAY_EXTENSION,
+        c"EGL_KHR_gl_colorspace".as_ptr(),
+    ) {
+        let srgbhint: *const c_char = SDL_GetHint_REAL(
+            SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER.as_ptr(),
+        );
+        if !srgbhint.is_null() && *srgbhint as c_int != 0 {
+            if !(SDL_strcmp_REAL(srgbhint, c"skip".as_ptr()) == 0i32) {
+                let fresh32 = attr;
+                attr = attr + 1;
+                attribs[fresh32 as usize] = EGL_GL_COLORSPACE_KHR as EGLint;
+                let fresh33 = attr;
+                attr = attr + 1;
+                attribs[fresh33 as usize] = (if SDL_GetStringBoolean(srgbhint, false)
+                    as c_int != 0
+                {
+                    EGL_GL_COLORSPACE_SRGB_KHR
+                } else {
+                    EGL_GL_COLORSPACE_LINEAR_KHR
+                }) as EGLint;
+            }
+        } else if (*_this).gl_config.framebuffer_srgb_capable >= 0i32 {
+            let fresh34 = attr;
+            attr = attr + 1;
+            attribs[fresh34 as usize] = EGL_GL_COLORSPACE_KHR as EGLint;
+            let fresh35 = attr;
+            attr = attr + 1;
+            attribs[fresh35 as usize] = (if (*_this).gl_config.framebuffer_srgb_capable
+                != 0
+            {
+                EGL_GL_COLORSPACE_SRGB_KHR
+            } else {
+                EGL_GL_COLORSPACE_LINEAR_KHR
+            }) as EGLint;
+        }
+    }
+    let mut opaque_ext_idx: c_int = -(1i32);
+    if SDL_EGL_HasExtension(
+        _this,
+        SDL_EGL_DISPLAY_EXTENSION,
+        c"EGL_EXT_present_opaque".as_ptr(),
+    ) {
+        opaque_ext_idx = attr;
+        let mut allow_transparent: bool = false;
+        if !window.is_null() && (*window).flags & 0x40000000 as SDL_WindowFlags != 0 {
+            allow_transparent = true;
+        }
+        let fresh36 = attr;
+        attr = attr + 1;
+        attribs[fresh36 as usize] = EGL_PRESENT_OPAQUE_EXT as EGLint;
+        let fresh37 = attr;
+        attr = attr + 1;
+        attribs[fresh37 as usize] = (if allow_transparent as c_int != 0 {
+            EGL_FALSE
+        } else {
+            EGL_TRUE
+        }) as EGLint;
+    }
+    if is_some((*_this).egl_surfaceattrib_callback) {
+        let maxAttribs: c_int = (core::mem::size_of::<[EGLint; 33]>() as usize)
+            .wrapping_div(core::mem::size_of::<EGLint>() as usize) as c_int;
+        let mut userAttribs: *mut EGLint = core::ptr::null_mut::<EGLint>();
+        let mut userAttribP: *mut EGLint = core::ptr::null_mut::<EGLint>();
+        userAttribs = (*_this)
+            .egl_surfaceattrib_callback
+            .unwrap_or_else(|| abort_process())(
+            (*_this).egl_attrib_callback_userdata,
+            (*(*_this).egl_data).egl_display as SDL_EGLDisplay,
+            (*(*_this).egl_data).egl_config as SDL_EGLConfig,
+        ) as *mut EGLint;
+        if userAttribs.is_null() {
+            (*_this).gl_config.driver_loaded = 0i32;
+            *(&raw mut (*_this).gl_config.driver_path as *mut c_char) = '\0' as i32
+                as c_char;
+            SDL_SetError_REAL(
+                c"EGL surface attribute callback returned NULL pointer".as_ptr(),
+            );
+            return EGL_NO_SURFACE;
+        }
+        userAttribP = userAttribs;
+        while *userAttribP != EGL_NONE as EGLint {
+            if attr + 3i32 >= maxAttribs {
+                (*_this).gl_config.driver_loaded = 0i32;
+                *(&raw mut (*_this).gl_config.driver_path as *mut c_char) = '\0' as i32
+                    as c_char;
+                SDL_SetError_REAL(
+                    c"EGL surface attribute callback returned too many attributes"
+                        .as_ptr(),
+                );
+                return EGL_NO_SURFACE;
+            }
+            let fresh38 = userAttribP;
+            userAttribP = userAttribP.offset(1);
+            let fresh39 = attr;
+            attr = attr + 1;
+            attribs[fresh39 as usize] = *fresh38;
+            let fresh40 = userAttribP;
+            userAttribP = userAttribP.offset(1);
+            let fresh41 = attr;
+            attr = attr + 1;
+            attribs[fresh41 as usize] = *fresh40;
+        }
+        SDL_free_REAL(userAttribs as *mut c_void);
+    }
+    let fresh42 = attr;
+    attr = attr + 1;
+    attribs[fresh42 as usize] = EGL_NONE as EGLint;
+    surface = (*(*_this).egl_data)
+        .eglCreateWindowSurface
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*(*_this).egl_data).egl_config,
+        nw as EGLNativeWindowType,
+        (&raw mut attribs as *mut EGLint).offset(0i32 as isize) as *mut EGLint,
+    );
+    if surface.is_null() {
+        if (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())()
+            == EGL_BAD_ATTRIBUTE as EGLint && opaque_ext_idx >= 0i32
+        {
+            memmove(
+                (&raw mut attribs as *mut EGLint).offset(opaque_ext_idx as isize)
+                    as *mut EGLint as *mut c_void,
+                (&raw mut attribs as *mut EGLint)
+                    .offset((opaque_ext_idx + 2i32) as isize) as *mut EGLint
+                    as *const c_void,
+                (core::mem::size_of::<EGLint>() as usize)
+                    .wrapping_mul((attr - opaque_ext_idx - 2i32) as usize),
+            );
+            surface = (*(*_this).egl_data)
+                .eglCreateWindowSurface
+                .unwrap_or_else(|| abort_process())(
+                (*(*_this).egl_data).egl_display,
+                (*(*_this).egl_data).egl_config,
+                nw as EGLNativeWindowType,
+                (&raw mut attribs as *mut EGLint).offset(0i32 as isize) as *mut EGLint,
+            );
+        }
+    }
+    if surface.is_null() {
+        SDL_EGL_SetErrorEx(
+            c"unable to create an EGL window surface".as_ptr(),
+            c"eglCreateWindowSurface".as_ptr(),
+            (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+        );
+    }
+    return surface;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_CreateOffscreenSurface(
+    *mut SDL_VideoDevice _this,
+    c_int width,
+    c_int height,
+) -> EGLSurface {
+    let mut attributes: [EGLint; 5] = [EGL_WIDTH, 0i32, EGL_HEIGHT, 0i32, EGL_NONE];
+    attributes[1i32 as usize] = width as EGLint;
+    attributes[3i32 as usize] = height as EGLint;
+    if !SDL_EGL_ChooseConfig(_this) {
+        return EGL_NO_SURFACE;
+    }
+    return (*(*_this).egl_data)
+        .eglCreatePbufferSurface
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*(*_this).egl_data).egl_config,
+        &raw mut attributes as *mut EGLint,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EGL_DestroySurface(
+    *mut SDL_VideoDevice _this,
+    EGLSurface egl_surface,
+) {
+    if (*_this).egl_data.is_null() {
+        return;
+    }
+    if !egl_surface.is_null() {
+        (*(*_this).egl_data)
+            .eglDestroySurface
+            .unwrap_or_else(|| abort_process())(
+            (*(*_this).egl_data).egl_display,
+            egl_surface,
+        );
+    }
+}

@@ -1,0 +1,100 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/loadso/windows/SDL_sysloadso.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn LoadLibraryW(LPCWSTR lpLibFileName) -> HMODULE;
+    fn FreeLibrary(HMODULE hLibModule) -> WINBOOL;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn WIN_SetError(*const c_char prefix) -> bool;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LoadObject_REAL(
+    *const c_char sofile,
+) -> *mut SDL_SharedObject {
+    if sofile.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"sofile".as_ptr());
+        return core::ptr::null_mut::<SDL_SharedObject>();
+    }
+    let wstr: LPWSTR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        sofile,
+        SDL_strlen_REAL(sofile).wrapping_add(1usize),
+    ) as LPWSTR;
+    let handle: HMODULE = LoadLibraryW(wstr as LPCWSTR);
+    SDL_free_REAL(wstr as *mut c_void);
+    if handle.is_null() {
+        let mut errbuf: [c_char; 512] = [0; 512];
+        SDL_snprintf_REAL(
+            &raw mut errbuf as *mut c_char,
+            core::mem::size_of::<[c_char; 512]>() as usize,
+            c"Failed loading %s".as_ptr(),
+            sofile,
+        );
+        WIN_SetError(&raw mut errbuf as *mut c_char);
+    }
+    return handle as *mut SDL_SharedObject;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LoadFunction_REAL(
+    *mut SDL_SharedObject handle,
+    *const c_char name,
+) -> SDL_FunctionPointer {
+    let symbol: SDL_FunctionPointer = core::mem::transmute::<
+        FARPROC,
+        SDL_FunctionPointer,
+    >(GetProcAddress(handle as HMODULE, name as LPCSTR));
+    if is_none(symbol) {
+        let mut errbuf: [c_char; 512] = [0; 512];
+        SDL_snprintf_REAL(
+            &raw mut errbuf as *mut c_char,
+            core::mem::size_of::<[c_char; 512]>() as usize,
+            c"Failed loading %s".as_ptr(),
+            name,
+        );
+        WIN_SetError(&raw mut errbuf as *mut c_char);
+    }
+    return symbol;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle) {
+    if !handle.is_null() {
+        FreeLibrary(handle as HMODULE);
+    }
+}

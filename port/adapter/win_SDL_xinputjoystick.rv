@@ -1,0 +1,878 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/windows/SDL_xinputjoystick.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_SetBooleanProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool value,
+    ) -> bool;
+    fn SDL_GetJoystickProperties_REAL(*mut SDL_Joystick joystick) -> SDL_PropertiesID;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_JoystickHandledByAnotherDriver(
+        *mut SDL_JoystickDriver driver,
+        u16 vendor_id,
+        u16 product_id,
+        u16 version,
+        *const c_char name,
+    ) -> bool;
+    fn SDL_CreateJoystickName(
+        u16 vendor,
+        u16 product,
+        *const c_char vendor_name,
+        *const c_char product_name,
+    ) -> *mut c_char;
+    fn SDL_CreateJoystickGUID(
+        u16 bus,
+        u16 vendor,
+        u16 product,
+        u16 version,
+        *const c_char vendor_name,
+        *const c_char product_name,
+        u8 driver_signature,
+        u8 driver_data,
+    ) -> SDL_GUID;
+    fn SDL_ShouldIgnoreJoystick(
+        u16 vendor_id,
+        u16 product_id,
+        u16 version,
+        *const c_char name,
+    ) -> bool;
+    fn SDL_SendJoystickAxis(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 axis,
+        i16 value,
+    );
+    fn SDL_SendJoystickHat(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 hat,
+        u8 value,
+    );
+    fn SDL_SendJoystickButton(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 button,
+        bool down,
+    );
+    fn SDL_SendJoystickPowerInfo(
+        *mut SDL_Joystick joystick,
+        SDL_PowerState state,
+        c_int percent,
+    );
+    static mut SDL_WINDOWS_JoystickDriver: SDL_JoystickDriver;
+    static mut SYS_Joystick: *mut JoyStick_DeviceData;
+    fn WINDOWS_AddJoystickDevice(*mut JoyStick_DeviceData device);
+    fn WIN_LoadXInputDLL() -> bool;
+    fn WIN_UnloadXInputDLL();
+    static mut SDL_XInputGetState: XInputGetState_t;
+    static mut SDL_XInputSetState: XInputSetState_t;
+    static mut SDL_XInputGetCapabilities: XInputGetCapabilities_t;
+    static mut SDL_XInputGetCapabilitiesEx: XInputGetCapabilitiesEx_t;
+    static mut SDL_XInputGetBatteryInformation: XInputGetBatteryInformation_t;
+    fn RAWINPUT_IsEnabled() -> bool;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Joystick {
+    pub SDL_JoystickID instance_id,
+    pub *mut c_char name,
+    pub *mut c_char path,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub u16 firmware_version,
+    pub int steam_handle,
+    pub bool swap_face_buttons,
+    pub bool is_virtual,
+    pub c_int naxes,
+    pub *mut SDL_JoystickAxisInfo axes,
+    pub c_int nballs,
+    pub *mut SDL_JoystickBallData balls,
+    pub c_int nhats,
+    pub *mut u8 hats,
+    pub c_int nbuttons,
+    pub *mut bool buttons,
+    pub c_int ntouchpads,
+    pub *mut SDL_JoystickTouchpadInfo touchpads,
+    pub c_int nsensors,
+    pub c_int nsensors_enabled,
+    pub *mut SDL_JoystickSensorInfo sensors,
+    pub u16 low_frequency_rumble,
+    pub u16 high_frequency_rumble,
+    pub int rumble_expiration,
+    pub int rumble_resend,
+    pub u16 left_trigger_rumble,
+    pub u16 right_trigger_rumble,
+    pub int trigger_rumble_expiration,
+    pub int trigger_rumble_resend,
+    pub u8 led_red,
+    pub u8 led_green,
+    pub u8 led_blue,
+    pub int led_expiration,
+    pub bool attached,
+    pub SDL_JoystickConnectionState connection_state,
+    pub SDL_PowerState battery_state,
+    pub c_int battery_percent,
+    pub bool delayed_guide_button,
+    pub SDL_SensorID accel_sensor,
+    pub *mut SDL_Sensor accel,
+    pub SDL_SensorID gyro_sensor,
+    pub *mut SDL_Sensor gyro,
+    pub [[c_float; 3]; 3] sensor_transform,
+    pub int update_complete,
+    pub *mut SDL_JoystickDriver driver,
+    pub *mut joystick_hwdata hwdata,
+    pub SDL_PropertiesID props,
+    pub c_int ref_count,
+    pub *mut SDL_Joystick next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct joystick_hwdata {
+    pub SDL_GUID guid,
+    pub LPDIRECTINPUTDEVICE8 InputDevice,
+    pub DIDEVCAPS Capabilities,
+    pub bool buffered,
+    pub bool first_update,
+    pub [input_t; 256] Inputs,
+    pub c_int NumInputs,
+    pub c_int NumSliders,
+    pub bool ff_initialized,
+    pub *mut DIEFFECT ffeffect,
+    pub LPDIRECTINPUTEFFECT ffeffect_ref,
+    pub bool bXInputDevice,
+    pub bool bXInputHaptic,
+    pub u8 userid,
+    pub DWORD dwPacketNumber,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_JoystickDriver {
+    pub option<unsafe extern "C" fn() -> bool> Init,
+    pub option<unsafe extern "C" fn() -> c_int> GetCount,
+    pub option<unsafe extern "C" fn()> Detect,
+    pub option<
+        unsafe extern "C" fn(u16, u16, u16, *const c_char) -> bool,
+    > IsDevicePresent,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDeviceName,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDevicePath,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDeviceSteamVirtualGamepadSlot,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int, c_int)> SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_GUID> GetDeviceGUID,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_JoystickID> GetDeviceInstanceID,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, c_int) -> bool> Open,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool> Rumble,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleTriggers,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u8, u8, u8) -> bool> SetLED,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, *const c_void, c_int) -> bool,
+    > SendEffect,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, bool) -> bool> SetSensorsEnabled,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Update,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Close,
+    pub option<unsafe extern "C" fn()> Quit,
+    pub option<
+        unsafe extern "C" fn(c_int, *mut SDL_GamepadMapping) -> bool,
+    > GetGamepadMapping,
+}
+pub const SDL_HINT_XINPUT_ENABLED: [c_char; 19] = unsafe {
+    core::mem::transmute::<[u8; 19], [c_char; 19]>(*b"SDL_XINPUT_ENABLED\0")
+};
+pub const XINPUT_GAMEPAD_DPAD_UP: c_int = 0x1i32;
+pub const XINPUT_GAMEPAD_DPAD_DOWN: c_int = 0x2i32;
+pub const XINPUT_GAMEPAD_DPAD_LEFT: c_int = 0x4i32;
+pub const XINPUT_GAMEPAD_DPAD_RIGHT: c_int = 0x8i32;
+pub const XINPUT_GAMEPAD_START: c_int = 0x10i32;
+pub const XINPUT_GAMEPAD_BACK: c_int = 0x20i32;
+pub const XINPUT_GAMEPAD_LEFT_THUMB: c_int = 0x40i32;
+pub const XINPUT_GAMEPAD_RIGHT_THUMB: c_int = 0x80i32;
+pub const XINPUT_GAMEPAD_LEFT_SHOULDER: c_int = 0x100i32;
+pub const XINPUT_GAMEPAD_RIGHT_SHOULDER: c_int = 0x200i32;
+pub const XINPUT_GAMEPAD_A: c_int = 0x1000i32;
+pub const XINPUT_GAMEPAD_B: c_int = 0x2000i32;
+pub const XINPUT_GAMEPAD_X: c_int = 0x4000i32;
+pub const XINPUT_GAMEPAD_Y: c_int = 0x8000i32;
+pub const XINPUT_DEVSUBTYPE_GAMEPAD: c_int = 1;
+pub const XINPUT_DEVSUBTYPE_WHEEL: c_int = 2;
+pub const XINPUT_DEVSUBTYPE_ARCADE_STICK: c_int = 3;
+pub const XINPUT_DEVSUBTYPE_DANCE_PAD: c_int = 5;
+pub const XINPUT_DEVSUBTYPE_GUITAR: c_int = 6;
+pub const XINPUT_DEVSUBTYPE_GUITAR_ALTERNATE: c_int = 7;
+pub const XINPUT_DEVSUBTYPE_DRUM_KIT: c_int = 8;
+pub const XINPUT_DEVSUBTYPE_GUITAR_BASS: c_int = 11;
+pub const XINPUT_DEVSUBTYPE_ARCADE_PAD: c_int = 19;
+pub const XINPUT_CAPS_WIRELESS: c_int = 0x2i32;
+pub const XINPUT_DEVSUBTYPE_UNKNOWN: c_int = 0i32;
+pub const XINPUT_DEVSUBTYPE_FLIGHT_STICK: c_int = 4;
+static mut s_bXInputEnabled: bool = false;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_Enabled() -> bool {
+    return s_bXInputEnabled;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_JoystickInit() -> bool {
+    let mut enabled: bool = SDL_GetHintBoolean_REAL(
+        SDL_HINT_XINPUT_ENABLED.as_ptr(),
+        true,
+    );
+    if enabled as c_int != 0 && !WIN_LoadXInputDLL() {
+        enabled = false;
+    }
+    s_bXInputEnabled = enabled;
+    return true;
+}
+unsafe extern "C" fn GetXInputName(u8 userid, BYTE SubType) -> *const c_char {
+    static mut name: [c_char; 32] = [0; 32];
+    match SubType as c_int {
+        XINPUT_DEVSUBTYPE_GAMEPAD => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput Controller #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+        XINPUT_DEVSUBTYPE_WHEEL => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput Wheel #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+        XINPUT_DEVSUBTYPE_ARCADE_STICK => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput ArcadeStick #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+        XINPUT_DEVSUBTYPE_FLIGHT_STICK => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput FlightStick #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+        XINPUT_DEVSUBTYPE_DANCE_PAD => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput DancePad #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+        XINPUT_DEVSUBTYPE_GUITAR
+        | XINPUT_DEVSUBTYPE_GUITAR_ALTERNATE
+        | XINPUT_DEVSUBTYPE_GUITAR_BASS => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput Guitar #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+        XINPUT_DEVSUBTYPE_DRUM_KIT => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput DrumKit #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+        XINPUT_DEVSUBTYPE_ARCADE_PAD => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput ArcadePad #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+        _ => {
+            SDL_snprintf_REAL(
+                &raw mut name as *mut c_char,
+                core::mem::size_of::<[c_char; 32]>() as usize,
+                c"XInput Device #%d".as_ptr(),
+                1i32 + userid as c_int,
+            );
+        }
+    }
+    return &raw mut name as *mut c_char;
+}
+unsafe extern "C" fn GetXInputDeviceInfo(
+    u8 userid,
+    mut *mut u16 pVID,
+    mut *mut u16 pPID,
+    mut *mut u16 pVersion,
+) -> bool {
+    let mut capabilities: SDL_XINPUT_CAPABILITIES_EX = SDL_XINPUT_CAPABILITIES_EX {
+        Capabilities: _XINPUT_CAPABILITIES {
+            Type: 0,
+            SubType: 0,
+            Flags: 0,
+            Gamepad: _XINPUT_GAMEPAD {
+                wButtons: 0,
+                bLeftTrigger: 0,
+                bRightTrigger: 0,
+                sThumbLX: 0,
+                sThumbLY: 0,
+                sThumbRX: 0,
+                sThumbRY: 0,
+            },
+            Vibration: _XINPUT_VIBRATION {
+                wLeftMotorSpeed: 0,
+                wRightMotorSpeed: 0,
+            },
+        },
+        VendorId: 0,
+        ProductId: 0,
+        ProductVersion: 0,
+        unk1: 0,
+        unk2: 0,
+    };
+    if is_none({ SDL_XInputGetCapabilitiesEx })
+        || SDL_XInputGetCapabilitiesEx
+            .unwrap_or_else(|| abort_process())(
+            1 as DWORD,
+            userid as DWORD,
+            0 as DWORD,
+            &raw mut capabilities,
+        ) != 0 as DWORD
+    {
+        if !pVID.is_null() {
+            *pVID = USB_VENDOR_MICROSOFT as u16;
+        }
+        if !pPID.is_null() {
+            *pPID = USB_PRODUCT_XBOX360_XUSB_CONTROLLER as u16;
+        }
+        return false;
+    }
+    if capabilities.ProductId as c_int == 0i32
+        && capabilities.Capabilities.Flags as c_int & XINPUT_CAPS_WIRELESS != 0
+    {
+        capabilities.VendorId = USB_VENDOR_MICROSOFT as WORD;
+        capabilities.ProductId = USB_PRODUCT_XBOX360_XUSB_CONTROLLER as WORD;
+    }
+    if !pVID.is_null() {
+        *pVID = capabilities.VendorId as u16;
+    }
+    if !pPID.is_null() {
+        *pPID = capabilities.ProductId as u16;
+    }
+    if !pVersion.is_null() {
+        *pVersion = capabilities.ProductVersion as u16;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_GetSteamVirtualGamepadSlot(u8 userid) -> c_int {
+    let mut capabilities: SDL_XINPUT_CAPABILITIES_EX = SDL_XINPUT_CAPABILITIES_EX {
+        Capabilities: _XINPUT_CAPABILITIES {
+            Type: 0,
+            SubType: 0,
+            Flags: 0,
+            Gamepad: _XINPUT_GAMEPAD {
+                wButtons: 0,
+                bLeftTrigger: 0,
+                bRightTrigger: 0,
+                sThumbLX: 0,
+                sThumbLY: 0,
+                sThumbRX: 0,
+                sThumbRY: 0,
+            },
+            Vibration: _XINPUT_VIBRATION {
+                wLeftMotorSpeed: 0,
+                wRightMotorSpeed: 0,
+            },
+        },
+        VendorId: 0,
+        ProductId: 0,
+        ProductVersion: 0,
+        unk1: 0,
+        unk2: 0,
+    };
+    if is_some({ SDL_XInputGetCapabilitiesEx })
+        && SDL_XInputGetCapabilitiesEx
+            .unwrap_or_else(|| abort_process())(
+            1 as DWORD,
+            userid as DWORD,
+            0 as DWORD,
+            &raw mut capabilities,
+        ) == 0 as DWORD && capabilities.VendorId as c_int == USB_VENDOR_VALVE
+        && capabilities.ProductId as c_int == USB_PRODUCT_STEAM_VIRTUAL_GAMEPAD
+    {
+        return capabilities.unk2 as c_int;
+    }
+    return -(1i32);
+}
+unsafe extern "C" fn AddXInputDevice(
+    u8 userid,
+    mut BYTE SubType,
+    mut *mut *mut JoyStick_DeviceData pContext,
+) {
+    let mut name: *const c_char = core::ptr::null::<c_char>();
+    let mut vendor: u16 = 0u16;
+    let mut product: u16 = 0u16;
+    let mut version: u16 = 0u16;
+    let mut pPrevJoystick: *mut JoyStick_DeviceData = core::ptr::null_mut::<
+        JoyStick_DeviceData,
+    >();
+    let mut pNewJoystick: *mut JoyStick_DeviceData = *pContext;
+    if RAWINPUT_IsEnabled() {
+        return;
+    }
+    if SubType as c_int == XINPUT_DEVSUBTYPE_UNKNOWN {
+        return;
+    }
+    while !pNewJoystick.is_null() {
+        if (*pNewJoystick).bXInputDevice as c_int != 0
+            && (*pNewJoystick).XInputUserId as c_int == userid as c_int
+            && (*pNewJoystick).SubType as c_int == SubType as c_int
+        {
+            if pNewJoystick == *pContext {
+                *pContext = (*pNewJoystick).pNext as *mut JoyStick_DeviceData;
+            } else if !pPrevJoystick.is_null() {
+                (*pPrevJoystick).pNext = (*pNewJoystick).pNext;
+            }
+            (*pNewJoystick).pNext = SYS_Joystick as *mut JoyStick_DeviceData;
+            SYS_Joystick = pNewJoystick;
+            return;
+        }
+        pPrevJoystick = pNewJoystick;
+        pNewJoystick = (*pNewJoystick).pNext as *mut JoyStick_DeviceData;
+    }
+    name = GetXInputName(userid, SubType);
+    GetXInputDeviceInfo(userid, &raw mut vendor, &raw mut product, &raw mut version);
+    if SDL_ShouldIgnoreJoystick(vendor, product, version, name) as c_int != 0
+        || SDL_JoystickHandledByAnotherDriver(
+            &raw mut SDL_WINDOWS_JoystickDriver,
+            vendor,
+            product,
+            version,
+            name,
+        ) as c_int != 0
+    {
+        return;
+    }
+    pNewJoystick = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<JoyStick_DeviceData>() as usize,
+    ) as *mut JoyStick_DeviceData;
+    if pNewJoystick.is_null() {
+        return;
+    }
+    (*pNewJoystick).bXInputDevice = true;
+    (*pNewJoystick).joystickname = SDL_CreateJoystickName(
+        vendor,
+        product,
+        core::ptr::null::<c_char>(),
+        name,
+    );
+    if (*pNewJoystick).joystickname.is_null() {
+        SDL_free_REAL(pNewJoystick as *mut c_void);
+        return;
+    }
+    SDL_snprintf_REAL(
+        &raw mut (*pNewJoystick).path as *mut c_char,
+        core::mem::size_of::<[c_char; 260]>() as usize,
+        c"XInput#%u".as_ptr(),
+        userid as c_int,
+    );
+    (*pNewJoystick).guid = SDL_CreateJoystickGUID(
+        SDL_HARDWARE_BUS_USB as u16,
+        vendor,
+        product,
+        version,
+        core::ptr::null::<c_char>(),
+        name,
+        'x' as i32 as u8,
+        SubType as u8,
+    );
+    (*pNewJoystick).SubType = SubType;
+    (*pNewJoystick).XInputUserId = userid;
+    WINDOWS_AddJoystickDevice(pNewJoystick);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_JoystickDetect(
+    *mut *mut JoyStick_DeviceData pContext,
+) {
+    let mut iuserid: c_int = 0;
+    if !s_bXInputEnabled {
+        return;
+    }
+    iuserid = XUSER_MAX_COUNT - 1i32;
+    while iuserid >= 0i32 {
+        let userid: u8 = iuserid as u8;
+        let mut capabilities: XINPUT_CAPABILITIES = _XINPUT_CAPABILITIES {
+            Type: 0,
+            SubType: 0,
+            Flags: 0,
+            Gamepad: _XINPUT_GAMEPAD {
+                wButtons: 0,
+                bLeftTrigger: 0,
+                bRightTrigger: 0,
+                sThumbLX: 0,
+                sThumbLY: 0,
+                sThumbRX: 0,
+                sThumbRY: 0,
+            },
+            Vibration: _XINPUT_VIBRATION {
+                wLeftMotorSpeed: 0,
+                wRightMotorSpeed: 0,
+            },
+        };
+        if SDL_XInputGetCapabilities
+            .unwrap_or_else(|| abort_process())(
+            userid as DWORD,
+            XINPUT_FLAG_GAMEPAD as DWORD,
+            &raw mut capabilities,
+        ) == 0 as DWORD
+        {
+            AddXInputDevice(userid, capabilities.SubType, pContext);
+        }
+        iuserid -= 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_JoystickPresent(
+    u16 vendor,
+    u16 product,
+    u16 version,
+) -> bool {
+    let mut iuserid: c_int = 0;
+    if !s_bXInputEnabled {
+        return false;
+    }
+    iuserid = 0i32;
+    while iuserid < XUSER_MAX_COUNT {
+        let userid: u8 = iuserid as u8;
+        let mut slot_vendor: u16 = 0;
+        let mut slot_product: u16 = 0;
+        let mut slot_version: u16 = 0;
+        if GetXInputDeviceInfo(
+            userid,
+            &raw mut slot_vendor,
+            &raw mut slot_product,
+            &raw mut slot_version,
+        ) {
+            if vendor as c_int == slot_vendor as c_int
+                && product as c_int == slot_product as c_int
+                && version as c_int == slot_version as c_int
+            {
+                return true;
+            }
+        }
+        iuserid += 1;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_JoystickOpen(
+    mut *mut SDL_Joystick joystick,
+    *mut JoyStick_DeviceData joystickdevice,
+) -> bool {
+    let userId: u8 = (*joystickdevice).XInputUserId;
+    let mut capabilities: XINPUT_CAPABILITIES = _XINPUT_CAPABILITIES {
+        Type: 0,
+        SubType: 0,
+        Flags: 0,
+        Gamepad: _XINPUT_GAMEPAD {
+            wButtons: 0,
+            bLeftTrigger: 0,
+            bRightTrigger: 0,
+            sThumbLX: 0,
+            sThumbLY: 0,
+            sThumbRX: 0,
+            sThumbRY: 0,
+        },
+        Vibration: _XINPUT_VIBRATION {
+            wLeftMotorSpeed: 0,
+            wRightMotorSpeed: 0,
+        },
+    };
+    let mut state: XINPUT_VIBRATION = _XINPUT_VIBRATION {
+        wLeftMotorSpeed: 0,
+        wRightMotorSpeed: 0,
+    };
+    (*(*joystick).hwdata).bXInputDevice = true;
+    if SDL_XInputGetCapabilities
+        .unwrap_or_else(|| abort_process())(
+        userId as DWORD,
+        XINPUT_FLAG_GAMEPAD as DWORD,
+        &raw mut capabilities,
+    ) != 0 as DWORD
+    {
+        SDL_free_REAL((*joystick).hwdata as *mut c_void);
+        (*joystick).hwdata = core::ptr::null_mut::<joystick_hwdata>();
+        return SDL_SetError_REAL(
+            c"Failed to obtain XInput device capabilities. Device disconnected?".as_ptr(),
+        );
+    }
+    memset(
+        &raw mut state as *mut c_void,
+        0i32,
+        core::mem::size_of::<XINPUT_VIBRATION>() as usize,
+    );
+    (*(*joystick).hwdata).bXInputHaptic = SDL_XInputSetState
+        .unwrap_or_else(|| abort_process())(userId as DWORD, &raw mut state)
+        == 0 as DWORD;
+    (*(*joystick).hwdata).userid = userId;
+    (*joystick).naxes = 6i32;
+    (*joystick).nbuttons = 11i32;
+    (*joystick).nhats = 1i32;
+    SDL_SetBooleanProperty_REAL(
+        SDL_GetJoystickProperties_REAL(joystick),
+        SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN.as_ptr(),
+        true,
+    );
+    return true;
+}
+unsafe extern "C" fn UpdateXInputJoystickBatteryInformation(
+    *mut SDL_Joystick joystick,
+    *mut XINPUT_BATTERY_INFORMATION_EX pBatteryInformation,
+) {
+    let mut state: SDL_PowerState = SDL_POWERSTATE_UNKNOWN;
+    let mut percent: c_int = 0;
+    match (*pBatteryInformation).BatteryType as c_int {
+        BATTERY_TYPE_WIRED => {
+            state = SDL_POWERSTATE_CHARGING;
+        }
+        BATTERY_TYPE_UNKNOWN | BATTERY_TYPE_DISCONNECTED => {
+            state = SDL_POWERSTATE_UNKNOWN;
+        }
+        _ => {
+            state = SDL_POWERSTATE_ON_BATTERY;
+        }
+    }
+    if state as c_int == SDL_POWERSTATE_ON_BATTERY as c_int
+        || state as c_int == SDL_POWERSTATE_CHARGING as c_int
+    {
+        match (*pBatteryInformation).BatteryLevel as c_int {
+            BATTERY_LEVEL_EMPTY => {
+                percent = 10i32;
+            }
+            BATTERY_LEVEL_LOW => {
+                percent = 40i32;
+            }
+            BATTERY_LEVEL_MEDIUM => {
+                percent = 70i32;
+            }
+            BATTERY_LEVEL_FULL | _ => {
+                percent = 100i32;
+            }
+        }
+    } else {
+        percent = -(1i32);
+    }
+    SDL_SendJoystickPowerInfo(joystick, state, percent);
+}
+unsafe extern "C" fn UpdateXInputJoystickState(
+    *mut SDL_Joystick joystick,
+    *mut XINPUT_STATE pXInputState,
+    *mut XINPUT_BATTERY_INFORMATION_EX pBatteryInformation,
+) {
+    static mut s_XInputButtons: [WORD; 11] = [
+        XINPUT_GAMEPAD_A as WORD,
+        XINPUT_GAMEPAD_B as WORD,
+        XINPUT_GAMEPAD_X as WORD,
+        XINPUT_GAMEPAD_Y as WORD,
+        XINPUT_GAMEPAD_LEFT_SHOULDER as WORD,
+        XINPUT_GAMEPAD_RIGHT_SHOULDER as WORD,
+        XINPUT_GAMEPAD_BACK as WORD,
+        XINPUT_GAMEPAD_START as WORD,
+        XINPUT_GAMEPAD_LEFT_THUMB as WORD,
+        XINPUT_GAMEPAD_RIGHT_THUMB as WORD,
+        XINPUT_GAMEPAD_GUIDE as WORD,
+    ];
+    let wButtons: WORD = (*pXInputState).Gamepad.wButtons;
+    let mut button: u8 = 0;
+    let mut hat: u8 = SDL_HAT_CENTERED as u8;
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        0u8,
+        (*pXInputState).Gamepad.sThumbLX as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        1u8,
+        !((*pXInputState).Gamepad.sThumbLY as c_int) as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        2u8,
+        ((*pXInputState).Gamepad.bLeftTrigger as c_int * 257i32 - 32768i32) as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        3u8,
+        (*pXInputState).Gamepad.sThumbRX as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        4u8,
+        !((*pXInputState).Gamepad.sThumbRY as c_int) as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        5u8,
+        ((*pXInputState).Gamepad.bRightTrigger as c_int * 257i32 - 32768i32) as i16,
+    );
+    button = 0u8;
+    while (button as c_int)
+        < (core::mem::size_of::<[WORD; 11]>() as usize)
+            .wrapping_div(core::mem::size_of::<WORD>() as usize) as u8 as c_int
+    {
+        let down: bool = wButtons as c_int & s_XInputButtons[button as usize] as c_int
+            != 0i32;
+        SDL_SendJoystickButton(timestamp, joystick, button, down);
+        button = button.wrapping_add(1);
+    }
+    if wButtons as c_int & XINPUT_GAMEPAD_DPAD_UP != 0 {
+        hat = (hat as c_uint | SDL_HAT_UP) as u8;
+    }
+    if wButtons as c_int & XINPUT_GAMEPAD_DPAD_DOWN != 0 {
+        hat = (hat as c_uint | SDL_HAT_DOWN) as u8;
+    }
+    if wButtons as c_int & XINPUT_GAMEPAD_DPAD_LEFT != 0 {
+        hat = (hat as c_uint | SDL_HAT_LEFT) as u8;
+    }
+    if wButtons as c_int & XINPUT_GAMEPAD_DPAD_RIGHT != 0 {
+        hat = (hat as c_uint | SDL_HAT_RIGHT) as u8;
+    }
+    SDL_SendJoystickHat(timestamp, joystick, 0u8, hat);
+    UpdateXInputJoystickBatteryInformation(joystick, pBatteryInformation);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_JoystickRumble(
+    *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    let mut XVibration: XINPUT_VIBRATION = _XINPUT_VIBRATION {
+        wLeftMotorSpeed: 0,
+        wRightMotorSpeed: 0,
+    };
+    if is_none({ SDL_XInputSetState }) {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    XVibration.wLeftMotorSpeed = low_frequency_rumble as WORD;
+    XVibration.wRightMotorSpeed = high_frequency_rumble as WORD;
+    if SDL_XInputSetState
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).userid as DWORD,
+        &raw mut XVibration,
+    ) != 0 as DWORD
+    {
+        return SDL_SetError_REAL(c"XInputSetState() failed".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_JoystickUpdate(mut *mut SDL_Joystick joystick) {
+    let mut result: DWORD = 0;
+    let mut XInputState: XINPUT_STATE = _XINPUT_STATE {
+        dwPacketNumber: 0,
+        Gamepad: _XINPUT_GAMEPAD {
+            wButtons: 0,
+            bLeftTrigger: 0,
+            bRightTrigger: 0,
+            sThumbLX: 0,
+            sThumbLY: 0,
+            sThumbRX: 0,
+            sThumbRY: 0,
+        },
+    };
+    let mut XBatteryInformation: XINPUT_BATTERY_INFORMATION_EX = XINPUT_BATTERY_INFORMATION_EX {
+        BatteryType: 0,
+        BatteryLevel: 0,
+    };
+    if is_none({ SDL_XInputGetState }) {
+        return;
+    }
+    result = SDL_XInputGetState
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).userid as DWORD,
+        &raw mut XInputState,
+    );
+    if result == 1167 as DWORD {
+        return;
+    }
+    memset(
+        &raw mut XBatteryInformation as *mut c_void,
+        0i32,
+        core::mem::size_of::<XINPUT_BATTERY_INFORMATION_EX>() as usize,
+    );
+    if is_some({ SDL_XInputGetBatteryInformation }) {
+        result = SDL_XInputGetBatteryInformation
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).userid as DWORD,
+            BATTERY_DEVTYPE_GAMEPAD as BYTE,
+            &raw mut XBatteryInformation,
+        );
+    }
+    if XInputState.dwPacketNumber != 0
+        && XInputState.dwPacketNumber != (*(*joystick).hwdata).dwPacketNumber
+    {
+        UpdateXInputJoystickState(
+            joystick,
+            &raw mut XInputState,
+            &raw mut XBatteryInformation,
+        );
+        (*(*joystick).hwdata).dwPacketNumber = XInputState.dwPacketNumber;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_JoystickClose(*mut SDL_Joystick joystick) {}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_XINPUT_JoystickQuit() {
+    if s_bXInputEnabled {
+        s_bXInputEnabled = false;
+        WIN_UnloadXInputDLL();
+    }
+}

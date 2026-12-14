@@ -1,0 +1,1921 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/audio/SDL_audiocvt.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct SDL_PrivateAudioData {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_aligned_alloc_REAL(usize alignment, usize size) -> *mut c_void;
+    fn SDL_aligned_free_REAL(*mut c_void mem);
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateProperties_REAL() -> SDL_PropertiesID;
+    fn SDL_DestroyProperties_REAL(SDL_PropertiesID props);
+    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
+    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_CloseAudioDevice_REAL(SDL_AudioDeviceID devid);
+    fn SDL_UnbindAudioStream_REAL(*mut SDL_AudioStream stream);
+    fn SDL_GetSilenceValueForFormat_REAL(SDL_AudioFormat format) -> c_int;
+    fn SDL_GetSIMDAlignment_REAL() -> usize;
+    fn SDL_ChooseAudioConverters();
+    fn SDL_SetupAudioResampler();
+    fn SDL_ChannelMapIsDefault(*const c_int map, c_int channels) -> bool;
+    fn SDL_ChannelMapIsBogus(*const c_int map, c_int channels) -> bool;
+    fn ConvertAudio(
+        c_int num_frames,
+        *const c_void src,
+        SDL_AudioFormat src_format,
+        c_int src_channels,
+        *const c_int src_map,
+        *mut c_void dst,
+        SDL_AudioFormat dst_format,
+        c_int dst_channels,
+        *const c_int dst_map,
+        *mut c_void scratch,
+        c_float gain,
+    );
+    fn SDL_AudioSpecsEqual(
+        *const SDL_AudioSpec a,
+        *const SDL_AudioSpec b,
+        *const c_int channel_map_a,
+        *const c_int channel_map_b,
+    ) -> bool;
+    fn SDL_ChannelMapDup(*const c_int origchmap, c_int channels) -> *mut c_int;
+    fn OnAudioStreamCreated(*mut SDL_AudioStream stream);
+    fn OnAudioStreamDestroy(*mut SDL_AudioStream stream);
+    fn SDL_CreateAudioQueue(usize chunk_size) -> *mut SDL_AudioQueue;
+    fn SDL_DestroyAudioQueue(*mut SDL_AudioQueue queue);
+    fn SDL_ClearAudioQueue(*mut SDL_AudioQueue queue);
+    fn SDL_FlushAudioQueue(*mut SDL_AudioQueue queue);
+    fn SDL_PopAudioQueueHead(*mut SDL_AudioQueue queue);
+    fn SDL_WriteToAudioQueue(
+        *mut SDL_AudioQueue queue,
+        *const SDL_AudioSpec spec,
+        *const c_int chmap,
+        *const u8 data,
+        usize len,
+    ) -> bool;
+    fn SDL_CreateAudioTrack(
+        *mut SDL_AudioQueue queue,
+        *const SDL_AudioSpec spec,
+        *const c_int chmap,
+        *mut u8 data,
+        usize len,
+        usize capacity,
+        SDL_ReleaseAudioBufferCallback callback,
+        *mut c_void userdata,
+    ) -> *mut SDL_AudioTrack;
+    fn SDL_AddTrackToAudioQueue(*mut SDL_AudioQueue queue, *mut SDL_AudioTrack track);
+    fn SDL_BeginAudioQueueIter(*mut SDL_AudioQueue queue) -> *mut c_void;
+    fn SDL_NextAudioQueueIter(
+        *mut SDL_AudioQueue queue,
+        *mut *mut c_void inout_iter,
+        *mut SDL_AudioSpec out_spec,
+        *mut *mut c_int out_chmap,
+        *mut bool out_flushed,
+    ) -> usize;
+    fn SDL_ReadFromAudioQueue(
+        *mut SDL_AudioQueue queue,
+        *mut u8 dst,
+        SDL_AudioFormat dst_format,
+        c_int dst_channels,
+        *const c_int dst_map,
+        c_int past_frames,
+        c_int present_frames,
+        c_int future_frames,
+        *mut u8 scratch,
+        c_float gain,
+    ) -> *const u8;
+    fn SDL_GetAudioQueueQueued(*mut SDL_AudioQueue queue) -> usize;
+    fn SDL_ResetAudioQueueHistory(*mut SDL_AudioQueue queue, c_int num_frames) -> bool;
+    fn SDL_GetResamplerHistoryFrames() -> c_int;
+    fn SDL_GetResamplerPaddingFrames(i64 resample_rate) -> c_int;
+    fn SDL_GetResamplerInputFrames(
+        i64 output_frames,
+        i64 resample_rate,
+        i64 resample_offset,
+    ) -> i64;
+    fn SDL_ResampleAudio(
+        c_int chans,
+        *const c_float src,
+        c_int inframes,
+        *mut c_float dst,
+        c_int outframes,
+        i64 resample_rate,
+        *mut i64 inout_resample_offset,
+    );
+    fn rv_sdl_queue_output(
+        rv_SdlChannels p_spec,
+        int p_size,
+        bool p_flushed,
+        i64 p_rate,
+        i64 p_phase,
+        int p_padding,
+    ) -> rv_SdlResampled;
+    fn rv_sdl_queue_rate(int p_from, int p_to, c_float p_speed, i64 p_phase) -> i64;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioStream {
+    pub *mut SDL_Mutex lock,
+    pub SDL_PropertiesID props,
+    pub SDL_AudioStreamCallback get_callback,
+    pub *mut c_void get_callback_userdata,
+    pub SDL_AudioStreamCallback put_callback,
+    pub *mut c_void put_callback_userdata,
+    pub SDL_AudioSpec src_spec,
+    pub SDL_AudioSpec dst_spec,
+    pub *mut c_int src_chmap,
+    pub *mut c_int dst_chmap,
+    pub c_float freq_ratio,
+    pub c_float gain,
+    pub *mut SDL_AudioQueue queue,
+    pub SDL_AudioSpec input_spec,
+    pub *mut c_int input_chmap,
+    pub [c_int; 8] input_chmap_storage,
+    pub i64 resample_offset,
+    pub *mut u8 work_buffer,
+    pub usize work_buffer_allocation,
+    pub bool simplified,
+    pub *mut SDL_LogicalAudioDevice bound_device,
+    pub *mut SDL_AudioStream next_binding,
+    pub *mut SDL_AudioStream prev_binding,
+    pub *mut SDL_AudioStream prev,
+    pub *mut SDL_AudioStream next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_LogicalAudioDevice {
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut SDL_AudioDevice physical_device,
+    pub SDL_AtomicInt paused,
+    pub c_float gain,
+    pub *mut SDL_AudioStream bound_streams,
+    pub bool opened_as_default,
+    pub bool simplified,
+    pub SDL_AudioPostmixCallback postmix,
+    pub *mut c_void postmix_userdata,
+    pub *mut SDL_LogicalAudioDevice next,
+    pub *mut SDL_LogicalAudioDevice prev,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDevice {
+    pub *mut SDL_Mutex lock,
+    pub *mut SDL_Condition close_cond,
+    pub SDL_AtomicInt refcount,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub *mut c_char name,
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut c_void handle,
+    pub SDL_AudioSpec spec,
+    pub c_int buffer_size,
+    pub *mut c_int chmap,
+    pub SDL_AudioSpec default_spec,
+    pub c_int sample_frames,
+    pub c_int silence_value,
+    pub SDL_AtomicInt shutdown,
+    pub SDL_AtomicInt zombie,
+    pub bool recording,
+    pub bool simple_copy,
+    pub *mut u8 work_buffer,
+    pub *mut u8 mix_buffer,
+    pub *mut c_float postmix_buffer,
+    pub c_int work_buffer_size,
+    pub *mut SDL_Thread thread,
+    pub bool currently_opened,
+    pub *mut SDL_PrivateAudioData hidden,
+    pub *mut SDL_LogicalAudioDevice logical_devices,
+}
+pub type SDL_AudioStreamCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut SDL_AudioStream, c_int, c_int),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlResampled {
+    pub i64 p_frames,
+    pub i64 p_offset,
+}
+unsafe extern "C" fn SDL_IsSupportedAudioFormat(SDL_AudioFormat fmt) -> bool {
+    match fmt as c_uint {
+        8 | 32776 | 32784 | 36880 | 32800 | 36896 | 33056 | 37152 => return true,
+        _ => {}
+    }
+    return false;
+}
+unsafe extern "C" fn SDL_IsSupportedChannelCount(c_int channels) -> bool {
+    return channels >= 1i32 && channels <= 8i32;
+}
+unsafe extern "C" fn CalculateMaxFrameSize(
+    SDL_AudioFormat src_format,
+    c_int src_channels,
+    SDL_AudioFormat dst_format,
+    c_int dst_channels,
+) -> c_int {
+    let src_format_size: c_int = (src_format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        .wrapping_div(8u32) as c_int;
+    let dst_format_size: c_int = (dst_format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        .wrapping_div(8u32) as c_int;
+    let max_app_format_size: c_int = if src_format_size > dst_format_size {
+        src_format_size
+    } else {
+        dst_format_size
+    };
+    let max_format_size: c_int = (if max_app_format_size as usize
+        > core::mem::size_of::<c_float>() as usize
+    {
+        max_app_format_size as usize
+    } else {
+        core::mem::size_of::<c_float>() as usize
+    }) as c_int;
+    let max_channels: c_int = if src_channels > dst_channels {
+        src_channels
+    } else {
+        dst_channels
+    };
+    return max_format_size * max_channels;
+}
+unsafe extern "C" fn GetAudioStreamResampleRate(
+    *mut SDL_AudioStream stream,
+    c_int from,
+    i64 phase,
+) -> i64 {
+    return rv_sdl_queue_rate(
+        from as int,
+        (*stream).dst_spec.freq as int,
+        (*stream).freq_ratio,
+        phase as i64,
+    ) as i64;
+}
+unsafe extern "C" fn NextAudioStreamIter(
+    *mut SDL_AudioStream stream,
+    *mut *mut c_void iter,
+    mut *mut i64 phase,
+    mut *mut SDL_AudioSpec spec,
+    mut *mut *mut c_int map,
+    mut *mut bool flushed,
+) -> i64 {
+    let mut source: SDL_AudioSpec = SDL_AudioSpec {
+        format: SDL_AUDIO_UNKNOWN,
+        channels: 0,
+        freq: 0,
+    };
+    let mut mapping: *mut c_int = core::ptr::null_mut::<c_int>();
+    let mut end: bool = false;
+    let size: usize = SDL_NextAudioQueueIter(
+        (*stream).queue as *mut SDL_AudioQueue,
+        iter,
+        &raw mut source,
+        &raw mut mapping,
+        &raw mut end,
+    ) as usize;
+    if !spec.is_null() {
+        *spec = source;
+    }
+    if !map.is_null() {
+        *map = mapping;
+    }
+    if !flushed.is_null() {
+        *flushed = end;
+    }
+    let input: rv_SdlChannels = rv_SdlChannels {
+        p_format: source.format as int,
+        p_count: source.channels as int,
+    };
+    let rate: i64 = GetAudioStreamResampleRate(stream, source.freq, *phase) as i64;
+    let next: rv_SdlResampled = rv_sdl_queue_output(
+        input,
+        if size == SDL_SIZE_MAX { 0xffffffffffffffffu64 } else { size as int },
+        end,
+        rate as i64,
+        *phase,
+        SDL_GetResamplerPaddingFrames(rate) as int,
+    ) as rv_SdlResampled;
+    *phase = next.p_offset as i64;
+    return next.p_frames as i64;
+}
+unsafe extern "C" fn UpdateAudioStreamInputSpec(
+    mut *mut SDL_AudioStream stream,
+    *const SDL_AudioSpec spec,
+    *const c_int chmap,
+) -> bool {
+    if SDL_AudioSpecsEqual(
+        &raw mut (*stream).input_spec,
+        spec,
+        (*stream).input_chmap,
+        chmap,
+    ) {
+        return true;
+    }
+    if !SDL_ResetAudioQueueHistory(
+        (*stream).queue as *mut SDL_AudioQueue,
+        SDL_GetResamplerHistoryFrames(),
+    ) {
+        return false;
+    }
+    if chmap.is_null() {
+        (*stream).input_chmap = core::ptr::null_mut::<c_int>();
+    } else {
+        let chmaplen: usize = (core::mem::size_of::<c_int>() as usize)
+            .wrapping_mul((*spec).channels as usize);
+        (*stream).input_chmap = &raw mut (*stream).input_chmap_storage as *mut c_int;
+        memcpy((*stream).input_chmap as *mut c_void, chmap as *const c_void, chmaplen);
+    }
+    memcpy(
+        &raw mut (*stream).input_spec as *mut c_void,
+        spec as *const c_void,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateAudioStream_REAL(
+    *const SDL_AudioSpec src_spec,
+    *const SDL_AudioSpec dst_spec,
+) -> *mut SDL_AudioStream {
+    SDL_ChooseAudioConverters();
+    SDL_SetupAudioResampler();
+    let mut result: *mut SDL_AudioStream = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_AudioStream>() as usize,
+    ) as *mut SDL_AudioStream;
+    if result.is_null() {
+        return core::ptr::null_mut::<SDL_AudioStream>();
+    }
+    (*result).freq_ratio = 1.0f32;
+    (*result).gain = 1.0f32;
+    (*result).queue = SDL_CreateAudioQueue(8192usize) as *mut SDL_AudioQueue;
+    if (*result).queue.is_null() {
+        SDL_free_REAL(result as *mut c_void);
+        return core::ptr::null_mut::<SDL_AudioStream>();
+    }
+    (*result).lock = SDL_CreateMutex_REAL();
+    if (*result).lock.is_null() {
+        SDL_free_REAL((*result).queue as *mut c_void);
+        SDL_free_REAL(result as *mut c_void);
+        return core::ptr::null_mut::<SDL_AudioStream>();
+    }
+    OnAudioStreamCreated(result);
+    if !SDL_SetAudioStreamFormat_REAL(result, src_spec, dst_spec) {
+        SDL_DestroyAudioStream_REAL(result);
+        return core::ptr::null_mut::<SDL_AudioStream>();
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamProperties_REAL(
+    mut *mut SDL_AudioStream stream,
+) -> SDL_PropertiesID {
+    if stream.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"stream".as_ptr());
+        return 0 as SDL_PropertiesID;
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    if (*stream).props == 0 as SDL_PropertiesID {
+        (*stream).props = SDL_CreateProperties_REAL();
+    }
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return (*stream).props;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioStreamGetCallback_REAL(
+    mut *mut SDL_AudioStream stream,
+    SDL_AudioStreamCallback callback,
+    *mut c_void userdata,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    (*stream).get_callback = callback;
+    (*stream).get_callback_userdata = userdata;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioStreamPutCallback_REAL(
+    mut *mut SDL_AudioStream stream,
+    SDL_AudioStreamCallback callback,
+    *mut c_void userdata,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    (*stream).put_callback = callback;
+    (*stream).put_callback_userdata = userdata;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LockAudioStream_REAL(*mut SDL_AudioStream stream) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnlockAudioStream_REAL(
+    *mut SDL_AudioStream stream,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamFormat_REAL(
+    mut *mut SDL_AudioStream stream,
+    mut *mut SDL_AudioSpec src_spec,
+    mut *mut SDL_AudioSpec dst_spec,
+) -> bool {
+    if stream.is_null() {
+        if !src_spec.is_null() {
+            memset(
+                src_spec as *mut c_void,
+                0i32,
+                core::mem::size_of::<SDL_AudioSpec>() as usize,
+            );
+        }
+        if !dst_spec.is_null() {
+            memset(
+                dst_spec as *mut c_void,
+                0i32,
+                core::mem::size_of::<SDL_AudioSpec>() as usize,
+            );
+        }
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    if !src_spec.is_null() {
+        memcpy(
+            src_spec as *mut c_void,
+            &raw mut (*stream).src_spec as *const c_void,
+            core::mem::size_of::<SDL_AudioSpec>() as usize,
+        );
+    }
+    if !dst_spec.is_null() {
+        memcpy(
+            dst_spec as *mut c_void,
+            &raw mut (*stream).dst_spec as *const c_void,
+            core::mem::size_of::<SDL_AudioSpec>() as usize,
+        );
+    }
+    SDL_UnlockMutex_REAL((*stream).lock);
+    if !src_spec.is_null() && (*src_spec).format as c_uint == 0u32 {
+        return SDL_SetError_REAL(c"Stream has no source format".as_ptr())
+    } else if !dst_spec.is_null() && (*dst_spec).format as c_uint == 0u32 {
+        return SDL_SetError_REAL(c"Stream has no destination format".as_ptr())
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioStreamFormat_REAL(
+    mut *mut SDL_AudioStream stream,
+    mut *const SDL_AudioSpec src_spec,
+    mut *const SDL_AudioSpec dst_spec,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    if !src_spec.is_null() {
+        if !SDL_IsSupportedAudioFormat((*src_spec).format) {
+            return SDL_SetError_REAL(
+                c"Parameter '%s' is invalid".as_ptr(),
+                c"src_spec->format".as_ptr(),
+            );
+        }
+        if !SDL_IsSupportedChannelCount((*src_spec).channels) {
+            return SDL_SetError_REAL(
+                c"Parameter '%s' is invalid".as_ptr(),
+                c"src_spec->channels".as_ptr(),
+            );
+        }
+        if (*src_spec).freq <= 0i32 {
+            return SDL_SetError_REAL(
+                c"Parameter '%s' is invalid".as_ptr(),
+                c"src_spec->freq".as_ptr(),
+            );
+        }
+    }
+    if !dst_spec.is_null() {
+        if !SDL_IsSupportedAudioFormat((*dst_spec).format) {
+            return SDL_SetError_REAL(
+                c"Parameter '%s' is invalid".as_ptr(),
+                c"dst_spec->format".as_ptr(),
+            );
+        }
+        if !SDL_IsSupportedChannelCount((*dst_spec).channels) {
+            return SDL_SetError_REAL(
+                c"Parameter '%s' is invalid".as_ptr(),
+                c"dst_spec->channels".as_ptr(),
+            );
+        }
+        if (*dst_spec).freq <= 0i32 {
+            return SDL_SetError_REAL(
+                c"Parameter '%s' is invalid".as_ptr(),
+                c"dst_spec->freq".as_ptr(),
+            );
+        }
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    if !(*stream).bound_device.is_null() {
+        if (*(*(*stream).bound_device).physical_device).recording {
+            src_spec = core::ptr::null::<SDL_AudioSpec>();
+        } else {
+            dst_spec = core::ptr::null::<SDL_AudioSpec>();
+        }
+    }
+    if !src_spec.is_null() {
+        if (*src_spec).channels != (*stream).src_spec.channels {
+            SDL_free_REAL((*stream).src_chmap as *mut c_void);
+            (*stream).src_chmap = core::ptr::null_mut::<c_int>();
+        }
+        memcpy(
+            &raw mut (*stream).src_spec as *mut c_void,
+            src_spec as *const c_void,
+            core::mem::size_of::<SDL_AudioSpec>() as usize,
+        );
+    }
+    if !dst_spec.is_null() {
+        if (*dst_spec).channels != (*stream).dst_spec.channels {
+            SDL_free_REAL((*stream).dst_chmap as *mut c_void);
+            (*stream).dst_chmap = core::ptr::null_mut::<c_int>();
+        }
+        memcpy(
+            &raw mut (*stream).dst_spec as *mut c_void,
+            dst_spec as *const c_void,
+            core::mem::size_of::<SDL_AudioSpec>() as usize,
+        );
+    }
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SetAudioStreamChannelMap(
+    *mut SDL_AudioStream stream,
+    *const SDL_AudioSpec spec,
+    mut *mut *mut c_int stream_chmap,
+    mut *const c_int chmap,
+    c_int channels,
+    c_int isinput,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    let mut result: bool = true;
+    SDL_LockMutex_REAL((*stream).lock);
+    if channels != (*spec).channels {
+        result = SDL_SetError_REAL(c"Wrong number of channels".as_ptr());
+    } else if !((*stream_chmap).is_null() && chmap.is_null()) {
+        if !(!(*stream_chmap).is_null() && !chmap.is_null()
+            && SDL_memcmp_REAL(
+                *stream_chmap as *const c_void,
+                chmap as *const c_void,
+                (core::mem::size_of::<c_int>() as usize).wrapping_mul(channels as usize),
+            ) == 0i32)
+        {
+            if SDL_ChannelMapIsBogus(chmap, channels) {
+                result = SDL_SetError_REAL(c"Invalid channel mapping".as_ptr());
+            } else {
+                if SDL_ChannelMapIsDefault(chmap, channels) {
+                    chmap = core::ptr::null::<c_int>();
+                }
+                if !chmap.is_null() {
+                    let dupmap: *mut c_int = SDL_ChannelMapDup(chmap, channels);
+                    if dupmap.is_null() {
+                        result = SDL_SetError_REAL(c"Invalid channel mapping".as_ptr());
+                    } else {
+                        SDL_free_REAL(*stream_chmap as *mut c_void);
+                        *stream_chmap = dupmap;
+                    }
+                } else {
+                    SDL_free_REAL(*stream_chmap as *mut c_void);
+                    *stream_chmap = core::ptr::null_mut::<c_int>();
+                }
+            }
+        }
+    }
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioStreamInputChannelMap_REAL(
+    mut *mut SDL_AudioStream stream,
+    *const c_int chmap,
+    c_int channels,
+) -> bool {
+    return SetAudioStreamChannelMap(
+        stream,
+        &raw mut (*stream).src_spec,
+        &raw mut (*stream).src_chmap,
+        chmap,
+        channels,
+        1i32,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioStreamOutputChannelMap_REAL(
+    mut *mut SDL_AudioStream stream,
+    *const c_int chmap,
+    c_int channels,
+) -> bool {
+    return SetAudioStreamChannelMap(
+        stream,
+        &raw mut (*stream).dst_spec,
+        &raw mut (*stream).dst_chmap,
+        chmap,
+        channels,
+        0i32,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamInputChannelMap_REAL(
+    *mut SDL_AudioStream stream,
+    mut *mut c_int count,
+) -> *mut c_int {
+    let mut result: *mut c_int = core::ptr::null_mut::<c_int>();
+    let mut channels: c_int = 0i32;
+    if !stream.is_null() {
+        SDL_LockMutex_REAL((*stream).lock);
+        channels = (*stream).src_spec.channels;
+        result = SDL_ChannelMapDup((*stream).src_chmap, channels);
+        SDL_UnlockMutex_REAL((*stream).lock);
+    }
+    if !count.is_null() {
+        *count = channels;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamOutputChannelMap_REAL(
+    *mut SDL_AudioStream stream,
+    mut *mut c_int count,
+) -> *mut c_int {
+    let mut result: *mut c_int = core::ptr::null_mut::<c_int>();
+    let mut channels: c_int = 0i32;
+    if !stream.is_null() {
+        SDL_LockMutex_REAL((*stream).lock);
+        channels = (*stream).dst_spec.channels;
+        result = SDL_ChannelMapDup((*stream).dst_chmap, channels);
+        SDL_UnlockMutex_REAL((*stream).lock);
+    }
+    if !count.is_null() {
+        *count = channels;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamFrequencyRatio_REAL(
+    *mut SDL_AudioStream stream,
+) -> c_float {
+    if stream.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"stream".as_ptr());
+        return 0.0f32;
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    let freq_ratio: c_float = (*stream).freq_ratio;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return freq_ratio;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioStreamFrequencyRatio_REAL(
+    mut *mut SDL_AudioStream stream,
+    mut c_float freq_ratio,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    let min_freq_ratio: c_float = 0.01f32;
+    let max_freq_ratio: c_float = 100.0f32;
+    if freq_ratio < min_freq_ratio {
+        return SDL_SetError_REAL(c"Frequency ratio is too low".as_ptr())
+    } else if freq_ratio > max_freq_ratio {
+        return SDL_SetError_REAL(c"Frequency ratio is too high".as_ptr())
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    (*stream).freq_ratio = freq_ratio;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamGain_REAL(
+    *mut SDL_AudioStream stream,
+) -> c_float {
+    if stream.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"stream".as_ptr());
+        return -1.0f32;
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    let gain: c_float = (*stream).gain;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return gain;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioStreamGain_REAL(
+    mut *mut SDL_AudioStream stream,
+    mut c_float gain,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    if gain < 0.0f32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"gain".as_ptr(),
+        );
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    (*stream).gain = gain;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return true;
+}
+unsafe extern "C" fn CheckAudioStreamIsFullySetup(*mut SDL_AudioStream stream) -> bool {
+    if (*stream).src_spec.format as c_uint == SDL_AUDIO_UNKNOWN as c_int as c_uint {
+        return SDL_SetError_REAL(c"Stream has no source format".as_ptr())
+    } else if (*stream).dst_spec.format as c_uint == SDL_AUDIO_UNKNOWN as c_int as c_uint
+    {
+        return SDL_SetError_REAL(c"Stream has no destination format".as_ptr())
+    }
+    return true;
+}
+unsafe extern "C" fn PutAudioStreamBufferInternal(
+    *mut SDL_AudioStream stream,
+    *const SDL_AudioSpec spec,
+    *const c_int chmap,
+    *const c_void buf,
+    c_int len,
+    SDL_ReleaseAudioBufferCallback callback,
+    *mut c_void userdata,
+) -> bool {
+    let mut track: *mut SDL_AudioTrack = core::ptr::null_mut::<SDL_AudioTrack>();
+    if is_some(callback) {
+        track = SDL_CreateAudioTrack(
+            (*stream).queue as *mut SDL_AudioQueue,
+            spec,
+            chmap,
+            buf as *mut u8,
+            len as usize,
+            len as usize,
+            callback,
+            userdata,
+        );
+        if track.is_null() {
+            return false;
+        }
+    }
+    let prev_available: c_int = if is_some((*stream).put_callback) {
+        SDL_GetAudioStreamAvailable_REAL(stream) as c_int
+    } else {
+        0i32
+    };
+    let mut retval: bool = true;
+    if !track.is_null() {
+        SDL_AddTrackToAudioQueue((*stream).queue as *mut SDL_AudioQueue, track);
+    } else {
+        retval = SDL_WriteToAudioQueue(
+            (*stream).queue as *mut SDL_AudioQueue,
+            spec,
+            chmap,
+            buf as *const u8,
+            len as usize,
+        );
+    }
+    if retval {
+        if is_some((*stream).put_callback) {
+            let newavail: c_int = SDL_GetAudioStreamAvailable_REAL(stream) as c_int
+                - prev_available;
+            (*stream)
+                .put_callback
+                .unwrap_or_else(|| abort_process())(
+                (*stream).put_callback_userdata,
+                stream,
+                newavail,
+                newavail,
+            );
+        }
+    }
+    return retval;
+}
+unsafe extern "C" fn PutAudioStreamBuffer(
+    mut *mut SDL_AudioStream stream,
+    *const c_void buf,
+    c_int len,
+    SDL_ReleaseAudioBufferCallback callback,
+    *mut c_void userdata,
+) -> bool {
+    SDL_LockMutex_REAL((*stream).lock);
+    if !CheckAudioStreamIsFullySetup(stream) {
+        SDL_UnlockMutex_REAL((*stream).lock);
+        return false;
+    }
+    if (len as c_uint)
+        .wrapping_rem(
+            ((*stream).src_spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                .wrapping_div(8u32)
+                .wrapping_mul((*stream).src_spec.channels as c_uint),
+        ) != 0u32
+    {
+        SDL_UnlockMutex_REAL((*stream).lock);
+        return SDL_SetError_REAL(c"Can't add partial sample frames".as_ptr());
+    }
+    let retval: bool = PutAudioStreamBufferInternal(
+        stream,
+        &raw mut (*stream).src_spec,
+        (*stream).src_chmap,
+        buf,
+        len,
+        callback,
+        userdata,
+    ) as bool;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return retval;
+}
+unsafe extern "C" fn FreeAllocatedAudioBuffer(
+    *mut c_void userdata,
+    *const c_void buf,
+    c_int len,
+) {
+    SDL_free_REAL(buf as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PutAudioStreamData_REAL(
+    *mut SDL_AudioStream stream,
+    *const c_void buf,
+    c_int len,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    if buf.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"buf".as_ptr());
+    }
+    if len < 0i32 {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"len".as_ptr());
+    }
+    if len == 0i32 {
+        return true;
+    }
+    let large_input_thresh: c_int = 64i32 * 1024i32;
+    if len >= large_input_thresh {
+        let data: *mut c_void = SDL_malloc_REAL(len as usize);
+        if data.is_null() {
+            return false;
+        }
+        memcpy(data, buf, len as usize);
+        let ret: bool = PutAudioStreamBuffer(
+            stream,
+            data,
+            len,
+            some(
+                FreeAllocatedAudioBuffer
+                    as unsafe extern "C" fn(*mut c_void, *const c_void, c_int),
+            ),
+            NULL,
+        );
+        if !ret {
+            SDL_free_REAL(data);
+        }
+        return ret;
+    }
+    return PutAudioStreamBuffer(stream, buf, len, none(), NULL);
+}
+unsafe extern "C" fn InterleaveAudioChannelsGeneric8(
+    *mut c_void output,
+    *const *const c_void channel_buffers,
+    c_int channels,
+    c_int num_samples,
+) {
+    let mut dst: *mut u8 = output as *mut u8;
+    let srcs: *const *const u8 = channel_buffers as *const *const u8;
+    let mut frame: c_int = 0i32;
+    while frame < num_samples {
+        let mut channel: c_int = 0i32;
+        while channel < channels {
+            let fresh2 = dst;
+            dst = dst.offset(1);
+            *fresh2 = *(*srcs.offset(channel as isize)).offset(frame as isize);
+            channel += 1;
+        }
+        frame += 1;
+    }
+}
+unsafe extern "C" fn InterleaveAudioChannelsGeneric16(
+    *mut c_void output,
+    *const *const c_void channel_buffers,
+    c_int channels,
+    c_int num_samples,
+) {
+    let mut dst: *mut u16 = output as *mut u16;
+    let srcs: *const *const u16 = channel_buffers as *const *const u16;
+    let mut frame: c_int = 0i32;
+    while frame < num_samples {
+        let mut channel: c_int = 0i32;
+        while channel < channels {
+            let fresh1 = dst;
+            dst = dst.offset(1);
+            *fresh1 = *(*srcs.offset(channel as isize)).offset(frame as isize);
+            channel += 1;
+        }
+        frame += 1;
+    }
+}
+unsafe extern "C" fn InterleaveAudioChannelsGeneric32(
+    *mut c_void output,
+    *const *const c_void channel_buffers,
+    c_int channels,
+    c_int num_samples,
+) {
+    let mut dst: *mut u32 = output as *mut u32;
+    let srcs: *const *const u32 = channel_buffers as *const *const u32;
+    let mut frame: c_int = 0i32;
+    while frame < num_samples {
+        let mut channel: c_int = 0i32;
+        while channel < channels {
+            let fresh0 = dst;
+            dst = dst.offset(1);
+            *fresh0 = *(*srcs.offset(channel as isize)).offset(frame as isize);
+            channel += 1;
+        }
+        frame += 1;
+    }
+}
+unsafe extern "C" fn InterleaveAudioChannelsWithNullsGeneric8(
+    *mut c_void output,
+    *const *const c_void channel_buffers,
+    c_int channels,
+    c_int num_samples,
+    c_int isilence,
+) {
+    let silence: u8 = isilence as u8;
+    let mut dst: *mut u8 = output as *mut u8;
+    let srcs: *const *const u8 = channel_buffers as *const *const u8;
+    let mut frame: c_int = 0i32;
+    while frame < num_samples {
+        let mut channel: c_int = 0i32;
+        while channel < channels {
+            let fresh5 = dst;
+            dst = dst.offset(1);
+            *fresh5 = (if !(*srcs.offset(channel as isize)).is_null() {
+                *(*srcs.offset(channel as isize)).offset(frame as isize) as c_int
+            } else {
+                silence as c_int
+            }) as u8;
+            channel += 1;
+        }
+        frame += 1;
+    }
+}
+unsafe extern "C" fn InterleaveAudioChannelsWithNullsGeneric16(
+    *mut c_void output,
+    *const *const c_void channel_buffers,
+    c_int channels,
+    c_int num_samples,
+    c_int isilence,
+) {
+    let silence: u16 = isilence as u16;
+    let mut dst: *mut u16 = output as *mut u16;
+    let srcs: *const *const u16 = channel_buffers as *const *const u16;
+    let mut frame: c_int = 0i32;
+    while frame < num_samples {
+        let mut channel: c_int = 0i32;
+        while channel < channels {
+            let fresh4 = dst;
+            dst = dst.offset(1);
+            *fresh4 = (if !(*srcs.offset(channel as isize)).is_null() {
+                *(*srcs.offset(channel as isize)).offset(frame as isize) as c_int
+            } else {
+                silence as c_int
+            }) as u16;
+            channel += 1;
+        }
+        frame += 1;
+    }
+}
+unsafe extern "C" fn InterleaveAudioChannelsWithNullsGeneric32(
+    *mut c_void output,
+    *const *const c_void channel_buffers,
+    c_int channels,
+    c_int num_samples,
+    c_int isilence,
+) {
+    let silence: u32 = isilence as u32;
+    let mut dst: *mut u32 = output as *mut u32;
+    let srcs: *const *const u32 = channel_buffers as *const *const u32;
+    let mut frame: c_int = 0i32;
+    while frame < num_samples {
+        let mut channel: c_int = 0i32;
+        while channel < channels {
+            let fresh3 = dst;
+            dst = dst.offset(1);
+            *fresh3 = if !(*srcs.offset(channel as isize)).is_null() {
+                *(*srcs.offset(channel as isize)).offset(frame as isize)
+            } else {
+                silence
+            };
+            channel += 1;
+        }
+        frame += 1;
+    }
+}
+unsafe extern "C" fn InterleaveAudioChannels(
+    *mut c_void output,
+    mut *const *const c_void channel_buffers,
+    mut c_int channels,
+    c_int num_samples,
+    *const SDL_AudioSpec spec,
+) {
+    let mut have_null_channel: bool = false;
+    let mut channels_full: [*mut c_void; 16] = [core::ptr::null_mut::<c_void>(); 16];
+    if channels >= 0i32 && channels < (*spec).channels {
+        have_null_channel = true;
+        memcpy(
+            &raw mut channels_full as *mut *mut c_void as *mut c_void,
+            channel_buffers as *const c_void,
+            (channels as usize)
+                .wrapping_mul(core::mem::size_of::<*const c_void>() as usize),
+        );
+        memset(
+            (&raw mut channels_full as *mut *mut c_void).offset(channels as isize)
+                as *mut c_void,
+            0i32,
+            (((*spec).channels - channels) as usize)
+                .wrapping_mul(core::mem::size_of::<*const c_void>() as usize),
+        );
+        channel_buffers = &raw mut channels_full as *mut *mut c_void
+            as *const *const c_void;
+    }
+    channels = (*spec).channels;
+    if !have_null_channel {
+        let mut i: c_int = 0i32;
+        while i < channels {
+            if (*channel_buffers.offset(i as isize)).is_null() {
+                have_null_channel = true;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    if have_null_channel {
+        let silence: c_int = SDL_GetSilenceValueForFormat_REAL((*spec).format) as c_int;
+        match (*spec).format as c_uint & SDL_AUDIO_MASK_BITSIZE {
+            8 => {
+                InterleaveAudioChannelsWithNullsGeneric8(
+                    output,
+                    channel_buffers,
+                    channels,
+                    num_samples,
+                    silence,
+                );
+            }
+            16 => {
+                InterleaveAudioChannelsWithNullsGeneric16(
+                    output,
+                    channel_buffers,
+                    channels,
+                    num_samples,
+                    silence,
+                );
+            }
+            32 => {
+                InterleaveAudioChannelsWithNullsGeneric32(
+                    output,
+                    channel_buffers,
+                    channels,
+                    num_samples,
+                    silence,
+                );
+            }
+            _ => {
+                memset(
+                    output,
+                    0i32,
+                    ((*spec).format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                        .wrapping_div(8u32)
+                        .wrapping_mul((*spec).channels as c_uint)
+                        .wrapping_mul(num_samples as c_uint) as usize,
+                );
+            }
+        }
+    } else {
+        match (*spec).format as c_uint & SDL_AUDIO_MASK_BITSIZE {
+            8 => {
+                InterleaveAudioChannelsGeneric8(
+                    output,
+                    channel_buffers,
+                    channels,
+                    num_samples,
+                );
+            }
+            16 => {
+                InterleaveAudioChannelsGeneric16(
+                    output,
+                    channel_buffers,
+                    channels,
+                    num_samples,
+                );
+            }
+            32 => {
+                InterleaveAudioChannelsGeneric32(
+                    output,
+                    channel_buffers,
+                    channels,
+                    num_samples,
+                );
+            }
+            _ => {
+                memset(
+                    output,
+                    0i32,
+                    ((*spec).format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                        .wrapping_div(8u32)
+                        .wrapping_mul((*spec).channels as c_uint)
+                        .wrapping_mul(num_samples as c_uint) as usize,
+                );
+            }
+        }
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PutAudioStreamPlanarData_REAL(
+    mut *mut SDL_AudioStream stream,
+    *const *const c_void channel_buffers,
+    c_int num_channels,
+    c_int num_samples,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    if channel_buffers.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"channel_buffers".as_ptr(),
+        );
+    }
+    if num_samples < 0i32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"num_samples".as_ptr(),
+        );
+    }
+    if num_samples == 0i32 {
+        return true;
+    }
+    let mut spec: SDL_AudioSpec = SDL_AudioSpec {
+        format: SDL_AUDIO_UNKNOWN,
+        channels: 0,
+        freq: 0,
+    };
+    let mut chmap_copy: [c_int; 8] = [0; 8];
+    let mut chmap: *mut c_int = core::ptr::null_mut::<c_int>();
+    SDL_LockMutex_REAL((*stream).lock);
+    if !CheckAudioStreamIsFullySetup(stream) {
+        SDL_UnlockMutex_REAL((*stream).lock);
+        return false;
+    }
+    memcpy(
+        &raw mut spec as *mut c_void,
+        &raw mut (*stream).src_spec as *const c_void,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    if !(*stream).src_chmap.is_null() {
+        chmap = &raw mut chmap_copy as *mut c_int;
+        memcpy(
+            chmap as *mut c_void,
+            (*stream).src_chmap as *const c_void,
+            (core::mem::size_of::<c_int>() as usize).wrapping_mul(spec.channels as usize),
+        );
+    }
+    SDL_UnlockMutex_REAL((*stream).lock);
+    if spec.channels == 1i32 {
+        return SDL_PutAudioStreamData_REAL(
+            stream,
+            *channel_buffers.offset(0i32 as isize),
+            (spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                .wrapping_div(8u32)
+                .wrapping_mul(spec.channels as c_uint)
+                .wrapping_mul(num_samples as c_uint) as c_int,
+        );
+    }
+    let mut retval: bool = false;
+    let len: c_int = (spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        .wrapping_div(8u32)
+        .wrapping_mul(spec.channels as c_uint)
+        .wrapping_mul(num_samples as c_uint) as c_int;
+    let mut stackbuf: [u8; 1024] = [0; 1024];
+    let mut data: *mut c_void = &raw mut stackbuf as *mut u8 as *mut c_void;
+    let mut callback: SDL_ReleaseAudioBufferCallback = none();
+    if len > INTERLEAVE_STACK_SIZE {
+        data = SDL_malloc_REAL(len as usize);
+        if data.is_null() {
+            return false;
+        }
+        callback = some(
+            FreeAllocatedAudioBuffer
+                as unsafe extern "C" fn(*mut c_void, *const c_void, c_int),
+        ) as SDL_ReleaseAudioBufferCallback;
+    }
+    InterleaveAudioChannels(
+        data,
+        channel_buffers,
+        num_channels,
+        num_samples,
+        &raw mut spec,
+    );
+    SDL_LockMutex_REAL((*stream).lock);
+    retval = PutAudioStreamBufferInternal(
+        stream,
+        &raw mut spec,
+        chmap,
+        data,
+        len,
+        callback,
+        NULL,
+    );
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return retval;
+}
+pub const INTERLEAVE_STACK_SIZE: c_int = 1024i32;
+unsafe extern "C" fn DontFreeThisAudioBuffer(
+    *mut c_void userdata,
+    *const c_void buf,
+    c_int len,
+) {}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PutAudioStreamDataNoCopy_REAL(
+    *mut SDL_AudioStream stream,
+    *const c_void buf,
+    c_int len,
+    SDL_AudioStreamDataCompleteCallback callback,
+    *mut c_void userdata,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    if buf.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"buf".as_ptr());
+    }
+    if len < 0i32 {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"len".as_ptr());
+    }
+    if len == 0i32 {
+        if is_some(callback) {
+            callback.unwrap_or_else(|| abort_process())(userdata, buf, len);
+        }
+        return true;
+    }
+    return PutAudioStreamBuffer(
+        stream,
+        buf,
+        len,
+        if is_some(callback) {
+            callback as SDL_ReleaseAudioBufferCallback
+        } else {
+            some(
+                DontFreeThisAudioBuffer
+                    as unsafe extern "C" fn(*mut c_void, *const c_void, c_int),
+            )
+        },
+        userdata,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FlushAudioStream_REAL(
+    *mut SDL_AudioStream stream,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    SDL_FlushAudioQueue((*stream).queue as *mut SDL_AudioQueue);
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return true;
+}
+unsafe extern "C" fn EnsureAudioStreamWorkBufferSize(
+    mut *mut SDL_AudioStream stream,
+    usize newlen,
+) -> *mut u8 {
+    if (*stream).work_buffer_allocation >= newlen {
+        return (*stream).work_buffer;
+    }
+    let ptr: *mut u8 = SDL_aligned_alloc_REAL(SDL_GetSIMDAlignment_REAL(), newlen)
+        as *mut u8;
+    if ptr.is_null() {
+        return core::ptr::null_mut::<u8>();
+    }
+    SDL_aligned_free_REAL((*stream).work_buffer as *mut c_void);
+    (*stream).work_buffer = ptr;
+    (*stream).work_buffer_allocation = newlen;
+    return ptr;
+}
+unsafe extern "C" fn GetAudioStreamAvailableFrames(
+    *mut SDL_AudioStream stream,
+    mut *mut i64 out_resample_offset,
+) -> i64 {
+    let mut iter: *mut c_void = SDL_BeginAudioQueueIter(
+        (*stream).queue as *mut SDL_AudioQueue,
+    );
+    let mut resample_offset: i64 = (*stream).resample_offset;
+    let mut output_frames: i64 = 0i64;
+    while !iter.is_null() {
+        output_frames
+            += NextAudioStreamIter(
+                stream,
+                &raw mut iter,
+                &raw mut resample_offset,
+                core::ptr::null_mut::<SDL_AudioSpec>(),
+                core::ptr::null_mut::<*mut c_int>(),
+                core::ptr::null_mut::<bool>(),
+            );
+        if !(output_frames >= SDL_MAX_SINT32 as i64) {
+            continue;
+        }
+        output_frames = SDL_MAX_SINT32 as i64;
+        break;
+    }
+    if !out_resample_offset.is_null() {
+        *out_resample_offset = resample_offset;
+    }
+    return output_frames;
+}
+unsafe extern "C" fn GetAudioStreamHead(
+    *mut SDL_AudioStream stream,
+    *mut SDL_AudioSpec out_spec,
+    *mut *mut c_int out_chmap,
+    mut *mut bool out_flushed,
+) -> i64 {
+    let mut iter: *mut c_void = SDL_BeginAudioQueueIter(
+        (*stream).queue as *mut SDL_AudioQueue,
+    );
+    if iter.is_null() {
+        memset(
+            out_spec as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_AudioSpec>() as usize,
+        );
+        *out_flushed = false;
+        return 0i64;
+    }
+    let mut resample_offset: i64 = (*stream).resample_offset;
+    return NextAudioStreamIter(
+        stream,
+        &raw mut iter,
+        &raw mut resample_offset,
+        out_spec,
+        out_chmap,
+        out_flushed,
+    );
+}
+unsafe extern "C" fn GetAudioStreamDataInternal(
+    mut *mut SDL_AudioStream stream,
+    *mut c_void buf,
+    c_int output_frames,
+    c_float gain,
+) -> bool {
+    let src_spec: *const SDL_AudioSpec = &raw mut (*stream).input_spec;
+    let mut dst_spec: *const SDL_AudioSpec = &raw mut (*stream).dst_spec;
+    let src_format: SDL_AudioFormat = (*src_spec).format;
+    let src_channels: c_int = (*src_spec).channels;
+    let dst_format: SDL_AudioFormat = (*dst_spec).format;
+    let dst_channels: c_int = (*dst_spec).channels;
+    let dst_map: *const c_int = (*stream).dst_chmap;
+    let max_frame_size: c_int = CalculateMaxFrameSize(
+        src_format,
+        src_channels,
+        dst_format,
+        dst_channels,
+    ) as c_int;
+    let resample_rate: i64 = GetAudioStreamResampleRate(
+        stream,
+        (*src_spec).freq,
+        (*stream).resample_offset,
+    ) as i64;
+    if resample_rate == 0i64 {
+        let mut work_buffer: *mut u8 = core::ptr::null_mut::<u8>();
+        if src_format as c_uint != dst_format as c_uint || src_channels != dst_channels
+            || gain != 1.0f32
+        {
+            work_buffer = EnsureAudioStreamWorkBufferSize(
+                stream,
+                (output_frames * max_frame_size) as usize,
+            );
+            if work_buffer.is_null() {
+                return false;
+            }
+        }
+        if SDL_ReadFromAudioQueue(
+            (*stream).queue as *mut SDL_AudioQueue,
+            buf as *mut u8,
+            dst_format,
+            dst_channels,
+            dst_map,
+            0i32,
+            output_frames,
+            0i32,
+            work_buffer,
+            gain,
+        ) != buf as *const u8
+        {
+            return SDL_SetError_REAL(c"Not enough data in queue".as_ptr());
+        }
+        return true;
+    }
+    let input_frames: c_int = SDL_GetResamplerInputFrames(
+        output_frames as i64,
+        resample_rate,
+        (*stream).resample_offset,
+    ) as c_int;
+    let padding_frames: c_int = SDL_GetResamplerPaddingFrames(resample_rate) as c_int;
+    let resample_format: SDL_AudioFormat = SDL_AUDIO_F32;
+    let resample_channels: c_int = if src_channels < dst_channels {
+        src_channels
+    } else {
+        dst_channels
+    };
+    let resample_frame_size: c_int = (resample_format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        .wrapping_div(8u32)
+        .wrapping_mul(resample_channels as c_uint) as c_int;
+    let work_buffer_frames: c_int = input_frames + padding_frames * 2i32;
+    let mut work_buffer_capacity: c_int = work_buffer_frames * max_frame_size;
+    let mut resample_buffer_offset: c_int = -(1i32);
+    if dst_format as c_uint != resample_format as c_uint
+        || dst_channels != resample_channels
+    {
+        let resample_convert_bytes: c_int = output_frames * max_frame_size;
+        work_buffer_capacity = if work_buffer_capacity > resample_convert_bytes {
+            work_buffer_capacity
+        } else {
+            resample_convert_bytes
+        };
+        let simd_alignment: c_int = SDL_GetSIMDAlignment_REAL() as c_int;
+        work_buffer_capacity += simd_alignment - 1i32;
+        work_buffer_capacity -= work_buffer_capacity % simd_alignment;
+        let resample_bytes: c_int = output_frames * resample_frame_size;
+        resample_buffer_offset = work_buffer_capacity;
+        work_buffer_capacity += resample_bytes;
+    }
+    let work_buffer_0: *mut u8 = EnsureAudioStreamWorkBufferSize(
+        stream,
+        work_buffer_capacity as usize,
+    );
+    if work_buffer_0.is_null() {
+        return false;
+    }
+    let preresample_gain: c_float = if input_frames > output_frames {
+        1.0f32
+    } else {
+        gain
+    };
+    let postresample_gain: c_float = if input_frames > output_frames {
+        gain
+    } else {
+        1.0f32
+    };
+    let mut input_buffer: *const u8 = SDL_ReadFromAudioQueue(
+        (*stream).queue as *mut SDL_AudioQueue,
+        core::ptr::null_mut::<u8>(),
+        resample_format,
+        resample_channels,
+        core::ptr::null::<c_int>(),
+        padding_frames,
+        input_frames,
+        padding_frames,
+        work_buffer_0,
+        preresample_gain,
+    );
+    if input_buffer.is_null() {
+        return SDL_SetError_REAL(c"Not enough data in queue (resample)".as_ptr());
+    }
+    input_buffer = input_buffer.offset((padding_frames * resample_frame_size) as isize);
+    let resample_buffer: *mut c_void = if resample_buffer_offset != -(1i32) {
+        work_buffer_0.offset(resample_buffer_offset as isize) as *mut c_void
+    } else {
+        buf
+    };
+    SDL_ResampleAudio(
+        resample_channels,
+        input_buffer as *const c_float,
+        input_frames,
+        resample_buffer as *mut c_float,
+        output_frames,
+        resample_rate,
+        &raw mut (*stream).resample_offset,
+    );
+    ConvertAudio(
+        output_frames,
+        resample_buffer,
+        resample_format,
+        resample_channels,
+        core::ptr::null::<c_int>(),
+        buf,
+        dst_format,
+        dst_channels,
+        dst_map,
+        work_buffer_0 as *mut c_void,
+        postresample_gain,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamDataAdjustGain(
+    mut *mut SDL_AudioStream stream,
+    *mut c_void voidbuf,
+    mut c_int len,
+    c_float extra_gain,
+) -> c_int {
+    let buf: *mut u8 = voidbuf as *mut u8;
+    if stream.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"stream".as_ptr());
+        return -(1i32);
+    }
+    if buf.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"buf".as_ptr());
+        return -(1i32);
+    }
+    if len < 0i32 {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"len".as_ptr());
+        return -(1i32);
+    }
+    if len == 0i32 {
+        return 0i32;
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    if !CheckAudioStreamIsFullySetup(stream) {
+        SDL_UnlockMutex_REAL((*stream).lock);
+        return -(1i32);
+    }
+    let gain: c_float = (*stream).gain * extra_gain;
+    let dst_frame_size: c_int = ((*stream).dst_spec.format as c_uint
+        & SDL_AUDIO_MASK_BITSIZE)
+        .wrapping_div(8u32)
+        .wrapping_mul((*stream).dst_spec.channels as c_uint) as c_int;
+    len -= len % dst_frame_size;
+    if is_some((*stream).get_callback) {
+        let mut total_request: i64 = (len / dst_frame_size) as i64;
+        let mut additional_request: i64 = total_request;
+        let mut resample_offset: i64 = 0i64;
+        let available_frames: i64 = GetAudioStreamAvailableFrames(
+            stream,
+            &raw mut resample_offset,
+        );
+        additional_request
+            -= if additional_request < available_frames {
+                additional_request
+            } else {
+                available_frames
+            };
+        let resample_rate: i64 = GetAudioStreamResampleRate(
+            stream,
+            (*stream).src_spec.freq,
+            resample_offset,
+        );
+        if resample_rate != 0 {
+            total_request = SDL_GetResamplerInputFrames(
+                total_request,
+                resample_rate,
+                resample_offset,
+            );
+            additional_request = SDL_GetResamplerInputFrames(
+                additional_request,
+                resample_rate,
+                resample_offset,
+            );
+        }
+        total_request
+            *= ((*stream).src_spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                .wrapping_div(8u32)
+                .wrapping_mul((*stream).src_spec.channels as c_uint) as i64;
+        additional_request
+            *= ((*stream).src_spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                .wrapping_div(8u32)
+                .wrapping_mul((*stream).src_spec.channels as c_uint) as i64;
+        (*stream)
+            .get_callback
+            .unwrap_or_else(|| abort_process())(
+            (*stream).get_callback_userdata,
+            stream,
+            (if additional_request < (!(0u32) >> 1i32) as c_int as i64 {
+                additional_request
+            } else {
+                (!(0u32) >> 1i32) as c_int as i64
+            }) as c_int,
+            (if total_request < (!(0u32) >> 1i32) as c_int as i64 {
+                total_request
+            } else {
+                (!(0u32) >> 1i32) as c_int as i64
+            }) as c_int,
+        );
+    }
+    let chunk_size: c_int = 4096i32;
+    let mut total: c_int = 0i32;
+    while total < len {
+        let mut input_spec: SDL_AudioSpec = SDL_AudioSpec {
+            format: SDL_AUDIO_UNKNOWN,
+            channels: 0,
+            freq: 0,
+        };
+        let mut input_chmap: *mut c_int = core::ptr::null_mut::<c_int>();
+        let mut flushed: bool = false;
+        let available_frames_0: i64 = GetAudioStreamHead(
+            stream,
+            &raw mut input_spec,
+            &raw mut input_chmap,
+            &raw mut flushed,
+        ) as i64;
+        if available_frames_0 == 0i64 {
+            if !flushed {
+                break;
+            }
+            SDL_PopAudioQueueHead((*stream).queue as *mut SDL_AudioQueue);
+            memset(
+                &raw mut (*stream).input_spec as *mut c_void,
+                0i32,
+                core::mem::size_of::<SDL_AudioSpec>() as usize,
+            );
+            (*stream).resample_offset = 0i64;
+            (*stream).input_chmap = core::ptr::null_mut::<c_int>();
+        } else if !UpdateAudioStreamInputSpec(stream, &raw mut input_spec, input_chmap) {
+            total = if total != 0 { total } else { -(1i32) };
+            break;
+        } else {
+            let mut output_frames: c_int = (len - total) / dst_frame_size;
+            output_frames = if output_frames < chunk_size {
+                output_frames
+            } else {
+                chunk_size
+            };
+            output_frames = (if (output_frames as i64) < available_frames_0 {
+                output_frames as i64
+            } else {
+                available_frames_0
+            }) as c_int;
+            if !GetAudioStreamDataInternal(
+                stream,
+                buf.offset(total as isize) as *mut u8 as *mut c_void,
+                output_frames,
+                gain,
+            ) {
+                total = if total != 0 { total } else { -(1i32) };
+                break;
+            } else {
+                total += output_frames * dst_frame_size;
+            }
+        }
+    }
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return total;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamData_REAL(
+    *mut SDL_AudioStream stream,
+    *mut c_void voidbuf,
+    c_int len,
+) -> c_int {
+    return SDL_GetAudioStreamDataAdjustGain(stream, voidbuf, len, 1.0f32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamAvailable_REAL(
+    *mut SDL_AudioStream stream,
+) -> c_int {
+    if stream.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"stream".as_ptr());
+        return -(1i32);
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    if !CheckAudioStreamIsFullySetup(stream) {
+        SDL_UnlockMutex_REAL((*stream).lock);
+        return 0i32;
+    }
+    let mut count: i64 = GetAudioStreamAvailableFrames(
+        stream,
+        core::ptr::null_mut::<i64>(),
+    );
+    count
+        *= ((*stream).dst_spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+            .wrapping_div(8u32)
+            .wrapping_mul((*stream).dst_spec.channels as c_uint) as i64;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return (if count < (!(0u32) >> 1i32) as c_int as i64 {
+        count
+    } else {
+        (!(0u32) >> 1i32) as c_int as i64
+    }) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamQueued_REAL(
+    *mut SDL_AudioStream stream,
+) -> c_int {
+    if stream.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"stream".as_ptr());
+        return -(1i32);
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    let total: usize = SDL_GetAudioQueueQueued((*stream).queue as *mut SDL_AudioQueue);
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return (if total < (!(0u32) >> 1i32) as c_int as usize {
+        total
+    } else {
+        (!(0u32) >> 1i32) as c_int as usize
+    }) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ClearAudioStream_REAL(
+    mut *mut SDL_AudioStream stream,
+) -> bool {
+    if stream.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"stream".as_ptr(),
+        );
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    SDL_ClearAudioQueue((*stream).queue as *mut SDL_AudioQueue);
+    memset(
+        &raw mut (*stream).input_spec as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    (*stream).input_chmap = core::ptr::null_mut::<c_int>();
+    (*stream).resample_offset = 0i64;
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyAudioStream_REAL(*mut SDL_AudioStream stream) {
+    if stream.is_null() {
+        return;
+    }
+    SDL_DestroyProperties_REAL((*stream).props);
+    OnAudioStreamDestroy(stream);
+    let simplified: bool = (*stream).simplified;
+    if simplified {
+        if !(*stream).bound_device.is_null() {
+            SDL_CloseAudioDevice_REAL((*(*stream).bound_device).instance_id);
+        }
+    } else {
+        SDL_UnbindAudioStream_REAL(stream);
+    }
+    SDL_aligned_free_REAL((*stream).work_buffer as *mut c_void);
+    SDL_DestroyAudioQueue((*stream).queue as *mut SDL_AudioQueue);
+    SDL_free_REAL((*stream).src_chmap as *mut c_void);
+    SDL_free_REAL((*stream).dst_chmap as *mut c_void);
+    SDL_DestroyMutex_REAL((*stream).lock);
+    SDL_free_REAL(stream as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ConvertAudioSamples_REAL(
+    *const SDL_AudioSpec src_spec,
+    *const u8 src_data,
+    c_int src_len,
+    *const SDL_AudioSpec dst_spec,
+    mut *mut *mut u8 dst_data,
+    mut *mut c_int dst_len,
+) -> bool {
+    if !dst_data.is_null() {
+        *dst_data = core::ptr::null_mut::<u8>();
+    }
+    if !dst_len.is_null() {
+        *dst_len = 0i32;
+    }
+    if src_data.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"src_data".as_ptr(),
+        );
+    }
+    if src_len < 0i32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"src_len".as_ptr(),
+        );
+    }
+    if dst_data.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"dst_data".as_ptr(),
+        );
+    }
+    if dst_len.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"dst_len".as_ptr(),
+        );
+    }
+    let mut result: bool = false;
+    let mut dst: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut dstlen: c_int = 0i32;
+    let stream: *mut SDL_AudioStream = SDL_CreateAudioStream_REAL(src_spec, dst_spec);
+    if !stream.is_null() {
+        if SDL_PutAudioStreamDataNoCopy_REAL(
+            stream,
+            src_data as *const c_void,
+            src_len,
+            none(),
+            NULL,
+        ) as c_int != 0 && SDL_FlushAudioStream_REAL(stream) as c_int != 0
+        {
+            dstlen = SDL_GetAudioStreamAvailable_REAL(stream);
+            if dstlen >= 0i32 {
+                dst = SDL_malloc_REAL(dstlen as usize) as *mut u8;
+                if !dst.is_null() {
+                    result = SDL_GetAudioStreamData_REAL(
+                        stream,
+                        dst as *mut c_void,
+                        dstlen,
+                    ) == dstlen;
+                }
+            }
+        }
+    }
+    if result {
+        *dst_data = dst;
+        *dst_len = dstlen;
+    } else {
+        SDL_free_REAL(dst as *mut c_void);
+    }
+    SDL_DestroyAudioStream_REAL(stream);
+    return result;
+}

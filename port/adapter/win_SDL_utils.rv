@@ -1,0 +1,942 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/SDL_utils.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memmove(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_tolower_REAL(c_int x) -> c_int;
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strchr_REAL(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_strncmp_REAL(
+        *const c_char str1,
+        *const c_char str2,
+        usize maxlen,
+    ) -> c_int;
+    fn SDL_strncasecmp_REAL(
+        *const c_char str1,
+        *const c_char str2,
+        usize maxlen,
+    ) -> c_int;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_AddAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetTLS_REAL(*mut SDL_TLSID id) -> *mut c_void;
+    fn SDL_SetTLS_REAL(
+        *mut SDL_TLSID id,
+        *const c_void value,
+        SDL_TLSDestructorCallback destructor,
+    ) -> bool;
+    fn SDL_ShouldInit_REAL(*mut SDL_InitState state) -> bool;
+    fn SDL_ShouldQuit_REAL(*mut SDL_InitState state) -> bool;
+    fn SDL_SetInitialized_REAL(*mut SDL_InitState state, bool initialized);
+    fn SDL_AddHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+    fn SDL_LogDebug_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_CreateHashTable(
+        c_int estimated_capacity,
+        bool threadsafe,
+        SDL_HashCallback hash,
+        SDL_HashKeyMatchCallback keymatch,
+        SDL_HashDestroyCallback destroy,
+        *mut c_void userdata,
+    ) -> *mut SDL_HashTable;
+    fn SDL_DestroyHashTable(*mut SDL_HashTable table);
+    fn SDL_InsertIntoHashTable(
+        *mut SDL_HashTable table,
+        *const c_void key,
+        *const c_void value,
+        bool replace,
+    ) -> bool;
+    fn SDL_FindInHashTable(
+        *const SDL_HashTable table,
+        *const c_void key,
+        *mut *const c_void value,
+    ) -> bool;
+    fn SDL_RemoveFromHashTable(*mut SDL_HashTable table, *const c_void key) -> bool;
+    fn SDL_IterateHashTable(
+        *const SDL_HashTable table,
+        SDL_HashTableIterateCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_HashString(*mut c_void unused, *const c_void key) -> u32;
+    fn SDL_KeyMatchString(
+        *mut c_void unused,
+        *const c_void a,
+        *const c_void b,
+    ) -> bool;
+    fn SDL_DestroyHashValue(
+        *mut c_void unused,
+        *const c_void key,
+        *const c_void value,
+    );
+    fn SDL_GetGamepadTypeFromVIDPID(
+        u16 vendor,
+        u16 product,
+        *const c_char name,
+        bool forUI,
+    ) -> SDL_GamepadType;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct GetOneObjectData {
+    pub SDL_ObjectType r#type,
+    pub *mut *mut c_void objects,
+    pub c_int count,
+    pub c_int num_objects,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_utils_Layout {
+    pub *const c_char prefix,
+    pub *const c_char replacement,
+}
+pub const SDL_HINT_INVALID_PARAM_CHECKS: [c_char; 25] = unsafe {
+    core::mem::transmute::<[u8; 25], [c_char; 25]>(*b"SDL_INVALID_PARAM_CHECKS\0")
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_powerof2(c_int x) -> c_int {
+    let mut value: c_int = 0;
+    if x <= 0i32 {
+        return 1i32;
+    }
+    value = x;
+    value -= 1i32;
+    value |= value >> 1i32;
+    value |= value >> 2i32;
+    value |= value >> 4i32;
+    value |= value >> 8i32;
+    value |= value >> 16i32;
+    value += 1i32;
+    return value;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CalculateGCD(u32 a, u32 b) -> u32 {
+    if b == 0u32 {
+        return a;
+    }
+    return SDL_CalculateGCD(b, a.wrapping_rem(b));
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CalculateFraction(
+    c_float x,
+    mut *mut c_int numerator,
+    mut *mut c_int denominator,
+) {
+    let N: c_int = 1000i32;
+    let mut a: c_int = 0i32;
+    let mut b: c_int = 1i32;
+    let mut c: c_int = 1i32;
+    let mut d: c_int = 0i32;
+    while b <= N && d <= N {
+        let mediant: c_float = (a + c) as c_float / (b + d) as c_float;
+        if x == mediant {
+            if b + d <= N {
+                *numerator = a + c;
+                *denominator = b + d;
+            } else if d > b {
+                *numerator = c;
+                *denominator = d;
+            } else {
+                *numerator = a;
+                *denominator = b;
+            }
+            return;
+        } else if x > mediant {
+            a = a + c;
+            b = b + d;
+        } else {
+            c = a + c;
+            d = b + d;
+        }
+    }
+    if b > N {
+        *numerator = c;
+        *denominator = d;
+    } else {
+        *numerator = a;
+        *denominator = b;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_startswith(
+    *const c_char string,
+    *const c_char prefix,
+) -> bool {
+    if !string.is_null() && !prefix.is_null()
+        && SDL_strncmp_REAL(string, prefix, SDL_strlen_REAL(prefix)) == 0i32
+    {
+        return true;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_endswith(
+    *const c_char string,
+    *const c_char suffix,
+) -> bool {
+    let string_length: usize = if !string.is_null() {
+        SDL_strlen_REAL(string)
+    } else {
+        0usize
+    };
+    let suffix_length: usize = if !suffix.is_null() {
+        SDL_strlen_REAL(suffix)
+    } else {
+        0usize
+    };
+    if suffix_length > 0usize && suffix_length <= string_length {
+        if SDL_memcmp_REAL(
+            string.offset(string_length as isize).offset(-(suffix_length as isize))
+                as *const c_void,
+            suffix as *const c_void,
+            suffix_length,
+        ) == 0i32
+        {
+            return true;
+        }
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetNextObjectID() -> u32 {
+    static mut last_id: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+    let mut id: u32 = (SDL_AddAtomicInt_REAL(&raw mut last_id, 1i32) as u32)
+        .wrapping_add(1u32);
+    if id == 0u32 {
+        id = (SDL_AddAtomicInt_REAL(&raw mut last_id, 1i32) as u32).wrapping_add(1u32);
+    }
+    return id;
+}
+static mut SDL_objects_init: SDL_InitState = SDL_InitState {
+    status: SDL_AtomicInt { value: 0 },
+    thread: 0,
+    reserved: core::ptr::null::<c_void>() as *mut c_void,
+};
+static mut SDL_objects: *mut SDL_HashTable = core::ptr::null::<SDL_HashTable>()
+    as *mut SDL_HashTable;
+#[unsafe(no_mangle)]
+pub static mut SDL_object_validation: bool = true;
+unsafe extern "C" fn SDL_InvalidParamChecksChanged(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char hint,
+) {
+    let mut validation_enabled: bool = true;
+    if !hint.is_null() {
+        match *hint as c_int {
+            48 | 49 => {
+                validation_enabled = false;
+            }
+            50 => {
+                validation_enabled = true;
+            }
+            _ => {}
+        }
+    }
+    SDL_object_validation = validation_enabled;
+}
+unsafe extern "C" fn SDL_HashObject(*mut c_void unused, *const c_void key) -> u32 {
+    return key as usize as u32;
+}
+unsafe extern "C" fn SDL_KeyMatchObject(
+    *mut c_void unused,
+    *const c_void a,
+    *const c_void b,
+) -> bool {
+    return a == b;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetObjectValid(
+    *mut c_void object,
+    SDL_ObjectType r#type,
+    bool valid,
+) {
+    if SDL_ShouldInit_REAL(&raw mut SDL_objects_init) {
+        SDL_objects = SDL_CreateHashTable(
+            0i32,
+            true,
+            some(
+                SDL_HashObject as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32,
+            ),
+            some(
+                SDL_KeyMatchObject
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_void,
+                        *const c_void,
+                    ) -> bool,
+            ),
+            none(),
+            NULL,
+        );
+        let initialized: bool = !{ SDL_objects }.is_null();
+        SDL_SetInitialized_REAL(&raw mut SDL_objects_init, initialized);
+        if !initialized {
+            return;
+        }
+        SDL_AddHintCallback_REAL(
+            SDL_HINT_INVALID_PARAM_CHECKS.as_ptr(),
+            some(
+                SDL_InvalidParamChecksChanged
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_char,
+                        *const c_char,
+                        *const c_char,
+                    ),
+            ),
+            NULL,
+        );
+    }
+    if valid {
+        SDL_InsertIntoHashTable(
+            SDL_objects,
+            object,
+            r#type as usize as *mut c_void,
+            true,
+        );
+    } else {
+        SDL_RemoveFromHashTable(SDL_objects, object);
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FindObject(
+    *mut c_void object,
+    SDL_ObjectType r#type,
+) -> bool {
+    let mut object_type: *const c_void = core::ptr::null::<c_void>();
+    if !SDL_FindInHashTable(SDL_objects, object, &raw mut object_type) {
+        return false;
+    }
+    return object_type as usize as SDL_ObjectType as c_uint == r#type as c_uint;
+}
+unsafe extern "C" fn GetOneObject(
+    *mut c_void userdata,
+    *const SDL_HashTable table,
+    *const c_void object,
+    *const c_void object_type,
+) -> bool {
+    let mut data: *mut GetOneObjectData = userdata as *mut GetOneObjectData;
+    if object_type as usize as SDL_ObjectType as c_uint == (*data).r#type as c_uint {
+        if (*data).num_objects < (*data).count {
+            let ref mut fresh0 = *(*data).objects.offset((*data).num_objects as isize);
+            *fresh0 = object as *mut c_void;
+        }
+        (*data).num_objects += 1;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetObjects(
+    SDL_ObjectType r#type,
+    *mut *mut c_void objects,
+    c_int count,
+) -> c_int {
+    let mut data: GetOneObjectData = GetOneObjectData {
+        r#type: r#type,
+        objects: objects,
+        count: count,
+        num_objects: 0i32,
+    };
+    SDL_IterateHashTable(
+        SDL_objects,
+        some(
+            GetOneObject
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const SDL_HashTable,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        &raw mut data as *mut c_void,
+    );
+    return data.num_objects;
+}
+unsafe extern "C" fn LogOneLeakedObject(
+    *mut c_void userdata,
+    *const SDL_HashTable table,
+    *const c_void object,
+    *const c_void object_type,
+) -> bool {
+    let mut r#type: *const c_char = c"unknown object".as_ptr();
+    match object_type as usize as SDL_ObjectType as c_uint {
+        1 => {
+            r#type = c"SDL_Window".as_ptr();
+        }
+        2 => {
+            r#type = c"SDL_Renderer".as_ptr();
+        }
+        3 => {
+            r#type = c"SDL_Texture".as_ptr();
+        }
+        4 => {
+            r#type = c"SDL_Joystick".as_ptr();
+        }
+        5 => {
+            r#type = c"SDL_Gamepad".as_ptr();
+        }
+        6 => {
+            r#type = c"SDL_Haptic".as_ptr();
+        }
+        7 => {
+            r#type = c"SDL_Sensor".as_ptr();
+        }
+        8 => {
+            r#type = c"hidapi device".as_ptr();
+        }
+        9 => {
+            r#type = c"hidapi joystick".as_ptr();
+        }
+        10 => {
+            r#type = c"thread".as_ptr();
+        }
+        11 => {
+            r#type = c"SDL_Tray".as_ptr();
+        }
+        _ => {}
+    }
+    SDL_LogDebug_REAL(
+        SDL_LOG_CATEGORY_SYSTEM as c_int,
+        c"Leaked %s (%p)".as_ptr(),
+        r#type,
+        object,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetObjectsInvalid() {
+    if SDL_ShouldQuit_REAL(&raw mut SDL_objects_init) {
+        SDL_IterateHashTable(
+            SDL_objects,
+            some(
+                LogOneLeakedObject
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const SDL_HashTable,
+                        *const c_void,
+                        *const c_void,
+                    ) -> bool,
+            ),
+            NULL,
+        );
+        SDL_DestroyHashTable(SDL_objects);
+        SDL_objects = core::ptr::null_mut::<SDL_HashTable>();
+        SDL_SetInitialized_REAL(&raw mut SDL_objects_init, false);
+        SDL_RemoveHintCallback_REAL(
+            SDL_HINT_INVALID_PARAM_CHECKS.as_ptr(),
+            some(
+                SDL_InvalidParamChecksChanged
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_char,
+                        *const c_char,
+                        *const c_char,
+                    ),
+            ),
+            NULL,
+        );
+    }
+}
+unsafe extern "C" fn SDL_URIDecode(
+    *const c_char src,
+    mut *mut c_char dst,
+    mut c_int len,
+) -> c_int {
+    let mut ri: c_int = 0;
+    let mut wi: c_int = 0;
+    let mut di: c_int = 0;
+    let mut decode: c_char = '\0' as i32 as c_char;
+    if src.is_null() || dst.is_null() || len < 0i32 {
+        return -(1i32);
+    }
+    if len == 0i32 {
+        len = SDL_strlen_REAL(src) as c_int;
+    }
+    ri = 0i32;
+    wi = 0i32;
+    di = 0i32;
+    while ri < len && wi < len {
+        if di == 0i32 {
+            if *src.offset(ri as isize) as c_int == '%' as i32 {
+                decode = '\0' as i32 as c_char;
+                di += 1i32;
+            } else {
+                *dst.offset(wi as isize) = *src.offset(ri as isize);
+                wi += 1i32;
+            }
+        } else if di == 1i32 || di == 2i32 {
+            let mut off: c_char = '\0' as i32 as c_char;
+            let isa: c_char = (*src.offset(ri as isize) as c_int >= 'a' as i32
+                && *src.offset(ri as isize) as c_int <= 'f' as i32) as c_int as c_char;
+            let isA: c_char = (*src.offset(ri as isize) as c_int >= 'A' as i32
+                && *src.offset(ri as isize) as c_int <= 'F' as i32) as c_int as c_char;
+            let isn: c_char = (*src.offset(ri as isize) as c_int >= '0' as i32
+                && *src.offset(ri as isize) as c_int <= '9' as i32) as c_int as c_char;
+            if !(isa as c_int != 0 || isA as c_int != 0 || isn as c_int != 0) {
+                let mut sri: c_int = ri - di;
+                while sri <= ri {
+                    *dst.offset(wi as isize) = *src.offset(sri as isize);
+                    wi += 1i32;
+                    sri += 1i32;
+                }
+                di = 0i32;
+            } else {
+                if isn != 0 {
+                    off = (0i32 - '0' as i32) as c_char;
+                } else if isa != 0 {
+                    off = (10i32 - 'a' as i32) as c_char;
+                } else if isA != 0 {
+                    off = (10i32 - 'A' as i32) as c_char;
+                }
+                decode = (decode as c_int
+                    | (*src.offset(ri as isize) as c_int + off as c_int)
+                        << (2i32 - di) * 4i32) as c_char;
+                if di == 2i32 {
+                    *dst.offset(wi as isize) = decode;
+                    wi += 1i32;
+                    di = 0i32;
+                } else {
+                    di += 1i32;
+                }
+            }
+        }
+        ri += 1i32;
+    }
+    *dst.offset(wi as isize) = '\0' as i32 as c_char;
+    return wi;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_URIToLocal(
+    mut *const c_char src,
+    *mut c_char dst,
+) -> c_int {
+    if SDL_memcmp_REAL(src as *const c_void, c"file:/".as_ptr() as *const c_void, 6usize)
+        == 0i32
+    {
+        src = src.offset(6i32 as isize);
+    } else if !SDL_strstr_REAL(src, c":/".as_ptr()).is_null() {
+        return -(1i32)
+    }
+    let mut local: bool = *src.offset(0i32 as isize) as c_int != '/' as i32
+        || *src.offset(0i32 as isize) as c_int != '\0' as i32
+            && *src.offset(1i32 as isize) as c_int == '/' as i32;
+    if !local && *src.offset(0i32 as isize) as c_int == '/' as i32
+        && *src.offset(2i32 as isize) as c_int != '/' as i32
+    {
+        let hostname_end: *mut c_char = SDL_strchr_REAL(
+            src.offset(1i32 as isize),
+            '/' as i32,
+        );
+        if !hostname_end.is_null() {
+            let src_len: usize = hostname_end.offset_from(src.offset(1i32 as isize))
+                as c_longlong as usize;
+            let mut hostname_len: usize = 0;
+            if !local {
+                static mut localhost: *const c_char = c"localhost".as_ptr();
+                hostname_len = SDL_strlen_REAL(localhost);
+                if hostname_len == src_len
+                    && SDL_strncasecmp_REAL(
+                        src.offset(1i32 as isize),
+                        localhost,
+                        src_len,
+                    ) == 0i32
+                {
+                    src = hostname_end.offset(1i32 as isize);
+                    local = true;
+                }
+            }
+        }
+    }
+    if local {
+        if *src.offset(0i32 as isize) as c_int == '/' as i32 {
+            src = src.offset(1);
+        } else {
+            src = src.offset(-1);
+        }
+        return SDL_URIDecode(src, dst, 0i32);
+    }
+    return -(1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsURI(mut *const c_char uri) -> bool {
+    if uri.is_null() {
+        return false;
+    }
+    if !(*uri as c_int >= 'a' as i32 && *uri as c_int <= 'z' as i32
+        || *uri as c_int >= 'A' as i32 && *uri as c_int <= 'Z' as i32)
+    {
+        return false;
+    }
+    while *uri != 0 {
+        if !(*uri as c_int >= 'a' as i32 && *uri as c_int <= 'z' as i32
+            || *uri as c_int >= 'A' as i32 && *uri as c_int <= 'Z' as i32
+            || *uri as c_int >= '0' as i32 && *uri as c_int <= '9' as i32
+            || *uri as c_int == '+' as i32 || *uri as c_int == '-' as i32
+            || *uri as c_int == '.' as i32)
+        {
+            return false;
+        }
+        uri = uri.offset(1);
+        if *uri as c_int == ':' as i32 {
+            return true;
+        }
+    }
+    return false;
+}
+static mut SDL_string_storage: SDL_TLSID = SDL_AtomicInt { value: 0 };
+unsafe extern "C" fn SDL_FreePersistentStrings(*mut c_void value) {
+    let strings: *mut SDL_HashTable = value as *mut SDL_HashTable;
+    SDL_DestroyHashTable(strings);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPersistentString(
+    *const c_char string,
+) -> *const c_char {
+    if string.is_null() {
+        return core::ptr::null::<c_char>();
+    }
+    if *string == 0 {
+        return c"".as_ptr();
+    }
+    let mut strings: *mut SDL_HashTable = SDL_GetTLS_REAL(&raw mut SDL_string_storage)
+        as *mut SDL_HashTable;
+    if strings.is_null() {
+        strings = SDL_CreateHashTable(
+            0i32,
+            false,
+            some(
+                SDL_HashString as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32,
+            ),
+            some(
+                SDL_KeyMatchString
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_void,
+                        *const c_void,
+                    ) -> bool,
+            ),
+            some(
+                SDL_DestroyHashValue
+                    as unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void),
+            ),
+            NULL,
+        );
+        if strings.is_null() {
+            return core::ptr::null::<c_char>();
+        }
+        SDL_SetTLS_REAL(
+            &raw mut SDL_string_storage,
+            strings as *const c_void,
+            some(SDL_FreePersistentStrings as unsafe extern "C" fn(*mut c_void)),
+        );
+    }
+    let mut result: *const c_char = core::ptr::null::<c_char>();
+    if !SDL_FindInHashTable(
+        strings,
+        string as *const c_void,
+        &raw mut result as *mut *const c_void,
+    ) {
+        let new_string: *mut c_char = SDL_strdup_REAL(string);
+        if new_string.is_null() {
+            return core::ptr::null::<c_char>();
+        }
+        SDL_InsertIntoHashTable(
+            strings,
+            new_string as *const c_void,
+            new_string as *const c_void,
+            false,
+        );
+        result = new_string;
+    }
+    return result;
+}
+unsafe extern "C" fn PrefixMatch(mut *const c_char a, mut *const c_char b) -> c_int {
+    let mut matchlen: c_int = 0i32;
+    if SDL_strncmp_REAL(a, c"HORI ".as_ptr(), 5usize) == 0i32
+        && SDL_strncmp_REAL(b, c"HORl ".as_ptr(), 5usize) == 0i32
+    {
+        return 5i32;
+    }
+    while *a as c_int != 0 && *b as c_int != 0 {
+        let fresh1 = a;
+        a = a.offset(1);
+        let fresh2 = b;
+        b = b.offset(1);
+        if !(SDL_tolower_REAL(*fresh1 as c_uchar as c_int)
+            == SDL_tolower_REAL(*fresh2 as c_uchar as c_int))
+        {
+            break;
+        }
+        matchlen += 1;
+    }
+    return matchlen;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateDeviceName(
+    u16 vendor,
+    u16 product,
+    mut *const c_char vendor_name,
+    mut *const c_char product_name,
+    *const c_char default_name,
+) -> *mut c_char {
+    static mut replacements: [SDL_utils_Layout; 14] = [
+        SDL_utils_Layout {
+            prefix: c"(Standard system devices) ".as_ptr(),
+            replacement: c"".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"8BitDo Tech Ltd".as_ptr(),
+            replacement: c"8BitDo".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"ASTRO Gaming".as_ptr(),
+            replacement: c"ASTRO".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"Bensussen Deutsch & Associates,Inc.(BDA)".as_ptr(),
+            replacement: c"BDA".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"Guangzhou Chicken Run Network Technology Co., Ltd.".as_ptr(),
+            replacement: c"GameSir".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"HORI CO.,LTD.".as_ptr(),
+            replacement: c"HORI".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"HORI CO.,LTD".as_ptr(),
+            replacement: c"HORI".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"Mad Catz Inc.".as_ptr(),
+            replacement: c"Mad Catz".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"Nintendo Co., Ltd.".as_ptr(),
+            replacement: c"Nintendo".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"NVIDIA Corporation ".as_ptr(),
+            replacement: c"".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"Performance Designed Products".as_ptr(),
+            replacement: c"PDP".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"QANBA USA, LLC".as_ptr(),
+            replacement: c"Qanba".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"QANBA USA,LLC".as_ptr(),
+            replacement: c"Qanba".as_ptr(),
+        },
+        SDL_utils_Layout {
+            prefix: c"Unknown ".as_ptr(),
+            replacement: c"".as_ptr(),
+        },
+    ];
+    let mut name: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut i: usize = 0;
+    let mut len: usize = 0;
+    if vendor_name.is_null() {
+        vendor_name = c"".as_ptr();
+    }
+    if product_name.is_null() {
+        product_name = c"".as_ptr();
+    }
+    while *vendor_name as c_int == ' ' as i32 {
+        vendor_name = vendor_name.offset(1);
+    }
+    while *product_name as c_int == ' ' as i32 {
+        product_name = product_name.offset(1);
+    }
+    if *vendor_name as c_int != 0 && *product_name as c_int != 0 {
+        len = SDL_strlen_REAL(vendor_name)
+            .wrapping_add(1usize)
+            .wrapping_add(SDL_strlen_REAL(product_name))
+            .wrapping_add(1usize);
+        name = SDL_malloc_REAL(len) as *mut c_char;
+        if !name.is_null() {
+            SDL_snprintf_REAL(name, len, c"%s %s".as_ptr(), vendor_name, product_name);
+        }
+    } else if *product_name != 0 {
+        name = SDL_strdup_REAL(product_name);
+    } else if vendor as c_int != 0 || product as c_int != 0 {
+        match SDL_GetGamepadTypeFromVIDPID(
+            vendor,
+            product,
+            core::ptr::null::<c_char>(),
+            true,
+        ) as c_uint
+        {
+            2 => {
+                name = SDL_strdup_REAL(c"Xbox 360 Controller".as_ptr());
+            }
+            3 => {
+                name = SDL_strdup_REAL(c"Xbox One Controller".as_ptr());
+            }
+            4 => {
+                name = SDL_strdup_REAL(c"PS3 Controller".as_ptr());
+            }
+            5 => {
+                name = SDL_strdup_REAL(c"PS4 Controller".as_ptr());
+            }
+            6 => {
+                name = SDL_strdup_REAL(c"DualSense Wireless Controller".as_ptr());
+            }
+            7 => {
+                name = SDL_strdup_REAL(c"Nintendo Switch Pro Controller".as_ptr());
+            }
+            _ => {
+                len = (6i32 + 1i32 + 6i32 + 1i32) as usize;
+                name = SDL_malloc_REAL(len) as *mut c_char;
+                if !name.is_null() {
+                    SDL_snprintf_REAL(
+                        name,
+                        len,
+                        c"0x%.4x/0x%.4x".as_ptr(),
+                        vendor as c_int,
+                        product as c_int,
+                    );
+                }
+            }
+        }
+    } else if !default_name.is_null() {
+        name = SDL_strdup_REAL(default_name);
+    }
+    if name.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    len = SDL_strlen_REAL(name);
+    while len > 0usize
+        && *name.offset(len.wrapping_sub(1usize) as isize) as c_int == ' ' as i32
+    {
+        len = len.wrapping_sub(1);
+    }
+    *name.offset(len as isize) = '\0' as i32 as c_char;
+    i = 0usize;
+    while i < len.wrapping_sub(1usize) {
+        if *name.offset(i as isize) as c_int == ' ' as i32
+            && *name.offset(i.wrapping_add(1usize) as isize) as c_int == ' ' as i32
+        {
+            memmove(
+                name.offset(i as isize) as *mut c_char as *mut c_void,
+                name.offset(i.wrapping_add(1usize) as isize) as *mut c_char
+                    as *const c_void,
+                len.wrapping_sub(i),
+            );
+            len = len.wrapping_sub(1);
+        } else {
+            i = i.wrapping_add(1);
+        }
+    }
+    i = 0usize;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_utils_Layout; 14]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_utils_Layout>() as usize)
+    {
+        let prefixlen: usize = SDL_strlen_REAL(replacements[i as usize].prefix);
+        if SDL_strncasecmp_REAL(name, replacements[i as usize].prefix, prefixlen) == 0i32
+        {
+            let replacementlen: usize = SDL_strlen_REAL(
+                replacements[i as usize].replacement,
+            );
+            if replacementlen <= prefixlen {
+                memcpy(
+                    name as *mut c_void,
+                    replacements[i as usize].replacement as *const c_void,
+                    replacementlen,
+                );
+                memmove(
+                    name.offset(replacementlen as isize) as *mut c_void,
+                    name.offset(prefixlen as isize) as *const c_void,
+                    len.wrapping_sub(prefixlen).wrapping_add(1usize),
+                );
+                len = len.wrapping_sub(prefixlen.wrapping_sub(replacementlen));
+            }
+            break;
+        } else {
+            i = i.wrapping_add(1);
+        }
+    }
+    i = 1usize;
+    while i < len.wrapping_sub(1usize) {
+        let mut matchlen: c_int = PrefixMatch(
+            name,
+            name.offset(i as isize) as *mut c_char,
+        );
+        while matchlen > 0i32 {
+            if *name.offset(matchlen as isize) as c_int == ' ' as i32
+                || *name.offset(matchlen as isize) as c_int == '-' as i32
+            {
+                memmove(
+                    name as *mut c_void,
+                    name.offset(matchlen as isize).offset(1i32 as isize)
+                        as *const c_void,
+                    len.wrapping_sub(matchlen as usize),
+                );
+                break;
+            } else {
+                matchlen -= 1;
+            }
+        }
+        if matchlen > 0i32 {
+            break;
+        }
+        i = i.wrapping_add(1);
+    }
+    return name;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DebugLogBackend(
+    *const c_char subsystem,
+    *const c_char backend,
+) {
+    SDL_LogDebug_REAL(
+        SDL_LOG_CATEGORY_SYSTEM as c_int,
+        c"SDL chose %s backend '%s'".as_ptr(),
+        subsystem,
+        backend,
+    );
+}

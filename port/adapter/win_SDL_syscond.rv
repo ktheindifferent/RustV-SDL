@@ -1,0 +1,146 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/generic/SDL_syscond.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_CreateSemaphore_REAL(u32 initial_value) -> *mut SDL_Semaphore;
+    fn SDL_DestroySemaphore_REAL(*mut SDL_Semaphore sem);
+    fn SDL_WaitSemaphore_REAL(*mut SDL_Semaphore sem);
+    fn SDL_SignalSemaphore_REAL(*mut SDL_Semaphore sem);
+    fn SDL_WaitSemaphoreTimeoutNS(*mut SDL_Semaphore sem, i64 timeoutNS) -> bool;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_cond_generic {
+    pub *mut SDL_Semaphore sem,
+    pub *mut SDL_Semaphore handshake_sem,
+    pub *mut SDL_Semaphore signal_sem,
+    pub c_int num_waiting,
+    pub c_int num_signals,
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateCondition_generic() -> *mut SDL_Condition {
+    let mut cond: *mut SDL_cond_generic = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_cond_generic>() as usize,
+    ) as *mut SDL_cond_generic;
+    if !cond.is_null() {
+        (*cond).sem = SDL_CreateSemaphore_REAL(0u32);
+        (*cond).handshake_sem = SDL_CreateSemaphore_REAL(0u32);
+        (*cond).signal_sem = SDL_CreateSemaphore_REAL(1u32);
+        if (*cond).sem.is_null() || (*cond).handshake_sem.is_null()
+            || (*cond).signal_sem.is_null()
+        {
+            SDL_DestroyCondition_generic(cond as *mut SDL_Condition);
+            cond = core::ptr::null_mut::<SDL_cond_generic>();
+        }
+    }
+    return cond as *mut SDL_Condition;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyCondition_generic(*mut SDL_Condition _cond) {
+    let cond: *mut SDL_cond_generic = _cond as *mut SDL_cond_generic;
+    if !cond.is_null() {
+        if !(*cond).sem.is_null() {
+            SDL_DestroySemaphore_REAL((*cond).sem);
+        }
+        if !(*cond).handshake_sem.is_null() {
+            SDL_DestroySemaphore_REAL((*cond).handshake_sem);
+        }
+        if !(*cond).signal_sem.is_null() {
+            SDL_DestroySemaphore_REAL((*cond).signal_sem);
+        }
+        SDL_free_REAL(cond as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SignalCondition_generic(*mut SDL_Condition _cond) {
+    let mut cond: *mut SDL_cond_generic = _cond as *mut SDL_cond_generic;
+    if cond.is_null() {
+        return;
+    }
+    SDL_WaitSemaphore_REAL((*cond).signal_sem);
+    if (*cond).num_waiting > (*cond).num_signals {
+        (*cond).num_signals += 1;
+        SDL_SignalSemaphore_REAL((*cond).sem);
+        SDL_SignalSemaphore_REAL((*cond).signal_sem);
+        SDL_WaitSemaphore_REAL((*cond).handshake_sem);
+    } else {
+        SDL_SignalSemaphore_REAL((*cond).signal_sem);
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_BroadcastCondition_generic(*mut SDL_Condition _cond) {
+    let mut cond: *mut SDL_cond_generic = _cond as *mut SDL_cond_generic;
+    if cond.is_null() {
+        return;
+    }
+    SDL_WaitSemaphore_REAL((*cond).signal_sem);
+    if (*cond).num_waiting > (*cond).num_signals {
+        let num_waiting: c_int = (*cond).num_waiting - (*cond).num_signals;
+        (*cond).num_signals = (*cond).num_waiting;
+        let mut i: c_int = 0i32;
+        while i < num_waiting {
+            SDL_SignalSemaphore_REAL((*cond).sem);
+            i += 1;
+        }
+        SDL_SignalSemaphore_REAL((*cond).signal_sem);
+        let mut i_0: c_int = 0i32;
+        while i_0 < num_waiting {
+            SDL_WaitSemaphore_REAL((*cond).handshake_sem);
+            i_0 += 1;
+        }
+    } else {
+        SDL_SignalSemaphore_REAL((*cond).signal_sem);
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitConditionTimeoutNS_generic(
+    *mut SDL_Condition _cond,
+    *mut SDL_Mutex mutex,
+    i64 timeoutNS,
+) -> bool {
+    let mut cond: *mut SDL_cond_generic = _cond as *mut SDL_cond_generic;
+    let mut result: bool = true;
+    if cond.is_null() || mutex.is_null() {
+        return true;
+    }
+    SDL_WaitSemaphore_REAL((*cond).signal_sem);
+    (*cond).num_waiting += 1;
+    SDL_SignalSemaphore_REAL((*cond).signal_sem);
+    SDL_UnlockMutex_REAL(mutex);
+    result = SDL_WaitSemaphoreTimeoutNS((*cond).sem, timeoutNS);
+    SDL_WaitSemaphore_REAL((*cond).signal_sem);
+    if (*cond).num_signals > 0i32 {
+        SDL_SignalSemaphore_REAL((*cond).handshake_sem);
+        (*cond).num_signals -= 1;
+    }
+    (*cond).num_waiting -= 1;
+    SDL_SignalSemaphore_REAL((*cond).signal_sem);
+    SDL_LockMutex_REAL(mutex);
+    return result;
+}

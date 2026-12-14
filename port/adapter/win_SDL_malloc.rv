@@ -1,0 +1,206 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/stdlib/SDL_malloc.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn calloc(usize _NumOfElements, usize _SizeOfElements) -> *mut c_void;
+    fn free(*mut c_void _Memory);
+    fn malloc(usize _Size) -> *mut c_void;
+    fn realloc(*mut c_void _Memory, usize _NewSize) -> *mut c_void;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_OutOfMemory_REAL() -> bool;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_malloc_Layout {
+    pub SDL_malloc_func malloc_func,
+    pub SDL_calloc_func calloc_func,
+    pub SDL_realloc_func realloc_func,
+    pub SDL_free_func free_func,
+    pub SDL_AtomicInt num_allocations,
+}
+unsafe extern "C" fn real_malloc(usize s) -> *mut c_void {
+    return malloc(s as usize);
+}
+unsafe extern "C" fn real_calloc(usize n, usize s) -> *mut c_void {
+    return calloc(n as usize, s as usize);
+}
+unsafe extern "C" fn real_realloc(*mut c_void p, usize s) -> *mut c_void {
+    return realloc(p, s as usize);
+}
+unsafe extern "C" fn real_free(*mut c_void p) {
+    free(p);
+}
+static mut s_mem: SDL_malloc_Layout = unsafe {
+    SDL_malloc_Layout {
+        malloc_func: some(real_malloc as unsafe extern "C" fn(usize) -> *mut c_void),
+        calloc_func: some(
+            real_calloc as unsafe extern "C" fn(usize, usize) -> *mut c_void,
+        ),
+        realloc_func: some(
+            real_realloc as unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
+        ),
+        free_func: some(real_free as unsafe extern "C" fn(*mut c_void)),
+        num_allocations: SDL_AtomicInt { value: 0i32 },
+    }
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetOriginalMemoryFunctions_REAL(
+    mut *mut SDL_malloc_func malloc_func,
+    mut *mut SDL_calloc_func calloc_func,
+    mut *mut SDL_realloc_func realloc_func,
+    mut *mut SDL_free_func free_func,
+) {
+    if !malloc_func.is_null() {
+        *malloc_func = some(real_malloc as unsafe extern "C" fn(usize) -> *mut c_void)
+            as SDL_malloc_func;
+    }
+    if !calloc_func.is_null() {
+        *calloc_func = some(
+            real_calloc as unsafe extern "C" fn(usize, usize) -> *mut c_void,
+        ) as SDL_calloc_func;
+    }
+    if !realloc_func.is_null() {
+        *realloc_func = some(
+            real_realloc as unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
+        ) as SDL_realloc_func;
+    }
+    if !free_func.is_null() {
+        *free_func = some(real_free as unsafe extern "C" fn(*mut c_void))
+            as SDL_free_func;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetMemoryFunctions_REAL(
+    mut *mut SDL_malloc_func malloc_func,
+    mut *mut SDL_calloc_func calloc_func,
+    mut *mut SDL_realloc_func realloc_func,
+    mut *mut SDL_free_func free_func,
+) {
+    if !malloc_func.is_null() {
+        *malloc_func = s_mem.malloc_func;
+    }
+    if !calloc_func.is_null() {
+        *calloc_func = s_mem.calloc_func;
+    }
+    if !realloc_func.is_null() {
+        *realloc_func = s_mem.realloc_func;
+    }
+    if !free_func.is_null() {
+        *free_func = s_mem.free_func;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetMemoryFunctions_REAL(
+    mut SDL_malloc_func malloc_func,
+    mut SDL_calloc_func calloc_func,
+    mut SDL_realloc_func realloc_func,
+    mut SDL_free_func free_func,
+) -> bool {
+    if is_none(malloc_func) {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"malloc_func".as_ptr(),
+        );
+    }
+    if is_none(calloc_func) {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"calloc_func".as_ptr(),
+        );
+    }
+    if is_none(realloc_func) {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"realloc_func".as_ptr(),
+        );
+    }
+    if is_none(free_func) {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"free_func".as_ptr(),
+        );
+    }
+    s_mem.malloc_func = malloc_func;
+    s_mem.calloc_func = calloc_func;
+    s_mem.realloc_func = realloc_func;
+    s_mem.free_func = free_func;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetNumAllocations_REAL() -> c_int {
+    return -(1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_malloc_REAL(mut usize size) -> *mut c_void {
+    let mut mem: *mut c_void = core::ptr::null_mut::<c_void>();
+    if size == 0 {
+        size = 1usize;
+    }
+    mem = s_mem.malloc_func.unwrap_or_else(|| abort_process())(size);
+    if mem.is_null() {
+        SDL_OutOfMemory_REAL();
+    }
+    return mem;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_calloc_REAL(
+    mut usize nmemb,
+    mut usize size,
+) -> *mut c_void {
+    let mut mem: *mut c_void = core::ptr::null_mut::<c_void>();
+    if nmemb == 0 || size == 0 {
+        nmemb = 1usize;
+        size = 1usize;
+    }
+    mem = s_mem.calloc_func.unwrap_or_else(|| abort_process())(nmemb, size);
+    if mem.is_null() {
+        SDL_OutOfMemory_REAL();
+    }
+    return mem;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_realloc_REAL(
+    *mut c_void ptr,
+    mut usize size,
+) -> *mut c_void {
+    let mut mem: *mut c_void = core::ptr::null_mut::<c_void>();
+    if size == 0 {
+        size = 1usize;
+    }
+    mem = s_mem.realloc_func.unwrap_or_else(|| abort_process())(ptr, size);
+    if !(!mem.is_null() && ptr.is_null()) {
+        if mem.is_null() {
+            SDL_OutOfMemory_REAL();
+        }
+    }
+    return mem;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_free_REAL(*mut c_void ptr) {
+    if ptr.is_null() {
+        return;
+    }
+    s_mem.free_func.unwrap_or_else(|| abort_process())(ptr);
+}

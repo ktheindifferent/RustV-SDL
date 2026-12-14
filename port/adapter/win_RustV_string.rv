@@ -1,0 +1,833 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/stdlib/SDL_string.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    // Match the C99 formatting and input functions used by the MinGW build.
+    fn __mingw_vsscanf(
+        *const c_char _Str,
+        *const c_char Format,
+        *mut c_void argp,
+    ) -> c_int;
+    fn __mingw_vsnprintf(
+        *mut c_char d,
+        usize n,
+        *const c_char format,
+        *mut c_void arg,
+    ) -> c_int;
+    fn atof(*const c_char _String) -> c_double;
+    fn atoi(*const c_char _Str) -> c_int;
+    fn __mingw_strtod(*const c_char _, *mut *mut c_char _) -> c_double;
+    fn strtol(*const c_char _Str, *mut *mut c_char _EndPtr, c_int _Radix) -> c_long;
+    fn strtoul(*const c_char _Str, *mut *mut c_char _EndPtr, c_int _Radix) -> c_ulong;
+    fn wcstol(*const wchar_t _Str, *mut *mut wchar_t _EndPtr, c_int _Radix) -> c_long;
+    fn strtoll(*const c_char _, *mut *mut c_char _, c_int _) -> c_longlong;
+    fn strtoull(*const c_char _, *mut *mut c_char _, c_int _) -> c_ulonglong;
+    fn memcmp(*const c_void _Buf1, *const c_void _Buf2, usize _Size) -> c_int;
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn strlen(*const c_char _Str) -> usize;
+    fn strnlen(*const c_char _Str, usize _MaxCount) -> usize;
+    fn wcslen(*const wchar_t _Str) -> usize;
+    fn wcsnlen(*const wchar_t _Src, usize _MaxCount) -> usize;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn rv_sdl_case_fold(int p_code) -> rv_SdlFold;
+    fn rv_sdl_text_ascii(RustV_Buffer p_text, bool p_upper) -> int;
+    fn rv_sdl_text_break(RustV_View p_text, RustV_View p_set) -> int;
+    fn rv_sdl_text_case_compare(
+        RustV_View p_left,
+        RustV_View p_right,
+        int p_width,
+    ) -> i64;
+    fn rv_sdl_text_case_find(RustV_View p_text, RustV_View p_key) -> int;
+    fn rv_sdl_text_character(RustV_View p_text, int p_code, bool p_reverse) -> int;
+    fn rv_sdl_text_compare(
+        RustV_View p_a,
+        RustV_View p_b,
+        int p_width,
+        bool p_signed_wide,
+    ) -> i64;
+    fn rv_sdl_text_copy(
+        RustV_Buffer p_output,
+        RustV_View p_text,
+        int p_width,
+        bool p_utf8,
+    ) -> int;
+    fn rv_sdl_text_find(RustV_View p_text, RustV_View p_key, int p_width) -> int;
+    fn rv_sdl_text_integer(
+        RustV_Buffer p_dst,
+        int p_magnitude,
+        bool p_negative,
+        int p_radix,
+    ) -> int;
+    fn rv_sdl_text_reverse(RustV_Buffer p_text) -> int;
+    fn rv_sdl_ucs4_to_utf8(int p_code, RustV_Buffer p_dst) -> int;
+    fn rv_sdl_utf8_back(RustV_View p_text) -> rv_SdlRune;
+    fn rv_sdl_utf8_length(RustV_View p_text) -> int;
+    fn rv_sdl_utf8_next(RustV_View p_text) -> rv_SdlRune;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlRune {
+    pub int p_code,
+    pub int p_bytes,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlFold {
+    pub int p_first,
+    pub int p_second,
+    pub int p_third,
+}
+unsafe extern "C" fn TextView(*const c_char text, usize maxlen) -> RustV_View {
+    let size: usize = if maxlen == SIZE_MAX {
+        SDL_strlen_REAL(text) as usize
+    } else {
+        SDL_strnlen_REAL(text, maxlen) as usize
+    };
+    let view: RustV_View = RustV_View {
+        data: text as *const u8,
+        size: size as int,
+    };
+    return view;
+}
+unsafe extern "C" fn WideView(*const wchar_t text, usize maxlen) -> RustV_View {
+    let size: usize = if maxlen == SIZE_MAX {
+        SDL_wcslen_REAL(text) as usize
+    } else {
+        SDL_wcsnlen_REAL(text, maxlen) as usize
+    };
+    let view: RustV_View = RustV_View {
+        data: text as *const u8,
+        size: (size as int).wrapping_mul(core::mem::size_of::<wchar_t>() as int),
+    };
+    return view;
+}
+unsafe extern "C" fn TextBuffer(*mut c_void data, usize size) -> RustV_Buffer {
+    let buffer: RustV_Buffer = RustV_Buffer {
+        data: data as *mut u8,
+        size: size as int,
+    };
+    return buffer;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UCS4ToUTF8_REAL(
+    u32 codepoint,
+    *mut c_char dst,
+) -> *mut c_char {
+    if dst.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    return dst
+        .offset(
+            rv_sdl_ucs4_to_utf8(codepoint as int, TextBuffer(dst as *mut c_void, 4usize))
+                as isize,
+        );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CaseFoldUnicode(u32 from, mut *mut u32 to) -> c_int {
+    let fold: rv_SdlFold = rv_sdl_case_fold(from as int) as rv_SdlFold;
+    *to.offset(0i32 as isize) = fold.p_first as u32;
+    if fold.p_second != 0 {
+        *to.offset(1i32 as isize) = fold.p_second as u32;
+        if fold.p_third != 0 {
+            *to.offset(2i32 as isize) = fold.p_third as u32;
+            return 3i32;
+        }
+        return 2i32;
+    }
+    return 1i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_StepUTF8_REAL(
+    mut *mut *const c_char pstr,
+    mut *mut usize pslen,
+) -> u32 {
+    let limit: usize = if !pslen.is_null() && *pslen < 4usize { *pslen } else { 4usize };
+    let rune: rv_SdlRune = rv_sdl_utf8_next(TextView(*pstr, limit)) as rv_SdlRune;
+    if rune.p_bytes != 0 {
+        *pstr = (*pstr).offset(rune.p_bytes as isize);
+        if !pslen.is_null() {
+            *pslen = (*pslen).wrapping_sub(rune.p_bytes as usize);
+        }
+    }
+    return rune.p_code as u32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_StepBackUTF8_REAL(
+    *const c_char start,
+    mut *mut *const c_char pstr,
+) -> u32 {
+    if pstr.is_null() || *pstr <= start {
+        return 0u32;
+    }
+    let text: RustV_View = RustV_View {
+        data: start as *const u8,
+        size: (*pstr).offset_from(start) as c_longlong as int,
+    };
+    let rune: rv_SdlRune = rv_sdl_utf8_back(text) as rv_SdlRune;
+    *pstr = (*pstr).offset(-(rune.p_bytes as isize));
+    return rune.p_code as u32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_utf8strlen_REAL(*const c_char text) -> usize {
+    return rv_sdl_utf8_length(TextView(text, SIZE_MAX)) as usize;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_utf8strnlen_REAL(
+    *const c_char text,
+    usize size,
+) -> usize {
+    return rv_sdl_utf8_length(TextView(text, size)) as usize;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_utf8strlcpy_REAL(
+    *mut c_char dst,
+    *const c_char src,
+    usize size,
+) -> usize {
+    if size == 0 {
+        return 0usize;
+    }
+    return rv_sdl_text_copy(
+        TextBuffer(dst as *mut c_void, size),
+        TextView(src, SIZE_MAX),
+        1u64,
+        true,
+    ) as usize;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strlcpy_REAL(
+    *mut c_char dst,
+    *const c_char src,
+    usize size,
+) -> usize {
+    return rv_sdl_text_copy(
+        TextBuffer(dst as *mut c_void, size),
+        TextView(src, SIZE_MAX),
+        1u64,
+        false,
+    ) as usize;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcslcpy_REAL(
+    *mut wchar_t dst,
+    *const wchar_t src,
+    usize size,
+) -> usize {
+    return rv_sdl_text_copy(
+        TextBuffer(
+            dst as *mut c_void,
+            size.wrapping_mul(core::mem::size_of::<wchar_t>() as usize),
+        ),
+        WideView(src, SIZE_MAX),
+        core::mem::size_of::<wchar_t>() as int,
+        false,
+    ) as usize;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strlcat_REAL(
+    *mut c_char dst,
+    *const c_char src,
+    usize size,
+) -> usize {
+    let used: usize = if size != 0 {
+        SDL_strnlen_REAL(dst, size) as usize
+    } else {
+        0usize
+    };
+    return used
+        .wrapping_add(
+            (if used < size {
+                SDL_strlcpy_REAL(dst.offset(used as isize), src, size.wrapping_sub(used))
+            } else {
+                SDL_strlen_REAL(src)
+            }),
+        );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcslcat_REAL(
+    *mut wchar_t dst,
+    *const wchar_t src,
+    usize size,
+) -> usize {
+    let used: usize = if size != 0 {
+        SDL_wcsnlen_REAL(dst, size) as usize
+    } else {
+        0usize
+    };
+    return used
+        .wrapping_add(
+            (if used < size {
+                SDL_wcslcpy_REAL(dst.offset(used as isize), src, size.wrapping_sub(used))
+            } else {
+                SDL_wcslen_REAL(src)
+            }),
+        );
+}
+unsafe extern "C" fn TextDup(RustV_View text, usize width) -> *mut c_void {
+    if text.size > (SIZE_MAX as int).wrapping_sub(width as int) {
+        return NULL;
+    }
+    let size: usize = (text.size as usize).wrapping_add(width);
+    let copy: *mut c_void = SDL_malloc_REAL(size);
+    if !copy.is_null() {
+        rv_sdl_text_copy(TextBuffer(copy, size), text, width as int, false);
+    }
+    return copy;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strdup_REAL(*const c_char text) -> *mut c_char {
+    return TextDup(TextView(text, SIZE_MAX), 1usize) as *mut c_char;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strndup_REAL(
+    *const c_char text,
+    usize maxlen,
+) -> *mut c_char {
+    return TextDup(TextView(text, maxlen), 1usize) as *mut c_char;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcsdup_REAL(*const wchar_t text) -> *mut wchar_t {
+    return TextDup(WideView(text, SIZE_MAX), core::mem::size_of::<wchar_t>() as usize)
+        as *mut wchar_t;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strrev_REAL(*mut c_char text) -> *mut c_char {
+    rv_sdl_text_reverse(TextBuffer(text as *mut c_void, SDL_strlen_REAL(text)));
+    return text;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strupr_REAL(*mut c_char text) -> *mut c_char {
+    rv_sdl_text_ascii(TextBuffer(text as *mut c_void, SDL_strlen_REAL(text)), true);
+    return text;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strlwr_REAL(*mut c_char text) -> *mut c_char {
+    rv_sdl_text_ascii(TextBuffer(text as *mut c_void, SDL_strlen_REAL(text)), false);
+    return text;
+}
+unsafe extern "C" fn TextCharacter(
+    *const c_char text,
+    c_int c,
+    bool reverse,
+) -> *mut c_char {
+    let view: RustV_View = TextView(text, SIZE_MAX) as RustV_View;
+    let pos: int = rv_sdl_text_character(view, c as u8 as int, reverse) as int;
+    return if pos <= view.size {
+        (text as *mut c_char).offset(pos as isize)
+    } else {
+        core::ptr::null_mut::<c_char>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strchr_REAL(*const c_char text, c_int c) -> *mut c_char {
+    return TextCharacter(text, c, false);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strrchr_REAL(*const c_char text, c_int c) -> *mut c_char {
+    return TextCharacter(text, c, true);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strpbrk_REAL(
+    *const c_char text,
+    *const c_char set,
+) -> *mut c_char {
+    let view: RustV_View = TextView(text, SIZE_MAX) as RustV_View;
+    let pos: int = rv_sdl_text_break(view, TextView(set, SIZE_MAX)) as int;
+    return if pos < view.size {
+        (text as *mut c_char).offset(pos as isize)
+    } else {
+        core::ptr::null_mut::<c_char>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strnstr_REAL(
+    *const c_char text,
+    *const c_char key,
+    usize maxlen,
+) -> *mut c_char {
+    let view: RustV_View = TextView(text, maxlen) as RustV_View;
+    let pos: int = rv_sdl_text_find(view, TextView(key, SIZE_MAX), 1u64) as int;
+    return if pos <= view.size {
+        (text as *mut c_char).offset(pos as isize)
+    } else {
+        core::ptr::null_mut::<c_char>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strstr_REAL(
+    *const c_char text,
+    *const c_char key,
+) -> *mut c_char {
+    return SDL_strnstr_REAL(text, key, SIZE_MAX);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcsnstr_REAL(
+    *const wchar_t text,
+    *const wchar_t key,
+    usize maxlen,
+) -> *mut wchar_t {
+    let view: RustV_View = WideView(text, maxlen) as RustV_View;
+    let pos: int = rv_sdl_text_find(
+        view,
+        WideView(key, SIZE_MAX),
+        core::mem::size_of::<wchar_t>() as int,
+    ) as int;
+    return if pos <= view.size {
+        (text as *mut wchar_t)
+            .offset(pos.wrapping_div(core::mem::size_of::<wchar_t>() as int) as isize)
+    } else {
+        core::ptr::null_mut::<wchar_t>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcsstr_REAL(
+    *const wchar_t text,
+    *const wchar_t key,
+) -> *mut wchar_t {
+    return SDL_wcsnstr_REAL(text, key, SIZE_MAX);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strcasestr_REAL(
+    *const c_char text,
+    *const c_char key,
+) -> *mut c_char {
+    let view: RustV_View = TextView(text, SIZE_MAX) as RustV_View;
+    let needle: RustV_View = TextView(key, SIZE_MAX) as RustV_View;
+    let pos: int = rv_sdl_text_case_find(view, needle) as int;
+    return if pos < view.size || needle.size == 0 {
+        (text as *mut c_char).offset(pos as isize)
+    } else {
+        core::ptr::null_mut::<c_char>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strncmp_REAL(
+    *const c_char a,
+    *const c_char b,
+    usize size,
+) -> c_int {
+    return rv_sdl_text_compare(TextView(a, size), TextView(b, size), 1u64, false)
+        as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strcmp_REAL(*const c_char a, *const c_char b) -> c_int {
+    return SDL_strncmp_REAL(a, b, SIZE_MAX);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcsncmp_REAL(
+    *const wchar_t a,
+    *const wchar_t b,
+    usize size,
+) -> c_int {
+    return rv_sdl_text_compare(
+        WideView(a, size),
+        WideView(b, size),
+        core::mem::size_of::<wchar_t>() as int,
+        (-(1i32) as wchar_t as c_int) < 0i32,
+    ) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcscmp_REAL(*const wchar_t a, *const wchar_t b) -> c_int {
+    return SDL_wcsncmp_REAL(a, b, SIZE_MAX);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strncasecmp_REAL(
+    *const c_char a,
+    *const c_char b,
+    usize size,
+) -> c_int {
+    return rv_sdl_text_case_compare(TextView(a, size), TextView(b, size), 1u64) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strcasecmp_REAL(
+    *const c_char a,
+    *const c_char b,
+) -> c_int {
+    return SDL_strncasecmp_REAL(a, b, SIZE_MAX);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcsncasecmp_REAL(
+    *const wchar_t a,
+    *const wchar_t b,
+    usize size,
+) -> c_int {
+    return rv_sdl_text_case_compare(
+        WideView(a, size),
+        WideView(b, size),
+        core::mem::size_of::<wchar_t>() as int,
+    ) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcscasecmp_REAL(
+    *const wchar_t a,
+    *const wchar_t b,
+) -> c_int {
+    return SDL_wcsncasecmp_REAL(a, b, SIZE_MAX);
+}
+unsafe extern "C" fn TextInteger(
+    int magnitude,
+    bool negative,
+    mut *mut c_char dst,
+    c_int radix,
+) -> *mut c_char {
+    let mut temp: [c_char; 66] = [0; 66];
+    let length: int = rv_sdl_text_integer(
+        TextBuffer(
+            &raw mut temp as *mut c_char as *mut c_void,
+            core::mem::size_of::<[c_char; 66]>() as usize,
+        ),
+        magnitude as int,
+        negative,
+        radix as int,
+    ) as int;
+    if length != 0 {
+        memcpy(
+            dst as *mut c_void,
+            &raw mut temp as *mut c_char as *const c_void,
+            (length as usize).wrapping_add(1usize),
+        );
+    } else {
+        *dst = 0i8;
+    }
+    return dst;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_lltoa_REAL(
+    c_longlong value,
+    *mut c_char dst,
+    c_int radix,
+) -> *mut c_char {
+    let magnitude: int = if value < 0 as c_longlong {
+        (0u64).wrapping_sub(value as int)
+    } else {
+        value as int
+    };
+    return TextInteger(magnitude, value < 0 as c_longlong, dst, radix);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ulltoa_REAL(
+    c_ulonglong value,
+    *mut c_char dst,
+    c_int radix,
+) -> *mut c_char {
+    return TextInteger(value as int, false, dst, radix);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_itoa_REAL(
+    c_int value,
+    *mut c_char dst,
+    c_int radix,
+) -> *mut c_char {
+    return SDL_lltoa_REAL(value as c_longlong, dst, radix);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_uitoa_REAL(
+    c_uint value,
+    *mut c_char dst,
+    c_int radix,
+) -> *mut c_char {
+    return SDL_ulltoa_REAL(value as c_ulonglong, dst, radix);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ltoa_REAL(
+    c_long value,
+    *mut c_char dst,
+    c_int radix,
+) -> *mut c_char {
+    return SDL_lltoa_REAL(value as c_longlong, dst, radix);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ultoa_REAL(
+    c_ulong value,
+    *mut c_char dst,
+    c_int radix,
+) -> *mut c_char {
+    return SDL_ulltoa_REAL(value as c_ulonglong, dst, radix);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_memcmp_REAL(
+    *const c_void s1,
+    *const c_void s2,
+    usize len,
+) -> c_int {
+    return memcmp(s1, s2, len);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strlen_REAL(*const c_char string) -> usize {
+    return strlen(string);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strnlen_REAL(
+    *const c_char string,
+    usize maxlen,
+) -> usize {
+    return strnlen(string, maxlen);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcslen_REAL(*const wchar_t string) -> usize {
+    return wcslen(string);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcsnlen_REAL(
+    *const wchar_t string,
+    usize maxlen,
+) -> usize {
+    return wcsnlen(string, maxlen);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_wcstol_REAL(
+    *const wchar_t string,
+    *mut *mut wchar_t endp,
+    c_int base,
+) -> c_long {
+    return wcstol(string as *const wchar_t, endp as *mut *mut wchar_t, base);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_atoi_REAL(*const c_char string) -> c_int {
+    return atoi(string);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_atof_REAL(*const c_char string) -> c_double {
+    return atof(string);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strtol_REAL(
+    *const c_char string,
+    *mut *mut c_char endp,
+    c_int base,
+) -> c_long {
+    return strtol(string, endp, base);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strtoul_REAL(
+    *const c_char string,
+    *mut *mut c_char endp,
+    c_int base,
+) -> c_ulong {
+    return strtoul(string, endp, base);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strtoll_REAL(
+    *const c_char string,
+    *mut *mut c_char endp,
+    c_int base,
+) -> c_longlong {
+    return strtoll(string, endp, base);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strtoull_REAL(
+    *const c_char string,
+    *mut *mut c_char endp,
+    c_int base,
+) -> c_ulonglong {
+    return strtoull(string, endp, base);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_strtod_REAL(
+    *const c_char string,
+    *mut *mut c_char endp,
+) -> c_double {
+    return __mingw_strtod(string, endp);
+}
+unsafe extern "C" {
+    fn SDL_sscanf_REAL(*const c_char text,
+    *const c_char fmt, ...) -> c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_vsscanf_REAL(
+    *const c_char text,
+    *const c_char fmt,
+    *mut c_void ap,
+) -> c_int {
+    return __mingw_vsscanf(text, fmt, ap);
+}
+unsafe extern "C" {
+    fn SDL_snprintf_REAL(*mut c_char text,
+    usize maxlen,
+    *const c_char fmt, ...) -> c_int;
+}
+unsafe extern "C" {
+    fn SDL_swprintf_REAL(*mut wchar_t text,
+    usize maxlen,
+    *const wchar_t fmt, ...) -> c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_vsnprintf_REAL(
+    *mut c_char text,
+    usize maxlen,
+    mut *const c_char fmt,
+    *mut c_void ap,
+) -> c_int {
+    if fmt.is_null() {
+        fmt = c"".as_ptr();
+    }
+    return __mingw_vsnprintf(text, maxlen as usize, fmt, ap);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_vswprintf_REAL(
+    mut *mut wchar_t text,
+    usize maxlen,
+    *const wchar_t fmt,
+    *mut c_void ap,
+) -> c_int {
+    let mut stack_1 = [0u128; 8];
+    if !text.is_null() {
+        *text.offset(0i32 as isize) = 0 as wchar_t;
+    }
+    let mut fmt_utf8: *mut c_char = core::ptr::null_mut::<c_char>();
+    if !fmt.is_null() {
+        fmt_utf8 = SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"WCHAR_T".as_ptr(),
+            fmt as *const c_char,
+            SDL_wcslen_REAL(fmt)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<wchar_t>() as usize),
+        );
+        if fmt_utf8.is_null() {
+            return -(1i32);
+        }
+    }
+    let mut tinybuf: [c_char; 64] = [0; 64];
+    let mut aq: *mut c_void;
+    aq = ap;
+    let utf8len: c_int = SDL_vsnprintf_REAL(
+        &raw mut tinybuf as *mut c_char,
+        core::mem::size_of::<[c_char; 64]>() as usize,
+        fmt_utf8,
+        aq,
+    ) as c_int;
+    if utf8len < 0i32 {
+        SDL_free_REAL(fmt_utf8 as *mut c_void);
+        return -(1i32);
+    }
+    let mut isstack: bool = false;
+    let mut smallbuf: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut utf8buf: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut result: c_int = 0;
+    if (utf8len as usize) < core::mem::size_of::<[c_char; 64]>() as usize {
+        utf8buf = &raw mut tinybuf as *mut c_char;
+    } else {
+        isstack = (core::mem::size_of::<c_char>() as usize)
+            .wrapping_mul((utf8len + 1i32) as usize)
+            < SDL_MAX_SMALL_ALLOC_STACKSIZE as usize;
+        smallbuf = (if isstack as c_int != 0 {
+            stack_1.as_mut_ptr().cast::<u8>() as *mut c_char
+        } else {
+            SDL_malloc_REAL(
+                (core::mem::size_of::<c_char>() as usize)
+                    .wrapping_mul((utf8len + 1i32) as usize),
+            ) as *mut c_char
+        });
+        utf8buf = smallbuf;
+        if smallbuf.is_null() {
+            SDL_free_REAL(fmt_utf8 as *mut c_void);
+            return -(1i32);
+        }
+        let utf8len2: c_int = SDL_vsnprintf_REAL(
+            smallbuf,
+            (utf8len + 1i32) as usize,
+            fmt_utf8,
+            ap,
+        ) as c_int;
+        if utf8len2 > utf8len {
+            SDL_free_REAL(fmt_utf8 as *mut c_void);
+            return SDL_SetError_REAL(
+                c"Formatted output changed between two runs".as_ptr(),
+            ) as c_int;
+        }
+    }
+    SDL_free_REAL(fmt_utf8 as *mut c_void);
+    let wbuf: *mut wchar_t = SDL_iconv_string_REAL(
+        c"WCHAR_T".as_ptr(),
+        c"UTF-8".as_ptr(),
+        utf8buf,
+        (utf8len + 1i32) as usize,
+    ) as *mut wchar_t;
+    if !wbuf.is_null() {
+        if !text.is_null() {
+            SDL_wcslcpy_REAL(text, wbuf, maxlen);
+        }
+        result = SDL_wcslen_REAL(wbuf) as c_int;
+        SDL_free_REAL(wbuf as *mut c_void);
+    } else {
+        result = -(1i32);
+    }
+    if !smallbuf.is_null() {
+        if !isstack {
+            SDL_free_REAL(smallbuf as *mut c_void);
+        }
+    }
+    return result;
+}
+unsafe extern "C" {
+    fn SDL_asprintf_REAL(*mut *mut c_char strp,
+    *const c_char fmt, ...) -> c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_vasprintf_REAL(
+    mut *mut *mut c_char strp,
+    *const c_char fmt,
+    *mut c_void ap,
+) -> c_int {
+    let mut result: c_int = 0;
+    let mut size: c_int = 100i32;
+    let mut p: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut np: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut aq: *mut c_void;
+    *strp = core::ptr::null_mut::<c_char>();
+    p = SDL_malloc_REAL(size as usize) as *mut c_char;
+    if p.is_null() {
+        return -(1i32);
+    }
+    loop {
+        aq = ap;
+        result = SDL_vsnprintf_REAL(p, size as usize, fmt, aq);
+        if result < 0i32 {
+            SDL_free_REAL(p as *mut c_void);
+            return result;
+        }
+        if result < size {
+            *strp = p;
+            return result;
+        }
+        size = result + 1i32;
+        np = SDL_realloc_REAL(p as *mut c_void, size as usize) as *mut c_char;
+        if np.is_null() {
+            SDL_free_REAL(p as *mut c_void);
+            return -(1i32);
+        } else {
+            p = np;
+        }
+    };
+}

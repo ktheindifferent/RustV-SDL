@@ -1,0 +1,346 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/SDL_rotate.c (Windows x86-64).
+/*
+
+SDL_rotate.c: rotates 32bit or 8bit surfaces
+
+Shamelessly stolen from SDL_gfx by Andreas Schiffler. Original copyright follows:
+
+Copyright (C) 2001-2011  Andreas Schiffler
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+   1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+   2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+   3. This notice may not be removed or altered from any source
+   distribution.
+
+Andreas Schiffler -- aschiffler at ferzkopp dot net
+
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateSurface_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+    ) -> *mut SDL_Surface;
+    fn SDL_DestroySurface_REAL(*mut SDL_Surface surface);
+    fn SDL_SetSurfacePalette_REAL(
+        *mut SDL_Surface surface,
+        *mut SDL_Palette palette,
+    ) -> bool;
+    fn SDL_LockSurface_REAL(*mut SDL_Surface surface) -> bool;
+    fn SDL_UnlockSurface_REAL(*mut SDL_Surface surface);
+    fn SDL_SetSurfaceColorKey_REAL(
+        *mut SDL_Surface surface,
+        bool enabled,
+        u32 key,
+    ) -> bool;
+    fn SDL_SurfaceHasColorKey_REAL(*mut SDL_Surface surface) -> bool;
+    fn SDL_GetSurfaceColorKey_REAL(*mut SDL_Surface surface, *mut u32 key) -> bool;
+    fn SDL_SetSurfaceBlendMode_REAL(
+        *mut SDL_Surface surface,
+        SDL_BlendMode blendMode,
+    ) -> bool;
+    fn SDL_GetSurfaceBlendMode_REAL(
+        *mut SDL_Surface surface,
+        *mut SDL_BlendMode blendMode,
+    ) -> bool;
+    fn SDL_FillSurfaceRect_REAL(
+        *mut SDL_Surface dst,
+        *const SDL_Rect rect,
+        u32 color,
+    ) -> bool;
+    fn SDL_MapSurfaceRGBA_REAL(
+        *mut SDL_Surface surface,
+        u8 r,
+        u8 g,
+        u8 b,
+        u8 a,
+    ) -> u32;
+    fn SDL_SurfaceValid(*mut SDL_Surface surface) -> bool;
+    fn rv_sdl_quadrant(c_double p_angle) -> i64;
+    fn rv_sdl_rotate(
+        RustV_View p_src,
+        rv_SdlPlane p_from,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+        int p_bytes,
+        rv_SdlRotation p_rotation,
+        rv_SdlPoint2 p_center,
+        bool p_flip_x,
+        bool p_flip_y,
+        bool p_smooth,
+    ) -> u8;
+    fn rv_sdl_rotation(
+        int p_width,
+        int p_height,
+        c_double p_angle,
+        rv_SdlPoint2 p_center,
+    ) -> rv_SdlRotation;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlRotation {
+    pub rv_SdlRect p_bounds,
+    pub c_double p_cosine,
+    pub c_double p_sine,
+    pub i64 p_quarter,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlPlane {
+    pub int p_width,
+    pub int p_height,
+    pub int p_pitch,
+}
+pub const SDL_BLENDMODE_NONE: c_uint = 0u32;
+pub const SDL_BLENDMODE_MOD: c_uint = 0x4u32;
+pub const SDL_BLENDMODE_MUL: c_uint = 0x8u32;
+pub const GUARD_ROWS: c_int = 2i32;
+unsafe extern "C" fn get_colorkey(*mut SDL_Surface src) -> u32 {
+    let mut key: u32 = 0u32;
+    if SDL_SurfaceHasColorKey_REAL(src) {
+        SDL_GetSurfaceColorKey_REAL(src, &raw mut key);
+    }
+    return key;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDLgfx_rotozoomSurfaceSizeTrig(
+    c_int width,
+    c_int height,
+    c_double angle,
+    *const SDL_FPoint center,
+    mut *mut SDL_Rect rect_dest,
+    mut *mut c_double cangle,
+    mut *mut c_double sangle,
+) {
+    let pivot: rv_SdlPoint2 = rv_SdlPoint2 {
+        p_x: (*center).x,
+        p_y: (*center).y,
+    };
+    let rotation: rv_SdlRotation = rv_sdl_rotation(
+        width as int,
+        height as int,
+        angle,
+        pivot,
+    ) as rv_SdlRotation;
+    let r: rv_SdlRect = rotation.p_bounds;
+    *cangle = rotation.p_cosine;
+    *sangle = rotation.p_sine;
+    (*rect_dest).x = r.p_x as c_int;
+    (*rect_dest).y = r.p_y as c_int;
+    (*rect_dest).w = r.p_w as c_int;
+    (*rect_dest).h = r.p_h as c_int;
+}
+unsafe extern "C" fn RustV_Rotate(
+    *mut SDL_Surface src,
+    *mut SDL_Surface dst,
+    c_int bytes,
+    c_int quadrant,
+    c_double cosine,
+    c_double sine,
+    *const SDL_Rect bounds,
+    *const SDL_FPoint center,
+    bool flipx,
+    bool flipy,
+    bool smooth,
+) -> bool {
+    if (*dst).w == 0i32 || (*dst).h == 0i32 {
+        return true;
+    }
+    if (*src).pixels.is_null() || (*dst).pixels.is_null() || (*src).w <= 0i32
+        || (*dst).w <= 0i32 || (*src).h <= 0i32 || (*dst).h <= 0i32
+        || (*src).pitch <= 0i32 || (*dst).pitch <= 0i32
+        || (*src).w > (*src).pitch / bytes || (*dst).w > (*dst).pitch / bytes
+    {
+        return SDL_SetError_REAL(c"Invalid rotation storage".as_ptr());
+    }
+    let from: rv_SdlPlane = rv_SdlPlane {
+        p_width: (*src).w as int,
+        p_height: (*src).h as int,
+        p_pitch: (*src).pitch as int,
+    };
+    let to: rv_SdlPlane = rv_SdlPlane {
+        p_width: (*dst).w as int,
+        p_height: (*dst).h as int,
+        p_pitch: (*dst).pitch as int,
+    };
+    let input: RustV_View = RustV_View {
+        data: (*src).pixels as *const u8,
+        size: (((*src).h - 1i32) as int)
+            .wrapping_mul((*src).pitch as int)
+            .wrapping_add(((*src).w as int).wrapping_mul(bytes as int)),
+    };
+    let output: RustV_Buffer = RustV_Buffer {
+        data: (*dst).pixels as *mut u8,
+        size: ((*dst).pitch as int).wrapping_mul((*dst).h as int),
+    };
+    let rotation: rv_SdlRotation = rv_SdlRotation {
+        p_bounds: rv_SdlRect {
+            p_x: (*bounds).x as i64,
+            p_y: (*bounds).y as i64,
+            p_w: (*bounds).w as i64,
+            p_h: (*bounds).h as i64,
+        },
+        p_cosine: cosine,
+        p_sine: sine,
+        p_quarter: quadrant as i64,
+    };
+    let pivot: rv_SdlPoint2 = rv_SdlPoint2 {
+        p_x: (*center).x,
+        p_y: (*center).y,
+    };
+    if bytes == 1i32 && quadrant < 0i32 {
+        memset(
+            (*dst).pixels,
+            (get_colorkey(src) & 0xffu32) as c_int,
+            output.size as usize,
+        );
+    }
+    if rv_sdl_rotate(
+        input,
+        from,
+        output,
+        to,
+        bytes as int,
+        rotation,
+        pivot,
+        flipx,
+        flipy,
+        smooth,
+    ) == 0
+    {
+        return SDL_SetError_REAL(c"Invalid rotation geometry".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDLgfx_rotateSurface(
+    *mut SDL_Surface src,
+    c_double angle,
+    c_int smooth,
+    c_int flipx,
+    c_int flipy,
+    *const SDL_Rect rect_dest,
+    c_double cangle,
+    c_double sangle,
+    *const SDL_FPoint center,
+) -> *mut SDL_Surface {
+    let mut rz_dst: *mut SDL_Surface = core::ptr::null_mut::<SDL_Surface>();
+    let mut is8bit: c_int = 0;
+    let mut angle90: c_int = 0;
+    let mut blendmode: SDL_BlendMode = 0;
+    let mut colorkey: u32 = 0u32;
+    let mut colorKeyAvailable: bool = false;
+    if !SDL_SurfaceValid(src) {
+        return core::ptr::null_mut::<SDL_Surface>();
+    }
+    if SDL_SurfaceHasColorKey_REAL(src) {
+        if SDL_GetSurfaceColorKey_REAL(src, &raw mut colorkey) {
+            colorKeyAvailable = true;
+        }
+    }
+    is8bit = ((*src).format as c_uint == SDL_PIXELFORMAT_INDEX8 as c_int as c_uint
+        && colorKeyAvailable as c_int != 0) as c_int;
+    if is8bit == 0
+        && !((if (*src).format as c_uint != 0
+            && (*src).format as c_uint >> 28i32 & 0xfu32 != 1u32
+        {
+            0u32
+        } else {
+            (*src).format as c_uint >> 8i32 & 0xffu32
+        }) == 32u32
+            && (*src).format as c_uint >> 16i32 & 0xfu32
+                == SDL_PACKEDLAYOUT_8888 as c_int as c_uint)
+    {
+        return core::ptr::null_mut::<SDL_Surface>();
+    }
+    rz_dst = core::ptr::null_mut::<SDL_Surface>();
+    if is8bit != 0 {
+        rz_dst = SDL_CreateSurface_REAL(
+            (*rect_dest).w,
+            (*rect_dest).h + GUARD_ROWS,
+            (*src).format,
+        );
+        if !rz_dst.is_null() {
+            SDL_SetSurfacePalette_REAL(rz_dst, (*src).palette);
+        }
+    } else {
+        rz_dst = SDL_CreateSurface_REAL(
+            (*rect_dest).w,
+            (*rect_dest).h + GUARD_ROWS,
+            (*src).format,
+        );
+    }
+    if rz_dst.is_null() {
+        return core::ptr::null_mut::<SDL_Surface>();
+    }
+    (*rz_dst).h = (*rect_dest).h;
+    SDL_GetSurfaceBlendMode_REAL(src, &raw mut blendmode);
+    if colorKeyAvailable {
+        SDL_SetSurfaceColorKey_REAL(rz_dst, true, colorkey);
+        SDL_FillSurfaceRect_REAL(rz_dst, core::ptr::null::<SDL_Rect>(), colorkey);
+    } else if blendmode == SDL_BLENDMODE_NONE as SDL_BlendMode {
+        blendmode = SDL_BLENDMODE_BLEND as SDL_BlendMode;
+    } else if blendmode == SDL_BLENDMODE_MOD as SDL_BlendMode
+        || blendmode == SDL_BLENDMODE_MUL as SDL_BlendMode
+    {
+        colorkey = SDL_MapSurfaceRGBA_REAL(rz_dst, 255u8, 255u8, 255u8, 0u8);
+        SDL_FillSurfaceRect_REAL(rz_dst, core::ptr::null::<SDL_Rect>(), colorkey);
+        SDL_SetSurfaceColorKey_REAL(rz_dst, true, colorkey);
+    }
+    SDL_SetSurfaceBlendMode_REAL(rz_dst, blendmode);
+    if (*src).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+    {
+        if !SDL_LockSurface_REAL(src) {
+            SDL_DestroySurface_REAL(rz_dst);
+            return core::ptr::null_mut::<SDL_Surface>();
+        }
+    }
+    angle90 = rv_sdl_quadrant(angle) as c_int;
+    if !RustV_Rotate(
+        src,
+        rz_dst,
+        if is8bit != 0 { 1i32 } else { 4i32 },
+        angle90,
+        cangle,
+        sangle,
+        rect_dest,
+        center,
+        flipx != 0i32,
+        flipy != 0i32,
+        smooth != 0i32,
+    ) {
+        if (*src).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+            == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        {
+            SDL_UnlockSurface_REAL(src);
+        }
+        SDL_DestroySurface_REAL(rz_dst);
+        return core::ptr::null_mut::<SDL_Surface>();
+    }
+    if (*src).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+    {
+        SDL_UnlockSurface_REAL(src);
+    }
+    return rz_dst;
+}

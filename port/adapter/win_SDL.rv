@@ -1,0 +1,733 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/SDL.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetError_REAL() -> *const c_char;
+    fn SDL_ClearError_REAL() -> bool;
+    fn SDL_GetGlobalProperties_REAL() -> SDL_PropertiesID;
+    fn SDL_SetStringProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *const c_char value,
+    ) -> bool;
+    fn SDL_GetStringProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *const c_char default_value,
+    ) -> *const c_char;
+    fn SDL_GetCurrentThreadID_REAL() -> SDL_ThreadID;
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_LogInfo_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_SetObjectsInvalid();
+    fn SDL_GetExeName() -> *const c_char;
+    fn ExitProcess(UINT uExitCode) -> !;
+    fn TerminateProcess(HANDLE hProcess, UINT uExitCode) -> WINBOOL;
+    fn GetCurrentProcess() -> HANDLE;
+    fn SDL_AssertionsQuit();
+    fn SDL_QuitHints();
+    fn SDL_QuitLog();
+    fn SDL_QuitProperties();
+    fn SDL_InitAudio(*const c_char driver_name) -> bool;
+    fn SDL_QuitAudio();
+    fn SDL_QuitCPUInfo();
+    fn SDL_InitEvents() -> bool;
+    fn SDL_QuitEvents();
+    fn SDL_InitGamepads() -> bool;
+    fn SDL_QuitGamepads();
+    fn SDL_InitJoysticks() -> bool;
+    fn SDL_QuitJoysticks();
+    fn SDL_QuitRender();
+    fn SDL_InitEnvironment() -> bool;
+    fn SDL_QuitEnvironment();
+    fn SDL_InitTLSData();
+    fn SDL_QuitTLSData();
+    fn SDL_CleanupTrays();
+    fn SDL_QuitPixelFormatDetails();
+    fn SDL_VideoInit(*const c_char driver_name) -> bool;
+    fn SDL_VideoQuit();
+    fn SDL_InitFilesystem();
+    fn SDL_QuitFilesystem();
+    fn SDL_QuitAsyncIO();
+    fn SDL_InitTicks();
+    fn SDL_QuitTicks();
+    fn SDL_QuitTimers();
+    fn SDL_HelperWindowCreate() -> bool;
+    fn SDL_HelperWindowDestroy();
+}
+pub const SDL_SANDBOX_NONE: SDL_Sandbox = 0;
+pub const SDL_REVISION: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"SDL-3.4.14-HEAD-HASH-NOTFOUND\0")
+};
+#[inline(always)]
+unsafe extern "C" fn SDL_MostSignificantBitIndex32(u32 x) -> c_int {
+    if x == 0u32 {
+        return -(1i32);
+    }
+    return 31i32 - x.leading_zeros() as i32;
+}
+#[inline(always)]
+unsafe extern "C" fn SDL_HasExactlyOneBitSet32(u32 x) -> bool {
+    if x != 0 && x & x.wrapping_sub(1u32) == 0 {
+        return true;
+    }
+    return false;
+}
+pub const SDL_HINT_APP_ID: [c_char; 11] = unsafe {
+    core::mem::transmute::<[u8; 11], [c_char; 11]>(*b"SDL_APP_ID\0")
+};
+pub const SDL_HINT_APP_NAME: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"SDL_APP_NAME\0")
+};
+pub const SDL_INIT_AUDIO: c_uint = 0x10u32;
+pub const SDL_INIT_HAPTIC: c_uint = 0x1000u32;
+pub const SDL_INIT_GAMEPAD: c_uint = 0x2000u32;
+pub const SDL_INIT_CAMERA: c_uint = 0x10000u32;
+pub const SDL_PROP_APP_METADATA_NAME_STRING: [c_char; 22] = unsafe {
+    core::mem::transmute::<[u8; 22], [c_char; 22]>(*b"SDL.app.metadata.name\0")
+};
+pub const SDL_PROP_APP_METADATA_VERSION_STRING: [c_char; 25] = unsafe {
+    core::mem::transmute::<[u8; 25], [c_char; 25]>(*b"SDL.app.metadata.version\0")
+};
+pub const SDL_PROP_APP_METADATA_IDENTIFIER_STRING: [c_char; 28] = unsafe {
+    core::mem::transmute::<[u8; 28], [c_char; 28]>(*b"SDL.app.metadata.identifier\0")
+};
+pub const SDL_PROP_APP_METADATA_CREATOR_STRING: [c_char; 25] = unsafe {
+    core::mem::transmute::<[u8; 25], [c_char; 25]>(*b"SDL.app.metadata.creator\0")
+};
+pub const SDL_PROP_APP_METADATA_COPYRIGHT_STRING: [c_char; 27] = unsafe {
+    core::mem::transmute::<[u8; 27], [c_char; 27]>(*b"SDL.app.metadata.copyright\0")
+};
+pub const SDL_PROP_APP_METADATA_URL_STRING: [c_char; 21] = unsafe {
+    core::mem::transmute::<[u8; 21], [c_char; 21]>(*b"SDL.app.metadata.url\0")
+};
+pub const SDL_PROP_APP_METADATA_TYPE_STRING: [c_char; 22] = unsafe {
+    core::mem::transmute::<[u8; 22], [c_char; 22]>(*b"SDL.app.metadata.type\0")
+};
+pub const SDL_ALL_SUBSYSTEM_FLAGS: c_uint = !(0u32);
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ExitProcess(c_int exitcode) -> ! {
+    TerminateProcess(GetCurrentProcess(), exitcode as UINT);
+    ExitProcess(exitcode as UINT);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAppMetadata_REAL(
+    *const c_char appname,
+    *const c_char appversion,
+    *const c_char appidentifier,
+) -> bool {
+    SDL_SetAppMetadataProperty_REAL(SDL_PROP_APP_METADATA_NAME_STRING.as_ptr(), appname);
+    SDL_SetAppMetadataProperty_REAL(
+        SDL_PROP_APP_METADATA_VERSION_STRING.as_ptr(),
+        appversion,
+    );
+    SDL_SetAppMetadataProperty_REAL(
+        SDL_PROP_APP_METADATA_IDENTIFIER_STRING.as_ptr(),
+        appidentifier,
+    );
+    return true;
+}
+unsafe extern "C" fn SDL_ValidMetadataProperty(*const c_char name) -> bool {
+    if name.is_null() || *name == 0 {
+        return false;
+    }
+    if SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_NAME_STRING.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_VERSION_STRING.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_IDENTIFIER_STRING.as_ptr())
+            == 0i32
+        || SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_CREATOR_STRING.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_COPYRIGHT_STRING.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_URL_STRING.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_TYPE_STRING.as_ptr()) == 0i32
+    {
+        return true;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAppMetadataProperty_REAL(
+    *const c_char name,
+    *const c_char value,
+) -> bool {
+    if !SDL_ValidMetadataProperty(name) {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"name".as_ptr(),
+        );
+    }
+    return SDL_SetStringProperty_REAL(SDL_GetGlobalProperties_REAL(), name, value);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAppMetadataProperty_REAL(
+    *const c_char name,
+) -> *const c_char {
+    if !SDL_ValidMetadataProperty(name) {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"name".as_ptr());
+        return core::ptr::null::<c_char>();
+    }
+    let mut value: *const c_char = core::ptr::null::<c_char>();
+    if SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_NAME_STRING.as_ptr()) == 0i32 {
+        value = SDL_GetHint_REAL(SDL_HINT_APP_NAME.as_ptr());
+    } else if SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_IDENTIFIER_STRING.as_ptr())
+        == 0i32
+    {
+        value = SDL_GetHint_REAL(SDL_HINT_APP_ID.as_ptr());
+    }
+    if value.is_null() || *value == 0 {
+        value = SDL_GetStringProperty_REAL(
+            SDL_GetGlobalProperties_REAL(),
+            name,
+            core::ptr::null::<c_char>(),
+        );
+    }
+    if value.is_null() || *value == 0 {
+        if SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_NAME_STRING.as_ptr()) == 0i32 {
+            value = SDL_GetExeName();
+            if value.is_null() {
+                value = c"SDL Application".as_ptr();
+            }
+        } else if SDL_strcmp_REAL(name, SDL_PROP_APP_METADATA_TYPE_STRING.as_ptr())
+            == 0i32
+        {
+            value = c"application".as_ptr();
+        }
+    }
+    return value;
+}
+static mut SDL_MainIsReady: bool = true;
+static mut SDL_MainThreadID: SDL_ThreadID = 0 as SDL_ThreadID;
+static mut SDL_EventsThreadID: SDL_ThreadID = 0 as SDL_ThreadID;
+static mut SDL_VideoThreadID: SDL_ThreadID = 0 as SDL_ThreadID;
+static mut SDL_bInMainQuit: bool = false;
+static mut SDL_SubsystemRefCount: [u8; 32] = [0; 32];
+unsafe extern "C" fn SDL_IncrementSubsystemRefCount(u32 subsystem) {
+    let subsystem_index: c_int = SDL_MostSignificantBitIndex32(subsystem) as c_int;
+    if subsystem_index >= 0i32 {
+        SDL_SubsystemRefCount[subsystem_index as usize] = SDL_SubsystemRefCount[subsystem_index
+                as usize]
+            .wrapping_add(1);
+    }
+}
+unsafe extern "C" fn SDL_DecrementSubsystemRefCount(u32 subsystem) {
+    let subsystem_index: c_int = SDL_MostSignificantBitIndex32(subsystem) as c_int;
+    if subsystem_index >= 0i32
+        && SDL_SubsystemRefCount[subsystem_index as usize] as c_int > 0i32
+    {
+        if SDL_bInMainQuit {
+            SDL_SubsystemRefCount[subsystem_index as usize] = 0u8;
+        } else {
+            SDL_SubsystemRefCount[subsystem_index as usize] = SDL_SubsystemRefCount[subsystem_index
+                    as usize]
+                .wrapping_sub(1);
+        }
+    }
+}
+unsafe extern "C" fn SDL_ShouldInitSubsystem(u32 subsystem) -> bool {
+    let subsystem_index: c_int = SDL_MostSignificantBitIndex32(subsystem) as c_int;
+    return subsystem_index >= 0i32
+        && SDL_SubsystemRefCount[subsystem_index as usize] as c_int == 0i32;
+}
+unsafe extern "C" fn SDL_ShouldQuitSubsystem(u32 subsystem) -> bool {
+    let subsystem_index: c_int = SDL_MostSignificantBitIndex32(subsystem) as c_int;
+    if subsystem_index >= 0i32
+        && SDL_SubsystemRefCount[subsystem_index as usize] as c_int == 0i32
+    {
+        return false;
+    }
+    return subsystem_index >= 0i32
+        && SDL_SubsystemRefCount[subsystem_index as usize] as c_int == 1i32
+        || SDL_bInMainQuit as c_int != 0;
+}
+unsafe extern "C" fn SDL_InitOrIncrementSubsystem(u32 subsystem) -> bool {
+    let mut subsystem_index: c_int = SDL_MostSignificantBitIndex32(subsystem);
+    if subsystem_index < 0i32 {
+        return false;
+    }
+    if SDL_SubsystemRefCount[subsystem_index as usize] as c_int > 0i32 {
+        SDL_SubsystemRefCount[subsystem_index as usize] = SDL_SubsystemRefCount[subsystem_index
+                as usize]
+            .wrapping_add(1);
+        return true;
+    }
+    return SDL_InitSubSystem_REAL(subsystem as SDL_InitFlags);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetMainReady_REAL() {
+    SDL_MainIsReady = true;
+    if SDL_MainThreadID == 0 as SDL_ThreadID {
+        SDL_MainThreadID = SDL_GetCurrentThreadID_REAL();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsMainThread_REAL() -> bool {
+    if SDL_VideoThreadID != 0 {
+        return SDL_GetCurrentThreadID_REAL() == SDL_VideoThreadID;
+    }
+    if SDL_EventsThreadID != 0 {
+        return SDL_GetCurrentThreadID_REAL() == SDL_EventsThreadID;
+    }
+    if SDL_MainThreadID != 0 {
+        return SDL_GetCurrentThreadID_REAL() == SDL_MainThreadID;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsVideoThread() -> bool {
+    return SDL_GetCurrentThreadID_REAL() == SDL_VideoThreadID;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitMainThread() {
+    static mut done_info: bool = false;
+    if SDL_MainThreadID == 0 as SDL_ThreadID {
+        SDL_MainThreadID = SDL_GetCurrentThreadID_REAL();
+    }
+    SDL_InitTLSData();
+    SDL_InitEnvironment();
+    SDL_InitTicks();
+    SDL_InitFilesystem();
+    if !done_info {
+        let mut value: *const c_char = SDL_GetAppMetadataProperty_REAL(
+            SDL_PROP_APP_METADATA_NAME_STRING.as_ptr(),
+        );
+        SDL_LogInfo_REAL(
+            SDL_LOG_CATEGORY_SYSTEM as c_int,
+            c"App name: %s".as_ptr(),
+            if !value.is_null() { value } else { c"<unspecified>".as_ptr() },
+        );
+        value = SDL_GetAppMetadataProperty_REAL(
+            SDL_PROP_APP_METADATA_VERSION_STRING.as_ptr(),
+        );
+        SDL_LogInfo_REAL(
+            SDL_LOG_CATEGORY_SYSTEM as c_int,
+            c"App version: %s".as_ptr(),
+            if !value.is_null() { value } else { c"<unspecified>".as_ptr() },
+        );
+        value = SDL_GetAppMetadataProperty_REAL(
+            SDL_PROP_APP_METADATA_IDENTIFIER_STRING.as_ptr(),
+        );
+        SDL_LogInfo_REAL(
+            SDL_LOG_CATEGORY_SYSTEM as c_int,
+            c"App ID: %s".as_ptr(),
+            if !value.is_null() { value } else { c"<unspecified>".as_ptr() },
+        );
+        SDL_LogInfo_REAL(
+            SDL_LOG_CATEGORY_SYSTEM as c_int,
+            c"SDL revision: %s".as_ptr(),
+            SDL_REVISION.as_ptr(),
+        );
+        done_info = true;
+    }
+}
+unsafe extern "C" fn SDL_QuitMainThread() {
+    SDL_QuitFilesystem();
+    SDL_QuitTicks();
+    SDL_QuitEnvironment();
+    SDL_QuitTLSData();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitSubSystem_REAL(SDL_InitFlags flags) -> bool {
+    let mut current_block: int;
+    let mut flags_initialized: u32 = 0u32;
+    if !SDL_MainIsReady {
+        return SDL_SetError_REAL(
+            c"Application didn't initialize properly, did you include SDL_main.h in the file containing your main() function?"
+                .as_ptr(),
+        );
+    }
+    SDL_InitMainThread();
+    if flags & (SDL_INIT_HAPTIC as SDL_InitFlags | SDL_INIT_JOYSTICK as SDL_InitFlags)
+        != 0
+    {
+        if !SDL_HelperWindowCreate() {
+            current_block = 1;
+        } else {
+            current_block = 2;
+        }
+    } else {
+        current_block = 2;
+    }
+    match current_block {
+        2 => {
+            if flags & SDL_INIT_EVENTS as SDL_InitFlags != 0 {
+                if SDL_ShouldInitSubsystem(SDL_INIT_EVENTS as u32) {
+                    SDL_IncrementSubsystemRefCount(SDL_INIT_EVENTS as u32);
+                    SDL_EventsThreadID = SDL_GetCurrentThreadID_REAL();
+                    if !SDL_InitEvents() {
+                        SDL_DecrementSubsystemRefCount(SDL_INIT_EVENTS as u32);
+                        current_block = 1;
+                    } else {
+                        current_block = 3;
+                    }
+                } else {
+                    SDL_IncrementSubsystemRefCount(SDL_INIT_EVENTS as u32);
+                    current_block = 3;
+                }
+                match current_block {
+                    1 => {}
+                    _ => {
+                        flags_initialized = (flags_initialized as c_uint
+                            | SDL_INIT_EVENTS) as u32;
+                        current_block = 4;
+                    }
+                }
+            } else {
+                current_block = 4;
+            }
+            match current_block {
+                1 => {}
+                _ => {
+                    if flags & SDL_INIT_VIDEO as SDL_InitFlags != 0 {
+                        if SDL_ShouldInitSubsystem(SDL_INIT_VIDEO as u32) {
+                            if !SDL_InitOrIncrementSubsystem(SDL_INIT_EVENTS as u32) {
+                                current_block = 1;
+                            } else {
+                                SDL_IncrementSubsystemRefCount(SDL_INIT_VIDEO as u32);
+                                SDL_VideoThreadID = SDL_GetCurrentThreadID_REAL();
+                                if !SDL_VideoInit(core::ptr::null::<c_char>()) {
+                                    SDL_DecrementSubsystemRefCount(SDL_INIT_VIDEO as u32);
+                                    let saved_error: *mut c_char = SDL_strdup_REAL(
+                                        SDL_GetError_REAL(),
+                                    );
+                                    SDL_QuitSubSystem_REAL(SDL_INIT_EVENTS as SDL_InitFlags);
+                                    if !saved_error.is_null() {
+                                        SDL_SetError_REAL(c"%s".as_ptr(), saved_error);
+                                        SDL_free_REAL(saved_error as *mut c_void);
+                                    }
+                                    current_block = 1;
+                                } else {
+                                    current_block = 5;
+                                }
+                            }
+                        } else {
+                            SDL_IncrementSubsystemRefCount(SDL_INIT_VIDEO as u32);
+                            current_block = 5;
+                        }
+                        match current_block {
+                            1 => {}
+                            _ => {
+                                flags_initialized = (flags_initialized as c_uint
+                                    | SDL_INIT_VIDEO) as u32;
+                                current_block = 6;
+                            }
+                        }
+                    } else {
+                        current_block = 6;
+                    }
+                    match current_block {
+                        1 => {}
+                        _ => {
+                            if flags & SDL_INIT_AUDIO as SDL_InitFlags != 0 {
+                                if SDL_ShouldInitSubsystem(SDL_INIT_AUDIO as u32) {
+                                    if !SDL_InitOrIncrementSubsystem(SDL_INIT_EVENTS as u32) {
+                                        current_block = 1;
+                                    } else {
+                                        SDL_IncrementSubsystemRefCount(SDL_INIT_AUDIO as u32);
+                                        if !SDL_InitAudio(core::ptr::null::<c_char>()) {
+                                            SDL_DecrementSubsystemRefCount(SDL_INIT_AUDIO as u32);
+                                            let saved_error_0: *mut c_char = SDL_strdup_REAL(
+                                                SDL_GetError_REAL(),
+                                            );
+                                            SDL_QuitSubSystem_REAL(SDL_INIT_EVENTS as SDL_InitFlags);
+                                            if !saved_error_0.is_null() {
+                                                SDL_SetError_REAL(c"%s".as_ptr(), saved_error_0);
+                                                SDL_free_REAL(saved_error_0 as *mut c_void);
+                                            }
+                                            current_block = 1;
+                                        } else {
+                                            current_block = 7;
+                                        }
+                                    }
+                                } else {
+                                    SDL_IncrementSubsystemRefCount(SDL_INIT_AUDIO as u32);
+                                    current_block = 7;
+                                }
+                                match current_block {
+                                    1 => {}
+                                    _ => {
+                                        flags_initialized = (flags_initialized as c_uint
+                                            | SDL_INIT_AUDIO) as u32;
+                                        current_block = 8;
+                                    }
+                                }
+                            } else {
+                                current_block = 8;
+                            }
+                            match current_block {
+                                1 => {}
+                                _ => {
+                                    if flags & SDL_INIT_JOYSTICK as SDL_InitFlags != 0 {
+                                        if SDL_ShouldInitSubsystem(SDL_INIT_JOYSTICK as u32) {
+                                            if !SDL_InitOrIncrementSubsystem(SDL_INIT_EVENTS as u32) {
+                                                current_block = 1;
+                                            } else {
+                                                SDL_IncrementSubsystemRefCount(SDL_INIT_JOYSTICK as u32);
+                                                if !SDL_InitJoysticks() {
+                                                    SDL_DecrementSubsystemRefCount(SDL_INIT_JOYSTICK as u32);
+                                                    let saved_error_1: *mut c_char = SDL_strdup_REAL(
+                                                        SDL_GetError_REAL(),
+                                                    );
+                                                    SDL_QuitSubSystem_REAL(SDL_INIT_EVENTS as SDL_InitFlags);
+                                                    if !saved_error_1.is_null() {
+                                                        SDL_SetError_REAL(c"%s".as_ptr(), saved_error_1);
+                                                        SDL_free_REAL(saved_error_1 as *mut c_void);
+                                                    }
+                                                    current_block = 1;
+                                                } else {
+                                                    current_block = 9;
+                                                }
+                                            }
+                                        } else {
+                                            SDL_IncrementSubsystemRefCount(SDL_INIT_JOYSTICK as u32);
+                                            current_block = 9;
+                                        }
+                                        match current_block {
+                                            1 => {}
+                                            _ => {
+                                                flags_initialized = (flags_initialized as c_uint
+                                                    | SDL_INIT_JOYSTICK) as u32;
+                                                current_block = 10;
+                                            }
+                                        }
+                                    } else {
+                                        current_block = 10;
+                                    }
+                                    match current_block {
+                                        1 => {}
+                                        _ => {
+                                            if flags & SDL_INIT_GAMEPAD as SDL_InitFlags != 0 {
+                                                if SDL_ShouldInitSubsystem(SDL_INIT_GAMEPAD as u32) {
+                                                    if !SDL_InitOrIncrementSubsystem(SDL_INIT_JOYSTICK as u32) {
+                                                        current_block = 1;
+                                                    } else {
+                                                        SDL_IncrementSubsystemRefCount(SDL_INIT_GAMEPAD as u32);
+                                                        if !SDL_InitGamepads() {
+                                                            SDL_DecrementSubsystemRefCount(SDL_INIT_GAMEPAD as u32);
+                                                            let saved_error_2: *mut c_char = SDL_strdup_REAL(
+                                                                SDL_GetError_REAL(),
+                                                            );
+                                                            SDL_QuitSubSystem_REAL(SDL_INIT_JOYSTICK as SDL_InitFlags);
+                                                            if !saved_error_2.is_null() {
+                                                                SDL_SetError_REAL(c"%s".as_ptr(), saved_error_2);
+                                                                SDL_free_REAL(saved_error_2 as *mut c_void);
+                                                            }
+                                                            current_block = 1;
+                                                        } else {
+                                                            current_block = 11;
+                                                        }
+                                                    }
+                                                } else {
+                                                    SDL_IncrementSubsystemRefCount(SDL_INIT_GAMEPAD as u32);
+                                                    current_block = 11;
+                                                }
+                                                match current_block {
+                                                    1 => {}
+                                                    _ => {
+                                                        flags_initialized = (flags_initialized as c_uint
+                                                            | SDL_INIT_GAMEPAD) as u32;
+                                                        current_block = 12;
+                                                    }
+                                                }
+                                            } else {
+                                                current_block = 12;
+                                            }
+                                            match current_block {
+                                                1 => {}
+                                                _ => {
+                                                    if flags & SDL_INIT_HAPTIC as SDL_InitFlags != 0 {
+                                                        SDL_SetError_REAL(
+                                                            c"SDL not built with haptic (force feedback) support"
+                                                                .as_ptr(),
+                                                        );
+                                                    } else if flags & SDL_INIT_SENSOR as SDL_InitFlags != 0 {
+                                                        SDL_SetError_REAL(
+                                                            c"SDL not built with sensor support".as_ptr(),
+                                                        );
+                                                    } else if flags & SDL_INIT_CAMERA as SDL_InitFlags != 0 {
+                                                        SDL_SetError_REAL(
+                                                            c"SDL not built with camera support".as_ptr(),
+                                                        );
+                                                    } else {
+                                                        return SDL_ClearError_REAL()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let saved_error_3: *mut c_char = SDL_strdup_REAL(SDL_GetError_REAL());
+    SDL_QuitSubSystem_REAL(flags_initialized as SDL_InitFlags);
+    if !saved_error_3.is_null() {
+        SDL_SetError_REAL(c"%s".as_ptr(), saved_error_3);
+        SDL_free_REAL(saved_error_3 as *mut c_void);
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Init_REAL(SDL_InitFlags flags) -> bool {
+    return SDL_InitSubSystem_REAL(flags);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitSubSystem_REAL(SDL_InitFlags flags) {
+    if flags & SDL_INIT_GAMEPAD as SDL_InitFlags != 0 {
+        if SDL_ShouldQuitSubsystem(SDL_INIT_GAMEPAD as u32) {
+            SDL_QuitGamepads();
+            SDL_QuitSubSystem_REAL(SDL_INIT_JOYSTICK as SDL_InitFlags);
+        }
+        SDL_DecrementSubsystemRefCount(SDL_INIT_GAMEPAD as u32);
+    }
+    if flags & SDL_INIT_JOYSTICK as SDL_InitFlags != 0 {
+        if SDL_ShouldQuitSubsystem(SDL_INIT_JOYSTICK as u32) {
+            SDL_QuitJoysticks();
+            SDL_QuitSubSystem_REAL(SDL_INIT_EVENTS as SDL_InitFlags);
+        }
+        SDL_DecrementSubsystemRefCount(SDL_INIT_JOYSTICK as u32);
+    }
+    if flags & SDL_INIT_AUDIO as SDL_InitFlags != 0 {
+        if SDL_ShouldQuitSubsystem(SDL_INIT_AUDIO as u32) {
+            SDL_QuitAudio();
+            SDL_QuitSubSystem_REAL(SDL_INIT_EVENTS as SDL_InitFlags);
+        }
+        SDL_DecrementSubsystemRefCount(SDL_INIT_AUDIO as u32);
+    }
+    if flags & SDL_INIT_VIDEO as SDL_InitFlags != 0 {
+        if SDL_ShouldQuitSubsystem(SDL_INIT_VIDEO as u32) {
+            SDL_QuitRender();
+            SDL_VideoQuit();
+            SDL_VideoThreadID = 0 as SDL_ThreadID;
+            SDL_QuitSubSystem_REAL(SDL_INIT_EVENTS as SDL_InitFlags);
+        }
+        SDL_DecrementSubsystemRefCount(SDL_INIT_VIDEO as u32);
+    }
+    if flags & SDL_INIT_EVENTS as SDL_InitFlags != 0 {
+        if SDL_ShouldQuitSubsystem(SDL_INIT_EVENTS as u32) {
+            SDL_QuitEvents();
+            SDL_EventsThreadID = 0 as SDL_ThreadID;
+        }
+        SDL_DecrementSubsystemRefCount(SDL_INIT_EVENTS as u32);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WasInit_REAL(mut SDL_InitFlags flags) -> SDL_InitFlags {
+    let mut i: c_int = 0;
+    let mut num_subsystems: c_int = (core::mem::size_of::<[u8; 32]>() as usize)
+        .wrapping_div(core::mem::size_of::<u8>() as usize) as c_int;
+    let mut initialized: u32 = 0u32;
+    if SDL_HasExactlyOneBitSet32(flags as u32) {
+        let subsystem_index: c_int = SDL_MostSignificantBitIndex32(flags as u32);
+        return if SDL_SubsystemRefCount[subsystem_index as usize] as c_int != 0 {
+            flags
+        } else {
+            0 as SDL_InitFlags
+        };
+    }
+    if flags == 0 {
+        flags = SDL_ALL_SUBSYSTEM_FLAGS as SDL_InitFlags;
+    }
+    num_subsystems = if num_subsystems
+        < SDL_MostSignificantBitIndex32(flags as u32) + 1i32
+    {
+        num_subsystems
+    } else {
+        SDL_MostSignificantBitIndex32(flags as u32) + 1i32
+    };
+    i = 0i32;
+    while i < num_subsystems {
+        if flags & 1 as SDL_InitFlags != 0
+            && SDL_SubsystemRefCount[i as usize] as c_int > 0i32
+        {
+            initialized |= ((1i32) << i) as u32;
+        }
+        flags >>= 1i32;
+        i += 1;
+    }
+    return initialized as SDL_InitFlags;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Quit_REAL() {
+    SDL_bInMainQuit = true;
+    SDL_HelperWindowDestroy();
+    SDL_QuitSubSystem_REAL(SDL_ALL_SUBSYSTEM_FLAGS as SDL_InitFlags);
+    SDL_CleanupTrays();
+    SDL_QuitTimers();
+    SDL_QuitAsyncIO();
+    SDL_SetObjectsInvalid();
+    SDL_AssertionsQuit();
+    SDL_QuitPixelFormatDetails();
+    SDL_QuitCPUInfo();
+    memset(
+        &raw mut SDL_SubsystemRefCount as *mut u8 as *mut c_void,
+        0i32,
+        core::mem::size_of::<[u8; 32]>() as usize,
+    );
+    SDL_QuitLog();
+    SDL_QuitHints();
+    SDL_QuitProperties();
+    SDL_QuitMainThread();
+    SDL_bInMainQuit = false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetVersion_REAL() -> c_int {
+    return SDL_VERSION;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRevision_REAL() -> *const c_char {
+    return SDL_REVISION.as_ptr();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPlatform_REAL() -> *const c_char {
+    return c"Windows".as_ptr();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsTablet_REAL() -> bool {
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsTV_REAL() -> bool {
+    return false;
+}
+unsafe extern "C" fn SDL_DetectSandbox() -> SDL_Sandbox {
+    return SDL_SANDBOX_NONE;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetSandbox_REAL() -> SDL_Sandbox {
+    static mut sandbox: SDL_Sandbox = SDL_SANDBOX_NONE;
+    static mut sandbox_initialized: bool = false;
+    if !sandbox_initialized {
+        sandbox = SDL_DetectSandbox();
+        sandbox_initialized = true;
+    }
+    return sandbox;
+}

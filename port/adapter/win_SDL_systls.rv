@@ -1,0 +1,90 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/windows/SDL_systls.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn TlsAlloc() -> DWORD;
+    fn TlsGetValue(DWORD dwTlsIndex) -> LPVOID;
+    fn TlsSetValue(DWORD dwTlsIndex, LPVOID lpTlsValue) -> WINBOOL;
+    fn TlsFree(DWORD dwTlsIndex) -> WINBOOL;
+    fn WIN_SetError(*const c_char prefix) -> bool;
+    fn SDL_Generic_InitTLSData();
+    fn SDL_Generic_GetTLSData() -> *mut SDL_TLSData;
+    fn SDL_Generic_SetTLSData(*mut SDL_TLSData data) -> bool;
+    fn SDL_Generic_QuitTLSData();
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_TLSData {
+    pub c_int limit,
+    pub [SDL_systls_Layout; 0] array,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_systls_Layout {
+    pub *mut c_void data,
+    pub option<unsafe extern "C" fn(*mut c_void)> destructor,
+}
+pub const TLS_OUT_OF_INDEXES: DWORD = 0xffffffffu32 as DWORD;
+static mut thread_local_storage: DWORD = TLS_OUT_OF_INDEXES;
+static mut generic_local_storage: bool = false;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_InitTLSData() {
+    if thread_local_storage == TLS_OUT_OF_INDEXES && !generic_local_storage {
+        thread_local_storage = TlsAlloc();
+        if thread_local_storage == TLS_OUT_OF_INDEXES {
+            SDL_Generic_InitTLSData();
+            generic_local_storage = true;
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetTLSData() -> *mut SDL_TLSData {
+    if generic_local_storage {
+        return SDL_Generic_GetTLSData();
+    }
+    if thread_local_storage != TLS_OUT_OF_INDEXES {
+        return TlsGetValue(thread_local_storage) as *mut SDL_TLSData;
+    }
+    return core::ptr::null_mut::<SDL_TLSData>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_SetTLSData(*mut SDL_TLSData data) -> bool {
+    if generic_local_storage {
+        return SDL_Generic_SetTLSData(data);
+    }
+    if TlsSetValue(thread_local_storage, data as LPVOID) == 0 {
+        return WIN_SetError(c"TlsSetValue()".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_QuitTLSData() {
+    if generic_local_storage {
+        SDL_Generic_QuitTLSData();
+        generic_local_storage = false;
+    } else if thread_local_storage != TLS_OUT_OF_INDEXES {
+        TlsFree(thread_local_storage);
+        thread_local_storage = TLS_OUT_OF_INDEXES;
+    }
+}

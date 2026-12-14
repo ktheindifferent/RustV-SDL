@@ -1,0 +1,81 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/misc/windows/SDL_sysurl.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn WIN_SetErrorFromHRESULT(*const c_char prefix, HRESULT hr) -> bool;
+    fn WIN_SetError(*const c_char prefix) -> bool;
+    fn WIN_CoInitialize() -> HRESULT;
+    fn WIN_CoUninitialize();
+    fn ShellExecuteW(
+        HWND hwnd,
+        LPCWSTR lpOperation,
+        LPCWSTR lpFile,
+        LPCWSTR lpParameters,
+        LPCWSTR lpDirectory,
+        INT nShowCmd,
+    ) -> HINSTANCE;
+}
+pub const SW_SHOWNORMAL: c_int = 1i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_OpenURL(*const c_char url) -> bool {
+    let mut wurl: *mut WCHAR = core::ptr::null_mut::<WCHAR>();
+    let mut rc: HINSTANCE = core::ptr::null_mut::<HINSTANCE__>();
+    let hr: HRESULT = WIN_CoInitialize() as HRESULT;
+    if hr < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(c"CoInitialize failed".as_ptr(), hr);
+    }
+    wurl = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        url,
+        SDL_strlen_REAL(url).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if wurl.is_null() {
+        WIN_CoUninitialize();
+        return false;
+    }
+    rc = ShellExecuteW(
+        core::ptr::null_mut::<HWND__>(),
+        wide!("open")
+            as LPCWSTR,
+        wurl as LPCWSTR,
+        core::ptr::null::<WCHAR>(),
+        core::ptr::null::<WCHAR>(),
+        SW_SHOWNORMAL,
+    );
+    SDL_free_REAL(wurl as *mut c_void);
+    WIN_CoUninitialize();
+    if rc <= 32i32 as HINSTANCE {
+        return WIN_SetError(c"Couldn't open given URL.".as_ptr());
+    }
+    return true;
+}

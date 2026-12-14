@@ -1,0 +1,667 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/filesystem/windows/SDL_sysfilesystem.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+/*
+  The two functions below (prefixed with `xdg_`) have been copied from:
+  https://gitlab.freedesktop.org/xdg/xdg-user-dirs/-/blob/master/xdg-user-dir-lookup.c
+  and have been adapted to work with SDL. They are licensed under the following
+  terms:
+
+  Copyright (c) 2007 Red Hat, Inc.
+
+  Permission is hereby granted, free of charge, to any person
+  obtaining a copy of this software and associated documentation files
+  (the "Software"), to deal in the Software without restriction,
+  including without limitation the rights to use, copy, modify, merge,
+  publish, distribute, sublicense, and/or sell copies of the Software,
+  and to permit persons to whom the Software is furnished to do so,
+  subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be
+  included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+  BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+  ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+  CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memmove(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_wcslcat_REAL(*mut wchar_t dst, *const wchar_t src, usize maxlen) -> usize;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcat_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strrchr_REAL(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn GetLastError() -> DWORD;
+    fn CreateDirectoryW(
+        LPCWSTR lpPathName,
+        LPSECURITY_ATTRIBUTES lpSecurityAttributes,
+    ) -> WINBOOL;
+    fn LoadLibraryW(LPCWSTR lpLibFileName) -> HMODULE;
+    fn FreeLibrary(HMODULE hLibModule) -> WINBOOL;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR lpBuffer) -> DWORD;
+    fn WIN_SetErrorFromHRESULT(*const c_char prefix, HRESULT hr) -> bool;
+    fn WIN_SetError(*const c_char prefix) -> bool;
+    fn WIN_GetModulePath(HMODULE handle) -> *mut c_char;
+    fn SHGetFolderPathW(
+        HWND hwnd,
+        c_int csidl,
+        HANDLE hToken,
+        DWORD dwFlags,
+        LPWSTR pszPath,
+    ) -> HRESULT;
+}
+pub const SHGFP_TYPE_CURRENT: SDL_sysfilesystem_Layout = 0;
+pub type pfnSHGetKnownFolderPath = option<
+    unsafe extern "C" fn(*const GUID, DWORD, HANDLE, *mut PWSTR) -> HRESULT,
+>;
+pub type PWSTR = *mut WCHAR;
+pub type SDL_sysfilesystem_Layout = c_uint;
+pub const MAX_PATH: c_int = 260i32;
+pub const CSIDL_FLAG_CREATE: c_int = 0x8000i32;
+pub const CSIDL_PERSONAL: c_int = 0x5i32;
+pub const CSIDL_MYPICTURES: c_int = 0x27i32;
+pub const CSIDL_APPDATA: c_int = 0x1ai32;
+pub const CSIDL_MYMUSIC: c_int = 0xdi32;
+pub const CSIDL_MYVIDEO: c_int = 0xei32;
+pub const CSIDL_DESKTOP: c_int = 0i32;
+pub const CSIDL_MYDOCUMENTS: c_int = CSIDL_PERSONAL;
+pub const CSIDL_TEMPLATES: c_int = 0x15i32;
+pub const CSIDL_PROFILE: c_int = 0x28i32;
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Profile: GUID = _GUID {
+    Data1: 0x5e6c858fu32,
+    Data2: 0xe22u16,
+    Data3: 0x4760u16,
+    Data4: [
+        0x9ai32 as c_uchar,
+        0xfei32 as c_uchar,
+        0xeai32 as c_uchar,
+        0x33i32 as c_uchar,
+        0x17i32 as c_uchar,
+        0xb6i32 as c_uchar,
+        0x71i32 as c_uchar,
+        0x73i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Desktop: GUID = _GUID {
+    Data1: 0xb4bfcc3au32,
+    Data2: 0xdb2cu16,
+    Data3: 0x424cu16,
+    Data4: [
+        0xb0i32 as c_uchar,
+        0x29i32 as c_uchar,
+        0x7fi32 as c_uchar,
+        0xe9i32 as c_uchar,
+        0x9ai32 as c_uchar,
+        0x87i32 as c_uchar,
+        0xc6i32 as c_uchar,
+        0x41i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Documents: GUID = _GUID {
+    Data1: 0xfdd39ad0u32,
+    Data2: 0x238fu16,
+    Data3: 0x46afu16,
+    Data4: [
+        0xadi32 as c_uchar,
+        0xb4i32 as c_uchar,
+        0x6ci32 as c_uchar,
+        0x85i32 as c_uchar,
+        0x48i32 as c_uchar,
+        0x3i32 as c_uchar,
+        0x69i32 as c_uchar,
+        0xc7i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Downloads: GUID = _GUID {
+    Data1: 0x374de290u32,
+    Data2: 0x123fu16,
+    Data3: 0x4565u16,
+    Data4: [
+        0x91i32 as c_uchar,
+        0x64i32 as c_uchar,
+        0x39i32 as c_uchar,
+        0xc4i32 as c_uchar,
+        0x92i32 as c_uchar,
+        0x5ei32 as c_uchar,
+        0x46i32 as c_uchar,
+        0x7bi32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Music: GUID = _GUID {
+    Data1: 0x4bd8d571u32,
+    Data2: 0x6d19u16,
+    Data3: 0x48d3u16,
+    Data4: [
+        0xbei32 as c_uchar,
+        0x97i32 as c_uchar,
+        0x42i32 as c_uchar,
+        0x22i32 as c_uchar,
+        0x20i32 as c_uchar,
+        0x8i32 as c_uchar,
+        0xei32 as c_uchar,
+        0x43i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Pictures: GUID = _GUID {
+    Data1: 0x33e28130u32,
+    Data2: 0x4e1eu16,
+    Data3: 0x4676u16,
+    Data4: [
+        0x83i32 as c_uchar,
+        0x5ai32 as c_uchar,
+        0x98i32 as c_uchar,
+        0x39i32 as c_uchar,
+        0x5ci32 as c_uchar,
+        0x3bi32 as c_uchar,
+        0xc3i32 as c_uchar,
+        0xbbi32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_SavedGames: GUID = _GUID {
+    Data1: 0x4c5c32ffu32,
+    Data2: 0xbb9du16,
+    Data3: 0x43b0u16,
+    Data4: [
+        0xb5i32 as c_uchar,
+        0xb4i32 as c_uchar,
+        0x2di32 as c_uchar,
+        0x72i32 as c_uchar,
+        0xe5i32 as c_uchar,
+        0x4ei32 as c_uchar,
+        0xaai32 as c_uchar,
+        0xa4i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Screenshots: GUID = _GUID {
+    Data1: 0xb7bede81u32,
+    Data2: 0xdf94u16,
+    Data3: 0x4682u16,
+    Data4: [
+        0xa7i32 as c_uchar,
+        0xd8i32 as c_uchar,
+        0x57i32 as c_uchar,
+        0xa5i32 as c_uchar,
+        0x26i32 as c_uchar,
+        0x20i32 as c_uchar,
+        0xb8i32 as c_uchar,
+        0x6fi32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Templates: GUID = _GUID {
+    Data1: 0xa63293e8u32,
+    Data2: 0x664eu16,
+    Data3: 0x48dbu16,
+    Data4: [
+        0xa0i32 as c_uchar,
+        0x79i32 as c_uchar,
+        0xdfi32 as c_uchar,
+        0x75i32 as c_uchar,
+        0x9ei32 as c_uchar,
+        0x5i32 as c_uchar,
+        0x9i32 as c_uchar,
+        0xf7i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_FOLDERID_Videos: GUID = _GUID {
+    Data1: 0x18989b1du32,
+    Data2: 0x99b5u16,
+    Data3: 0x455bu16,
+    Data4: [
+        0x84i32 as c_uchar,
+        0x1ci32 as c_uchar,
+        0xabi32 as c_uchar,
+        0x7ci32 as c_uchar,
+        0x74i32 as c_uchar,
+        0xe4i32 as c_uchar,
+        0xddi32 as c_uchar,
+        0xfci32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetBasePath() -> *mut c_char {
+    let path: *mut c_char = WIN_GetModulePath(core::ptr::null_mut::<HINSTANCE__>());
+    if path.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    let mut ptr: *mut c_char = SDL_strrchr_REAL(path, '\\' as i32);
+    *ptr.offset(1i32 as isize) = '\0' as i32 as c_char;
+    ptr = SDL_realloc_REAL(
+        path as *mut c_void,
+        (ptr.offset_from(path) as c_longlong as usize).wrapping_add(2usize),
+    ) as *mut c_char;
+    return if !ptr.is_null() { ptr } else { path };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetExeName() -> *mut c_char {
+    let path: *mut c_char = WIN_GetModulePath(core::ptr::null_mut::<HINSTANCE__>());
+    if path.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    let mut ptr: *mut c_char = SDL_strrchr_REAL(path, '\\' as i32);
+    let slen: usize = SDL_strlen_REAL(ptr) as usize;
+    memmove(path as *mut c_void, ptr.offset(1i32 as isize) as *const c_void, slen);
+    ptr = SDL_realloc_REAL(path as *mut c_void, slen) as *mut c_char;
+    return if !ptr.is_null() { ptr } else { path };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetPrefPath(
+    *const c_char org,
+    *const c_char app,
+) -> *mut c_char {
+    let mut hr: HRESULT = E_FAIL;
+    let mut path: [WCHAR; 260] = [0; 260];
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut worg: *mut WCHAR = core::ptr::null_mut::<WCHAR>();
+    let mut wapp: *mut WCHAR = core::ptr::null_mut::<WCHAR>();
+    let mut new_wpath_len: usize = 0usize;
+    let mut api_result: BOOL = FALSE;
+    hr = SHGetFolderPathW(
+        core::ptr::null_mut::<HWND__>(),
+        CSIDL_APPDATA | CSIDL_FLAG_CREATE,
+        NULL,
+        0 as DWORD,
+        &raw mut path as LPWSTR,
+    );
+    if !(hr >= 0 as HRESULT) {
+        WIN_SetErrorFromHRESULT(c"Couldn't locate our prefpath".as_ptr(), hr);
+        return core::ptr::null_mut::<c_char>();
+    }
+    worg = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        org,
+        SDL_strlen_REAL(org).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if worg.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    wapp = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        app,
+        SDL_strlen_REAL(app).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if wapp.is_null() {
+        SDL_free_REAL(worg as *mut c_void);
+        return core::ptr::null_mut::<c_char>();
+    }
+    new_wpath_len = SDL_wcslen_REAL(worg)
+        .wrapping_add(SDL_wcslen_REAL(wapp))
+        .wrapping_add(SDL_wcslen_REAL(&raw mut path as *mut WCHAR))
+        .wrapping_add(3usize);
+    if new_wpath_len.wrapping_add(1usize) > MAX_PATH as usize {
+        SDL_free_REAL(worg as *mut c_void);
+        SDL_free_REAL(wapp as *mut c_void);
+        WIN_SetError(c"Path too long.".as_ptr());
+        return core::ptr::null_mut::<c_char>();
+    }
+    if *worg != 0 {
+        SDL_wcslcat_REAL(
+            &raw mut path as *mut wchar_t,
+            wide!("\\")
+                as *const wchar_t,
+            (core::mem::size_of::<[WCHAR; 260]>() as usize)
+                .wrapping_div(core::mem::size_of::<WCHAR>() as usize),
+        );
+        SDL_wcslcat_REAL(
+            &raw mut path as *mut wchar_t,
+            worg,
+            (core::mem::size_of::<[WCHAR; 260]>() as usize)
+                .wrapping_div(core::mem::size_of::<WCHAR>() as usize),
+        );
+    }
+    SDL_free_REAL(worg as *mut c_void);
+    api_result = CreateDirectoryW(
+        &raw mut path as *mut WCHAR as LPCWSTR,
+        core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+    ) as BOOL;
+    if api_result == FALSE {
+        if GetLastError() != 183 as DWORD {
+            SDL_free_REAL(wapp as *mut c_void);
+            WIN_SetError(c"Couldn't create a prefpath.".as_ptr());
+            return core::ptr::null_mut::<c_char>();
+        }
+    }
+    SDL_wcslcat_REAL(
+        &raw mut path as *mut wchar_t,
+        wide!("\\")
+            as *const wchar_t,
+        (core::mem::size_of::<[WCHAR; 260]>() as usize)
+            .wrapping_div(core::mem::size_of::<WCHAR>() as usize),
+    );
+    SDL_wcslcat_REAL(
+        &raw mut path as *mut wchar_t,
+        wapp,
+        (core::mem::size_of::<[WCHAR; 260]>() as usize)
+            .wrapping_div(core::mem::size_of::<WCHAR>() as usize),
+    );
+    SDL_free_REAL(wapp as *mut c_void);
+    api_result = CreateDirectoryW(
+        &raw mut path as *mut WCHAR as LPCWSTR,
+        core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+    ) as BOOL;
+    if api_result == FALSE {
+        if GetLastError() != 183 as DWORD {
+            WIN_SetError(c"Couldn't create a prefpath.".as_ptr());
+            return core::ptr::null_mut::<c_char>();
+        }
+    }
+    SDL_wcslcat_REAL(
+        &raw mut path as *mut wchar_t,
+        wide!("\\")
+            as *const wchar_t,
+        (core::mem::size_of::<[WCHAR; 260]>() as usize)
+            .wrapping_div(core::mem::size_of::<WCHAR>() as usize),
+    );
+    result = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        &raw mut path as *mut WCHAR as *const c_char,
+        SDL_wcslen_REAL(&raw mut path as *mut WCHAR)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetUserFolder(SDL_Folder folder) -> *mut c_char {
+    let mut current_block: int;
+    let lib: HMODULE = LoadLibraryW(
+        wide!("Shell32.dll") as LPCWSTR,
+    );
+    let mut pSHGetKnownFolderPath: pfnSHGetKnownFolderPath = none();
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    if !lib.is_null() {
+        pSHGetKnownFolderPath = core::mem::transmute::<
+            FARPROC,
+            pfnSHGetKnownFolderPath,
+        >(GetProcAddress(lib, b"SHGetKnownFolderPath\0" as *const u8 as LPCSTR));
+    }
+    if is_some(pSHGetKnownFolderPath) {
+        let mut r#type: GUID = _GUID {
+            Data1: 0,
+            Data2: 0,
+            Data3: 0,
+            Data4: [0; 8],
+        };
+        let mut hr: HRESULT = 0;
+        let mut path: *mut wchar_t = core::ptr::null_mut::<wchar_t>();
+        match folder as c_uint {
+            0 => {
+                r#type = SDL_FOLDERID_Profile;
+                current_block = 1;
+            }
+            1 => {
+                r#type = SDL_FOLDERID_Desktop;
+                current_block = 1;
+            }
+            2 => {
+                r#type = SDL_FOLDERID_Documents;
+                current_block = 1;
+            }
+            3 => {
+                r#type = SDL_FOLDERID_Downloads;
+                current_block = 1;
+            }
+            4 => {
+                r#type = SDL_FOLDERID_Music;
+                current_block = 1;
+            }
+            5 => {
+                r#type = SDL_FOLDERID_Pictures;
+                current_block = 1;
+            }
+            6 => {
+                SDL_SetError_REAL(c"Public share unavailable on Windows".as_ptr());
+                current_block = 2;
+            }
+            7 => {
+                r#type = SDL_FOLDERID_SavedGames;
+                current_block = 1;
+            }
+            8 => {
+                r#type = SDL_FOLDERID_Screenshots;
+                current_block = 1;
+            }
+            9 => {
+                r#type = SDL_FOLDERID_Templates;
+                current_block = 1;
+            }
+            10 => {
+                r#type = SDL_FOLDERID_Videos;
+                current_block = 1;
+            }
+            _ => {
+                SDL_SetError_REAL(c"Invalid SDL_Folder: %d".as_ptr(), folder as c_int);
+                current_block = 2;
+            }
+        }
+        match current_block {
+            2 => {}
+            _ => {
+                hr = pSHGetKnownFolderPath
+                    .unwrap_or_else(|| abort_process())(
+                    &raw mut r#type,
+                    0x8000 as DWORD,
+                    NULL,
+                    &raw mut path,
+                );
+                if hr >= 0 as HRESULT {
+                    result = SDL_iconv_string_REAL(
+                        c"UTF-8".as_ptr(),
+                        c"UTF-16LE".as_ptr(),
+                        path as *const c_char,
+                        SDL_wcslen_REAL(path)
+                            .wrapping_add(1usize)
+                            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+                    );
+                } else {
+                    WIN_SetErrorFromHRESULT(c"Couldn't get folder".as_ptr(), hr);
+                }
+                current_block = 3;
+            }
+        }
+    } else {
+        let mut type_1: c_int = 0;
+        let mut hr_0: HRESULT = 0;
+        let mut path_0: [wchar_t; 260] = [0; 260];
+        match folder as c_uint {
+            0 => {
+                type_1 = CSIDL_PROFILE;
+                current_block = 4;
+            }
+            1 => {
+                type_1 = CSIDL_DESKTOP;
+                current_block = 4;
+            }
+            2 => {
+                type_1 = CSIDL_MYDOCUMENTS;
+                current_block = 4;
+            }
+            3 => {
+                SDL_SetError_REAL(c"Downloads folder unavailable before Vista".as_ptr());
+                current_block = 2;
+            }
+            4 => {
+                type_1 = CSIDL_MYMUSIC;
+                current_block = 4;
+            }
+            5 => {
+                type_1 = CSIDL_MYPICTURES;
+                current_block = 4;
+            }
+            6 => {
+                SDL_SetError_REAL(c"Public share unavailable on Windows".as_ptr());
+                current_block = 2;
+            }
+            7 => {
+                SDL_SetError_REAL(c"Saved games unavailable before Vista".as_ptr());
+                current_block = 2;
+            }
+            8 => {
+                SDL_SetError_REAL(
+                    c"Screenshots folder unavailable before Vista".as_ptr(),
+                );
+                current_block = 2;
+            }
+            9 => {
+                type_1 = CSIDL_TEMPLATES;
+                current_block = 4;
+            }
+            10 => {
+                type_1 = CSIDL_MYVIDEO;
+                current_block = 4;
+            }
+            _ => {
+                SDL_SetError_REAL(
+                    c"Unsupported SDL_Folder on Windows before Vista: %d".as_ptr(),
+                    folder as c_int,
+                );
+                current_block = 2;
+            }
+        }
+        match current_block {
+            2 => {}
+            _ => {
+                type_1 |= CSIDL_FLAG_CREATE;
+                hr_0 = SHGetFolderPathW(
+                    core::ptr::null_mut::<HWND__>(),
+                    type_1,
+                    NULL,
+                    SHGFP_TYPE_CURRENT as c_int as DWORD,
+                    &raw mut path_0 as LPWSTR,
+                );
+                if hr_0 >= 0 as HRESULT {
+                    result = SDL_iconv_string_REAL(
+                        c"UTF-8".as_ptr(),
+                        c"UTF-16LE".as_ptr(),
+                        &raw mut path_0 as *mut wchar_t as *const c_char,
+                        SDL_wcslen_REAL(&raw mut path_0 as *mut wchar_t)
+                            .wrapping_add(1usize)
+                            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+                    );
+                } else {
+                    WIN_SetErrorFromHRESULT(c"Couldn't get folder".as_ptr(), hr_0);
+                }
+                current_block = 3;
+            }
+        }
+    }
+    match current_block {
+        3 => {
+            if !result.is_null() {
+                let newresult: *mut c_char = SDL_realloc_REAL(
+                    result as *mut c_void,
+                    SDL_strlen_REAL(result).wrapping_add(2usize),
+                ) as *mut c_char;
+                if newresult.is_null() {
+                    SDL_free_REAL(result as *mut c_void);
+                    result = core::ptr::null_mut::<c_char>();
+                } else {
+                    result = newresult;
+                    SDL_strlcat_REAL(
+                        result,
+                        b"\\\0" as *const u8 as *const c_char,
+                        SDL_strlen_REAL(result).wrapping_add(2usize),
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    if !lib.is_null() {
+        FreeLibrary(lib);
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetCurrentDirectory() -> *mut c_char {
+    let mut wstr: *mut WCHAR = core::ptr::null_mut::<WCHAR>();
+    let mut buflen: DWORD = 0 as DWORD;
+    loop {
+        let bw: DWORD = GetCurrentDirectoryW(buflen, wstr as LPWSTR) as DWORD;
+        if bw == 0 as DWORD {
+            WIN_SetError(c"GetCurrentDirectoryW failed".as_ptr());
+            return core::ptr::null_mut::<c_char>();
+        } else if bw < buflen {
+            if bw == 0 as DWORD
+                || *wstr.offset(bw.wrapping_sub(1 as DWORD) as isize) as c_int
+                    != '\\' as i32
+            {
+                *wstr.offset(bw as isize) = '\\' as i32 as WCHAR;
+                *wstr.offset(bw.wrapping_add(1 as DWORD) as isize) = '\0' as i32
+                    as WCHAR;
+            }
+            break;
+        } else {
+            let ptr: *mut c_void = SDL_realloc_REAL(
+                wstr as *mut c_void,
+                (bw.wrapping_add(1 as DWORD) as usize)
+                    .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+            );
+            if ptr.is_null() {
+                SDL_free_REAL(wstr as *mut c_void);
+                return core::ptr::null_mut::<c_char>();
+            }
+            wstr = ptr as *mut WCHAR;
+            buflen = bw;
+        }
+    }
+    let retval: *mut c_char = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        wstr as *const c_char,
+        SDL_wcslen_REAL(wstr)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    SDL_free_REAL(wstr as *mut c_void);
+    return retval;
+}

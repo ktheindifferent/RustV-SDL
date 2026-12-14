@@ -1,0 +1,3685 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/audio/SDL_audio.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct SDL_PrivateAudioData {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_aligned_alloc_REAL(usize alignment, usize size) -> *mut c_void;
+    fn SDL_aligned_free_REAL(*mut c_void mem);
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strchr_REAL(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_atoi_REAL(*const c_char str) -> c_int;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strcasecmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_CompareAndSwapAtomicInt_REAL(
+        *mut SDL_AtomicInt a,
+        c_int oldval,
+        c_int newval,
+    ) -> bool;
+    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_AddAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicPointer_REAL(*mut *mut c_void a) -> *mut c_void;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetBooleanProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool default_value,
+    ) -> bool;
+    fn _beginthreadex(
+        *mut c_void _Security,
+        c_uint _StackSize,
+        _beginthreadex_proc_type _StartAddress,
+        *mut c_void _ArgList,
+        c_uint _InitFlag,
+        *mut c_uint _ThrdAddr,
+    ) -> usize;
+    fn _endthreadex(c_uint _Retval) -> !;
+    fn SDL_CreateThreadRuntime_REAL(
+        SDL_ThreadFunction r#fn,
+        *const c_char name,
+        *mut c_void data,
+        SDL_FunctionPointer pfnBeginThread,
+        SDL_FunctionPointer pfnEndThread,
+    ) -> *mut SDL_Thread;
+    fn SDL_SetCurrentThreadPriority_REAL(SDL_ThreadPriority priority) -> bool;
+    fn SDL_WaitThread_REAL(*mut SDL_Thread thread, *mut c_int status);
+    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
+    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_CreateRWLock_REAL() -> *mut SDL_RWLock;
+    fn SDL_LockRWLockForReading_REAL(*mut SDL_RWLock rwlock);
+    fn SDL_LockRWLockForWriting_REAL(*mut SDL_RWLock rwlock);
+    fn SDL_UnlockRWLock_REAL(*mut SDL_RWLock rwlock);
+    fn SDL_DestroyRWLock_REAL(*mut SDL_RWLock rwlock);
+    fn SDL_CreateCondition_REAL() -> *mut SDL_Condition;
+    fn SDL_DestroyCondition_REAL(*mut SDL_Condition cond);
+    fn SDL_BroadcastCondition_REAL(*mut SDL_Condition cond);
+    fn SDL_WaitCondition_REAL(*mut SDL_Condition cond, *mut SDL_Mutex mutex);
+    fn SDL_CreateAudioStream_REAL(
+        *const SDL_AudioSpec src_spec,
+        *const SDL_AudioSpec dst_spec,
+    ) -> *mut SDL_AudioStream;
+    fn SDL_PutAudioStreamData_REAL(
+        *mut SDL_AudioStream stream,
+        *const c_void buf,
+        c_int len,
+    ) -> bool;
+    fn SDL_SetAudioStreamGetCallback_REAL(
+        *mut SDL_AudioStream stream,
+        SDL_AudioStreamCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_SetAudioStreamPutCallback_REAL(
+        *mut SDL_AudioStream stream,
+        SDL_AudioStreamCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_DestroyAudioStream_REAL(*mut SDL_AudioStream stream);
+    fn SDL_MixAudio_REAL(
+        *mut u8 dst,
+        *const u8 src,
+        SDL_AudioFormat format,
+        u32 len,
+        c_float volume,
+    ) -> bool;
+    fn SDL_GetSIMDAlignment_REAL() -> usize;
+    fn SDL_PushEvent_REAL(*mut SDL_Event event) -> bool;
+    fn SDL_EventEnabled_REAL(u32 r#type) -> bool;
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_RunOnMainThread_REAL(
+        SDL_MainThreadCallback callback,
+        *mut c_void userdata,
+        bool wait_complete,
+    ) -> bool;
+    fn SDL_Delay_REAL(u32 ms);
+    fn SDL_GetPersistentString(*const c_char string) -> *const c_char;
+    fn SDL_DebugLogBackend(*const c_char subsystem, *const c_char backend);
+    fn SDL_CreateHashTable(
+        c_int estimated_capacity,
+        bool threadsafe,
+        SDL_HashCallback hash,
+        SDL_HashKeyMatchCallback keymatch,
+        SDL_HashDestroyCallback destroy,
+        *mut c_void userdata,
+    ) -> *mut SDL_HashTable;
+    fn SDL_DestroyHashTable(*mut SDL_HashTable table);
+    fn SDL_InsertIntoHashTable(
+        *mut SDL_HashTable table,
+        *const c_void key,
+        *const c_void value,
+        bool replace,
+    ) -> bool;
+    fn SDL_FindInHashTable(
+        *const SDL_HashTable table,
+        *const c_void key,
+        *mut *const c_void value,
+    ) -> bool;
+    fn SDL_RemoveFromHashTable(*mut SDL_HashTable table, *const c_void key) -> bool;
+    fn SDL_IterateHashTable(
+        *const SDL_HashTable table,
+        SDL_HashTableIterateCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_KeyMatchID(*mut c_void unused, *const c_void a, *const c_void b) -> bool;
+    fn SDL_ChooseAudioConverters();
+    fn SDL_SetupAudioResampler();
+    fn ConvertAudio(
+        c_int num_frames,
+        *const c_void src,
+        SDL_AudioFormat src_format,
+        c_int src_channels,
+        *const c_int src_map,
+        *mut c_void dst,
+        SDL_AudioFormat dst_format,
+        c_int dst_channels,
+        *const c_int dst_map,
+        *mut c_void scratch,
+        c_float gain,
+    );
+    fn SDL_GetAudioStreamDataAdjustGain(
+        *mut SDL_AudioStream stream,
+        *mut c_void voidbuf,
+        c_int len,
+        c_float extra_gain,
+    ) -> c_int;
+    fn SetAudioStreamChannelMap(
+        *mut SDL_AudioStream stream,
+        *const SDL_AudioSpec spec,
+        *mut *mut c_int stream_chmap,
+        *const c_int chmap,
+        c_int channels,
+        c_int isinput,
+    ) -> bool;
+    static mut WASAPI_bootstrap: AudioBootStrap;
+    static mut DSOUND_bootstrap: AudioBootStrap;
+    static mut DISKAUDIO_bootstrap: AudioBootStrap;
+    static mut DUMMYAUDIO_bootstrap: AudioBootStrap;
+}
+pub const SDL_AUDIO_F32BE: SDL_AudioFormat = 37152;
+pub const SDL_AUDIO_F32LE: SDL_AudioFormat = 33056;
+pub const SDL_AUDIO_S32BE: SDL_AudioFormat = 36896;
+pub const SDL_AUDIO_S32LE: SDL_AudioFormat = 32800;
+pub const SDL_AUDIO_S16BE: SDL_AudioFormat = 36880;
+pub const SDL_AUDIO_S16LE: SDL_AudioFormat = 32784;
+pub const SDL_AUDIO_S8: SDL_AudioFormat = 32776;
+pub const SDL_AUDIO_U8: SDL_AudioFormat = 8;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioStream {
+    pub *mut SDL_Mutex lock,
+    pub SDL_PropertiesID props,
+    pub SDL_AudioStreamCallback get_callback,
+    pub *mut c_void get_callback_userdata,
+    pub SDL_AudioStreamCallback put_callback,
+    pub *mut c_void put_callback_userdata,
+    pub SDL_AudioSpec src_spec,
+    pub SDL_AudioSpec dst_spec,
+    pub *mut c_int src_chmap,
+    pub *mut c_int dst_chmap,
+    pub c_float freq_ratio,
+    pub c_float gain,
+    pub *mut SDL_AudioQueue queue,
+    pub SDL_AudioSpec input_spec,
+    pub *mut c_int input_chmap,
+    pub [c_int; 8] input_chmap_storage,
+    pub i64 resample_offset,
+    pub *mut u8 work_buffer,
+    pub usize work_buffer_allocation,
+    pub bool simplified,
+    pub *mut SDL_LogicalAudioDevice bound_device,
+    pub *mut SDL_AudioStream next_binding,
+    pub *mut SDL_AudioStream prev_binding,
+    pub *mut SDL_AudioStream prev,
+    pub *mut SDL_AudioStream next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_LogicalAudioDevice {
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut SDL_AudioDevice physical_device,
+    pub SDL_AtomicInt paused,
+    pub c_float gain,
+    pub *mut SDL_AudioStream bound_streams,
+    pub bool opened_as_default,
+    pub bool simplified,
+    pub SDL_AudioPostmixCallback postmix,
+    pub *mut c_void postmix_userdata,
+    pub *mut SDL_LogicalAudioDevice next,
+    pub *mut SDL_LogicalAudioDevice prev,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDevice {
+    pub *mut SDL_Mutex lock,
+    pub *mut SDL_Condition close_cond,
+    pub SDL_AtomicInt refcount,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub *mut c_char name,
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut c_void handle,
+    pub SDL_AudioSpec spec,
+    pub c_int buffer_size,
+    pub *mut c_int chmap,
+    pub SDL_AudioSpec default_spec,
+    pub c_int sample_frames,
+    pub c_int silence_value,
+    pub SDL_AtomicInt shutdown,
+    pub SDL_AtomicInt zombie,
+    pub bool recording,
+    pub bool simple_copy,
+    pub *mut u8 work_buffer,
+    pub *mut u8 mix_buffer,
+    pub *mut c_float postmix_buffer,
+    pub c_int work_buffer_size,
+    pub *mut SDL_Thread thread,
+    pub bool currently_opened,
+    pub *mut SDL_PrivateAudioData hidden,
+    pub *mut SDL_LogicalAudioDevice logical_devices,
+}
+pub type SDL_AudioStreamCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut SDL_AudioStream, c_int, c_int),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct AudioBootStrap {
+    pub *const c_char name,
+    pub *const c_char desc,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool> init,
+    pub bool demand_only,
+    pub bool is_preferred,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDriverImpl {
+    pub option<
+        unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+    > DetectDevices,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> OpenDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadInit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadDeinit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> CloseDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FreeDeviceHandle,
+    pub option<unsafe extern "C" fn()> DeinitializeStart,
+    pub option<unsafe extern "C" fn()> Deinitialize,
+    pub bool ProvidesOwnCallbackThread,
+    pub bool HasRecordingSupport,
+    pub bool OnlyHasDefaultPlaybackDevice,
+    pub bool OnlyHasDefaultRecordingDevice,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDriver {
+    pub *const c_char name,
+    pub *const c_char desc,
+    pub SDL_AudioDriverImpl r#impl,
+    pub *mut SDL_RWLock subsystem_rwlock,
+    pub *mut SDL_HashTable device_hash_physical,
+    pub *mut SDL_HashTable device_hash_logical,
+    pub *mut SDL_AudioStream existing_streams,
+    pub SDL_AudioDeviceID default_playback_device_id,
+    pub SDL_AudioDeviceID default_recording_device_id,
+    pub SDL_PendingAudioDeviceEvent pending_events,
+    pub *mut SDL_PendingAudioDeviceEvent pending_events_tail,
+    pub SDL_AtomicInt playback_device_count,
+    pub SDL_AtomicInt recording_device_count,
+    pub SDL_AtomicInt shutting_down,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_PendingAudioDeviceEvent {
+    pub u32 r#type,
+    pub SDL_AudioDeviceID devid,
+    pub *mut SDL_PendingAudioDeviceEvent next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct CountAudioDevicesData {
+    pub c_int devs_seen,
+    pub c_int devs_skipped,
+    pub c_int num_devices,
+    pub *mut SDL_AudioDeviceID result,
+    pub bool recording,
+}
+pub const SDL_EVENT_AUDIO_DEVICE_REMOVED: SDL_EventType = 4353;
+pub const SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED: SDL_EventType = 4354;
+pub const SDL_EVENT_AUDIO_DEVICE_ADDED: SDL_EventType = 4352;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct FindLowestDeviceIDData {
+    pub bool recording,
+    pub SDL_AudioDeviceID highest,
+    pub *mut SDL_AudioDevice result,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct FindAudioDeviceByCallbackData {
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void) -> bool,
+    > callback,
+    pub *mut c_void userdata,
+    pub *mut SDL_AudioDevice retval,
+}
+pub const SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK: SDL_AudioDeviceID = 0xffffffffu32
+    as SDL_AudioDeviceID;
+pub const SDL_AUDIO_DEVICE_DEFAULT_RECORDING: SDL_AudioDeviceID = 0xfffffffeu32
+    as SDL_AudioDeviceID;
+pub const SDL_PROP_AUDIOSTREAM_AUTO_CLEANUP_BOOLEAN: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"SDL.audiostream.auto_cleanup\0")
+};
+pub const SDL_HINT_AUDIO_CHANNELS: [c_char; 19] = unsafe {
+    core::mem::transmute::<[u8; 19], [c_char; 19]>(*b"SDL_AUDIO_CHANNELS\0")
+};
+pub const SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES: [c_char; 31] = unsafe {
+    core::mem::transmute::<[u8; 31], [c_char; 31]>(*b"SDL_AUDIO_DEVICE_SAMPLE_FRAMES\0")
+};
+pub const SDL_HINT_AUDIO_FORMAT: [c_char; 17] = unsafe {
+    core::mem::transmute::<[u8; 17], [c_char; 17]>(*b"SDL_AUDIO_FORMAT\0")
+};
+pub const SDL_HINT_AUDIO_FREQUENCY: [c_char; 20] = unsafe {
+    core::mem::transmute::<[u8; 20], [c_char; 20]>(*b"SDL_AUDIO_FREQUENCY\0")
+};
+pub const DEFAULT_AUDIO_PLAYBACK_CHANNELS: c_int = 2i32;
+pub const DEFAULT_AUDIO_PLAYBACK_FREQUENCY: c_int = 44100i32;
+pub const DEFAULT_AUDIO_RECORDING_CHANNELS: c_int = 1i32;
+pub const DEFAULT_AUDIO_RECORDING_FREQUENCY: c_int = 44100i32;
+static mut bootstrap: [*const AudioBootStrap; 5] = unsafe {
+    [
+        &raw const WASAPI_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
+        &raw const DSOUND_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
+        &raw const DISKAUDIO_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
+        &raw const DUMMYAUDIO_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
+        core::ptr::null::<AudioBootStrap>(),
+    ]
+};
+static mut current_audio: SDL_AudioDriver = SDL_AudioDriver {
+    name: core::ptr::null::<c_char>(),
+    desc: core::ptr::null::<c_char>(),
+    r#impl: SDL_AudioDriverImpl {
+        DetectDevices: none(),
+        OpenDevice: none(),
+        ThreadInit: none(),
+        ThreadDeinit: none(),
+        WaitDevice: none(),
+        PlayDevice: none(),
+        GetDeviceBuf: none(),
+        WaitRecordingDevice: none(),
+        RecordDevice: none(),
+        FlushRecording: none(),
+        CloseDevice: none(),
+        FreeDeviceHandle: none(),
+        DeinitializeStart: none(),
+        Deinitialize: none(),
+        ProvidesOwnCallbackThread: false,
+        HasRecordingSupport: false,
+        OnlyHasDefaultPlaybackDevice: false,
+        OnlyHasDefaultRecordingDevice: false,
+    },
+    subsystem_rwlock: core::ptr::null::<SDL_RWLock>() as *mut SDL_RWLock,
+    device_hash_physical: core::ptr::null::<SDL_HashTable>() as *mut SDL_HashTable,
+    device_hash_logical: core::ptr::null::<SDL_HashTable>() as *mut SDL_HashTable,
+    existing_streams: core::ptr::null::<SDL_AudioStream>() as *mut SDL_AudioStream,
+    default_playback_device_id: 0,
+    default_recording_device_id: 0,
+    pending_events: SDL_PendingAudioDeviceEvent {
+        r#type: 0,
+        devid: 0,
+        next: core::ptr::null::<SDL_PendingAudioDeviceEvent>()
+            as *mut SDL_PendingAudioDeviceEvent,
+    },
+    pending_events_tail: core::ptr::null::<SDL_PendingAudioDeviceEvent>()
+        as *mut SDL_PendingAudioDeviceEvent,
+    playback_device_count: SDL_AtomicInt { value: 0 },
+    recording_device_count: SDL_AtomicInt { value: 0 },
+    shutting_down: SDL_AtomicInt { value: 0 },
+};
+static mut deduped_bootstrap: [*const AudioBootStrap; 4] = [core::ptr::null::<
+    AudioBootStrap,
+>(); 4];
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetNumAudioDrivers_REAL() -> c_int {
+    static mut num_drivers: c_int = -(1i32);
+    if num_drivers >= 0i32 {
+        return num_drivers;
+    }
+    num_drivers = 0i32;
+    let mut i: c_int = 0i32;
+    while !{ bootstrap[i as usize] }.is_null() {
+        let mut duplicate: bool = false;
+        let mut j: c_int = 0i32;
+        while j < i {
+            if SDL_strcmp_REAL(
+                (*bootstrap[i as usize]).name,
+                (*bootstrap[j as usize]).name,
+            ) == 0i32
+            {
+                duplicate = true;
+                break;
+            } else {
+                j += 1;
+            }
+        }
+        if !duplicate {
+            let fresh0 = num_drivers;
+            num_drivers = num_drivers + 1;
+            deduped_bootstrap[fresh0 as usize] = bootstrap[i as usize];
+        }
+        i += 1;
+    }
+    return num_drivers;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioDriver_REAL(c_int index) -> *const c_char {
+    if index < 0i32 || index >= SDL_GetNumAudioDrivers_REAL() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"index".as_ptr());
+        return core::ptr::null::<c_char>();
+    }
+    return (*deduped_bootstrap[index as usize]).name;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetCurrentAudioDriver_REAL() -> *const c_char {
+    return current_audio.name;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetDefaultSampleFramesFromFreq(c_int freq) -> c_int {
+    let hint: *const c_char = SDL_GetHint_REAL(
+        SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES.as_ptr(),
+    );
+    if !hint.is_null() {
+        let val: c_int = SDL_atoi_REAL(hint) as c_int;
+        if val > 0i32 {
+            return val;
+        }
+    }
+    if freq <= 22050i32 {
+        return 512i32
+    } else if freq <= 48000i32 {
+        return 1024i32
+    } else if freq <= 96000i32 {
+        return 2048i32
+    } else {
+        return 4096i32
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ChannelMapDup(
+    *const c_int origchmap,
+    c_int channels,
+) -> *mut c_int {
+    let mut chmap: *mut c_int = core::ptr::null_mut::<c_int>();
+    if channels > 0i32 && !origchmap.is_null() {
+        let chmaplen: usize = (core::mem::size_of::<c_int>() as usize)
+            .wrapping_mul(channels as usize);
+        chmap = SDL_malloc_REAL(chmaplen) as *mut c_int;
+        if !chmap.is_null() {
+            memcpy(chmap as *mut c_void, origchmap as *const c_void, chmaplen);
+        }
+    }
+    return chmap;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OnAudioStreamCreated(mut *mut SDL_AudioStream stream) {
+    if !{ current_audio.subsystem_rwlock }.is_null() {
+        SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+        if !{ current_audio.existing_streams }.is_null() {
+            (*current_audio.existing_streams).prev = stream;
+        }
+        (*stream).prev = core::ptr::null_mut::<SDL_AudioStream>();
+        (*stream).next = current_audio.existing_streams;
+        current_audio.existing_streams = stream;
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OnAudioStreamDestroy(mut *mut SDL_AudioStream stream) {
+    if !{ current_audio.subsystem_rwlock }.is_null() {
+        SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+        if !(*stream).prev.is_null() {
+            (*(*stream).prev).next = (*stream).next;
+        }
+        if !(*stream).next.is_null() {
+            (*(*stream).next).prev = (*stream).prev;
+        }
+        if stream == current_audio.existing_streams {
+            current_audio.existing_streams = (*stream).next;
+        }
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    }
+}
+unsafe extern "C" fn AudioDeviceCanUseSimpleCopy(*mut SDL_AudioDevice device) -> bool {
+    return !(*device).logical_devices.is_null()
+        && (*(*device).logical_devices).next.is_null()
+        && is_none((*(*device).logical_devices).postmix)
+        && !(*(*device).logical_devices).bound_streams.is_null()
+        && (*(*(*device).logical_devices).bound_streams).next_binding.is_null();
+}
+unsafe extern "C" fn UpdateAudioStreamFormatsPhysical(mut *mut SDL_AudioDevice device) {
+    if device.is_null() {
+        return;
+    }
+    let recording: bool = (*device).recording;
+    let mut spec: SDL_AudioSpec = SDL_AudioSpec {
+        format: SDL_AUDIO_UNKNOWN,
+        channels: 0,
+        freq: 0,
+    };
+    memcpy(
+        &raw mut spec as *mut c_void,
+        &raw mut (*device).spec as *const c_void,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    let devformat: SDL_AudioFormat = spec.format;
+    if !recording {
+        let simple_copy: bool = AudioDeviceCanUseSimpleCopy(device) as bool;
+        (*device).simple_copy = simple_copy;
+        if !simple_copy {
+            spec.format = SDL_AUDIO_F32;
+        }
+    }
+    let mut logdev: *mut SDL_LogicalAudioDevice = (*device).logical_devices;
+    while !logdev.is_null() {
+        if recording {
+            let need_float32: bool = is_some((*logdev).postmix)
+                || (*logdev).gain != 1.0f32;
+            spec.format = (if need_float32 as c_int != 0 {
+                SDL_AUDIO_F32 as c_int as c_uint
+            } else {
+                devformat as c_uint
+            }) as SDL_AudioFormat;
+        }
+        let mut stream: *mut SDL_AudioStream = (*logdev).bound_streams;
+        while !stream.is_null() {
+            let streamspec: *mut SDL_AudioSpec = if recording as c_int != 0 {
+                &raw mut (*stream).src_spec
+            } else {
+                &raw mut (*stream).dst_spec
+            };
+            let streamchmap: *mut *mut c_int = if recording as c_int != 0 {
+                &raw mut (*stream).src_chmap
+            } else {
+                &raw mut (*stream).dst_chmap
+            };
+            SDL_LockMutex_REAL((*stream).lock);
+            memcpy(
+                streamspec as *mut c_void,
+                &raw mut spec as *const c_void,
+                core::mem::size_of::<SDL_AudioSpec>() as usize,
+            );
+            SetAudioStreamChannelMap(
+                stream,
+                streamspec,
+                streamchmap,
+                (*device).chmap,
+                (*device).spec.channels,
+                -(1i32),
+            );
+            SDL_UnlockMutex_REAL((*stream).lock);
+            stream = (*stream).next_binding;
+        }
+        logdev = (*logdev).next;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AudioSpecsEqual(
+    *const SDL_AudioSpec a,
+    *const SDL_AudioSpec b,
+    *const c_int channel_map_a,
+    *const c_int channel_map_b,
+) -> bool {
+    if (*a).format as c_uint != (*b).format as c_uint || (*a).channels != (*b).channels
+        || (*a).freq != (*b).freq
+        || (channel_map_a != NULL as *const c_int) as c_int
+            != (channel_map_b != NULL as *const c_int) as c_int
+    {
+        return false
+    } else if !channel_map_a.is_null()
+        && SDL_memcmp_REAL(
+            channel_map_a as *const c_void,
+            channel_map_b as *const c_void,
+            (core::mem::size_of::<c_int>() as usize).wrapping_mul((*a).channels as usize),
+        ) != 0i32
+    {
+        return false
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AudioChannelMapsEqual(
+    c_int channels,
+    *const c_int channel_map_a,
+    *const c_int channel_map_b,
+) -> bool {
+    if channel_map_a == channel_map_b {
+        return true
+    } else if (channel_map_a != NULL as *const c_int) as c_int
+        != (channel_map_b != NULL as *const c_int) as c_int
+    {
+        return false
+    } else if !channel_map_a.is_null()
+        && SDL_memcmp_REAL(
+            channel_map_a as *const c_void,
+            channel_map_b as *const c_void,
+            (core::mem::size_of::<c_int>() as usize).wrapping_mul(channels as usize),
+        ) != 0i32
+    {
+        return false
+    }
+    return true;
+}
+unsafe extern "C" fn ZombieWaitDevice(mut *mut SDL_AudioDevice device) -> bool {
+    if SDL_GetAtomicInt_REAL(&raw mut (*device).shutdown) == 0 {
+        let frames: c_int = ((*device).buffer_size as c_uint)
+            .wrapping_div(
+                ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                    .wrapping_div(8u32)
+                    .wrapping_mul((*device).spec.channels as c_uint),
+            ) as c_int;
+        SDL_Delay_REAL((frames * 1000i32 / (*device).spec.freq) as u32);
+    }
+    return true;
+}
+unsafe extern "C" fn ZombiePlayDevice(
+    *mut SDL_AudioDevice device,
+    *const u8 buffer,
+    c_int buflen,
+) -> bool {
+    return true;
+}
+unsafe extern "C" fn ZombieGetDeviceBuf(
+    *mut SDL_AudioDevice device,
+    *mut c_int buffer_size,
+) -> *mut u8 {
+    return (*device).work_buffer;
+}
+unsafe extern "C" fn ZombieRecordDevice(
+    *mut SDL_AudioDevice device,
+    *mut c_void buffer,
+    c_int buflen,
+) -> c_int {
+    memset(buffer, (*device).silence_value, buflen as usize);
+    return buflen;
+}
+unsafe extern "C" fn ZombieFlushRecording(*mut SDL_AudioDevice device) {}
+static mut last_device_instance_id: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+unsafe extern "C" fn AssignAudioDeviceInstanceId(
+    bool recording,
+    bool islogical,
+) -> SDL_AudioDeviceID {
+    let flags: SDL_AudioDeviceID = ((if recording as c_int != 0 {
+        0i32
+    } else {
+        (1i32) << 0i32
+    }) | (if islogical as c_int != 0 { 0i32 } else { (1i32) << 1i32 }))
+        as SDL_AudioDeviceID;
+    let instance_id: SDL_AudioDeviceID = ((SDL_AddAtomicInt_REAL(
+        &raw mut last_device_instance_id,
+        1i32,
+    ) + 1i32) as SDL_AudioDeviceID) << 2i32 | flags;
+    return instance_id;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsAudioDevicePhysical_REAL(
+    SDL_AudioDeviceID devid,
+) -> bool {
+    return devid & ((1i32) << 1i32) as SDL_AudioDeviceID != 0 as SDL_AudioDeviceID;
+}
+unsafe extern "C" fn SDL_IsAudioDeviceLogical(SDL_AudioDeviceID devid) -> bool {
+    return devid & ((1i32) << 1i32) as SDL_AudioDeviceID == 0 as SDL_AudioDeviceID;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsAudioDevicePlayback_REAL(
+    SDL_AudioDeviceID devid,
+) -> bool {
+    return devid & ((1i32) << 0i32) as SDL_AudioDeviceID != 0 as SDL_AudioDeviceID;
+}
+unsafe extern "C" fn SDL_IsAudioDeviceRecording(SDL_AudioDeviceID devid) -> bool {
+    return devid & ((1i32) << 0i32) as SDL_AudioDeviceID == 0 as SDL_AudioDeviceID;
+}
+unsafe extern "C" fn ObtainPhysicalAudioDeviceObj(*mut SDL_AudioDevice device) {
+    if !device.is_null() {
+        RefPhysicalAudioDevice(device);
+        SDL_LockMutex_REAL((*device).lock);
+    }
+}
+unsafe extern "C" fn ReleaseAudioDevice(*mut SDL_AudioDevice device) {
+    if !device.is_null() {
+        SDL_UnlockMutex_REAL((*device).lock);
+        UnrefPhysicalAudioDevice(device);
+    }
+}
+unsafe extern "C" fn ObtainLogicalAudioDevice(
+    SDL_AudioDeviceID devid,
+    mut *mut *mut SDL_AudioDevice _device,
+) -> *mut SDL_LogicalAudioDevice {
+    if SDL_GetCurrentAudioDriver_REAL().is_null() {
+        SDL_SetError_REAL(c"Audio subsystem is not initialized".as_ptr());
+        *_device = core::ptr::null_mut::<SDL_AudioDevice>();
+        return core::ptr::null_mut::<SDL_LogicalAudioDevice>();
+    }
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let mut logdev: *mut SDL_LogicalAudioDevice = core::ptr::null_mut::<
+        SDL_LogicalAudioDevice,
+    >();
+    if SDL_IsAudioDeviceLogical(devid) {
+        SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+        SDL_FindInHashTable(
+            current_audio.device_hash_logical,
+            devid as usize as *const c_void,
+            &raw mut logdev as *mut *const c_void,
+        );
+        if !logdev.is_null() {
+            device = (*logdev).physical_device;
+            RefPhysicalAudioDevice(device);
+        }
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+        if !logdev.is_null() {
+            loop {
+                SDL_LockMutex_REAL((*device).lock);
+                let recheck_device: *mut SDL_AudioDevice = SDL_GetAtomicPointer_REAL(
+                    &raw mut (*logdev).physical_device as *mut *mut c_void,
+                ) as *mut SDL_AudioDevice;
+                if device == recheck_device {
+                    break;
+                }
+                RefPhysicalAudioDevice(recheck_device);
+                SDL_UnlockMutex_REAL((*device).lock);
+                UnrefPhysicalAudioDevice(device);
+                device = recheck_device;
+            }
+        }
+    }
+    if logdev.is_null() {
+        SDL_SetError_REAL(c"Invalid audio device instance ID".as_ptr());
+    }
+    *_device = device;
+    return logdev;
+}
+unsafe extern "C" fn ObtainPhysicalAudioDevice(
+    SDL_AudioDeviceID devid,
+) -> *mut SDL_AudioDevice {
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    if SDL_IsAudioDeviceLogical(devid) {
+        ObtainLogicalAudioDevice(devid, &raw mut device);
+    } else if SDL_GetCurrentAudioDriver_REAL().is_null() {
+        SDL_SetError_REAL(c"Audio subsystem is not initialized".as_ptr());
+    } else {
+        SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+        SDL_FindInHashTable(
+            current_audio.device_hash_physical,
+            devid as usize as *const c_void,
+            &raw mut device as *mut *const c_void,
+        );
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+        if device.is_null() {
+            SDL_SetError_REAL(c"Invalid audio device instance ID".as_ptr());
+        } else {
+            ObtainPhysicalAudioDeviceObj(device);
+        }
+    }
+    return device;
+}
+unsafe extern "C" fn ObtainPhysicalAudioDeviceDefaultAllowed(
+    mut SDL_AudioDeviceID devid,
+) -> *mut SDL_AudioDevice {
+    let wants_default: bool = devid == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK
+        || devid == SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+    if !wants_default {
+        return ObtainPhysicalAudioDevice(devid);
+    }
+    let orig_devid: SDL_AudioDeviceID = devid;
+    loop {
+        SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+        if orig_devid == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK {
+            devid = current_audio.default_playback_device_id;
+        } else if orig_devid == SDL_AUDIO_DEVICE_DEFAULT_RECORDING {
+            devid = current_audio.default_recording_device_id;
+        }
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+        if devid == 0 as SDL_AudioDeviceID {
+            SDL_SetError_REAL(c"No default audio device available".as_ptr());
+            break;
+        } else {
+            let device: *mut SDL_AudioDevice = ObtainPhysicalAudioDevice(devid);
+            if device.is_null() {
+                break;
+            }
+            let mut got_it: bool = false;
+            SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+            if orig_devid == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK
+                && devid == current_audio.default_playback_device_id
+            {
+                got_it = true;
+            } else if orig_devid == SDL_AUDIO_DEVICE_DEFAULT_RECORDING
+                && devid == current_audio.default_recording_device_id
+            {
+                got_it = true;
+            }
+            SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+            if got_it {
+                return device;
+            }
+            ReleaseAudioDevice(device);
+        }
+    }
+    return core::ptr::null_mut::<SDL_AudioDevice>();
+}
+unsafe extern "C" fn DestroyLogicalAudioDevice(mut *mut SDL_LogicalAudioDevice logdev) {
+    if !{ current_audio.device_hash_logical }.is_null() {
+        SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+        SDL_RemoveFromHashTable(
+            current_audio.device_hash_logical,
+            (*logdev).instance_id as usize as *const c_void,
+        );
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    }
+    if !(*logdev).next.is_null() {
+        (*(*logdev).next).prev = (*logdev).prev;
+    }
+    if !(*logdev).prev.is_null() {
+        (*(*logdev).prev).next = (*logdev).next;
+    }
+    if (*(*logdev).physical_device).logical_devices == logdev {
+        (*(*logdev).physical_device).logical_devices = (*logdev).next;
+    }
+    let mut next: *mut SDL_AudioStream = core::ptr::null_mut::<SDL_AudioStream>();
+    let mut stream: *mut SDL_AudioStream = (*logdev).bound_streams;
+    while !stream.is_null() {
+        SDL_LockMutex_REAL((*stream).lock);
+        next = (*stream).next_binding;
+        (*stream).next_binding = core::ptr::null_mut::<SDL_AudioStream>();
+        (*stream).prev_binding = core::ptr::null_mut::<SDL_AudioStream>();
+        (*stream).bound_device = core::ptr::null_mut::<SDL_LogicalAudioDevice>();
+        SDL_UnlockMutex_REAL((*stream).lock);
+        stream = next;
+    }
+    UpdateAudioStreamFormatsPhysical((*logdev).physical_device);
+    SDL_free_REAL(logdev as *mut c_void);
+}
+unsafe extern "C" fn DestroyPhysicalAudioDevice(*mut SDL_AudioDevice device) {
+    if device.is_null() {
+        return;
+    }
+    SDL_LockMutex_REAL((*device).lock);
+    while !(*device).logical_devices.is_null() {
+        DestroyLogicalAudioDevice((*device).logical_devices);
+    }
+    ClosePhysicalAudioDevice(device);
+    current_audio.r#impl.FreeDeviceHandle.unwrap_or_else(|| abort_process())(device);
+    SDL_UnlockMutex_REAL((*device).lock);
+    SDL_DestroyMutex_REAL((*device).lock);
+    SDL_DestroyCondition_REAL((*device).close_cond);
+    SDL_free_REAL((*device).work_buffer as *mut c_void);
+    SDL_free_REAL((*device).chmap as *mut c_void);
+    SDL_free_REAL((*device).name as *mut c_void);
+    SDL_free_REAL(device as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn UnrefPhysicalAudioDevice(mut *mut SDL_AudioDevice device) {
+    if SDL_AddAtomicInt_REAL(&raw mut (*device).refcount, -(1i32)) == 1i32 {
+        SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+        if SDL_RemoveFromHashTable(
+            current_audio.device_hash_physical,
+            (*device).instance_id as usize as *const c_void,
+        ) {
+            SDL_AddAtomicInt_REAL(
+                if (*device).recording as c_int != 0 {
+                    &raw mut current_audio.recording_device_count
+                } else {
+                    &raw mut current_audio.playback_device_count
+                },
+                -(1i32),
+            );
+        }
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+        DestroyPhysicalAudioDevice(device);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RefPhysicalAudioDevice(mut *mut SDL_AudioDevice device) {
+    SDL_AddAtomicInt_REAL(&raw mut (*device).refcount, 1i32);
+}
+unsafe extern "C" fn CreatePhysicalAudioDevice(
+    mut *const c_char name,
+    mut bool recording,
+    mut *const SDL_AudioSpec spec,
+    mut *mut c_void handle,
+    *mut SDL_AtomicInt device_count,
+) -> *mut SDL_AudioDevice {
+    SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+    let shutting_down: c_int = SDL_GetAtomicInt_REAL(
+        &raw mut current_audio.shutting_down,
+    ) as c_int;
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    if shutting_down != 0 {
+        return core::ptr::null_mut::<SDL_AudioDevice>();
+    }
+    let mut device: *mut SDL_AudioDevice = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_AudioDevice>() as usize,
+    ) as *mut SDL_AudioDevice;
+    if device.is_null() {
+        return core::ptr::null_mut::<SDL_AudioDevice>();
+    }
+    (*device).name = SDL_strdup_REAL(name);
+    if (*device).name.is_null() {
+        SDL_free_REAL(device as *mut c_void);
+        return core::ptr::null_mut::<SDL_AudioDevice>();
+    }
+    (*device).lock = SDL_CreateMutex_REAL();
+    if (*device).lock.is_null() {
+        SDL_free_REAL((*device).name as *mut c_void);
+        SDL_free_REAL(device as *mut c_void);
+        return core::ptr::null_mut::<SDL_AudioDevice>();
+    }
+    (*device).close_cond = SDL_CreateCondition_REAL();
+    if (*device).close_cond.is_null() {
+        SDL_DestroyMutex_REAL((*device).lock);
+        SDL_free_REAL((*device).name as *mut c_void);
+        SDL_free_REAL(device as *mut c_void);
+        return core::ptr::null_mut::<SDL_AudioDevice>();
+    }
+    SDL_SetAtomicInt_REAL(&raw mut (*device).shutdown, 0i32);
+    SDL_SetAtomicInt_REAL(&raw mut (*device).zombie, 0i32);
+    (*device).recording = recording;
+    memcpy(
+        &raw mut (*device).spec as *mut c_void,
+        spec as *const c_void,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    memcpy(
+        &raw mut (*device).default_spec as *mut c_void,
+        spec as *const c_void,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    (*device).sample_frames = SDL_GetDefaultSampleFramesFromFreq((*device).spec.freq);
+    (*device).silence_value = SDL_GetSilenceValueForFormat_REAL((*device).spec.format);
+    (*device).handle = handle;
+    (*device).instance_id = AssignAudioDeviceInstanceId(recording, false);
+    SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+    if SDL_InsertIntoHashTable(
+        current_audio.device_hash_physical,
+        (*device).instance_id as usize as *const c_void,
+        device as *const c_void,
+        false,
+    ) {
+        SDL_AddAtomicInt_REAL(device_count, 1i32);
+    } else {
+        SDL_DestroyCondition_REAL((*device).close_cond);
+        SDL_DestroyMutex_REAL((*device).lock);
+        SDL_free_REAL((*device).name as *mut c_void);
+        SDL_free_REAL(device as *mut c_void);
+        device = core::ptr::null_mut::<SDL_AudioDevice>();
+    }
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    RefPhysicalAudioDevice(device);
+    return device;
+}
+unsafe extern "C" fn CreateAudioRecordingDevice(
+    *const c_char name,
+    *const SDL_AudioSpec spec,
+    *mut c_void handle,
+) -> *mut SDL_AudioDevice {
+    return CreatePhysicalAudioDevice(
+        name,
+        true,
+        spec,
+        handle,
+        &raw mut current_audio.recording_device_count,
+    );
+}
+unsafe extern "C" fn CreateAudioPlaybackDevice(
+    *const c_char name,
+    *const SDL_AudioSpec spec,
+    *mut c_void handle,
+) -> *mut SDL_AudioDevice {
+    return CreatePhysicalAudioDevice(
+        name,
+        false,
+        spec,
+        handle,
+        &raw mut current_audio.playback_device_count,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AddAudioDevice(
+    bool recording,
+    *const c_char name,
+    *const SDL_AudioSpec inspec,
+    *mut c_void handle,
+) -> *mut SDL_AudioDevice {
+    let default_format: SDL_AudioFormat = (if recording as c_int != 0 {
+        SDL_AUDIO_S16 as c_int
+    } else {
+        SDL_AUDIO_S16 as c_int
+    }) as SDL_AudioFormat;
+    let default_channels: c_int = if recording as c_int != 0 {
+        DEFAULT_AUDIO_RECORDING_CHANNELS
+    } else {
+        DEFAULT_AUDIO_PLAYBACK_CHANNELS
+    };
+    let default_freq: c_int = if recording as c_int != 0 {
+        DEFAULT_AUDIO_RECORDING_FREQUENCY
+    } else {
+        DEFAULT_AUDIO_PLAYBACK_FREQUENCY
+    };
+    let mut spec: SDL_AudioSpec = SDL_AudioSpec {
+        format: SDL_AUDIO_UNKNOWN,
+        channels: 0,
+        freq: 0,
+    };
+    memset(
+        &raw mut spec as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    if inspec.is_null() {
+        spec.format = default_format;
+        spec.channels = default_channels;
+        spec.freq = default_freq;
+    } else {
+        spec.format = (if (*inspec).format as c_uint != 0u32 {
+            (*inspec).format as c_uint
+        } else {
+            default_format as c_uint
+        }) as SDL_AudioFormat;
+        spec.channels = if (*inspec).channels != 0i32 {
+            (*inspec).channels
+        } else {
+            default_channels
+        };
+        spec.freq = if (*inspec).freq != 0i32 { (*inspec).freq } else { default_freq };
+    }
+    let device: *mut SDL_AudioDevice = if recording as c_int != 0 {
+        CreateAudioRecordingDevice(name, &raw mut spec, handle)
+    } else {
+        CreateAudioPlaybackDevice(name, &raw mut spec, handle)
+    };
+    if !device.is_null() {
+        let mut p: *mut SDL_PendingAudioDeviceEvent = SDL_malloc_REAL(
+            core::mem::size_of::<SDL_PendingAudioDeviceEvent>() as usize,
+        ) as *mut SDL_PendingAudioDeviceEvent;
+        if !p.is_null() {
+            (*p).r#type = SDL_EVENT_AUDIO_DEVICE_ADDED as c_int as u32;
+            (*p).devid = (*device).instance_id;
+            (*p).next = core::ptr::null_mut::<SDL_PendingAudioDeviceEvent>();
+            SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+            (*current_audio.pending_events_tail).next = p
+                as *mut SDL_PendingAudioDeviceEvent;
+            current_audio.pending_events_tail = p;
+            SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+        }
+    }
+    return device;
+}
+unsafe extern "C" fn SetAudioDeviceZombieFunctions(mut *mut SDL_AudioDevice device) {
+    (*device).WaitDevice = some(
+        ZombieWaitDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*device).GetDeviceBuf = some(
+        ZombieGetDeviceBuf
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8>;
+    (*device).PlayDevice = some(
+        ZombiePlayDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool>;
+    (*device).WaitRecordingDevice = some(
+        ZombieWaitDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*device).RecordDevice = some(
+        ZombieRecordDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int>;
+    (*device).FlushRecording = some(
+        ZombieFlushRecording as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+}
+unsafe extern "C" fn SDL_AudioDeviceDisconnected_OnMainThread(*mut c_void userdata) {
+    let devid: SDL_AudioDeviceID = userdata as usize as SDL_AudioDeviceID;
+    let mut device: *mut SDL_AudioDevice = ObtainPhysicalAudioDevice(devid);
+    if device.is_null() {
+        return;
+    }
+    let mut pending: SDL_PendingAudioDeviceEvent = SDL_PendingAudioDeviceEvent {
+        r#type: 0,
+        devid: 0,
+        next: core::ptr::null::<SDL_PendingAudioDeviceEvent>()
+            as *mut SDL_PendingAudioDeviceEvent,
+    };
+    pending.next = core::ptr::null_mut::<SDL_PendingAudioDeviceEvent>();
+    let mut pending_tail: *mut SDL_PendingAudioDeviceEvent = &raw mut pending;
+    SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+    let is_default_device: bool = devid == current_audio.default_playback_device_id
+        || devid == current_audio.default_recording_device_id;
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    let first_disconnect: bool = SDL_CompareAndSwapAtomicInt_REAL(
+        &raw mut (*device).zombie,
+        0i32,
+        2i32,
+    ) as c_int != 0
+        || SDL_CompareAndSwapAtomicInt_REAL(&raw mut (*device).zombie, 1i32, 2i32)
+            as c_int != 0;
+    if first_disconnect {
+        SetAudioDeviceZombieFunctions(device);
+        let mut logdev: *mut SDL_LogicalAudioDevice = (*device).logical_devices;
+        while !logdev.is_null() {
+            if !is_default_device || !(*logdev).opened_as_default {
+                let mut p: *mut SDL_PendingAudioDeviceEvent = SDL_malloc_REAL(
+                    core::mem::size_of::<SDL_PendingAudioDeviceEvent>() as usize,
+                ) as *mut SDL_PendingAudioDeviceEvent;
+                if !p.is_null() {
+                    (*p).r#type = SDL_EVENT_AUDIO_DEVICE_REMOVED as c_int as u32;
+                    (*p).devid = (*logdev).instance_id;
+                    (*p).next = core::ptr::null_mut::<SDL_PendingAudioDeviceEvent>();
+                    (*pending_tail).next = p as *mut SDL_PendingAudioDeviceEvent;
+                    pending_tail = p;
+                }
+            }
+            logdev = (*logdev).next;
+        }
+        let mut p_0: *mut SDL_PendingAudioDeviceEvent = SDL_malloc_REAL(
+            core::mem::size_of::<SDL_PendingAudioDeviceEvent>() as usize,
+        ) as *mut SDL_PendingAudioDeviceEvent;
+        if !p_0.is_null() {
+            (*p_0).r#type = SDL_EVENT_AUDIO_DEVICE_REMOVED as c_int as u32;
+            (*p_0).devid = (*device).instance_id;
+            (*p_0).next = core::ptr::null_mut::<SDL_PendingAudioDeviceEvent>();
+            (*pending_tail).next = p_0 as *mut SDL_PendingAudioDeviceEvent;
+            pending_tail = p_0;
+        }
+    }
+    ReleaseAudioDevice(device);
+    if first_disconnect {
+        if !pending.next.is_null() {
+            SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+            (*current_audio.pending_events_tail).next = pending.next;
+            current_audio.pending_events_tail = pending_tail;
+            SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+        }
+        UnrefPhysicalAudioDevice(device);
+    }
+    UnrefPhysicalAudioDevice(device);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AudioDeviceDisconnected(mut *mut SDL_AudioDevice device) {
+    if !device.is_null() {
+        RefPhysicalAudioDevice(device);
+        SDL_CompareAndSwapAtomicInt_REAL(&raw mut (*device).zombie, 0i32, 1i32);
+        SDL_RunOnMainThread_REAL(
+            some(
+                SDL_AudioDeviceDisconnected_OnMainThread
+                    as unsafe extern "C" fn(*mut c_void),
+            ),
+            (*device).instance_id as usize as *mut c_void,
+            false,
+        );
+    }
+}
+unsafe extern "C" fn SDL_AudioThreadDeinit_Default(*mut SDL_AudioDevice device) {}
+unsafe extern "C" fn SDL_AudioWaitDevice_Default(*mut SDL_AudioDevice device) -> bool {
+    return true;
+}
+unsafe extern "C" fn SDL_AudioPlayDevice_Default(
+    *mut SDL_AudioDevice device,
+    *const u8 buffer,
+    c_int buffer_size,
+) -> bool {
+    return true;
+}
+unsafe extern "C" fn SDL_AudioWaitRecordingDevice_Default(
+    *mut SDL_AudioDevice device,
+) -> bool {
+    return true;
+}
+unsafe extern "C" fn SDL_AudioFlushRecording_Default(*mut SDL_AudioDevice device) {}
+unsafe extern "C" fn SDL_AudioCloseDevice_Default(*mut SDL_AudioDevice device) {}
+unsafe extern "C" fn SDL_AudioDeinitializeStart_Default() {}
+unsafe extern "C" fn SDL_AudioDeinitialize_Default() {}
+unsafe extern "C" fn SDL_AudioFreeDeviceHandle_Default(*mut SDL_AudioDevice device) {}
+unsafe extern "C" fn SDL_AudioThreadInit_Default(*mut SDL_AudioDevice device) {
+    SDL_SetCurrentThreadPriority_REAL(
+        (if (*device).recording as c_int != 0 {
+            SDL_THREAD_PRIORITY_HIGH as c_int
+        } else {
+            SDL_THREAD_PRIORITY_TIME_CRITICAL as c_int
+        }) as SDL_ThreadPriority,
+    );
+}
+unsafe extern "C" fn SDL_AudioDetectDevices_Default(
+    mut *mut *mut SDL_AudioDevice default_playback,
+    mut *mut *mut SDL_AudioDevice default_recording,
+) {
+    *default_playback = SDL_AddAudioDevice(
+        false,
+        DEFAULT_PLAYBACK_DEVNAME.as_ptr(),
+        core::ptr::null::<SDL_AudioSpec>(),
+        0x1i32 as usize as *mut c_void,
+    );
+    if current_audio.r#impl.HasRecordingSupport {
+        *default_recording = SDL_AddAudioDevice(
+            true,
+            DEFAULT_RECORDING_DEVNAME.as_ptr(),
+            core::ptr::null::<SDL_AudioSpec>(),
+            0x2i32 as usize as *mut c_void,
+        );
+    }
+}
+unsafe extern "C" fn SDL_AudioGetDeviceBuf_Default(
+    *mut SDL_AudioDevice device,
+    mut *mut c_int buffer_size,
+) -> *mut u8 {
+    *buffer_size = 0i32;
+    return core::ptr::null_mut::<u8>();
+}
+unsafe extern "C" fn SDL_AudioRecordDevice_Default(
+    *mut SDL_AudioDevice device,
+    *mut c_void buffer,
+    c_int buflen,
+) -> c_int {
+    SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    return -(1i32);
+}
+unsafe extern "C" fn SDL_AudioOpenDevice_Default(*mut SDL_AudioDevice device) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn CompleteAudioEntryPoints() {
+    if is_none({ current_audio.r#impl.DetectDevices }) {
+        current_audio.r#impl.DetectDevices = some(
+            SDL_AudioDetectDevices_Default
+                as unsafe extern "C" fn(
+                    *mut *mut SDL_AudioDevice,
+                    *mut *mut SDL_AudioDevice,
+                ),
+        )
+            as option<
+                unsafe extern "C" fn(
+                    *mut *mut SDL_AudioDevice,
+                    *mut *mut SDL_AudioDevice,
+                ),
+            >;
+    }
+    if is_none({ current_audio.r#impl.OpenDevice }) {
+        current_audio.r#impl.OpenDevice = some(
+            SDL_AudioOpenDevice_Default
+                as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    }
+    if is_none({ current_audio.r#impl.ThreadInit }) {
+        current_audio.r#impl.ThreadInit = some(
+            SDL_AudioThreadInit_Default as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    }
+    if is_none({ current_audio.r#impl.ThreadDeinit }) {
+        current_audio.r#impl.ThreadDeinit = some(
+            SDL_AudioThreadDeinit_Default as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    }
+    if is_none({ current_audio.r#impl.WaitDevice }) {
+        current_audio.r#impl.WaitDevice = some(
+            SDL_AudioWaitDevice_Default
+                as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    }
+    if is_none({ current_audio.r#impl.PlayDevice }) {
+        current_audio.r#impl.PlayDevice = some(
+            SDL_AudioPlayDevice_Default
+                as unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+        )
+            as option<
+                unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+            >;
+    }
+    if is_none({ current_audio.r#impl.GetDeviceBuf }) {
+        current_audio.r#impl.GetDeviceBuf = some(
+            SDL_AudioGetDeviceBuf_Default
+                as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8>;
+    }
+    if is_none({ current_audio.r#impl.WaitRecordingDevice }) {
+        current_audio.r#impl.WaitRecordingDevice = some(
+            SDL_AudioWaitRecordingDevice_Default
+                as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    }
+    if is_none({ current_audio.r#impl.RecordDevice }) {
+        current_audio.r#impl.RecordDevice = some(
+            SDL_AudioRecordDevice_Default
+                as unsafe extern "C" fn(
+                    *mut SDL_AudioDevice,
+                    *mut c_void,
+                    c_int,
+                ) -> c_int,
+        )
+            as option<
+                unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+            >;
+    }
+    if is_none({ current_audio.r#impl.FlushRecording }) {
+        current_audio.r#impl.FlushRecording = some(
+            SDL_AudioFlushRecording_Default as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    }
+    if is_none({ current_audio.r#impl.CloseDevice }) {
+        current_audio.r#impl.CloseDevice = some(
+            SDL_AudioCloseDevice_Default as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    }
+    if is_none({ current_audio.r#impl.FreeDeviceHandle }) {
+        current_audio.r#impl.FreeDeviceHandle = some(
+            SDL_AudioFreeDeviceHandle_Default
+                as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    }
+    if is_none({ current_audio.r#impl.DeinitializeStart }) {
+        current_audio.r#impl.DeinitializeStart = some(
+            SDL_AudioDeinitializeStart_Default as unsafe extern "C" fn(),
+        ) as option<unsafe extern "C" fn()>;
+    }
+    if is_none({ current_audio.r#impl.Deinitialize }) {
+        current_audio.r#impl.Deinitialize = some(
+            SDL_AudioDeinitialize_Default as unsafe extern "C" fn(),
+        ) as option<unsafe extern "C" fn()>;
+    }
+}
+unsafe extern "C" fn FindLowestDeviceID(
+    *mut c_void userdata,
+    *const SDL_HashTable table,
+    *const c_void key,
+    *const c_void value,
+) -> bool {
+    let mut data: *mut FindLowestDeviceIDData = userdata as *mut FindLowestDeviceIDData;
+    let devid: SDL_AudioDeviceID = key as usize as SDL_AudioDeviceID;
+    if SDL_IsAudioDeviceRecording(devid) as c_int == (*data).recording as c_int
+        && devid < (*data).highest
+    {
+        (*data).highest = devid;
+        (*data).result = value as *mut SDL_AudioDevice;
+    }
+    return true;
+}
+unsafe extern "C" fn GetFirstAddedAudioDevice(bool recording) -> *mut SDL_AudioDevice {
+    let highest: SDL_AudioDeviceID = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    let mut data: FindLowestDeviceIDData = FindLowestDeviceIDData {
+        recording: recording,
+        highest: highest,
+        result: core::ptr::null_mut::<SDL_AudioDevice>(),
+    };
+    SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+    SDL_IterateHashTable(
+        current_audio.device_hash_physical,
+        some(
+            FindLowestDeviceID
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const SDL_HashTable,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        &raw mut data as *mut c_void,
+    );
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    return data.result;
+}
+unsafe extern "C" fn HashAudioDeviceID(
+    *mut c_void userdata,
+    *const c_void key,
+) -> u32 {
+    return key as usize as u32 >> 2i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitAudio(mut *const c_char driver_name) -> bool {
+    if !SDL_GetCurrentAudioDriver_REAL().is_null() {
+        SDL_QuitAudio();
+    }
+    SDL_CompareAndSwapAtomicInt_REAL(&raw mut last_device_instance_id, 0i32, 2i32);
+    SDL_ChooseAudioConverters();
+    SDL_SetupAudioResampler();
+    let mut subsystem_rwlock: *mut SDL_RWLock = SDL_CreateRWLock_REAL();
+    if subsystem_rwlock.is_null() {
+        return false;
+    }
+    let mut device_hash_physical: *mut SDL_HashTable = SDL_CreateHashTable(
+        0i32,
+        false,
+        some(
+            HashAudioDeviceID as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32,
+        ),
+        some(
+            SDL_KeyMatchID
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        none(),
+        NULL,
+    );
+    if device_hash_physical.is_null() {
+        SDL_DestroyRWLock_REAL(subsystem_rwlock);
+        return false;
+    }
+    let mut device_hash_logical: *mut SDL_HashTable = SDL_CreateHashTable(
+        0i32,
+        false,
+        some(
+            HashAudioDeviceID as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32,
+        ),
+        some(
+            SDL_KeyMatchID
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        none(),
+        NULL,
+    );
+    if device_hash_logical.is_null() {
+        SDL_DestroyHashTable(device_hash_physical);
+        SDL_DestroyRWLock_REAL(subsystem_rwlock);
+        return false;
+    }
+    if driver_name.is_null() {
+        driver_name = SDL_GetHint_REAL(SDL_HINT_AUDIO_DRIVER.as_ptr());
+    }
+    let mut initialized: bool = false;
+    let mut tried_to_init: bool = false;
+    if !driver_name.is_null() && *driver_name as c_int != 0i32 {
+        let driver_name_copy: *mut c_char = SDL_strdup_REAL(driver_name);
+        let mut driver_attempt: *const c_char = driver_name_copy;
+        if driver_name_copy.is_null() {
+            SDL_DestroyRWLock_REAL(subsystem_rwlock);
+            SDL_DestroyHashTable(device_hash_physical);
+            SDL_DestroyHashTable(device_hash_logical);
+            return false;
+        }
+        while !driver_attempt.is_null() && *driver_attempt as c_int != 0i32
+            && !initialized
+        {
+            let mut driver_attempt_end: *mut c_char = SDL_strchr_REAL(
+                driver_attempt,
+                ',' as i32,
+            );
+            if !driver_attempt_end.is_null() {
+                *driver_attempt_end = '\0' as i32 as c_char;
+            }
+            if SDL_strcmp_REAL(driver_attempt, c"dsound".as_ptr()) == 0i32 {
+                driver_attempt = c"directsound".as_ptr();
+            } else if SDL_strcmp_REAL(driver_attempt, c"pulse".as_ptr()) == 0i32 {
+                driver_attempt = c"pulseaudio".as_ptr();
+            }
+            let mut i: c_int = 0i32;
+            while !{ bootstrap[i as usize] }.is_null() {
+                if !(*bootstrap[i as usize]).is_preferred
+                    && SDL_strcasecmp_REAL((*bootstrap[i as usize]).name, driver_attempt)
+                        == 0i32
+                {
+                    tried_to_init = true;
+                    memset(
+                        &raw mut current_audio as *mut c_void,
+                        0i32,
+                        core::mem::size_of::<SDL_AudioDriver>() as usize,
+                    );
+                    current_audio.pending_events_tail = &raw mut current_audio
+                        .pending_events;
+                    current_audio.subsystem_rwlock = subsystem_rwlock;
+                    current_audio.device_hash_physical = device_hash_physical;
+                    current_audio.device_hash_logical = device_hash_logical;
+                    if (*bootstrap[i as usize])
+                        .init
+                        .unwrap_or_else(|| abort_process())(
+                        &raw mut current_audio.r#impl,
+                    )
+                    {
+                        current_audio.name = (*bootstrap[i as usize]).name;
+                        current_audio.desc = (*bootstrap[i as usize]).desc;
+                        initialized = true;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            driver_attempt = if !driver_attempt_end.is_null() {
+                driver_attempt_end.offset(1i32 as isize)
+            } else {
+                core::ptr::null_mut::<c_char>()
+            };
+        }
+        SDL_free_REAL(driver_name_copy as *mut c_void);
+    } else {
+        let mut i_0: c_int = 0i32;
+        while !initialized && !{ bootstrap[i_0 as usize] }.is_null() {
+            if !(*bootstrap[i_0 as usize]).demand_only {
+                tried_to_init = true;
+                memset(
+                    &raw mut current_audio as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<SDL_AudioDriver>() as usize,
+                );
+                current_audio.pending_events_tail = &raw mut current_audio
+                    .pending_events;
+                current_audio.subsystem_rwlock = subsystem_rwlock;
+                current_audio.device_hash_physical = device_hash_physical;
+                current_audio.device_hash_logical = device_hash_logical;
+                if (*bootstrap[i_0 as usize])
+                    .init
+                    .unwrap_or_else(|| abort_process())(
+                    &raw mut current_audio.r#impl,
+                )
+                {
+                    current_audio.name = (*bootstrap[i_0 as usize]).name;
+                    current_audio.desc = (*bootstrap[i_0 as usize]).desc;
+                    initialized = true;
+                }
+            }
+            i_0 += 1;
+        }
+    }
+    if initialized {
+        SDL_DebugLogBackend(c"audio".as_ptr(), current_audio.name);
+    } else {
+        if !tried_to_init {
+            if !driver_name.is_null() {
+                SDL_SetError_REAL(
+                    c"Audio target '%s' not available".as_ptr(),
+                    driver_name,
+                );
+            } else {
+                SDL_SetError_REAL(c"No available audio device".as_ptr());
+            }
+        }
+        SDL_DestroyRWLock_REAL(subsystem_rwlock);
+        SDL_DestroyHashTable(device_hash_physical);
+        SDL_DestroyHashTable(device_hash_logical);
+        memset(
+            &raw mut current_audio as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_AudioDriver>() as usize,
+        );
+        return false;
+    }
+    CompleteAudioEntryPoints();
+    let mut default_playback: *mut SDL_AudioDevice = core::ptr::null_mut::<
+        SDL_AudioDevice,
+    >();
+    let mut default_recording: *mut SDL_AudioDevice = core::ptr::null_mut::<
+        SDL_AudioDevice,
+    >();
+    current_audio
+        .r#impl
+        .DetectDevices
+        .unwrap_or_else(|| abort_process())(
+        &raw mut default_playback,
+        &raw mut default_recording,
+    );
+    if default_playback.is_null() {
+        default_playback = GetFirstAddedAudioDevice(false);
+    }
+    if default_recording.is_null() {
+        default_recording = GetFirstAddedAudioDevice(true);
+    }
+    if !default_playback.is_null() {
+        current_audio.default_playback_device_id = (*default_playback).instance_id;
+        RefPhysicalAudioDevice(default_playback);
+    }
+    if !default_recording.is_null() {
+        current_audio.default_recording_device_id = (*default_recording).instance_id;
+        RefPhysicalAudioDevice(default_recording);
+    }
+    return true;
+}
+unsafe extern "C" fn DestroyOnePhysicalAudioDevice(
+    *mut c_void userdata,
+    *const SDL_HashTable table,
+    *const c_void key,
+    *const c_void value,
+) -> bool {
+    let devid: SDL_AudioDeviceID = key as usize as SDL_AudioDeviceID;
+    let dev: *mut SDL_AudioDevice = value as *mut SDL_AudioDevice;
+    DestroyPhysicalAudioDevice(dev);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitAudio() {
+    if { current_audio.name }.is_null() {
+        return;
+    }
+    current_audio.r#impl.DeinitializeStart.unwrap_or_else(|| abort_process())();
+    let mut next: *mut SDL_AudioStream = core::ptr::null_mut::<SDL_AudioStream>();
+    let mut i: *mut SDL_AudioStream = current_audio.existing_streams;
+    while !i.is_null() {
+        next = (*i).next;
+        if (*i).simplified as c_int != 0
+            || SDL_GetBooleanProperty_REAL(
+                (*i).props,
+                SDL_PROP_AUDIOSTREAM_AUTO_CLEANUP_BOOLEAN.as_ptr(),
+                true,
+            ) as c_int != 0
+        {
+            SDL_DestroyAudioStream_REAL(i);
+        } else {
+            (*i).prev = core::ptr::null_mut::<SDL_AudioStream>();
+            (*i).next = core::ptr::null_mut::<SDL_AudioStream>();
+        }
+        i = next;
+    }
+    SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+    SDL_SetAtomicInt_REAL(&raw mut current_audio.shutting_down, 1i32);
+    let mut device_hash_physical: *mut SDL_HashTable = current_audio
+        .device_hash_physical;
+    let mut device_hash_logical: *mut SDL_HashTable = current_audio.device_hash_logical;
+    current_audio.device_hash_logical = core::ptr::null_mut::<SDL_HashTable>();
+    current_audio.device_hash_physical = current_audio.device_hash_logical;
+    let mut pending_events: *mut SDL_PendingAudioDeviceEvent = current_audio
+        .pending_events
+        .next as *mut SDL_PendingAudioDeviceEvent;
+    current_audio.pending_events.next = core::ptr::null_mut::<
+        SDL_PendingAudioDeviceEvent,
+    >();
+    SDL_SetAtomicInt_REAL(&raw mut current_audio.playback_device_count, 0i32);
+    SDL_SetAtomicInt_REAL(&raw mut current_audio.recording_device_count, 0i32);
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    let mut pending_next: *mut SDL_PendingAudioDeviceEvent = core::ptr::null_mut::<
+        SDL_PendingAudioDeviceEvent,
+    >();
+    let mut i_0: *mut SDL_PendingAudioDeviceEvent = pending_events;
+    while !i_0.is_null() {
+        pending_next = (*i_0).next as *mut SDL_PendingAudioDeviceEvent;
+        SDL_free_REAL(i_0 as *mut c_void);
+        i_0 = pending_next;
+    }
+    SDL_IterateHashTable(
+        device_hash_physical,
+        some(
+            DestroyOnePhysicalAudioDevice
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const SDL_HashTable,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        NULL,
+    );
+    current_audio.r#impl.Deinitialize.unwrap_or_else(|| abort_process())();
+    SDL_DestroyRWLock_REAL(current_audio.subsystem_rwlock);
+    SDL_DestroyHashTable(device_hash_physical);
+    SDL_DestroyHashTable(device_hash_logical);
+    memset(
+        &raw mut current_audio as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_AudioDriver>() as usize,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AudioThreadFinalize(*mut SDL_AudioDevice device) {}
+unsafe extern "C" fn MixFloat32Audio(
+    *mut c_float dst,
+    *const c_float src,
+    c_int buffer_size,
+) {
+    SDL_MixAudio_REAL(
+        dst as *mut u8,
+        src as *const u8,
+        SDL_AUDIO_F32,
+        buffer_size as u32,
+        1.0f32,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PlaybackAudioThreadSetup(*mut SDL_AudioDevice device) {
+    current_audio.r#impl.ThreadInit.unwrap_or_else(|| abort_process())(device);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PlaybackAudioThreadIterate(
+    mut *mut SDL_AudioDevice device,
+) -> bool {
+    SDL_LockMutex_REAL((*device).lock);
+    if SDL_GetAtomicInt_REAL(&raw mut (*device).shutdown) != 0 {
+        SDL_UnlockMutex_REAL((*device).lock);
+        return false;
+    }
+    if SDL_GetAtomicInt_REAL(&raw mut (*device).zombie) == 1i32 {
+        SetAudioDeviceZombieFunctions(device);
+    }
+    let mut failed: bool = false;
+    let mut buffer_size: c_int = (*device).buffer_size;
+    let device_buffer: *mut u8 = (*device)
+        .GetDeviceBuf
+        .unwrap_or_else(|| abort_process())(device, &raw mut buffer_size);
+    if !(buffer_size == 0i32) {
+        if device_buffer.is_null() {
+            failed = true;
+        } else {
+            if (*device).simple_copy {
+                let mut logdev: *mut SDL_LogicalAudioDevice = (*device).logical_devices;
+                let stream: *mut SDL_AudioStream = (*logdev).bound_streams;
+                let br: c_int = if SDL_GetAtomicInt_REAL(&raw mut (*logdev).paused) != 0
+                {
+                    0i32
+                } else {
+                    SDL_GetAudioStreamDataAdjustGain(
+                        stream,
+                        device_buffer as *mut c_void,
+                        buffer_size,
+                        (*logdev).gain,
+                    ) as c_int
+                };
+                if br < 0i32 {
+                    failed = true;
+                    memset(
+                        device_buffer as *mut c_void,
+                        (*device).silence_value,
+                        buffer_size as usize,
+                    );
+                } else if br < buffer_size {
+                    memset(
+                        device_buffer.offset(br as isize) as *mut c_void,
+                        (*device).silence_value,
+                        (buffer_size - br) as usize,
+                    );
+                }
+                if br > 0i32
+                    && !SDL_AudioChannelMapsEqual(
+                        (*device).spec.channels,
+                        (*stream).dst_chmap,
+                        (*device).chmap,
+                    )
+                {
+                    ConvertAudio(
+                        (br as c_uint)
+                            .wrapping_div(
+                                ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                                    .wrapping_div(8u32)
+                                    .wrapping_mul((*device).spec.channels as c_uint),
+                            ) as c_int,
+                        device_buffer as *const c_void,
+                        (*device).spec.format,
+                        (*device).spec.channels,
+                        core::ptr::null::<c_int>(),
+                        device_buffer as *mut c_void,
+                        (*device).spec.format,
+                        (*device).spec.channels,
+                        (*device).chmap,
+                        NULL,
+                        1.0f32,
+                    );
+                }
+            } else {
+                let final_mix_buffer: *mut c_float = (if (*device).spec.format as c_uint
+                    == SDL_AUDIO_F32 as c_int as c_uint
+                {
+                    device_buffer
+                } else {
+                    (*device).mix_buffer
+                }) as *mut c_float;
+                let needed_samples: c_int = (buffer_size as c_uint)
+                    .wrapping_div(
+                        ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                            .wrapping_div(8u32),
+                    ) as c_int;
+                let work_buffer_size: c_int = (needed_samples as usize)
+                    .wrapping_mul(core::mem::size_of::<c_float>() as usize) as c_int;
+                let mut outspec: SDL_AudioSpec = SDL_AudioSpec {
+                    format: SDL_AUDIO_UNKNOWN,
+                    channels: 0,
+                    freq: 0,
+                };
+                memcpy(
+                    &raw mut outspec as *mut c_void,
+                    &raw mut (*device).spec as *const c_void,
+                    core::mem::size_of::<SDL_AudioSpec>() as usize,
+                );
+                outspec.format = SDL_AUDIO_F32;
+                memset(
+                    final_mix_buffer as *mut c_void,
+                    '\0' as i32,
+                    work_buffer_size as usize,
+                );
+                let mut logdev_0: *mut SDL_LogicalAudioDevice = (*device)
+                    .logical_devices;
+                while !logdev_0.is_null() {
+                    if !(SDL_GetAtomicInt_REAL(&raw mut (*logdev_0).paused) != 0) {
+                        let postmix: SDL_AudioPostmixCallback = (*logdev_0).postmix;
+                        let mut mix_buffer: *mut c_float = final_mix_buffer;
+                        if is_some(postmix) {
+                            mix_buffer = (*device).postmix_buffer;
+                            memset(
+                                mix_buffer as *mut c_void,
+                                '\0' as i32,
+                                work_buffer_size as usize,
+                            );
+                        }
+                        let mut stream_0: *mut SDL_AudioStream = (*logdev_0)
+                            .bound_streams;
+                        while !stream_0.is_null() {
+                            let br_0: c_int = SDL_GetAudioStreamDataAdjustGain(
+                                stream_0,
+                                (*device).work_buffer as *mut c_void,
+                                work_buffer_size,
+                                (*logdev_0).gain,
+                            ) as c_int;
+                            if br_0 < 0i32 {
+                                failed = true;
+                                break;
+                            } else {
+                                if br_0 > 0i32 {
+                                    if !SDL_AudioChannelMapsEqual(
+                                        (*device).spec.channels,
+                                        (*stream_0).dst_chmap,
+                                        (*device).chmap,
+                                    ) {
+                                        ConvertAudio(
+                                            (br_0 as c_uint)
+                                                .wrapping_div(
+                                                    ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                                                        .wrapping_div(8u32)
+                                                        .wrapping_mul((*device).spec.channels as c_uint),
+                                                ) as c_int,
+                                            (*device).work_buffer as *const c_void,
+                                            (*device).spec.format,
+                                            (*device).spec.channels,
+                                            core::ptr::null::<c_int>(),
+                                            (*device).work_buffer as *mut c_void,
+                                            (*device).spec.format,
+                                            (*device).spec.channels,
+                                            (*device).chmap,
+                                            NULL,
+                                            1.0f32,
+                                        );
+                                    }
+                                    MixFloat32Audio(
+                                        mix_buffer,
+                                        (*device).work_buffer as *mut c_float,
+                                        br_0,
+                                    );
+                                }
+                                stream_0 = (*stream_0).next_binding;
+                            }
+                        }
+                        if is_some(postmix) {
+                            postmix
+                                .unwrap_or_else(|| abort_process())(
+                                (*logdev_0).postmix_userdata,
+                                &raw mut outspec,
+                                mix_buffer,
+                                work_buffer_size,
+                            );
+                            MixFloat32Audio(
+                                final_mix_buffer,
+                                mix_buffer,
+                                work_buffer_size,
+                            );
+                        }
+                    }
+                    logdev_0 = (*logdev_0).next;
+                }
+                if final_mix_buffer as *mut u8 != device_buffer {
+                    ConvertAudio(
+                        needed_samples / (*device).spec.channels,
+                        final_mix_buffer as *const c_void,
+                        SDL_AUDIO_F32,
+                        (*device).spec.channels,
+                        core::ptr::null::<c_int>(),
+                        (*device).work_buffer as *mut c_void,
+                        (*device).spec.format,
+                        (*device).spec.channels,
+                        core::ptr::null::<c_int>(),
+                        NULL,
+                        1.0f32,
+                    );
+                    memcpy(
+                        device_buffer as *mut c_void,
+                        (*device).work_buffer as *const c_void,
+                        buffer_size as usize,
+                    );
+                }
+            }
+            if !(*device)
+                .PlayDevice
+                .unwrap_or_else(|| abort_process())(
+                device,
+                device_buffer,
+                buffer_size,
+            )
+            {
+                failed = true;
+            }
+        }
+    }
+    SDL_UnlockMutex_REAL((*device).lock);
+    if failed {
+        SDL_AudioDeviceDisconnected(device);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PlaybackAudioThreadShutdown(
+    mut *mut SDL_AudioDevice device,
+) {
+    let frames: c_int = ((*device).buffer_size as c_uint)
+        .wrapping_div(
+            ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                .wrapping_div(8u32)
+                .wrapping_mul((*device).spec.channels as c_uint),
+        ) as c_int;
+    if SDL_GetAtomicInt_REAL(&raw mut (*device).zombie) == 0 {
+        let mut delay: c_int = frames * 1000i32 / (*device).spec.freq * 2i32;
+        if delay > 100i32 {
+            delay = 100i32;
+        }
+        SDL_Delay_REAL(delay as u32);
+    }
+    current_audio.r#impl.ThreadDeinit.unwrap_or_else(|| abort_process())(device);
+    SDL_AudioThreadFinalize(device);
+}
+unsafe extern "C" fn PlaybackAudioThread(*mut c_void devicep) -> c_int {
+    let device: *mut SDL_AudioDevice = devicep as *mut SDL_AudioDevice;
+    SDL_PlaybackAudioThreadSetup(device);
+    while SDL_PlaybackAudioThreadIterate(device) {
+        if !(*device).WaitDevice.unwrap_or_else(|| abort_process())(device) {
+            SDL_AudioDeviceDisconnected(device);
+        }
+    }
+    SDL_PlaybackAudioThreadShutdown(device);
+    return 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RecordingAudioThreadSetup(*mut SDL_AudioDevice device) {
+    current_audio.r#impl.ThreadInit.unwrap_or_else(|| abort_process())(device);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RecordingAudioThreadIterate(
+    mut *mut SDL_AudioDevice device,
+) -> bool {
+    SDL_LockMutex_REAL((*device).lock);
+    if SDL_GetAtomicInt_REAL(&raw mut (*device).shutdown) != 0 {
+        SDL_UnlockMutex_REAL((*device).lock);
+        return false;
+    }
+    if SDL_GetAtomicInt_REAL(&raw mut (*device).zombie) == 1i32 {
+        SetAudioDeviceZombieFunctions(device);
+    }
+    let mut failed: bool = false;
+    if (*device).logical_devices.is_null() {
+        (*device).FlushRecording.unwrap_or_else(|| abort_process())(device);
+    } else {
+        let mut br: c_int = (*device)
+            .RecordDevice
+            .unwrap_or_else(|| abort_process())(
+            device,
+            (*device).work_buffer as *mut c_void,
+            (*device).buffer_size,
+        );
+        if br < 0i32 {
+            failed = true;
+        } else if br > 0i32 {
+            let mut logdev: *mut SDL_LogicalAudioDevice = (*device).logical_devices;
+            while !logdev.is_null() {
+                if !(SDL_GetAtomicInt_REAL(&raw mut (*logdev).paused) != 0) {
+                    let mut output_buffer: *mut c_void = (*device).work_buffer
+                        as *mut c_void;
+                    if is_some((*logdev).postmix) || (*logdev).gain != 1.0f32 {
+                        let mut outspec: SDL_AudioSpec = SDL_AudioSpec {
+                            format: SDL_AUDIO_UNKNOWN,
+                            channels: 0,
+                            freq: 0,
+                        };
+                        memcpy(
+                            &raw mut outspec as *mut c_void,
+                            &raw mut (*device).spec as *const c_void,
+                            core::mem::size_of::<SDL_AudioSpec>() as usize,
+                        );
+                        outspec.format = SDL_AUDIO_F32;
+                        output_buffer = (*device).postmix_buffer as *mut c_void;
+                        let frames: c_int = (br as c_uint)
+                            .wrapping_div(
+                                ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                                    .wrapping_div(8u32)
+                                    .wrapping_mul((*device).spec.channels as c_uint),
+                            ) as c_int;
+                        br = (frames as c_uint)
+                            .wrapping_mul(
+                                (outspec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                                    .wrapping_div(8u32)
+                                    .wrapping_mul(outspec.channels as c_uint),
+                            ) as c_int;
+                        ConvertAudio(
+                            frames,
+                            (*device).work_buffer as *const c_void,
+                            (*device).spec.format,
+                            outspec.channels,
+                            core::ptr::null::<c_int>(),
+                            (*device).postmix_buffer as *mut c_void,
+                            SDL_AUDIO_F32,
+                            outspec.channels,
+                            core::ptr::null::<c_int>(),
+                            NULL,
+                            (*logdev).gain,
+                        );
+                        if is_some((*logdev).postmix) {
+                            (*logdev)
+                                .postmix
+                                .unwrap_or_else(|| abort_process())(
+                                (*logdev).postmix_userdata,
+                                &raw mut outspec,
+                                (*device).postmix_buffer,
+                                br,
+                            );
+                        }
+                    }
+                    let mut stream: *mut SDL_AudioStream = (*logdev).bound_streams;
+                    while !stream.is_null() {
+                        let mut final_buf: *mut c_void = output_buffer;
+                        if !SDL_AudioChannelMapsEqual(
+                            (*device).spec.channels,
+                            (*stream).src_chmap,
+                            (*device).chmap,
+                        ) {
+                            final_buf = (*device).mix_buffer as *mut c_void;
+                            ConvertAudio(
+                                (br as c_uint)
+                                    .wrapping_div(
+                                        ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                                            .wrapping_div(8u32)
+                                            .wrapping_mul((*device).spec.channels as c_uint),
+                                    ) as c_int,
+                                output_buffer,
+                                (*device).spec.format,
+                                (*device).spec.channels,
+                                core::ptr::null::<c_int>(),
+                                final_buf,
+                                (*device).spec.format,
+                                (*device).spec.channels,
+                                (*stream).src_chmap,
+                                NULL,
+                                1.0f32,
+                            );
+                        }
+                        if !SDL_PutAudioStreamData_REAL(stream, final_buf, br) {
+                            failed = true;
+                            break;
+                        } else {
+                            stream = (*stream).next_binding;
+                        }
+                    }
+                }
+                logdev = (*logdev).next;
+            }
+        }
+    }
+    SDL_UnlockMutex_REAL((*device).lock);
+    if failed {
+        SDL_AudioDeviceDisconnected(device);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RecordingAudioThreadShutdown(*mut SDL_AudioDevice device) {
+    (*device).FlushRecording.unwrap_or_else(|| abort_process())(device);
+    current_audio.r#impl.ThreadDeinit.unwrap_or_else(|| abort_process())(device);
+    SDL_AudioThreadFinalize(device);
+}
+unsafe extern "C" fn RecordingAudioThread(*mut c_void devicep) -> c_int {
+    let device: *mut SDL_AudioDevice = devicep as *mut SDL_AudioDevice;
+    SDL_RecordingAudioThreadSetup(device);
+    loop {
+        if !(*device).WaitRecordingDevice.unwrap_or_else(|| abort_process())(device)
+        {
+            SDL_AudioDeviceDisconnected(device);
+        }
+        if !SDL_RecordingAudioThreadIterate(device) {
+            break;
+        }
+    }
+    SDL_RecordingAudioThreadShutdown(device);
+    return 0i32;
+}
+unsafe extern "C" fn CountAudioDevices(
+    *mut c_void userdata,
+    *const SDL_HashTable table,
+    *const c_void key,
+    *const c_void value,
+) -> bool {
+    let mut data: *mut CountAudioDevicesData = userdata as *mut CountAudioDevicesData;
+    let devid: SDL_AudioDeviceID = key as usize as SDL_AudioDeviceID;
+    if SDL_IsAudioDeviceRecording(devid) as c_int == (*data).recording as c_int {
+        let mut device: *mut SDL_AudioDevice = value as *mut SDL_AudioDevice;
+        let zombie: bool = SDL_GetAtomicInt_REAL(&raw mut (*device).zombie) != 0i32;
+        if zombie {
+            (*data).devs_skipped += 1;
+        } else {
+            let fresh1 = (*data).devs_seen;
+            (*data).devs_seen = (*data).devs_seen + 1;
+            *(*data).result.offset(fresh1 as isize) = devid;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn GetAudioDevices(
+    mut *mut c_int count,
+    bool recording,
+) -> *mut SDL_AudioDeviceID {
+    let mut result: *mut SDL_AudioDeviceID = core::ptr::null_mut::<SDL_AudioDeviceID>();
+    let mut num_devices: c_int = 0i32;
+    if !SDL_GetCurrentAudioDriver_REAL().is_null() {
+        SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+        num_devices = SDL_GetAtomicInt_REAL(
+            if recording as c_int != 0 {
+                &raw mut current_audio.recording_device_count
+            } else {
+                &raw mut current_audio.playback_device_count
+            },
+        );
+        result = SDL_malloc_REAL(
+            ((num_devices + 1i32) as usize)
+                .wrapping_mul(core::mem::size_of::<SDL_AudioDeviceID>() as usize),
+        ) as *mut SDL_AudioDeviceID;
+        if !result.is_null() {
+            let mut data: CountAudioDevicesData = CountAudioDevicesData {
+                devs_seen: 0i32,
+                devs_skipped: 0i32,
+                num_devices: num_devices,
+                result: result,
+                recording: recording,
+            };
+            SDL_IterateHashTable(
+                current_audio.device_hash_physical,
+                some(
+                    CountAudioDevices
+                        as unsafe extern "C" fn(
+                            *mut c_void,
+                            *const SDL_HashTable,
+                            *const c_void,
+                            *const c_void,
+                        ) -> bool,
+                ),
+                &raw mut data as *mut c_void,
+            );
+            num_devices = data.devs_seen;
+            *result.offset(num_devices as isize) = 0 as SDL_AudioDeviceID;
+        }
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    } else {
+        SDL_SetError_REAL(c"Audio subsystem is not initialized".as_ptr());
+    }
+    if !count.is_null() {
+        if !result.is_null() {
+            *count = num_devices;
+        } else {
+            *count = 0i32;
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioPlaybackDevices_REAL(
+    *mut c_int count,
+) -> *mut SDL_AudioDeviceID {
+    return GetAudioDevices(count, false);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioRecordingDevices_REAL(
+    *mut c_int count,
+) -> *mut SDL_AudioDeviceID {
+    return GetAudioDevices(count, true);
+}
+unsafe extern "C" fn FindAudioDeviceByCallback(
+    *mut c_void userdata,
+    *const SDL_HashTable table,
+    *const c_void key,
+    *const c_void value,
+) -> bool {
+    let mut data: *mut FindAudioDeviceByCallbackData = userdata
+        as *mut FindAudioDeviceByCallbackData;
+    let devid: SDL_AudioDeviceID = key as usize as SDL_AudioDeviceID;
+    let device: *mut SDL_AudioDevice = value as *mut SDL_AudioDevice;
+    if (*data).callback.unwrap_or_else(|| abort_process())(device, (*data).userdata)
+    {
+        (*data).retval = device;
+        return false;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FindPhysicalAudioDeviceByCallback(
+    option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void) -> bool> callback,
+    *mut c_void userdata,
+) -> *mut SDL_AudioDevice {
+    if SDL_GetCurrentAudioDriver_REAL().is_null() {
+        SDL_SetError_REAL(c"Audio subsystem is not initialized".as_ptr());
+        return core::ptr::null_mut::<SDL_AudioDevice>();
+    }
+    let mut data: FindAudioDeviceByCallbackData = FindAudioDeviceByCallbackData {
+        callback: callback,
+        userdata: userdata,
+        retval: core::ptr::null_mut::<SDL_AudioDevice>(),
+    };
+    SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+    SDL_IterateHashTable(
+        current_audio.device_hash_physical,
+        some(
+            FindAudioDeviceByCallback
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const SDL_HashTable,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        &raw mut data as *mut c_void,
+    );
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    if data.retval.is_null() {
+        SDL_SetError_REAL(c"Device not found".as_ptr());
+    }
+    return data.retval;
+}
+unsafe extern "C" fn TestDeviceHandleCallback(
+    *mut SDL_AudioDevice device,
+    *mut c_void handle,
+) -> bool {
+    return (*device).handle == handle;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FindPhysicalAudioDeviceByHandle(
+    *mut c_void handle,
+) -> *mut SDL_AudioDevice {
+    return SDL_FindPhysicalAudioDeviceByCallback(
+        some(
+            TestDeviceHandleCallback
+                as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void) -> bool,
+        ),
+        handle,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioDeviceName_REAL(
+    mut SDL_AudioDeviceID devid,
+) -> *const c_char {
+    let mut result: *const c_char = core::ptr::null::<c_char>();
+    if SDL_GetCurrentAudioDriver_REAL().is_null() {
+        SDL_SetError_REAL(c"Audio subsystem is not initialized".as_ptr());
+    } else {
+        let islogical: bool = SDL_IsAudioDeviceLogical(devid) as bool;
+        let mut vdev: *const c_void = core::ptr::null::<c_void>();
+        SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+        if devid == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK {
+            devid = current_audio.default_playback_device_id;
+        } else if devid == SDL_AUDIO_DEVICE_DEFAULT_RECORDING {
+            devid = current_audio.default_recording_device_id;
+        }
+        SDL_FindInHashTable(
+            if islogical as c_int != 0 {
+                current_audio.device_hash_logical
+            } else {
+                current_audio.device_hash_physical
+            },
+            devid as usize as *const c_void,
+            &raw mut vdev,
+        );
+        if vdev.is_null() {
+            SDL_SetError_REAL(c"Invalid audio device instance ID".as_ptr());
+        } else if islogical {
+            let logdev: *const SDL_LogicalAudioDevice = vdev
+                as *const SDL_LogicalAudioDevice;
+            result = SDL_GetPersistentString((*(*logdev).physical_device).name);
+        } else {
+            let device: *const SDL_AudioDevice = vdev as *const SDL_AudioDevice;
+            result = SDL_GetPersistentString((*device).name);
+        }
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioDeviceFormat_REAL(
+    SDL_AudioDeviceID devid,
+    mut *mut SDL_AudioSpec spec,
+    mut *mut c_int sample_frames,
+) -> bool {
+    if spec.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"spec".as_ptr(),
+        );
+    }
+    let mut result: bool = false;
+    let mut device: *mut SDL_AudioDevice = ObtainPhysicalAudioDeviceDefaultAllowed(
+        devid,
+    );
+    if !device.is_null() {
+        memcpy(
+            spec as *mut c_void,
+            &raw mut (*device).spec as *const c_void,
+            core::mem::size_of::<SDL_AudioSpec>() as usize,
+        );
+        if !sample_frames.is_null() {
+            *sample_frames = (*device).sample_frames;
+        }
+        result = true;
+    }
+    ReleaseAudioDevice(device);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioDeviceChannelMap_REAL(
+    SDL_AudioDeviceID devid,
+    mut *mut c_int count,
+) -> *mut c_int {
+    let mut result: *mut c_int = core::ptr::null_mut::<c_int>();
+    let mut channels: c_int = 0i32;
+    let device: *mut SDL_AudioDevice = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
+    if !device.is_null() {
+        channels = (*device).spec.channels;
+        result = SDL_ChannelMapDup((*device).chmap, channels);
+    }
+    ReleaseAudioDevice(device);
+    if !count.is_null() {
+        *count = channels;
+    }
+    return result;
+}
+unsafe extern "C" fn SerializePhysicalDeviceClose(mut *mut SDL_AudioDevice device) {
+    while SDL_GetAtomicInt_REAL(&raw mut (*device).shutdown) != 0 {
+        SDL_WaitCondition_REAL((*device).close_cond, (*device).lock);
+    }
+}
+unsafe extern "C" fn ClosePhysicalAudioDevice(mut *mut SDL_AudioDevice device) {
+    SerializePhysicalDeviceClose(device);
+    SDL_SetAtomicInt_REAL(&raw mut (*device).shutdown, 1i32);
+    SDL_UnlockMutex_REAL((*device).lock);
+    if !(*device).thread.is_null() {
+        SDL_WaitThread_REAL((*device).thread, core::ptr::null_mut::<c_int>());
+        (*device).thread = core::ptr::null_mut::<SDL_Thread>();
+    }
+    if (*device).currently_opened {
+        current_audio.r#impl.CloseDevice.unwrap_or_else(|| abort_process())(device);
+        (*device).currently_opened = false;
+        (*device).hidden = core::ptr::null_mut::<SDL_PrivateAudioData>();
+    }
+    SDL_LockMutex_REAL((*device).lock);
+    SDL_SetAtomicInt_REAL(&raw mut (*device).shutdown, 0i32);
+    SDL_BroadcastCondition_REAL((*device).close_cond);
+    SDL_aligned_free_REAL((*device).work_buffer as *mut c_void);
+    (*device).work_buffer = core::ptr::null_mut::<u8>();
+    SDL_aligned_free_REAL((*device).mix_buffer as *mut c_void);
+    (*device).mix_buffer = core::ptr::null_mut::<u8>();
+    SDL_aligned_free_REAL((*device).postmix_buffer as *mut c_void);
+    (*device).postmix_buffer = core::ptr::null_mut::<c_float>();
+    memcpy(
+        &raw mut (*device).spec as *mut c_void,
+        &raw mut (*device).default_spec as *const c_void,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    (*device).sample_frames = 0i32;
+    (*device).silence_value = SDL_GetSilenceValueForFormat_REAL((*device).spec.format);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CloseAudioDevice_REAL(SDL_AudioDeviceID devid) {
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let logdev: *mut SDL_LogicalAudioDevice = ObtainLogicalAudioDevice(
+        devid,
+        &raw mut device,
+    );
+    if !logdev.is_null() {
+        DestroyLogicalAudioDevice(logdev);
+    }
+    if !device.is_null() {
+        if (*device).logical_devices.is_null() {
+            ClosePhysicalAudioDevice(device);
+        }
+        UnrefPhysicalAudioDevice(device);
+    }
+    ReleaseAudioDevice(device);
+}
+unsafe extern "C" fn ParseAudioFormatString(*const c_char string) -> SDL_AudioFormat {
+    if !string.is_null() {
+        if SDL_strcmp_REAL(string, c"U8".as_ptr()) == 0i32 {
+            return SDL_AUDIO_U8;
+        }
+        if SDL_strcmp_REAL(string, c"S8".as_ptr()) == 0i32 {
+            return SDL_AUDIO_S8;
+        }
+        if SDL_strcmp_REAL(string, c"S16LE".as_ptr()) == 0i32 {
+            return SDL_AUDIO_S16LE;
+        }
+        if SDL_strcmp_REAL(string, c"S16BE".as_ptr()) == 0i32 {
+            return SDL_AUDIO_S16BE;
+        }
+        if SDL_strcmp_REAL(string, c"S16".as_ptr()) == 0i32 {
+            return SDL_AUDIO_S16;
+        }
+        if SDL_strcmp_REAL(string, c"S32LE".as_ptr()) == 0i32 {
+            return SDL_AUDIO_S32LE;
+        }
+        if SDL_strcmp_REAL(string, c"S32BE".as_ptr()) == 0i32 {
+            return SDL_AUDIO_S32BE;
+        }
+        if SDL_strcmp_REAL(string, c"S32".as_ptr()) == 0i32 {
+            return SDL_AUDIO_S32;
+        }
+        if SDL_strcmp_REAL(string, c"F32LE".as_ptr()) == 0i32 {
+            return SDL_AUDIO_F32LE;
+        }
+        if SDL_strcmp_REAL(string, c"F32BE".as_ptr()) == 0i32 {
+            return SDL_AUDIO_F32BE;
+        }
+        if SDL_strcmp_REAL(string, c"F32".as_ptr()) == 0i32 {
+            return SDL_AUDIO_F32;
+        }
+    }
+    return SDL_AUDIO_UNKNOWN;
+}
+unsafe extern "C" fn PrepareAudioFormat(bool recording, mut *mut SDL_AudioSpec spec) {
+    if (*spec).freq == 0i32 {
+        (*spec).freq = if recording as c_int != 0 {
+            DEFAULT_AUDIO_RECORDING_FREQUENCY
+        } else {
+            DEFAULT_AUDIO_PLAYBACK_FREQUENCY
+        };
+        let hint: *const c_char = SDL_GetHint_REAL(SDL_HINT_AUDIO_FREQUENCY.as_ptr());
+        if !hint.is_null() {
+            let val: c_int = SDL_atoi_REAL(hint) as c_int;
+            if val > 0i32 {
+                (*spec).freq = val;
+            }
+        }
+    }
+    if (*spec).channels == 0i32 {
+        (*spec).channels = if recording as c_int != 0 {
+            DEFAULT_AUDIO_RECORDING_CHANNELS
+        } else {
+            DEFAULT_AUDIO_PLAYBACK_CHANNELS
+        };
+        let hint_0: *const c_char = SDL_GetHint_REAL(SDL_HINT_AUDIO_CHANNELS.as_ptr());
+        if !hint_0.is_null() {
+            let val_0: c_int = SDL_atoi_REAL(hint_0) as c_int;
+            if val_0 > 0i32 {
+                (*spec).channels = val_0;
+            }
+        }
+    }
+    if (*spec).format as c_uint == 0u32 {
+        let val_1: SDL_AudioFormat = ParseAudioFormatString(
+            SDL_GetHint_REAL(SDL_HINT_AUDIO_FORMAT.as_ptr()),
+        ) as SDL_AudioFormat;
+        (*spec).format = (if val_1 as c_uint != SDL_AUDIO_UNKNOWN as c_int as c_uint {
+            val_1 as c_uint
+        } else {
+            (if recording as c_int != 0 {
+                SDL_AUDIO_S16 as c_int
+            } else {
+                SDL_AUDIO_S16 as c_int
+            }) as c_uint
+        }) as SDL_AudioFormat;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UpdatedAudioDeviceFormat(mut *mut SDL_AudioDevice device) {
+    (*device).silence_value = SDL_GetSilenceValueForFormat_REAL((*device).spec.format);
+    (*device).buffer_size = ((*device).sample_frames as c_uint)
+        .wrapping_mul(
+            ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+                .wrapping_div(8u32)
+                .wrapping_mul((*device).spec.channels as c_uint),
+        ) as c_int;
+    (*device).work_buffer_size = ((*device).sample_frames as usize)
+        .wrapping_mul(core::mem::size_of::<c_float>() as usize)
+        .wrapping_mul((*device).spec.channels as usize) as c_int;
+    (*device).work_buffer_size = if (*device).buffer_size > (*device).work_buffer_size {
+        (*device).buffer_size
+    } else {
+        (*device).work_buffer_size
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioThreadName(
+    *mut SDL_AudioDevice device,
+    *mut c_char buf,
+    usize buflen,
+) -> *mut c_char {
+    SDL_snprintf_REAL(
+        buf,
+        buflen,
+        c"SDLAudio%c%d".as_ptr(),
+        if (*device).recording as c_int != 0 { 'C' as i32 } else { 'P' as i32 },
+        (*device).instance_id as c_int,
+    );
+    return buf;
+}
+unsafe extern "C" fn OpenPhysicalAudioDevice(
+    mut *mut SDL_AudioDevice device,
+    *const SDL_AudioSpec inspec,
+) -> bool {
+    SerializePhysicalDeviceClose(device);
+    if (*device).currently_opened {
+        return true;
+    }
+    if SDL_GetAtomicInt_REAL(&raw mut (*device).zombie) != 0 {
+        return true;
+    }
+    (*device).WaitDevice = current_audio.r#impl.WaitDevice;
+    (*device).PlayDevice = current_audio.r#impl.PlayDevice;
+    (*device).GetDeviceBuf = current_audio.r#impl.GetDeviceBuf;
+    (*device).WaitRecordingDevice = current_audio.r#impl.WaitRecordingDevice;
+    (*device).RecordDevice = current_audio.r#impl.RecordDevice;
+    (*device).FlushRecording = current_audio.r#impl.FlushRecording;
+    let mut spec: SDL_AudioSpec = SDL_AudioSpec {
+        format: SDL_AUDIO_UNKNOWN,
+        channels: 0,
+        freq: 0,
+    };
+    memcpy(
+        &raw mut spec as *mut c_void,
+        (if !inspec.is_null() {
+            inspec
+        } else {
+            &raw mut (*device).default_spec as *const SDL_AudioSpec
+        }) as *const c_void,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    PrepareAudioFormat((*device).recording, &raw mut spec);
+    let minimum_format: SDL_AudioFormat = (if (*device).recording as c_int != 0 {
+        SDL_AUDIO_S16 as c_int
+    } else {
+        SDL_AUDIO_S16 as c_int
+    }) as SDL_AudioFormat;
+    let minimum_channels: c_int = if (*device).recording as c_int != 0 {
+        DEFAULT_AUDIO_RECORDING_CHANNELS
+    } else {
+        DEFAULT_AUDIO_PLAYBACK_CHANNELS
+    };
+    let minimum_freq: c_int = if (*device).recording as c_int != 0 {
+        DEFAULT_AUDIO_RECORDING_FREQUENCY
+    } else {
+        DEFAULT_AUDIO_PLAYBACK_FREQUENCY
+    };
+    (*device).spec.format = (if minimum_format as c_uint & SDL_AUDIO_MASK_BITSIZE
+        >= spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE
+    {
+        minimum_format as c_uint
+    } else {
+        spec.format as c_uint
+    }) as SDL_AudioFormat;
+    (*device).spec.channels = if minimum_channels > spec.channels {
+        minimum_channels
+    } else {
+        spec.channels
+    };
+    (*device).spec.freq = if minimum_freq > spec.freq {
+        minimum_freq
+    } else {
+        spec.freq
+    };
+    (*device).sample_frames = SDL_GetDefaultSampleFramesFromFreq((*device).spec.freq);
+    SDL_UpdatedAudioDeviceFormat(device);
+    (*device).currently_opened = true;
+    if !current_audio.r#impl.OpenDevice.unwrap_or_else(|| abort_process())(device) {
+        ClosePhysicalAudioDevice(device);
+        return false;
+    }
+    SDL_UpdatedAudioDeviceFormat(device);
+    (*device).work_buffer = SDL_aligned_alloc_REAL(
+        SDL_GetSIMDAlignment_REAL(),
+        (*device).work_buffer_size as usize,
+    ) as *mut u8;
+    if (*device).work_buffer.is_null() {
+        ClosePhysicalAudioDevice(device);
+        return false;
+    }
+    if (*device).spec.format as c_uint != SDL_AUDIO_F32 as c_int as c_uint {
+        (*device).mix_buffer = SDL_aligned_alloc_REAL(
+            SDL_GetSIMDAlignment_REAL(),
+            (*device).work_buffer_size as usize,
+        ) as *mut u8;
+        if (*device).mix_buffer.is_null() {
+            ClosePhysicalAudioDevice(device);
+            return false;
+        }
+    }
+    if !current_audio.r#impl.ProvidesOwnCallbackThread {
+        let mut threadname: [c_char; 64] = [0; 64];
+        SDL_GetAudioThreadName(
+            device,
+            &raw mut threadname as *mut c_char,
+            core::mem::size_of::<[c_char; 64]>() as usize,
+        );
+        (*device).thread = SDL_CreateThreadRuntime_REAL(
+            if (*device).recording as c_int != 0 {
+                some(RecordingAudioThread as unsafe extern "C" fn(*mut c_void) -> c_int)
+            } else {
+                some(PlaybackAudioThread as unsafe extern "C" fn(*mut c_void) -> c_int)
+            },
+            &raw mut threadname as *mut c_char,
+            device as *mut c_void,
+            core::mem::transmute::<
+                option<
+                    unsafe extern "C" fn(
+                        *mut c_void,
+                        c_uint,
+                        _beginthreadex_proc_type,
+                        *mut c_void,
+                        c_uint,
+                        *mut c_uint,
+                    ) -> usize,
+                >,
+                SDL_FunctionPointer,
+            >(
+                some(
+                    _beginthreadex
+                        as unsafe extern "C" fn(
+                            *mut c_void,
+                            c_uint,
+                            _beginthreadex_proc_type,
+                            *mut c_void,
+                            c_uint,
+                            *mut c_uint,
+                        ) -> usize,
+                ),
+            ),
+            core::mem::transmute::<
+                option<unsafe extern "C" fn(c_uint) -> !>,
+                SDL_FunctionPointer,
+            >(some(_endthreadex as unsafe extern "C" fn(c_uint) -> !)),
+        );
+        if (*device).thread.is_null() {
+            ClosePhysicalAudioDevice(device);
+            return SDL_SetError_REAL(c"Couldn't create audio thread".as_ptr());
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_OpenAudioDevice_REAL(
+    SDL_AudioDeviceID devid,
+    *const SDL_AudioSpec spec,
+) -> SDL_AudioDeviceID {
+    if SDL_GetCurrentAudioDriver_REAL().is_null() {
+        SDL_SetError_REAL(c"Audio subsystem is not initialized".as_ptr());
+        return 0 as SDL_AudioDeviceID;
+    }
+    let mut wants_default: bool = devid == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK
+        || devid == SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    if wants_default as c_int != 0 || SDL_IsAudioDevicePhysical_REAL(devid) as c_int != 0
+    {
+        device = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
+    } else {
+        let logdev: *mut SDL_LogicalAudioDevice = ObtainLogicalAudioDevice(
+            devid,
+            &raw mut device,
+        );
+        if !logdev.is_null() {
+            wants_default = (*logdev).opened_as_default;
+        }
+    }
+    let mut result: SDL_AudioDeviceID = 0 as SDL_AudioDeviceID;
+    if !device.is_null() {
+        let mut logdev_0: *mut SDL_LogicalAudioDevice = core::ptr::null_mut::<
+            SDL_LogicalAudioDevice,
+        >();
+        if !wants_default && SDL_GetAtomicInt_REAL(&raw mut (*device).zombie) != 0 {
+            SDL_SetError_REAL(
+                c"Device was already lost and can't accept new opens".as_ptr(),
+            );
+        } else {
+            logdev_0 = SDL_calloc_REAL(
+                1usize,
+                core::mem::size_of::<SDL_LogicalAudioDevice>() as usize,
+            ) as *mut SDL_LogicalAudioDevice;
+            if !logdev_0.is_null() {
+                if !OpenPhysicalAudioDevice(device, spec) {
+                    SDL_free_REAL(logdev_0 as *mut c_void);
+                } else {
+                    RefPhysicalAudioDevice(device);
+                    SDL_SetAtomicInt_REAL(&raw mut (*logdev_0).paused, 0i32);
+                    (*logdev_0).instance_id = AssignAudioDeviceInstanceId(
+                        (*device).recording,
+                        true,
+                    );
+                    result = (*logdev_0).instance_id;
+                    (*logdev_0).physical_device = device;
+                    (*logdev_0).gain = 1.0f32;
+                    (*logdev_0).opened_as_default = wants_default;
+                    (*logdev_0).next = (*device).logical_devices;
+                    if !(*device).logical_devices.is_null() {
+                        (*(*device).logical_devices).prev = logdev_0;
+                    }
+                    (*device).logical_devices = logdev_0;
+                    UpdateAudioStreamFormatsPhysical(device);
+                }
+            }
+        }
+        ReleaseAudioDevice(device);
+        if result != 0 {
+            SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+            let inserted: bool = SDL_InsertIntoHashTable(
+                current_audio.device_hash_logical,
+                result as usize as *const c_void,
+                logdev_0 as *const c_void,
+                false,
+            ) as bool;
+            SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+            if !inserted {
+                SDL_CloseAudioDevice_REAL(result);
+                result = 0 as SDL_AudioDeviceID;
+            }
+        }
+    }
+    return result;
+}
+unsafe extern "C" fn SetLogicalAudioDevicePauseState(
+    SDL_AudioDeviceID devid,
+    c_int value,
+) -> bool {
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let mut logdev: *mut SDL_LogicalAudioDevice = ObtainLogicalAudioDevice(
+        devid,
+        &raw mut device,
+    );
+    if !logdev.is_null() {
+        SDL_SetAtomicInt_REAL(&raw mut (*logdev).paused, value);
+    }
+    ReleaseAudioDevice(device);
+    return if !logdev.is_null() { true_0 } else { false_0 } != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PauseAudioDevice_REAL(SDL_AudioDeviceID devid) -> bool {
+    return SetLogicalAudioDevicePauseState(devid, 1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ResumeAudioDevice_REAL(SDL_AudioDeviceID devid) -> bool {
+    return SetLogicalAudioDevicePauseState(devid, 0i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AudioDevicePaused_REAL(SDL_AudioDeviceID devid) -> bool {
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let mut logdev: *mut SDL_LogicalAudioDevice = ObtainLogicalAudioDevice(
+        devid,
+        &raw mut device,
+    );
+    let mut result: bool = false;
+    if !logdev.is_null() && SDL_GetAtomicInt_REAL(&raw mut (*logdev).paused) != 0 {
+        result = true;
+    }
+    ReleaseAudioDevice(device);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioDeviceGain_REAL(
+    SDL_AudioDeviceID devid,
+) -> c_float {
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let logdev: *mut SDL_LogicalAudioDevice = ObtainLogicalAudioDevice(
+        devid,
+        &raw mut device,
+    );
+    let result: c_float = if !logdev.is_null() { (*logdev).gain } else { -1.0f32 };
+    ReleaseAudioDevice(device);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioDeviceGain_REAL(
+    SDL_AudioDeviceID devid,
+    mut c_float gain,
+) -> bool {
+    if gain < 0.0f32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"gain".as_ptr(),
+        );
+    }
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let mut logdev: *mut SDL_LogicalAudioDevice = ObtainLogicalAudioDevice(
+        devid,
+        &raw mut device,
+    );
+    let mut result: bool = false;
+    if !logdev.is_null() {
+        (*logdev).gain = gain;
+        UpdateAudioStreamFormatsPhysical(device);
+        result = true;
+    }
+    ReleaseAudioDevice(device);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetAudioPostmixCallback_REAL(
+    SDL_AudioDeviceID devid,
+    SDL_AudioPostmixCallback callback,
+    *mut c_void userdata,
+) -> bool {
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let mut logdev: *mut SDL_LogicalAudioDevice = ObtainLogicalAudioDevice(
+        devid,
+        &raw mut device,
+    );
+    let mut result: bool = false;
+    if !logdev.is_null() {
+        result = true;
+        if is_some(callback) && (*device).postmix_buffer.is_null() {
+            (*device).postmix_buffer = SDL_aligned_alloc_REAL(
+                SDL_GetSIMDAlignment_REAL(),
+                (*device).work_buffer_size as usize,
+            ) as *mut c_float;
+            if (*device).postmix_buffer.is_null() {
+                result = false;
+            }
+        }
+        if result {
+            (*logdev).postmix = callback;
+            (*logdev).postmix_userdata = userdata;
+        }
+        UpdateAudioStreamFormatsPhysical(device);
+    }
+    ReleaseAudioDevice(device);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_BindAudioStreams_REAL(
+    SDL_AudioDeviceID devid,
+    *const *mut SDL_AudioStream streams,
+    c_int num_streams,
+) -> bool {
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let mut logdev: *mut SDL_LogicalAudioDevice = core::ptr::null_mut::<
+        SDL_LogicalAudioDevice,
+    >();
+    let mut result: bool = true;
+    if num_streams == 0i32 {
+        return true;
+    }
+    if num_streams < 0i32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"num_streams".as_ptr(),
+        );
+    }
+    if streams.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"streams".as_ptr(),
+        );
+    }
+    if SDL_IsAudioDevicePhysical_REAL(devid) {
+        return SDL_SetError_REAL(
+            c"Audio streams are bound to device ids from SDL_OpenAudioDevice, not raw physical devices"
+                .as_ptr(),
+        );
+    }
+    logdev = ObtainLogicalAudioDevice(devid, &raw mut device);
+    if logdev.is_null() {
+        result = false;
+    } else if (*logdev).simplified {
+        result = SDL_SetError_REAL(
+            c"Cannot change stream bindings on device opened with SDL_OpenAudioDeviceStream"
+                .as_ptr(),
+        );
+    } else {
+        let mut i: c_int = 0i32;
+        while i < num_streams {
+            let stream: *mut SDL_AudioStream = *streams.offset(i as isize);
+            if stream.is_null() {
+                SDL_SetError_REAL(c"Stream #%d is NULL".as_ptr(), i);
+                result = false;
+            } else {
+                SDL_LockMutex_REAL((*stream).lock);
+                if !(*stream).bound_device.is_null() {
+                    result = SDL_SetError_REAL(
+                        c"Stream #%d is already bound to a device".as_ptr(),
+                        i,
+                    );
+                } else if (*stream).simplified {
+                    result = SDL_SetError_REAL(
+                        c"Cannot change binding on a stream created with SDL_OpenAudioDeviceStream"
+                            .as_ptr(),
+                    );
+                }
+            }
+            if !result {
+                let mut j: c_int = 0i32;
+                while j < i {
+                    SDL_UnlockMutex_REAL((**streams.offset(j as isize)).lock);
+                    j += 1;
+                }
+                if !stream.is_null() {
+                    SDL_UnlockMutex_REAL((*stream).lock);
+                }
+                break;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    if result {
+        let recording: bool = (*device).recording;
+        let mut i_0: c_int = 0i32;
+        while i_0 < num_streams {
+            let mut stream_0: *mut SDL_AudioStream = *streams.offset(i_0 as isize);
+            if !stream_0.is_null() {
+                if recording as c_int != 0
+                    && (*stream_0).dst_spec.format as c_uint
+                        == SDL_AUDIO_UNKNOWN as c_int as c_uint
+                {
+                    memcpy(
+                        &raw mut (*stream_0).dst_spec as *mut c_void,
+                        &raw mut (*device).spec as *const c_void,
+                        core::mem::size_of::<SDL_AudioSpec>() as usize,
+                    );
+                } else if !recording
+                    && (*stream_0).src_spec.format as c_uint
+                        == SDL_AUDIO_UNKNOWN as c_int as c_uint
+                {
+                    memcpy(
+                        &raw mut (*stream_0).src_spec as *mut c_void,
+                        &raw mut (*device).spec as *const c_void,
+                        core::mem::size_of::<SDL_AudioSpec>() as usize,
+                    );
+                }
+                (*stream_0).bound_device = logdev;
+                (*stream_0).prev_binding = core::ptr::null_mut::<SDL_AudioStream>();
+                (*stream_0).next_binding = (*logdev).bound_streams;
+                if !(*logdev).bound_streams.is_null() {
+                    (*(*logdev).bound_streams).prev_binding = stream_0;
+                }
+                (*logdev).bound_streams = stream_0;
+                SDL_UnlockMutex_REAL((*stream_0).lock);
+            }
+            i_0 += 1;
+        }
+    }
+    UpdateAudioStreamFormatsPhysical(device);
+    ReleaseAudioDevice(device);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_BindAudioStream_REAL(
+    SDL_AudioDeviceID devid,
+    mut *mut SDL_AudioStream stream,
+) -> bool {
+    return SDL_BindAudioStreams_REAL(devid, &raw mut stream, 1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnbindAudioStreams_REAL(
+    *const *mut SDL_AudioStream streams,
+    c_int num_streams,
+) {
+    if num_streams <= 0i32 || streams.is_null() {
+        return;
+    }
+    let mut i: c_int = 0i32;
+    while i < num_streams {
+        let stream: *mut SDL_AudioStream = *streams.offset(i as isize);
+        if !stream.is_null() {
+            loop {
+                SDL_LockMutex_REAL((*stream).lock);
+                let bounddev: *mut SDL_LogicalAudioDevice = (*stream).bound_device;
+                SDL_UnlockMutex_REAL((*stream).lock);
+                if !bounddev.is_null() {
+                    SDL_LockMutex_REAL((*(*bounddev).physical_device).lock);
+                }
+                SDL_LockMutex_REAL((*stream).lock);
+                if bounddev == (*stream).bound_device {
+                    break;
+                }
+                SDL_UnlockMutex_REAL((*stream).lock);
+                if !bounddev.is_null() {
+                    SDL_UnlockMutex_REAL((*(*bounddev).physical_device).lock);
+                }
+            }
+        }
+        i += 1;
+    }
+    let mut i_0: c_int = 0i32;
+    while i_0 < num_streams {
+        let mut stream_0: *mut SDL_AudioStream = *streams.offset(i_0 as isize);
+        if !stream_0.is_null() && !(*stream_0).bound_device.is_null()
+            && !(*(*stream_0).bound_device).simplified
+        {
+            if (*(*stream_0).bound_device).bound_streams == stream_0 {
+                (*(*stream_0).bound_device).bound_streams = (*stream_0).next_binding;
+            }
+            if !(*stream_0).prev_binding.is_null() {
+                (*(*stream_0).prev_binding).next_binding = (*stream_0).next_binding;
+            }
+            if !(*stream_0).next_binding.is_null() {
+                (*(*stream_0).next_binding).prev_binding = (*stream_0).prev_binding;
+            }
+            (*stream_0).next_binding = core::ptr::null_mut::<SDL_AudioStream>();
+            (*stream_0).prev_binding = (*stream_0).next_binding;
+        }
+        i_0 += 1;
+    }
+    let mut i_1: c_int = 0i32;
+    while i_1 < num_streams {
+        let mut stream_1: *mut SDL_AudioStream = *streams.offset(i_1 as isize);
+        if !stream_1.is_null() {
+            let logdev: *mut SDL_LogicalAudioDevice = (*stream_1).bound_device;
+            (*stream_1).bound_device = core::ptr::null_mut::<SDL_LogicalAudioDevice>();
+            SDL_UnlockMutex_REAL((*stream_1).lock);
+            if !logdev.is_null() {
+                UpdateAudioStreamFormatsPhysical((*logdev).physical_device);
+                SDL_UnlockMutex_REAL((*(*logdev).physical_device).lock);
+            }
+        }
+        i_1 += 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnbindAudioStream_REAL(mut *mut SDL_AudioStream stream) {
+    SDL_UnbindAudioStreams_REAL(&raw mut stream, 1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioStreamDevice_REAL(
+    *mut SDL_AudioStream stream,
+) -> SDL_AudioDeviceID {
+    let mut result: SDL_AudioDeviceID = 0 as SDL_AudioDeviceID;
+    if stream.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"stream".as_ptr());
+        return 0 as SDL_AudioDeviceID;
+    }
+    SDL_LockMutex_REAL((*stream).lock);
+    if !(*stream).bound_device.is_null() {
+        result = (*(*stream).bound_device).instance_id;
+    } else {
+        SDL_SetError_REAL(c"Audio stream not bound to an audio device".as_ptr());
+    }
+    SDL_UnlockMutex_REAL((*stream).lock);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_OpenAudioDeviceStream_REAL(
+    SDL_AudioDeviceID devid,
+    mut *const SDL_AudioSpec spec,
+    SDL_AudioStreamCallback callback,
+    *mut c_void userdata,
+) -> *mut SDL_AudioStream {
+    let logdevid: SDL_AudioDeviceID = SDL_OpenAudioDevice_REAL(devid, spec);
+    if logdevid == 0 {
+        return core::ptr::null_mut::<SDL_AudioStream>();
+    }
+    let mut failed: bool = false;
+    let mut stream: *mut SDL_AudioStream = core::ptr::null_mut::<SDL_AudioStream>();
+    let mut device: *mut SDL_AudioDevice = core::ptr::null_mut::<SDL_AudioDevice>();
+    let mut logdev: *mut SDL_LogicalAudioDevice = ObtainLogicalAudioDevice(
+        logdevid,
+        &raw mut device,
+    );
+    if logdev.is_null() {
+        failed = true;
+    } else {
+        SDL_SetAtomicInt_REAL(&raw mut (*logdev).paused, 1i32);
+        let recording: bool = (*device).recording;
+        let mut tmpspec: SDL_AudioSpec = SDL_AudioSpec {
+            format: SDL_AUDIO_UNKNOWN,
+            channels: 0,
+            freq: 0,
+        };
+        if spec.is_null() {
+            memcpy(
+                &raw mut tmpspec as *mut c_void,
+                &raw mut (*device).spec as *const c_void,
+                core::mem::size_of::<SDL_AudioSpec>() as usize,
+            );
+            spec = &raw mut tmpspec;
+        }
+        if recording {
+            stream = SDL_CreateAudioStream_REAL(&raw mut (*device).spec, spec);
+        } else {
+            stream = SDL_CreateAudioStream_REAL(spec, &raw mut (*device).spec);
+        }
+        if stream.is_null() {
+            failed = true;
+        } else {
+            (*logdev).bound_streams = stream;
+            (*logdev).simplified = true;
+            (*stream).bound_device = logdev;
+            (*stream).simplified = true;
+            UpdateAudioStreamFormatsPhysical(device);
+            if is_some(callback) {
+                let mut rc: bool = false;
+                if recording {
+                    rc = SDL_SetAudioStreamPutCallback_REAL(stream, callback, userdata);
+                } else {
+                    rc = SDL_SetAudioStreamGetCallback_REAL(stream, callback, userdata);
+                }
+            }
+        }
+    }
+    ReleaseAudioDevice(device);
+    if failed {
+        SDL_DestroyAudioStream_REAL(stream);
+        SDL_CloseAudioDevice_REAL(logdevid);
+        stream = core::ptr::null_mut::<SDL_AudioStream>();
+    }
+    return stream;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PauseAudioStreamDevice_REAL(
+    *mut SDL_AudioStream stream,
+) -> bool {
+    let devid: SDL_AudioDeviceID = SDL_GetAudioStreamDevice_REAL(stream);
+    if devid == 0 {
+        return false;
+    }
+    return SDL_PauseAudioDevice_REAL(devid);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ResumeAudioStreamDevice_REAL(
+    *mut SDL_AudioStream stream,
+) -> bool {
+    let devid: SDL_AudioDeviceID = SDL_GetAudioStreamDevice_REAL(stream);
+    if devid == 0 {
+        return false;
+    }
+    return SDL_ResumeAudioDevice_REAL(devid);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AudioStreamDevicePaused_REAL(
+    *mut SDL_AudioStream stream,
+) -> bool {
+    let devid: SDL_AudioDeviceID = SDL_GetAudioStreamDevice_REAL(stream);
+    if devid == 0 {
+        return false;
+    }
+    return SDL_AudioDevicePaused_REAL(devid);
+}
+pub const NUM_FORMATS: c_int = 8i32;
+static mut format_list: [[SDL_AudioFormat; 9]; 8] = [
+    [
+        SDL_AUDIO_U8,
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_F32BE,
+        SDL_AUDIO_S8,
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_UNKNOWN,
+    ],
+    [
+        SDL_AUDIO_S8,
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_F32BE,
+        SDL_AUDIO_U8,
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_UNKNOWN,
+    ],
+    [
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_F32BE,
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_U8,
+        SDL_AUDIO_S8,
+        SDL_AUDIO_UNKNOWN,
+    ],
+    [
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_F32BE,
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_U8,
+        SDL_AUDIO_S8,
+        SDL_AUDIO_UNKNOWN,
+    ],
+    [
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_F32BE,
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_U8,
+        SDL_AUDIO_S8,
+        SDL_AUDIO_UNKNOWN,
+    ],
+    [
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_F32BE,
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_U8,
+        SDL_AUDIO_S8,
+        SDL_AUDIO_UNKNOWN,
+    ],
+    [
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_F32BE,
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_U8,
+        SDL_AUDIO_S8,
+        SDL_AUDIO_UNKNOWN,
+    ],
+    [
+        SDL_AUDIO_F32BE,
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_U8,
+        SDL_AUDIO_S8,
+        SDL_AUDIO_UNKNOWN,
+    ],
+];
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ClosestAudioFormats(
+    SDL_AudioFormat format,
+) -> *const SDL_AudioFormat {
+    let mut i: c_int = 0i32;
+    while i < NUM_FORMATS {
+        if format_list[i as usize][0i32 as usize] as c_uint == format as c_uint {
+            return (&raw const *(&raw const format_list as *const [SDL_AudioFormat; 9])
+                .offset(i as isize) as *const SDL_AudioFormat)
+                .offset(0i32 as isize) as *const SDL_AudioFormat;
+        }
+        i += 1;
+    }
+    return (&raw const *(&raw const format_list as *const [SDL_AudioFormat; 9])
+        .offset(0i32 as isize) as *const SDL_AudioFormat)
+        .offset(NUM_FORMATS as isize) as *const SDL_AudioFormat;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetAudioFormatName_REAL(
+    SDL_AudioFormat format,
+) -> *const c_char {
+    match format as c_uint {
+        8 => return c"SDL_AUDIO_U8".as_ptr(),
+        32776 => return c"SDL_AUDIO_S8".as_ptr(),
+        32784 => return c"SDL_AUDIO_S16LE".as_ptr(),
+        36880 => return c"SDL_AUDIO_S16BE".as_ptr(),
+        32800 => return c"SDL_AUDIO_S32LE".as_ptr(),
+        36896 => return c"SDL_AUDIO_S32BE".as_ptr(),
+        33056 => return c"SDL_AUDIO_F32LE".as_ptr(),
+        37152 => return c"SDL_AUDIO_F32BE".as_ptr(),
+        _ => return c"SDL_AUDIO_UNKNOWN".as_ptr(),
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetSilenceValueForFormat_REAL(
+    SDL_AudioFormat format,
+) -> c_int {
+    return if format as c_uint == SDL_AUDIO_U8 as c_int as c_uint {
+        0x80i32
+    } else {
+        0i32
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DefaultAudioDeviceChanged(
+    mut *mut SDL_AudioDevice new_default_device,
+) {
+    if new_default_device.is_null() {
+        return;
+    }
+    let recording: bool = (*new_default_device).recording;
+    SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+    let current_devid: SDL_AudioDeviceID = if recording as c_int != 0 {
+        current_audio.default_recording_device_id
+    } else {
+        current_audio.default_playback_device_id
+    };
+    let is_already_default: bool = (*new_default_device).instance_id == current_devid;
+    if !is_already_default {
+        if recording {
+            current_audio.default_recording_device_id = (*new_default_device)
+                .instance_id;
+        } else {
+            current_audio.default_playback_device_id = (*new_default_device).instance_id;
+        }
+    }
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    if is_already_default {
+        return;
+    }
+    let mut pending: SDL_PendingAudioDeviceEvent = SDL_PendingAudioDeviceEvent {
+        r#type: 0,
+        devid: 0,
+        next: core::ptr::null::<SDL_PendingAudioDeviceEvent>()
+            as *mut SDL_PendingAudioDeviceEvent,
+    };
+    pending.next = core::ptr::null_mut::<SDL_PendingAudioDeviceEvent>();
+    let mut pending_tail: *mut SDL_PendingAudioDeviceEvent = &raw mut pending;
+    RefPhysicalAudioDevice(new_default_device);
+    ObtainPhysicalAudioDeviceObj(new_default_device);
+    let mut current_default_device: *mut SDL_AudioDevice = ObtainPhysicalAudioDevice(
+        current_devid,
+    );
+    if !current_default_device.is_null() {
+        let mut spec: SDL_AudioSpec = SDL_AudioSpec {
+            format: SDL_AUDIO_UNKNOWN,
+            channels: 0,
+            freq: 0,
+        };
+        let mut needs_migration: bool = false;
+        memset(
+            &raw mut spec as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_AudioSpec>() as usize,
+        );
+        let mut logdev: *mut SDL_LogicalAudioDevice = (*current_default_device)
+            .logical_devices;
+        while !logdev.is_null() {
+            if (*logdev).opened_as_default {
+                needs_migration = true;
+                let mut stream: *mut SDL_AudioStream = (*logdev).bound_streams;
+                while !stream.is_null() {
+                    let streamspec: *const SDL_AudioSpec = if recording as c_int != 0 {
+                        &raw mut (*stream).dst_spec
+                    } else {
+                        &raw mut (*stream).src_spec
+                    };
+                    if (*streamspec).format as c_uint & SDL_AUDIO_MASK_BITSIZE
+                        > spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE
+                    {
+                        spec.format = (*streamspec).format;
+                    }
+                    if (*streamspec).channels > spec.channels {
+                        spec.channels = (*streamspec).channels;
+                    }
+                    if (*streamspec).freq > spec.freq {
+                        spec.freq = (*streamspec).freq;
+                    }
+                    stream = (*stream).next_binding;
+                }
+            }
+            logdev = (*logdev).next;
+        }
+        if needs_migration {
+            if !OpenPhysicalAudioDevice(new_default_device, &raw mut spec) {
+                needs_migration = false;
+            }
+        }
+        if needs_migration {
+            let spec_changed: bool = !SDL_AudioSpecsEqual(
+                &raw mut (*current_default_device).spec,
+                &raw mut (*new_default_device).spec,
+                core::ptr::null::<c_int>(),
+                core::ptr::null::<c_int>(),
+            );
+            let mut next: *mut SDL_LogicalAudioDevice = core::ptr::null_mut::<
+                SDL_LogicalAudioDevice,
+            >();
+            let mut logdev_0: *mut SDL_LogicalAudioDevice = (*current_default_device)
+                .logical_devices;
+            while !logdev_0.is_null() {
+                next = (*logdev_0).next;
+                if (*logdev_0).opened_as_default {
+                    SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+                    if !(*logdev_0).next.is_null() {
+                        (*(*logdev_0).next).prev = (*logdev_0).prev;
+                    }
+                    if !(*logdev_0).prev.is_null() {
+                        (*(*logdev_0).prev).next = (*logdev_0).next;
+                    }
+                    if (*current_default_device).logical_devices == logdev_0 {
+                        (*current_default_device).logical_devices = (*logdev_0).next;
+                    }
+                    (*logdev_0).physical_device = new_default_device;
+                    (*logdev_0).prev = core::ptr::null_mut::<SDL_LogicalAudioDevice>();
+                    (*logdev_0).next = (*new_default_device).logical_devices;
+                    if !(*new_default_device).logical_devices.is_null() {
+                        (*(*new_default_device).logical_devices).prev = logdev_0;
+                    }
+                    (*new_default_device).logical_devices = logdev_0;
+                    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+                    RefPhysicalAudioDevice(new_default_device);
+                    UnrefPhysicalAudioDevice(current_default_device);
+                    SDL_SetAudioPostmixCallback_REAL(
+                        (*logdev_0).instance_id,
+                        (*logdev_0).postmix,
+                        (*logdev_0).postmix_userdata,
+                    );
+                    let mut p: *mut SDL_PendingAudioDeviceEvent = core::ptr::null_mut::<
+                        SDL_PendingAudioDeviceEvent,
+                    >();
+                    if spec_changed {
+                        p = SDL_malloc_REAL(
+                            core::mem::size_of::<SDL_PendingAudioDeviceEvent>() as usize,
+                        ) as *mut SDL_PendingAudioDeviceEvent;
+                        if !p.is_null() {
+                            (*p).r#type = SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED as c_int
+                                as u32;
+                            (*p).devid = (*logdev_0).instance_id;
+                            (*p).next = core::ptr::null_mut::<
+                                SDL_PendingAudioDeviceEvent,
+                            >();
+                            (*pending_tail).next = p as *mut SDL_PendingAudioDeviceEvent;
+                            pending_tail = p;
+                        }
+                    }
+                }
+                logdev_0 = next;
+            }
+            UpdateAudioStreamFormatsPhysical(current_default_device);
+            UpdateAudioStreamFormatsPhysical(new_default_device);
+            if (*current_default_device).logical_devices.is_null() {
+                ClosePhysicalAudioDevice(current_default_device);
+            }
+        }
+        ReleaseAudioDevice(current_default_device);
+    }
+    ReleaseAudioDevice(new_default_device);
+    if !current_default_device.is_null() {
+        UnrefPhysicalAudioDevice(current_default_device);
+    }
+    if !pending.next.is_null() {
+        SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+        (*current_audio.pending_events_tail).next = pending.next;
+        current_audio.pending_events_tail = pending_tail;
+        SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AudioDeviceFormatChangedAlreadyLocked(
+    mut *mut SDL_AudioDevice device,
+    *const SDL_AudioSpec newspec,
+    c_int new_sample_frames,
+) -> bool {
+    let orig_work_buffer_size: c_int = (*device).work_buffer_size;
+    if SDL_AudioSpecsEqual(
+        &raw mut (*device).spec,
+        newspec,
+        core::ptr::null::<c_int>(),
+        core::ptr::null::<c_int>(),
+    ) as c_int != 0 && new_sample_frames == (*device).sample_frames
+    {
+        return true;
+    }
+    memcpy(
+        &raw mut (*device).spec as *mut c_void,
+        newspec as *const c_void,
+        core::mem::size_of::<SDL_AudioSpec>() as usize,
+    );
+    UpdateAudioStreamFormatsPhysical(device);
+    let mut kill_device: bool = false;
+    (*device).sample_frames = new_sample_frames;
+    SDL_UpdatedAudioDeviceFormat(device);
+    if !(*device).work_buffer.is_null()
+        && (*device).work_buffer_size > orig_work_buffer_size
+    {
+        SDL_aligned_free_REAL((*device).work_buffer as *mut c_void);
+        (*device).work_buffer = SDL_aligned_alloc_REAL(
+            SDL_GetSIMDAlignment_REAL(),
+            (*device).work_buffer_size as usize,
+        ) as *mut u8;
+        if (*device).work_buffer.is_null() {
+            kill_device = true;
+        }
+        if !(*device).postmix_buffer.is_null() {
+            SDL_aligned_free_REAL((*device).postmix_buffer as *mut c_void);
+            (*device).postmix_buffer = SDL_aligned_alloc_REAL(
+                SDL_GetSIMDAlignment_REAL(),
+                (*device).work_buffer_size as usize,
+            ) as *mut c_float;
+            if (*device).postmix_buffer.is_null() {
+                kill_device = true;
+            }
+        }
+        SDL_aligned_free_REAL((*device).mix_buffer as *mut c_void);
+        (*device).mix_buffer = core::ptr::null_mut::<u8>();
+        if (*device).spec.format as c_uint != SDL_AUDIO_F32 as c_int as c_uint {
+            (*device).mix_buffer = SDL_aligned_alloc_REAL(
+                SDL_GetSIMDAlignment_REAL(),
+                (*device).work_buffer_size as usize,
+            ) as *mut u8;
+            if (*device).mix_buffer.is_null() {
+                kill_device = true;
+            }
+        }
+    }
+    if !kill_device {
+        let mut pending: SDL_PendingAudioDeviceEvent = SDL_PendingAudioDeviceEvent {
+            r#type: 0,
+            devid: 0,
+            next: core::ptr::null::<SDL_PendingAudioDeviceEvent>()
+                as *mut SDL_PendingAudioDeviceEvent,
+        };
+        pending.next = core::ptr::null_mut::<SDL_PendingAudioDeviceEvent>();
+        let mut pending_tail: *mut SDL_PendingAudioDeviceEvent = &raw mut pending;
+        let mut p: *mut SDL_PendingAudioDeviceEvent = SDL_malloc_REAL(
+            core::mem::size_of::<SDL_PendingAudioDeviceEvent>() as usize,
+        ) as *mut SDL_PendingAudioDeviceEvent;
+        if !p.is_null() {
+            (*p).r#type = SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED as c_int as u32;
+            (*p).devid = (*device).instance_id;
+            (*p).next = core::ptr::null_mut::<SDL_PendingAudioDeviceEvent>();
+            (*pending_tail).next = p as *mut SDL_PendingAudioDeviceEvent;
+            pending_tail = p;
+        }
+        let mut logdev: *mut SDL_LogicalAudioDevice = (*device).logical_devices;
+        while !logdev.is_null() {
+            p = SDL_malloc_REAL(
+                core::mem::size_of::<SDL_PendingAudioDeviceEvent>() as usize,
+            ) as *mut SDL_PendingAudioDeviceEvent;
+            if !p.is_null() {
+                (*p).r#type = SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED as c_int as u32;
+                (*p).devid = (*logdev).instance_id;
+                (*p).next = core::ptr::null_mut::<SDL_PendingAudioDeviceEvent>();
+                (*pending_tail).next = p as *mut SDL_PendingAudioDeviceEvent;
+                pending_tail = p;
+            }
+            logdev = (*logdev).next;
+        }
+        if !pending.next.is_null() {
+            SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+            (*current_audio.pending_events_tail).next = pending.next;
+            current_audio.pending_events_tail = pending_tail;
+            SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+        }
+    }
+    if kill_device {
+        return false;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AudioDeviceFormatChanged(
+    *mut SDL_AudioDevice device,
+    *const SDL_AudioSpec newspec,
+    c_int new_sample_frames,
+) -> bool {
+    ObtainPhysicalAudioDeviceObj(device);
+    let result: bool = SDL_AudioDeviceFormatChangedAlreadyLocked(
+        device,
+        newspec,
+        new_sample_frames,
+    ) as bool;
+    ReleaseAudioDevice(device);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UpdateAudio() {
+    SDL_LockRWLockForReading_REAL(current_audio.subsystem_rwlock);
+    let mut pending_events: *mut SDL_PendingAudioDeviceEvent = current_audio
+        .pending_events
+        .next as *mut SDL_PendingAudioDeviceEvent;
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    if pending_events.is_null() {
+        return;
+    }
+    SDL_LockRWLockForWriting_REAL(current_audio.subsystem_rwlock);
+    pending_events = current_audio.pending_events.next
+        as *mut SDL_PendingAudioDeviceEvent;
+    current_audio.pending_events.next = core::ptr::null_mut::<
+        SDL_PendingAudioDeviceEvent,
+    >();
+    current_audio.pending_events_tail = &raw mut current_audio.pending_events;
+    SDL_UnlockRWLock_REAL(current_audio.subsystem_rwlock);
+    let mut pending_next: *mut SDL_PendingAudioDeviceEvent = core::ptr::null_mut::<
+        SDL_PendingAudioDeviceEvent,
+    >();
+    let mut i: *mut SDL_PendingAudioDeviceEvent = pending_events;
+    while !i.is_null() {
+        pending_next = (*i).next as *mut SDL_PendingAudioDeviceEvent;
+        if SDL_EventEnabled_REAL((*i).r#type) {
+            let mut event: SDL_Event = SDL_Event { r#type: 0 };
+            memset(
+                &raw mut event as *mut c_void,
+                0i32,
+                core::mem::size_of::<SDL_Event>() as usize,
+            );
+            event.r#type = (*i).r#type;
+            event.adevice.which = (*i).devid as SDL_AudioDeviceID;
+            event.adevice.recording = SDL_IsAudioDeviceRecording((*i).devid);
+            SDL_PushEvent_REAL(&raw mut event);
+        }
+        SDL_free_REAL(i as *mut c_void);
+        i = pending_next;
+    }
+}
+
+// SDL 3.4.14 MinGW-w64 layout, shared across driver boundaries.
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<SDL_AudioDevice>() == 216);
+    assert!(align_of::<SDL_AudioDevice>() == 8);
+    assert!(offset_of!(SDL_AudioDevice, chmap) == 112);
+    assert!(offset_of!(SDL_AudioDevice, thread) == 184);
+    assert!(offset_of!(SDL_AudioDevice, hidden) == 200);
+    assert!(size_of::<SDL_AudioDriver>() == 216);
+    assert!(align_of::<SDL_AudioDriver>() == 8);
+    assert!(offset_of!(SDL_AudioDriver, existing_streams) == 160);
+    assert!(size_of::<SDL_AudioStream>() == 232);
+    assert!(align_of::<SDL_AudioStream>() == 8);
+    assert!(offset_of!(SDL_AudioStream, src_spec) == 48);
+    assert!(offset_of!(SDL_AudioStream, dst_spec) == 60);
+    assert!(offset_of!(SDL_AudioStream, gain) == 92);
+};

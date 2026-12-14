@@ -1,0 +1,133 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/generic/SDL_sysrwlock.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_AddAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
+    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_TryLockMutex_REAL(*mut SDL_Mutex mutex) -> bool;
+    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_CreateCondition_REAL() -> *mut SDL_Condition;
+    fn SDL_DestroyCondition_REAL(*mut SDL_Condition cond);
+    fn SDL_BroadcastCondition_REAL(*mut SDL_Condition cond);
+    fn SDL_WaitCondition_REAL(*mut SDL_Condition cond, *mut SDL_Mutex mutex);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateRWLock_generic() -> *mut SDL_RWLock {
+    let mut rwlock: *mut SDL_RWLock = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_RWLock>() as usize,
+    ) as *mut SDL_RWLock;
+    if rwlock.is_null() {
+        return core::ptr::null_mut::<SDL_RWLock>();
+    }
+    (*rwlock).lock = SDL_CreateMutex_REAL();
+    if (*rwlock).lock.is_null() {
+        SDL_free_REAL(rwlock as *mut c_void);
+        return core::ptr::null_mut::<SDL_RWLock>();
+    }
+    (*rwlock).condition = SDL_CreateCondition_REAL();
+    if (*rwlock).condition.is_null() {
+        SDL_DestroyMutex_REAL((*rwlock).lock);
+        SDL_free_REAL(rwlock as *mut c_void);
+        return core::ptr::null_mut::<SDL_RWLock>();
+    }
+    SDL_SetAtomicInt_REAL(&raw mut (*rwlock).reader_count, 0i32);
+    SDL_SetAtomicInt_REAL(&raw mut (*rwlock).writer_count, 0i32);
+    return rwlock;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyRWLock_generic(*mut SDL_RWLock rwlock) {
+    if !rwlock.is_null() {
+        SDL_DestroyMutex_REAL((*rwlock).lock);
+        SDL_DestroyCondition_REAL((*rwlock).condition);
+        SDL_free_REAL(rwlock as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LockRWLockForReading_generic(mut *mut SDL_RWLock rwlock) {
+    if !rwlock.is_null() {
+        SDL_LockMutex_REAL((*rwlock).lock);
+        SDL_AddAtomicInt_REAL(&raw mut (*rwlock).reader_count, 1i32);
+        SDL_UnlockMutex_REAL((*rwlock).lock);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LockRWLockForWriting_generic(mut *mut SDL_RWLock rwlock) {
+    if !rwlock.is_null() {
+        SDL_LockMutex_REAL((*rwlock).lock);
+        while SDL_GetAtomicInt_REAL(&raw mut (*rwlock).reader_count) > 0i32 {
+            SDL_WaitCondition_REAL((*rwlock).condition, (*rwlock).lock);
+        }
+        SDL_AddAtomicInt_REAL(&raw mut (*rwlock).writer_count, 1i32);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TryLockRWLockForReading_generic(
+    mut *mut SDL_RWLock rwlock,
+) -> bool {
+    if !rwlock.is_null() {
+        if !SDL_TryLockMutex_REAL((*rwlock).lock) {
+            return false;
+        }
+        SDL_AddAtomicInt_REAL(&raw mut (*rwlock).reader_count, 1i32);
+        SDL_UnlockMutex_REAL((*rwlock).lock);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TryLockRWLockForWriting_generic(
+    mut *mut SDL_RWLock rwlock,
+) -> bool {
+    if !rwlock.is_null() {
+        if !SDL_TryLockMutex_REAL((*rwlock).lock) {
+            return false;
+        }
+        if SDL_GetAtomicInt_REAL(&raw mut (*rwlock).reader_count) > 0i32 {
+            SDL_UnlockMutex_REAL((*rwlock).lock);
+            return false;
+        }
+        SDL_AddAtomicInt_REAL(&raw mut (*rwlock).writer_count, 1i32);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnlockRWLock_generic(mut *mut SDL_RWLock rwlock) {
+    if !rwlock.is_null() {
+        SDL_LockMutex_REAL((*rwlock).lock);
+        if SDL_GetAtomicInt_REAL(&raw mut (*rwlock).reader_count) > 0i32 {
+            SDL_AddAtomicInt_REAL(&raw mut (*rwlock).reader_count, -(1i32));
+            SDL_BroadcastCondition_REAL((*rwlock).condition);
+        } else if SDL_GetAtomicInt_REAL(&raw mut (*rwlock).writer_count) > 0i32 {
+            SDL_AddAtomicInt_REAL(&raw mut (*rwlock).writer_count, -(1i32));
+            SDL_UnlockMutex_REAL((*rwlock).lock);
+        }
+        SDL_UnlockMutex_REAL((*rwlock).lock);
+    }
+}

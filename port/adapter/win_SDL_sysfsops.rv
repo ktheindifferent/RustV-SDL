@@ -1,0 +1,527 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/filesystem/windows/SDL_sysfsops.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_asprintf_REAL(*mut *mut c_char strp, *const c_char fmt, ...) -> c_int;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_TimeFromWindows_REAL(u32 dwLowDateTime, u32 dwHighDateTime) -> SDL_Time;
+    fn GetLastError() -> DWORD;
+    fn GetLogicalDrives() -> DWORD;
+    fn CreateDirectoryW(
+        LPCWSTR lpPathName,
+        LPSECURITY_ATTRIBUTES lpSecurityAttributes,
+    ) -> WINBOOL;
+    fn DeleteFileW(LPCWSTR lpFileName) -> WINBOOL;
+    fn FindClose(HANDLE hFindFile) -> WINBOOL;
+    fn FindFirstFileExW(
+        LPCWSTR lpFileName,
+        FINDEX_INFO_LEVELS fInfoLevelId,
+        LPVOID lpFindFileData,
+        FINDEX_SEARCH_OPS fSearchOp,
+        LPVOID lpSearchFilter,
+        DWORD dwAdditionalFlags,
+    ) -> HANDLE;
+    fn FindNextFileW(HANDLE hFindFile, LPWIN32_FIND_DATAW lpFindFileData) -> WINBOOL;
+    fn GetFileAttributesExW(
+        LPCWSTR lpFileName,
+        GET_FILEEX_INFO_LEVELS fInfoLevelId,
+        LPVOID lpFileInformation,
+    ) -> WINBOOL;
+    fn RemoveDirectoryW(LPCWSTR lpPathName) -> WINBOOL;
+    fn CopyFileExW(
+        LPCWSTR lpExistingFileName,
+        LPCWSTR lpNewFileName,
+        LPPROGRESS_ROUTINE lpProgressRoutine,
+        LPVOID lpData,
+        LPBOOL pbCancel,
+        DWORD dwCopyFlags,
+    ) -> WINBOOL;
+    fn MoveFileExW(
+        LPCWSTR lpExistingFileName,
+        LPCWSTR lpNewFileName,
+        DWORD dwFlags,
+    ) -> WINBOOL;
+    fn WIN_SetError(*const c_char prefix) -> bool;
+}
+pub const SDL_PATHTYPE_OTHER: SDL_PathType = 3;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _WIN32_FIND_DATAW {
+    pub DWORD dwFileAttributes,
+    pub FILETIME ftCreationTime,
+    pub FILETIME ftLastAccessTime,
+    pub FILETIME ftLastWriteTime,
+    pub DWORD nFileSizeHigh,
+    pub DWORD nFileSizeLow,
+    pub DWORD dwReserved0,
+    pub DWORD dwReserved1,
+    pub [WCHAR; 260] cFileName,
+    pub [WCHAR; 14] cAlternateFileName,
+}
+pub type WIN32_FIND_DATAW = _WIN32_FIND_DATAW;
+pub type LPWIN32_FIND_DATAW = *mut _WIN32_FIND_DATAW;
+pub type _FINDEX_INFO_LEVELS = c_uint;
+pub const FindExInfoStandard: _FINDEX_INFO_LEVELS = 0;
+pub type FINDEX_INFO_LEVELS = _FINDEX_INFO_LEVELS;
+pub type _FINDEX_SEARCH_OPS = c_uint;
+pub const FindExSearchNameMatch: _FINDEX_SEARCH_OPS = 0;
+pub type FINDEX_SEARCH_OPS = _FINDEX_SEARCH_OPS;
+pub type _GET_FILEEX_INFO_LEVELS = c_uint;
+pub const GetFileExInfoStandard: _GET_FILEEX_INFO_LEVELS = 0;
+pub type GET_FILEEX_INFO_LEVELS = _GET_FILEEX_INFO_LEVELS;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _WIN32_FILE_ATTRIBUTE_DATA {
+    pub DWORD dwFileAttributes,
+    pub FILETIME ftCreationTime,
+    pub FILETIME ftLastAccessTime,
+    pub FILETIME ftLastWriteTime,
+    pub DWORD nFileSizeHigh,
+    pub DWORD nFileSizeLow,
+}
+pub type WIN32_FILE_ATTRIBUTE_DATA = _WIN32_FILE_ATTRIBUTE_DATA;
+pub type LPPROGRESS_ROUTINE = option<
+    unsafe extern "C" fn(
+        LARGE_INTEGER,
+        LARGE_INTEGER,
+        LARGE_INTEGER,
+        LARGE_INTEGER,
+        DWORD,
+        DWORD,
+        HANDLE,
+        HANDLE,
+        LPVOID,
+    ) -> DWORD,
+>;
+pub const FILE_ATTRIBUTE_DIRECTORY: c_int = 0x10i32;
+pub const FILE_ATTRIBUTE_DEVICE: c_int = 0x40i32;
+pub const FILE_ATTRIBUTE_OFFLINE: c_int = 0x1000i32;
+pub const COPY_FILE_ALLOW_DECRYPTED_DESTINATION: c_int = 0x8i32;
+pub const COPY_FILE_NO_BUFFERING: c_int = 0x1000i32;
+pub const MOVEFILE_REPLACE_EXISTING: c_int = 0x1i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_EnumerateDirectory(
+    *const c_char path,
+    SDL_EnumerateDirectoryCallback cb,
+    *mut c_void userdata,
+) -> bool {
+    let mut result: SDL_EnumerationResult = SDL_ENUM_CONTINUE;
+    if *path as c_int == '\0' as i32 {
+        let drives: DWORD = GetLogicalDrives() as DWORD;
+        let mut name: [c_char; 4] = [
+            0i32 as c_char,
+            ':' as i32 as c_char,
+            '\\' as i32 as c_char,
+            '\0' as i32 as c_char,
+        ];
+        let mut i: c_int = 'A' as i32;
+        while result as c_uint == SDL_ENUM_CONTINUE as c_int as c_uint && i <= 'Z' as i32
+        {
+            if drives & ((1i32) << i - 'A' as i32) as DWORD != 0 {
+                name[0i32 as usize] = i as c_char;
+                result = cb
+                    .unwrap_or_else(|| abort_process())(
+                    userdata,
+                    c"".as_ptr(),
+                    &raw mut name as *mut c_char,
+                );
+            }
+            i += 1;
+        }
+    } else {
+        let mut pattern: *mut c_char = core::ptr::null_mut::<c_char>();
+        let mut patternlen: c_int = SDL_asprintf_REAL(
+            &raw mut pattern,
+            b"%s\\\\\0" as *const u8 as *const c_char,
+            path,
+        );
+        if patternlen == -(1i32) || pattern.is_null() {
+            return false;
+        }
+        patternlen -= 1;
+        while patternlen > 0i32
+            && (*pattern.offset(patternlen as isize) as c_int == '\\' as i32
+                || *pattern.offset(patternlen as isize) as c_int == '/' as i32)
+        {
+            let fresh0 = patternlen;
+            patternlen = patternlen - 1;
+            *pattern.offset(fresh0 as isize) = '\0' as i32 as c_char;
+        }
+        patternlen += 1;
+        *pattern.offset(patternlen as isize) = '\\' as i32 as c_char;
+        patternlen += 1;
+        *pattern.offset(patternlen as isize) = '*' as i32 as c_char;
+        patternlen += 1;
+        *pattern.offset(patternlen as isize) = '\0' as i32 as c_char;
+        let wpattern: *mut WCHAR = SDL_iconv_string_REAL(
+            c"UTF-16LE".as_ptr(),
+            c"UTF-8".as_ptr(),
+            pattern as *const c_char,
+            SDL_strlen_REAL(pattern).wrapping_add(1usize),
+        ) as *mut WCHAR;
+        if wpattern.is_null() {
+            SDL_free_REAL(pattern as *mut c_void);
+            return false;
+        }
+        patternlen -= 1;
+        *pattern.offset(patternlen as isize) = '\0' as i32 as c_char;
+        let mut entw: WIN32_FIND_DATAW = _WIN32_FIND_DATAW {
+            dwFileAttributes: 0,
+            ftCreationTime: _FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+            ftLastAccessTime: _FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+            ftLastWriteTime: _FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+            nFileSizeHigh: 0,
+            nFileSizeLow: 0,
+            dwReserved0: 0,
+            dwReserved1: 0,
+            cFileName: [0; 260],
+            cAlternateFileName: [0; 14],
+        };
+        let dir: HANDLE = FindFirstFileExW(
+            wpattern as LPCWSTR,
+            FindExInfoStandard,
+            &raw mut entw as LPVOID,
+            FindExSearchNameMatch,
+            NULL,
+            0 as DWORD,
+        );
+        SDL_free_REAL(wpattern as *mut c_void);
+        if dir == INVALID_HANDLE_VALUE {
+            SDL_free_REAL(pattern as *mut c_void);
+            return WIN_SetError(c"Failed to enumerate directory".as_ptr());
+        }
+        let mut current_block_32: int;
+        loop {
+            let r#fn: *const WCHAR = &raw mut entw.cFileName as *mut WCHAR;
+            if *r#fn.offset(0i32 as isize) as c_int == '.' as i32 {
+                if *r#fn.offset(1i32 as isize) as c_int == '\0' as i32
+                    || *r#fn.offset(1i32 as isize) as c_int == '.' as i32
+                        && *r#fn.offset(2i32 as isize) as c_int == '\0' as i32
+                {
+                    current_block_32 = 1;
+                } else {
+                    current_block_32 = 2;
+                }
+            } else {
+                current_block_32 = 2;
+            }
+            match current_block_32 {
+                2 => {
+                    let utf8fn: *mut c_char = SDL_iconv_string_REAL(
+                        c"UTF-8".as_ptr(),
+                        c"UTF-16LE".as_ptr(),
+                        r#fn as *const c_char,
+                        SDL_wcslen_REAL(r#fn as *const wchar_t)
+                            .wrapping_add(1usize)
+                            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+                    );
+                    if utf8fn.is_null() {
+                        result = SDL_ENUM_FAILURE;
+                    } else {
+                        result = cb
+                            .unwrap_or_else(|| abort_process())(
+                            userdata,
+                            pattern,
+                            utf8fn,
+                        );
+                        SDL_free_REAL(utf8fn as *mut c_void);
+                    }
+                }
+                _ => {}
+            }
+            if !(result as c_uint == SDL_ENUM_CONTINUE as c_int as c_uint
+                && FindNextFileW(dir, &raw mut entw) != 0i32)
+            {
+                break;
+            }
+        }
+        FindClose(dir);
+        SDL_free_REAL(pattern as *mut c_void);
+    }
+    return result as c_uint != SDL_ENUM_FAILURE as c_int as c_uint;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_RemovePath(*const c_char path) -> bool {
+    let wpath: *mut WCHAR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        path,
+        SDL_strlen_REAL(path).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if wpath.is_null() {
+        return false;
+    }
+    let mut info: WIN32_FILE_ATTRIBUTE_DATA = _WIN32_FILE_ATTRIBUTE_DATA {
+        dwFileAttributes: 0,
+        ftCreationTime: _FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        ftLastAccessTime: _FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        ftLastWriteTime: _FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        nFileSizeHigh: 0,
+        nFileSizeLow: 0,
+    };
+    if GetFileAttributesExW(
+        wpath as LPCWSTR,
+        GetFileExInfoStandard,
+        &raw mut info as LPVOID,
+    ) == 0
+    {
+        SDL_free_REAL(wpath as *mut c_void);
+        if GetLastError() == 2 as DWORD {
+            return true;
+        }
+        return WIN_SetError(c"Couldn't get path's attributes".as_ptr());
+    }
+    let isdir: c_int = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY as DWORD)
+        as c_int;
+    let rc: BOOL = if isdir != 0 {
+        RemoveDirectoryW(wpath as LPCWSTR) as BOOL
+    } else {
+        DeleteFileW(wpath as LPCWSTR) as BOOL
+    };
+    SDL_free_REAL(wpath as *mut c_void);
+    if rc == 0 {
+        return WIN_SetError(c"Couldn't remove path".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_RenamePath(
+    *const c_char oldpath,
+    *const c_char newpath,
+) -> bool {
+    let woldpath: *mut WCHAR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        oldpath,
+        SDL_strlen_REAL(oldpath).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if woldpath.is_null() {
+        return false;
+    }
+    let wnewpath: *mut WCHAR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        newpath,
+        SDL_strlen_REAL(newpath).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if wnewpath.is_null() {
+        SDL_free_REAL(woldpath as *mut c_void);
+        return false;
+    }
+    let rc: BOOL = MoveFileExW(
+        woldpath as LPCWSTR,
+        wnewpath as LPCWSTR,
+        MOVEFILE_REPLACE_EXISTING as DWORD,
+    ) as BOOL;
+    SDL_free_REAL(wnewpath as *mut c_void);
+    SDL_free_REAL(woldpath as *mut c_void);
+    if rc == 0 {
+        return WIN_SetError(c"Couldn't rename path".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_CopyFile(
+    *const c_char oldpath,
+    *const c_char newpath,
+) -> bool {
+    let woldpath: *mut WCHAR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        oldpath,
+        SDL_strlen_REAL(oldpath).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if woldpath.is_null() {
+        return false;
+    }
+    let wnewpath: *mut WCHAR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        newpath,
+        SDL_strlen_REAL(newpath).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if wnewpath.is_null() {
+        SDL_free_REAL(woldpath as *mut c_void);
+        return false;
+    }
+    let rc: BOOL = CopyFileExW(
+        woldpath as LPCWSTR,
+        wnewpath as LPCWSTR,
+        none(),
+        NULL,
+        core::ptr::null_mut::<WINBOOL>(),
+        (COPY_FILE_ALLOW_DECRYPTED_DESTINATION | COPY_FILE_NO_BUFFERING) as DWORD,
+    ) as BOOL;
+    SDL_free_REAL(wnewpath as *mut c_void);
+    SDL_free_REAL(woldpath as *mut c_void);
+    if rc == 0 {
+        return WIN_SetError(c"Couldn't copy path".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_CreateDirectory(*const c_char path) -> bool {
+    let wpath: *mut WCHAR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        path,
+        SDL_strlen_REAL(path).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if wpath.is_null() {
+        return false;
+    }
+    let mut rc: DWORD = CreateDirectoryW(
+        wpath as LPCWSTR,
+        core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+    ) as DWORD;
+    if rc == 0 && GetLastError() == 183 as DWORD {
+        let mut winstat: WIN32_FILE_ATTRIBUTE_DATA = _WIN32_FILE_ATTRIBUTE_DATA {
+            dwFileAttributes: 0,
+            ftCreationTime: _FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+            ftLastAccessTime: _FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+            ftLastWriteTime: _FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+            nFileSizeHigh: 0,
+            nFileSizeLow: 0,
+        };
+        if GetFileAttributesExW(
+            wpath as LPCWSTR,
+            GetFileExInfoStandard,
+            &raw mut winstat as LPVOID,
+        ) != 0
+        {
+            if winstat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY as DWORD != 0 {
+                rc = 1 as DWORD;
+            }
+        }
+    }
+    SDL_free_REAL(wpath as *mut c_void);
+    if rc == 0 {
+        return WIN_SetError(c"Couldn't create directory".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetPathInfo(
+    *const c_char path,
+    mut *mut SDL_PathInfo info,
+) -> bool {
+    let wpath: *mut WCHAR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        path,
+        SDL_strlen_REAL(path).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    if wpath.is_null() {
+        return false;
+    }
+    let mut winstat: WIN32_FILE_ATTRIBUTE_DATA = _WIN32_FILE_ATTRIBUTE_DATA {
+        dwFileAttributes: 0,
+        ftCreationTime: _FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        ftLastAccessTime: _FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        ftLastWriteTime: _FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        nFileSizeHigh: 0,
+        nFileSizeLow: 0,
+    };
+    let rc: BOOL = GetFileAttributesExW(
+        wpath as LPCWSTR,
+        GetFileExInfoStandard,
+        &raw mut winstat as LPVOID,
+    ) as BOOL;
+    SDL_free_REAL(wpath as *mut c_void);
+    if rc == 0 {
+        return WIN_SetError(c"Can't stat".as_ptr());
+    }
+    if winstat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY as DWORD != 0 {
+        (*info).r#type = SDL_PATHTYPE_DIRECTORY;
+        (*info).size = 0u64;
+    } else if winstat.dwFileAttributes
+        & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_DEVICE) as DWORD != 0
+    {
+        (*info).r#type = SDL_PATHTYPE_OTHER;
+        (*info).size = (winstat.nFileSizeHigh as int) << 32i32
+            | winstat.nFileSizeLow as int;
+    } else {
+        (*info).r#type = SDL_PATHTYPE_FILE;
+        (*info).size = (winstat.nFileSizeHigh as int) << 32i32
+            | winstat.nFileSizeLow as int;
+    }
+    (*info).create_time = SDL_TimeFromWindows_REAL(
+        winstat.ftCreationTime.dwLowDateTime as u32,
+        winstat.ftCreationTime.dwHighDateTime as u32,
+    );
+    (*info).modify_time = SDL_TimeFromWindows_REAL(
+        winstat.ftLastWriteTime.dwLowDateTime as u32,
+        winstat.ftLastWriteTime.dwHighDateTime as u32,
+    );
+    (*info).access_time = SDL_TimeFromWindows_REAL(
+        winstat.ftLastAccessTime.dwLowDateTime as u32,
+        winstat.ftLastAccessTime.dwHighDateTime as u32,
+    );
+    return true;
+}

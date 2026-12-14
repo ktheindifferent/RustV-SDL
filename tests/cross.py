@@ -76,6 +76,55 @@ def check_wasm(reference, port, ar, members, before, after):
           f"global symbols and {len(keep)} JavaScript entry points")
 
 
+def dll_exports(archive):
+    dll = archive.with_name("SDL3.dll")
+    table = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", dll], text=True)
+    # Newer binutils also prints the ordinal base and a hexadecimal hint.
+    _, marker, rows = table.partition("[Ordinal/Name Pointer] Table")
+    if not marker:
+        raise AssertionError(f"Missing DLL export table in {dll}")
+    names = re.findall(r"^\s*\[\s*(\d+)\]\s+(?:\+base\[\s*\d+\]\s+[0-9A-Fa-f]+\s+)?"
+                       r"([a-zA-Z_]\w*)\s*$", rows, re.M)
+    base = re.search(r"^Ordinal Base\s+(\d+)\s*$", table, re.M)
+    if not base or not names:
+        raise AssertionError(f"Cannot read DLL ordinals in {dll}")
+    exports = {name: int(base[1]) + int(offset) for offset, name in names}
+    if len(names) != len(exports) or len(set(exports.values())) != len(exports):
+        raise AssertionError(f"Duplicate name or ordinal in {dll}")
+    return exports
+
+
+def check_windows(reference, port, members, before, after):
+    expected = Counter("rustv_" + name + ".o" for name in (
+        "sdl", "native", "math", "software", "dynamic", "win_runtime",
+    ))
+    if members != expected:
+        raise AssertionError(f"Unexpected Win64 archive. Missing {expected - members}, "
+                             f"extra {members - expected}")
+    original = dll_exports(reference)
+    current = dll_exports(port)
+    if len(original) != 1271 or current != original:
+        missing = original.keys() - current.keys()
+        added = current.keys() - original.keys()
+        moved = {name for name in original.keys() & current.keys() if original[name] != current[name]}
+        raise AssertionError(f"Check Win64 exports. Missing {missing}, extra {added}, "
+                             f"changed ordinal {moved}")
+    for exported, table in ((original, before["SDL_dynapi.c.obj"]),
+                            (current, after["rustv_dynamic.o"])):
+        if exported.keys() - table:
+            raise AssertionError(f"Missing static entry points {exported.keys() - table}")
+    def drivers(symbols):
+        return {name for names in symbols.values() for name in names
+                if not name.startswith(".") and name.endswith(("Driver", "bootstrap"))}
+
+    previous, active = drivers(before), drivers(after)
+    if not previous or active != previous:
+        raise AssertionError(f"Check Win64 drivers. Missing {previous - active}, "
+                             f"extra {active - previous}")
+    print(f"Verified {len(expected)} RustV objects, {len(active)} driver entries "
+          f"and {len(current)} DLL exports and ordinals")
+
+
 def cross_check(target, reference, port, bindings):
     ar, nm = tools(target)
     old, before = read(reference, ar, nm)
@@ -131,6 +180,9 @@ def cross_check(target, reference, port, bindings):
         excluded.update(old)
         check_group(linux_members("WebThreads"), "rustv_web_threads.o")
         check_group(linux_members("WebServices"), "rustv_web_services.o")
+    else:
+        check_windows(reference, port, new, before, after)
+        excluded.update(old)
     native_count = check_group(native, "rustv_native.o")
     math_count = check_group(math, "rustv_math.o")
     software_count = check_group(software, "rustv_software.o")
@@ -178,6 +230,7 @@ def wasm_probes(reference, port):
 
         run(port, "native_abi", "abi")
         run(port, "smoke", "renderer")
+        run(port, "variadic", "variadic")
         for name, archive in (("old", reference), ("new", port)):
             run(archive, "fallback_math", name, work / name)
         compare_math(work / "old", work / "new")
@@ -196,13 +249,22 @@ def windows_probes(reference, port, runner):
         def run(archive, source, name, *args):
             binary = work / (name + ".exe")
             subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-I", INCLUDE, "-DSDL_STATIC_LIB",
+                            "-I", INCLUDE.parent / "src",
+                            "-I", port.parent / "include-config-release/build_config",
                             TEST / (source + ".c"), archive, *libraries, "-o", binary],
                            check=True)
             env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
             subprocess.run([runner, binary, *args], cwd=work, env=env, check=True, timeout=180)
+            if source == "dynamic":
+                shutil.copy2(reference.with_name("SDL3.dll"), work / "provider.dll")
+                subprocess.run([runner, binary, "provider.dll"], cwd=work, env=env,
+                               check=True, timeout=180)
+
+        run(port, "dynamic", "dispatch")
 
         run(port, "native_abi", "abi")
         run(port, "smoke", "renderer")
+        run(port, "variadic", "variadic")
         for name, archive in (("old", reference), ("new", port)):
             run(archive, "fallback_math", name, name + ".bin")
         compare_math(work / "old.bin", work / "new.bin")

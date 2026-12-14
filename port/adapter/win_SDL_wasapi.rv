@@ -1,0 +1,1870 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/audio/wasapi/SDL_wasapi.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_ceilf_REAL(c_float x) -> c_float;
+    fn SDL_round_REAL(c_double x) -> c_double;
+    fn SDL_CompareAndSwapAtomicInt_REAL(
+        *mut SDL_AtomicInt a,
+        c_int oldval,
+        c_int newval,
+    ) -> bool;
+    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_SetAtomicPointer_REAL(*mut *mut c_void a, *mut c_void v) -> *mut c_void;
+    fn SDL_GetAtomicPointer_REAL(*mut *mut c_void a) -> *mut c_void;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetError_REAL() -> *const c_char;
+    fn SDL_GetCurrentThreadID_REAL() -> SDL_ThreadID;
+    fn SDL_GetThreadID_REAL(*mut SDL_Thread thread) -> SDL_ThreadID;
+    fn SDL_SetCurrentThreadPriority_REAL(SDL_ThreadPriority priority) -> bool;
+    fn SDL_WaitThread_REAL(*mut SDL_Thread thread, *mut c_int status);
+    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
+    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_CreateSemaphore_REAL(u32 initial_value) -> *mut SDL_Semaphore;
+    fn SDL_DestroySemaphore_REAL(*mut SDL_Semaphore sem);
+    fn SDL_WaitSemaphore_REAL(*mut SDL_Semaphore sem);
+    fn SDL_SignalSemaphore_REAL(*mut SDL_Semaphore sem);
+    fn SDL_CreateCondition_REAL() -> *mut SDL_Condition;
+    fn SDL_DestroyCondition_REAL(*mut SDL_Condition cond);
+    fn SDL_SignalCondition_REAL(*mut SDL_Condition cond);
+    fn SDL_WaitCondition_REAL(*mut SDL_Condition cond, *mut SDL_Mutex mutex);
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_LogWarn_REAL(c_int category, *const c_char fmt, ...);
+    fn CloseHandle(HANDLE hObject) -> WINBOOL;
+    fn LoadLibraryW(LPCWSTR lpLibFileName) -> HMODULE;
+    fn FreeLibrary(HMODULE hLibModule) -> WINBOOL;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn WaitForSingleObjectEx(
+        HANDLE hHandle,
+        DWORD dwMilliseconds,
+        WINBOOL bAlertable,
+    ) -> DWORD;
+    fn CreateEventW(
+        LPSECURITY_ATTRIBUTES lpEventAttributes,
+        WINBOOL bManualReset,
+        WINBOOL bInitialState,
+        LPCWSTR lpName,
+    ) -> HANDLE;
+    fn WIN_SetErrorFromHRESULT(*const c_char prefix, HRESULT hr) -> bool;
+    fn WIN_SetError(*const c_char prefix) -> bool;
+    fn WIN_CoInitialize() -> HRESULT;
+    fn WIN_CoUninitialize();
+    fn WIN_IsWindows81OrGreater() -> BOOL;
+    fn SDL_WaveFormatExToSDLFormat(*mut WAVEFORMATEX waveformat) -> SDL_AudioFormat;
+    fn CoTaskMemFree(LPVOID pv);
+    fn SDL_IMMDevice_Init(*const SDL_IMMDevice_callbacks callbacks) -> bool;
+    fn SDL_IMMDevice_Quit();
+    fn SDL_IMMDevice_Get(
+        *mut SDL_AudioDevice device,
+        *mut *mut IMMDevice immdevice,
+        bool recording,
+    ) -> bool;
+    fn SDL_IMMDevice_GetIsCapture(*mut IMMDevice device) -> bool;
+    fn SDL_IMMDevice_EnumerateEndpoints(
+        *mut *mut SDL_AudioDevice default_playback,
+        *mut *mut SDL_AudioDevice default_recording,
+        SDL_AudioFormat force_format,
+        bool supports_recording_playback_devices,
+    );
+    fn SDL_IMMDevice_FreeDeviceHandle(*mut SDL_AudioDevice device);
+    fn SDL_CreateThreadWithStackSize(
+        SDL_ThreadFunction r#fn,
+        *const c_char name,
+        usize stacksize,
+        *mut c_void data,
+    ) -> *mut SDL_Thread;
+    fn SDL_ClosestAudioFormats(SDL_AudioFormat format) -> *const SDL_AudioFormat;
+    fn SDL_AudioDeviceDisconnected(*mut SDL_AudioDevice device);
+    fn SDL_DefaultAudioDeviceChanged(*mut SDL_AudioDevice new_default_device);
+    fn SDL_AudioDeviceFormatChangedAlreadyLocked(
+        *mut SDL_AudioDevice device,
+        *const SDL_AudioSpec newspec,
+        c_int new_sample_frames,
+    ) -> bool;
+    fn RefPhysicalAudioDevice(*mut SDL_AudioDevice device);
+    fn UnrefPhysicalAudioDevice(*mut SDL_AudioDevice device);
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioStream {
+    pub *mut SDL_Mutex lock,
+    pub SDL_PropertiesID props,
+    pub SDL_AudioStreamCallback get_callback,
+    pub *mut c_void get_callback_userdata,
+    pub SDL_AudioStreamCallback put_callback,
+    pub *mut c_void put_callback_userdata,
+    pub SDL_AudioSpec src_spec,
+    pub SDL_AudioSpec dst_spec,
+    pub *mut c_int src_chmap,
+    pub *mut c_int dst_chmap,
+    pub c_float freq_ratio,
+    pub c_float gain,
+    pub *mut SDL_AudioQueue queue,
+    pub SDL_AudioSpec input_spec,
+    pub *mut c_int input_chmap,
+    pub [c_int; 8] input_chmap_storage,
+    pub i64 resample_offset,
+    pub *mut u8 work_buffer,
+    pub usize work_buffer_allocation,
+    pub bool simplified,
+    pub *mut SDL_LogicalAudioDevice bound_device,
+    pub *mut SDL_AudioStream next_binding,
+    pub *mut SDL_AudioStream prev_binding,
+    pub *mut SDL_AudioStream prev,
+    pub *mut SDL_AudioStream next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_LogicalAudioDevice {
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut SDL_AudioDevice physical_device,
+    pub SDL_AtomicInt paused,
+    pub c_float gain,
+    pub *mut SDL_AudioStream bound_streams,
+    pub bool opened_as_default,
+    pub bool simplified,
+    pub SDL_AudioPostmixCallback postmix,
+    pub *mut c_void postmix_userdata,
+    pub *mut SDL_LogicalAudioDevice next,
+    pub *mut SDL_LogicalAudioDevice prev,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDevice {
+    pub *mut SDL_Mutex lock,
+    pub *mut SDL_Condition close_cond,
+    pub SDL_AtomicInt refcount,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub *mut c_char name,
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut c_void handle,
+    pub SDL_AudioSpec spec,
+    pub c_int buffer_size,
+    pub *mut c_int chmap,
+    pub SDL_AudioSpec default_spec,
+    pub c_int sample_frames,
+    pub c_int silence_value,
+    pub SDL_AtomicInt shutdown,
+    pub SDL_AtomicInt zombie,
+    pub bool recording,
+    pub bool simple_copy,
+    pub *mut u8 work_buffer,
+    pub *mut u8 mix_buffer,
+    pub *mut c_float postmix_buffer,
+    pub c_int work_buffer_size,
+    pub *mut SDL_Thread thread,
+    pub bool currently_opened,
+    pub *mut SDL_PrivateAudioData hidden,
+    pub *mut SDL_LogicalAudioDevice logical_devices,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_PrivateAudioData {
+    pub *mut WCHAR devid,
+    pub *mut WAVEFORMATEX waveformat,
+    pub *mut IAudioClient client,
+    pub *mut IAudioRenderClient render,
+    pub *mut IAudioCaptureClient capture,
+    pub HANDLE event,
+    pub HANDLE task,
+    pub bool coinitialized,
+    pub c_int framesize,
+    pub SDL_AtomicInt device_disconnecting,
+    pub bool device_lost,
+    pub bool device_dead,
+    pub bool isplayback,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioCaptureClient {
+    pub *mut IAudioCaptureClientVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioCaptureClientVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioCaptureClient,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IAudioCaptureClient) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IAudioCaptureClient) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioCaptureClient,
+            *mut *mut BYTE,
+            *mut UINT32,
+            *mut DWORD,
+            *mut UINT64,
+            *mut UINT64,
+        ) -> HRESULT,
+    > GetBuffer,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioCaptureClient, UINT32) -> HRESULT,
+    > ReleaseBuffer,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioCaptureClient, *mut UINT32) -> HRESULT,
+    > GetNextPacketSize,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioRenderClient {
+    pub *mut IAudioRenderClientVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioRenderClientVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioRenderClient,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IAudioRenderClient) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IAudioRenderClient) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioRenderClient, UINT32, *mut *mut BYTE) -> HRESULT,
+    > GetBuffer,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioRenderClient, UINT32, DWORD) -> HRESULT,
+    > ReleaseBuffer,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioClient {
+    pub *mut IAudioClientVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioClientVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IAudioClient) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IAudioClient) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient,
+            AUDCLNT_SHAREMODE,
+            DWORD,
+            REFERENCE_TIME,
+            REFERENCE_TIME,
+            *const WAVEFORMATEX,
+            LPCGUID,
+        ) -> HRESULT,
+    > Initialize,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient, *mut UINT32) -> HRESULT,
+    > GetBufferSize,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient, *mut REFERENCE_TIME) -> HRESULT,
+    > GetStreamLatency,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient, *mut UINT32) -> HRESULT,
+    > GetCurrentPadding,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient,
+            AUDCLNT_SHAREMODE,
+            *const WAVEFORMATEX,
+            *mut *mut WAVEFORMATEX,
+        ) -> HRESULT,
+    > IsFormatSupported,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient, *mut *mut WAVEFORMATEX) -> HRESULT,
+    > GetMixFormat,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient,
+            *mut REFERENCE_TIME,
+            *mut REFERENCE_TIME,
+        ) -> HRESULT,
+    > GetDevicePeriod,
+    pub option<unsafe extern "C" fn(*mut IAudioClient) -> HRESULT> Start,
+    pub option<unsafe extern "C" fn(*mut IAudioClient) -> HRESULT> Stop,
+    pub option<unsafe extern "C" fn(*mut IAudioClient) -> HRESULT> Reset,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient, HANDLE) -> HRESULT,
+    > SetEventHandle,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient, *const IID, *mut *mut c_void) -> HRESULT,
+    > GetService,
+}
+pub type REFERENCE_TIME = LONGLONG;
+pub type AUDCLNT_SHAREMODE = _AUDCLNT_SHAREMODE;
+pub type _AUDCLNT_SHAREMODE = c_uint;
+pub const AUDCLNT_SHAREMODE_SHARED: _AUDCLNT_SHAREMODE = 0;
+pub type SDL_AudioStreamCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut SDL_AudioStream, c_int, c_int),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_IMMDevice_callbacks {
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> audio_device_disconnected,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> default_audio_device_changed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDriverImpl {
+    pub option<
+        unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+    > DetectDevices,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> OpenDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadInit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadDeinit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> CloseDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FreeDeviceHandle,
+    pub option<unsafe extern "C" fn()> DeinitializeStart,
+    pub option<unsafe extern "C" fn()> Deinitialize,
+    pub bool ProvidesOwnCallbackThread,
+    pub bool HasRecordingSupport,
+    pub bool OnlyHasDefaultPlaybackDevice,
+    pub bool OnlyHasDefaultRecordingDevice,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct AudioBootStrap {
+    pub *const c_char name,
+    pub *const c_char desc,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool> init,
+    pub bool demand_only,
+    pub bool is_preferred,
+}
+pub type ManagementThreadTask = option<unsafe extern "C" fn(*mut c_void) -> bool>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ManagementThreadPendingTask {
+    pub ManagementThreadTask r#fn,
+    pub *mut c_void userdata,
+    pub bool result,
+    pub *mut SDL_Semaphore task_complete_sem,
+    pub *mut c_char errorstr,
+    pub *mut ManagementThreadPendingTask next,
+}
+pub const AUDCLNT_BUFFERFLAGS_SILENT: _AUDCLNT_BUFFERFLAGS = 2;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioClient3 {
+    pub *mut IAudioClient3Vtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioClient3Vtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient3, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IAudioClient3) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IAudioClient3) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient3,
+            AUDCLNT_SHAREMODE,
+            DWORD,
+            REFERENCE_TIME,
+            REFERENCE_TIME,
+            *const WAVEFORMATEX,
+            LPCGUID,
+        ) -> HRESULT,
+    > Initialize,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient3, *mut UINT32) -> HRESULT,
+    > GetBufferSize,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient3, *mut REFERENCE_TIME) -> HRESULT,
+    > GetStreamLatency,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient3, *mut UINT32) -> HRESULT,
+    > GetCurrentPadding,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient3,
+            AUDCLNT_SHAREMODE,
+            *const WAVEFORMATEX,
+            *mut *mut WAVEFORMATEX,
+        ) -> HRESULT,
+    > IsFormatSupported,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient3, *mut *mut WAVEFORMATEX) -> HRESULT,
+    > GetMixFormat,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient3,
+            *mut REFERENCE_TIME,
+            *mut REFERENCE_TIME,
+        ) -> HRESULT,
+    > GetDevicePeriod,
+    pub option<unsafe extern "C" fn(*mut IAudioClient3) -> HRESULT> Start,
+    pub option<unsafe extern "C" fn(*mut IAudioClient3) -> HRESULT> Stop,
+    pub option<unsafe extern "C" fn(*mut IAudioClient3) -> HRESULT> Reset,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient3, HANDLE) -> HRESULT,
+    > SetEventHandle,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient3, *const IID, *mut *mut c_void) -> HRESULT,
+    > GetService,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient3,
+            AUDIO_STREAM_CATEGORY,
+            *mut WINBOOL,
+        ) -> HRESULT,
+    > IsOffloadCapable,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient3, *const AudioClientProperties) -> HRESULT,
+    > SetClientProperties,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient3,
+            *const WAVEFORMATEX,
+            WINBOOL,
+            *mut REFERENCE_TIME,
+            *mut REFERENCE_TIME,
+        ) -> HRESULT,
+    > GetBufferSizeLimits,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient3,
+            *const WAVEFORMATEX,
+            *mut UINT32,
+            *mut UINT32,
+            *mut UINT32,
+            *mut UINT32,
+        ) -> HRESULT,
+    > GetSharedModeEnginePeriod,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient3,
+            *mut *mut WAVEFORMATEX,
+            *mut UINT32,
+        ) -> HRESULT,
+    > GetCurrentSharedModeEnginePeriod,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient3,
+            DWORD,
+            UINT32,
+            *const WAVEFORMATEX,
+            LPCGUID,
+        ) -> HRESULT,
+    > InitializeSharedAudioStream,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct AudioClientProperties {
+    pub UINT32 cbSize,
+    pub WINBOOL bIsOffload,
+    pub AUDIO_STREAM_CATEGORY eCategory,
+    pub AUDCLNT_STREAMOPTIONS Options,
+}
+pub type AUDCLNT_STREAMOPTIONS = c_uint;
+pub const AUDCLNT_STREAMOPTIONS_NONE: AUDCLNT_STREAMOPTIONS = 0;
+pub type AUDIO_STREAM_CATEGORY = _AUDIO_STREAM_CATEGORY;
+pub type _AUDIO_STREAM_CATEGORY = c_uint;
+pub const AudioCategory_Other: _AUDIO_STREAM_CATEGORY = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioClient2 {
+    pub *mut IAudioClient2Vtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAudioClient2Vtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient2, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IAudioClient2) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IAudioClient2) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient2,
+            AUDCLNT_SHAREMODE,
+            DWORD,
+            REFERENCE_TIME,
+            REFERENCE_TIME,
+            *const WAVEFORMATEX,
+            LPCGUID,
+        ) -> HRESULT,
+    > Initialize,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient2, *mut UINT32) -> HRESULT,
+    > GetBufferSize,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient2, *mut REFERENCE_TIME) -> HRESULT,
+    > GetStreamLatency,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient2, *mut UINT32) -> HRESULT,
+    > GetCurrentPadding,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient2,
+            AUDCLNT_SHAREMODE,
+            *const WAVEFORMATEX,
+            *mut *mut WAVEFORMATEX,
+        ) -> HRESULT,
+    > IsFormatSupported,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient2, *mut *mut WAVEFORMATEX) -> HRESULT,
+    > GetMixFormat,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient2,
+            *mut REFERENCE_TIME,
+            *mut REFERENCE_TIME,
+        ) -> HRESULT,
+    > GetDevicePeriod,
+    pub option<unsafe extern "C" fn(*mut IAudioClient2) -> HRESULT> Start,
+    pub option<unsafe extern "C" fn(*mut IAudioClient2) -> HRESULT> Stop,
+    pub option<unsafe extern "C" fn(*mut IAudioClient2) -> HRESULT> Reset,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient2, HANDLE) -> HRESULT,
+    > SetEventHandle,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient2, *const IID, *mut *mut c_void) -> HRESULT,
+    > GetService,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient2,
+            AUDIO_STREAM_CATEGORY,
+            *mut WINBOOL,
+        ) -> HRESULT,
+    > IsOffloadCapable,
+    pub option<
+        unsafe extern "C" fn(*mut IAudioClient2, *const AudioClientProperties) -> HRESULT,
+    > SetClientProperties,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IAudioClient2,
+            *const WAVEFORMATEX,
+            WINBOOL,
+            *mut REFERENCE_TIME,
+            *mut REFERENCE_TIME,
+        ) -> HRESULT,
+    > GetBufferSizeLimits,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union SDL_AudioClientProperties {
+    pub a: AudioClientProperties,
+    pub s: _SDL_AudioClientProperties,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _SDL_AudioClientProperties {
+    pub UINT32 cbSize,
+    pub BOOL bIsOffload,
+    pub AUDIO_STREAM_CATEGORY eCategory,
+    pub c_int Options,
+}
+pub type pfnAvRevertMmThreadCharacteristics = option<
+    unsafe extern "C" fn(HANDLE) -> BOOL,
+>;
+pub type pfnAvSetMmThreadCharacteristicsW = option<
+    unsafe extern "C" fn(LPCWSTR, LPDWORD) -> HANDLE,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct mgmtthrtask_DetectDevicesData {
+    pub *mut *mut SDL_AudioDevice default_playback,
+    pub *mut *mut SDL_AudioDevice default_recording,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ManagementThreadEntryData {
+    pub *mut c_char errorstr,
+    pub *mut SDL_Semaphore ready_sem,
+}
+pub type _AUDCLNT_BUFFERFLAGS = c_uint;
+pub const SDL_HINT_AUDIO_DEVICE_RAW_STREAM: [c_char; 28] = unsafe {
+    core::mem::transmute::<[u8; 28], [c_char; 28]>(*b"SDL_AUDIO_DEVICE_RAW_STREAM\0")
+};
+pub const SDL_HINT_AUDIO_INCLUDE_MONITORS: [c_char; 27] = unsafe {
+    core::mem::transmute::<[u8; 27], [c_char; 27]>(*b"SDL_AUDIO_INCLUDE_MONITORS\0")
+};
+pub const WAIT_OBJECT_0: DWORD = (0i32 as DWORD).wrapping_add(0 as DWORD);
+pub const AUDCLNT_STREAMFLAGS_LOOPBACK: c_int = 0x20000i32;
+pub const AUDCLNT_STREAMFLAGS_EVENTCALLBACK: c_int = 0x40000i32;
+pub const AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY: c_int = 0x8000000i32;
+pub const AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM: c_uint = 0x80000000u32;
+pub const AUDCLNT_E_DEVICE_INVALIDATED: HRESULT = ((1i32 as c_ulong) << 31i32
+    | (2185i32 as c_ulong) << 16i32 | 0x4i32 as c_ulong) as HRESULT;
+pub const AUDCLNT_E_BUFFER_TOO_LARGE: HRESULT = ((1i32 as c_ulong) << 31i32
+    | (2185i32 as c_ulong) << 16i32 | 0x6i32 as c_ulong) as HRESULT;
+pub const AUDCLNT_S_BUFFER_EMPTY: SCODE = ((0i32 as c_ulong) << 31i32
+    | (2185i32 as c_ulong) << 16i32 | 0x1i32 as c_ulong) as SCODE;
+static mut libavrt: HMODULE = core::ptr::null::<HINSTANCE__>() as *mut HINSTANCE__;
+static mut pAvSetMmThreadCharacteristicsW: pfnAvSetMmThreadCharacteristicsW = none();
+static mut pAvRevertMmThreadCharacteristics: pfnAvRevertMmThreadCharacteristics = none();
+static mut SDL_IID_IAudioRenderClient: IID = _GUID {
+    Data1: 0xf294acfcu32,
+    Data2: 0x3146u16,
+    Data3: 0x4483u16,
+    Data4: [
+        0xa7i32 as c_uchar,
+        0xbfi32 as c_uchar,
+        0xadi32 as c_uchar,
+        0xdci32 as c_uchar,
+        0xa7i32 as c_uchar,
+        0xc2i32 as c_uchar,
+        0x60i32 as c_uchar,
+        0xe2i32 as c_uchar,
+    ],
+};
+static mut SDL_IID_IAudioCaptureClient: IID = _GUID {
+    Data1: 0xc8adbd64u32,
+    Data2: 0xe71eu16,
+    Data3: 0x48a0u16,
+    Data4: [
+        0xa4i32 as c_uchar,
+        0xdei32 as c_uchar,
+        0x18i32 as c_uchar,
+        0x5ci32 as c_uchar,
+        0x39i32 as c_uchar,
+        0x5ci32 as c_uchar,
+        0xd3i32 as c_uchar,
+        0x17i32 as c_uchar,
+    ],
+};
+static mut SDL_IID_IAudioClient: IID = _GUID {
+    Data1: 0x1cb9ad4cu32,
+    Data2: 0xdbfau16,
+    Data3: 0x4c32u16,
+    Data4: [
+        0xb1i32 as c_uchar,
+        0x78i32 as c_uchar,
+        0xc2i32 as c_uchar,
+        0xf5i32 as c_uchar,
+        0x68i32 as c_uchar,
+        0xa7i32 as c_uchar,
+        0x3i32 as c_uchar,
+        0xb2i32 as c_uchar,
+    ],
+};
+static mut SDL_IID_IAudioClient2: IID = _GUID {
+    Data1: 0x726778cdu32,
+    Data2: 0xf60au16,
+    Data3: 0x4edau16,
+    Data4: [
+        0x82i32 as c_uchar,
+        0xdei32 as c_uchar,
+        0xe4i32 as c_uchar,
+        0x76i32 as c_uchar,
+        0x10i32 as c_uchar,
+        0xcdi32 as c_uchar,
+        0x78i32 as c_uchar,
+        0xaai32 as c_uchar,
+    ],
+};
+static mut SDL_IID_IAudioClient3: IID = _GUID {
+    Data1: 0x7ed4ee07u32,
+    Data2: 0x8e67u16,
+    Data3: 0x4cd4u16,
+    Data4: [
+        0x8ci32 as c_uchar,
+        0x1ai32 as c_uchar,
+        0x2bi32 as c_uchar,
+        0x7ai32 as c_uchar,
+        0x59i32 as c_uchar,
+        0x87i32 as c_uchar,
+        0xadi32 as c_uchar,
+        0x42i32 as c_uchar,
+    ],
+};
+static mut immdevice_initialized: bool = false;
+static mut supports_recording_on_playback_devices: bool = false;
+pub const SDL_AUDCLNT_STREAMOPTIONS_RAW: c_int = 0x1i32;
+static mut ManagementThread: *mut SDL_Thread = core::ptr::null::<SDL_Thread>()
+    as *mut SDL_Thread;
+static mut ManagementThreadPendingTasks: *mut ManagementThreadPendingTask = core::ptr::null::<
+    ManagementThreadPendingTask,
+>() as *mut ManagementThreadPendingTask;
+static mut ManagementThreadLock: *mut SDL_Mutex = core::ptr::null::<SDL_Mutex>()
+    as *mut SDL_Mutex;
+static mut ManagementThreadCondition: *mut SDL_Condition = core::ptr::null::<
+    SDL_Condition,
+>() as *mut SDL_Condition;
+static mut ManagementThreadShutdown: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+unsafe extern "C" fn ManagementThreadMainloop() {
+    SDL_LockMutex_REAL(ManagementThreadLock);
+    let mut task: *mut ManagementThreadPendingTask = core::ptr::null_mut::<
+        ManagementThreadPendingTask,
+    >();
+    loop {
+        task = SDL_GetAtomicPointer_REAL(
+            &raw mut ManagementThreadPendingTasks as *mut *mut c_void,
+        ) as *mut ManagementThreadPendingTask;
+        if !(!task.is_null()
+            || SDL_GetAtomicInt_REAL(&raw mut ManagementThreadShutdown) == 0)
+        {
+            break;
+        }
+        if task.is_null() {
+            SDL_WaitCondition_REAL(ManagementThreadCondition, ManagementThreadLock);
+        } else {
+            SDL_SetAtomicPointer_REAL(
+                &raw mut ManagementThreadPendingTasks as *mut *mut c_void,
+                (*task).next as *mut c_void,
+            );
+            SDL_UnlockMutex_REAL(ManagementThreadLock);
+            (*task).result = (*task)
+                .r#fn
+                .unwrap_or_else(|| abort_process())((*task).userdata);
+            if !(*task).task_complete_sem.is_null() {
+                (*task).errorstr = SDL_strdup_REAL(SDL_GetError_REAL());
+                SDL_SignalSemaphore_REAL((*task).task_complete_sem);
+            } else {
+                SDL_free_REAL(task as *mut c_void);
+            }
+            SDL_LockMutex_REAL(ManagementThreadLock);
+        }
+    }
+    SDL_UnlockMutex_REAL(ManagementThreadLock);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WASAPI_ProxyToManagementThread(
+    ManagementThreadTask task,
+    mut *mut c_void userdata,
+    mut *mut bool wait_on_result,
+) -> bool {
+    if !wait_on_result.is_null()
+        && SDL_GetCurrentThreadID_REAL() == SDL_GetThreadID_REAL(ManagementThread)
+    {
+        *wait_on_result = task.unwrap_or_else(|| abort_process())(userdata);
+        return true;
+    }
+    if SDL_GetAtomicInt_REAL(&raw mut ManagementThreadShutdown) != 0 {
+        return SDL_SetError_REAL(c"Can't add task, we're shutting down".as_ptr());
+    }
+    let mut pending: *mut ManagementThreadPendingTask = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<ManagementThreadPendingTask>() as usize,
+    ) as *mut ManagementThreadPendingTask;
+    if pending.is_null() {
+        return false;
+    }
+    (*pending).r#fn = task;
+    (*pending).userdata = userdata;
+    if !wait_on_result.is_null() {
+        (*pending).task_complete_sem = SDL_CreateSemaphore_REAL(0u32);
+        if (*pending).task_complete_sem.is_null() {
+            SDL_free_REAL(pending as *mut c_void);
+            return false;
+        }
+    }
+    (*pending).next = core::ptr::null_mut::<ManagementThreadPendingTask>();
+    SDL_LockMutex_REAL(ManagementThreadLock);
+    let mut prev: *mut ManagementThreadPendingTask = core::ptr::null_mut::<
+        ManagementThreadPendingTask,
+    >();
+    let mut i: *mut ManagementThreadPendingTask = SDL_GetAtomicPointer_REAL(
+        &raw mut ManagementThreadPendingTasks as *mut *mut c_void,
+    ) as *mut ManagementThreadPendingTask;
+    while !i.is_null() {
+        prev = i;
+        i = (*i).next as *mut ManagementThreadPendingTask;
+    }
+    if !prev.is_null() {
+        (*prev).next = pending as *mut ManagementThreadPendingTask;
+    } else {
+        SDL_SetAtomicPointer_REAL(
+            &raw mut ManagementThreadPendingTasks as *mut *mut c_void,
+            pending as *mut c_void,
+        );
+    }
+    SDL_SignalCondition_REAL(ManagementThreadCondition);
+    SDL_UnlockMutex_REAL(ManagementThreadLock);
+    if !wait_on_result.is_null() {
+        SDL_WaitSemaphore_REAL((*pending).task_complete_sem);
+        SDL_DestroySemaphore_REAL((*pending).task_complete_sem);
+        *wait_on_result = (*pending).result;
+        if !(*pending).errorstr.is_null() {
+            SDL_SetError_REAL(c"%s".as_ptr(), (*pending).errorstr);
+            SDL_free_REAL((*pending).errorstr as *mut c_void);
+        }
+        SDL_free_REAL(pending as *mut c_void);
+    }
+    return true;
+}
+unsafe extern "C" fn AudioDeviceDisconnected(*mut SDL_AudioDevice device) {
+    WASAPI_DisconnectDevice(device);
+}
+unsafe extern "C" fn mgmtthrtask_DefaultAudioDeviceChanged(
+    *mut c_void userdata,
+) -> bool {
+    let device: *mut SDL_AudioDevice = userdata as *mut SDL_AudioDevice;
+    SDL_DefaultAudioDeviceChanged(device);
+    UnrefPhysicalAudioDevice(device);
+    return true;
+}
+unsafe extern "C" fn DefaultAudioDeviceChanged(
+    *mut SDL_AudioDevice new_default_device,
+) {
+    if !new_default_device.is_null() {
+        RefPhysicalAudioDevice(new_default_device);
+        WASAPI_ProxyToManagementThread(
+            some(
+                mgmtthrtask_DefaultAudioDeviceChanged
+                    as unsafe extern "C" fn(*mut c_void) -> bool,
+            ),
+            new_default_device as *mut c_void,
+            core::ptr::null_mut::<bool>(),
+        );
+    }
+}
+unsafe extern "C" fn StopWasapiHotplug() {
+    if immdevice_initialized {
+        SDL_IMMDevice_Quit();
+        immdevice_initialized = false;
+    }
+}
+unsafe extern "C" fn Deinit() {
+    if !{ libavrt }.is_null() {
+        FreeLibrary(libavrt);
+        libavrt = core::ptr::null_mut::<HINSTANCE__>();
+    }
+    pAvSetMmThreadCharacteristicsW = none();
+    pAvRevertMmThreadCharacteristics = none();
+    StopWasapiHotplug();
+    WIN_CoUninitialize();
+}
+unsafe extern "C" fn ManagementThreadPrepare() -> bool {
+    let callbacks: SDL_IMMDevice_callbacks = SDL_IMMDevice_callbacks {
+        audio_device_disconnected: some(
+            AudioDeviceDisconnected as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ),
+        default_audio_device_changed: some(
+            DefaultAudioDeviceChanged as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ),
+    };
+    if WIN_CoInitialize() < 0 as HRESULT {
+        return SDL_SetError_REAL(c"CoInitialize() failed".as_ptr())
+    } else if !SDL_IMMDevice_Init(&raw const callbacks) {
+        return false
+    }
+    immdevice_initialized = true;
+    libavrt = LoadLibraryW(
+        wide!("avrt.dll") as LPCWSTR,
+    );
+    if !{ libavrt }.is_null() {
+        pAvSetMmThreadCharacteristicsW = core::mem::transmute::<
+            FARPROC,
+            pfnAvSetMmThreadCharacteristicsW,
+        >(
+            GetProcAddress(
+                libavrt,
+                b"AvSetMmThreadCharacteristicsW\0" as *const u8 as LPCSTR,
+            ),
+        );
+        pAvRevertMmThreadCharacteristics = core::mem::transmute::<
+            FARPROC,
+            pfnAvRevertMmThreadCharacteristics,
+        >(
+            GetProcAddress(
+                libavrt,
+                b"AvRevertMmThreadCharacteristics\0" as *const u8 as LPCSTR,
+            ),
+        );
+    }
+    ManagementThreadLock = SDL_CreateMutex_REAL();
+    if { ManagementThreadLock }.is_null() {
+        Deinit();
+        return false;
+    }
+    ManagementThreadCondition = SDL_CreateCondition_REAL();
+    if { ManagementThreadCondition }.is_null() {
+        SDL_DestroyMutex_REAL(ManagementThreadLock);
+        ManagementThreadLock = core::ptr::null_mut::<SDL_Mutex>();
+        Deinit();
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn ManagementThreadEntry(*mut c_void userdata) -> c_int {
+    let mut data: *mut ManagementThreadEntryData = userdata
+        as *mut ManagementThreadEntryData;
+    if !ManagementThreadPrepare() {
+        (*data).errorstr = SDL_strdup_REAL(SDL_GetError_REAL());
+        SDL_SignalSemaphore_REAL((*data).ready_sem);
+        return 0i32;
+    }
+    SDL_SignalSemaphore_REAL((*data).ready_sem);
+    ManagementThreadMainloop();
+    Deinit();
+    return 0i32;
+}
+unsafe extern "C" fn InitManagementThread() -> bool {
+    let mut mgmtdata: ManagementThreadEntryData = ManagementThreadEntryData {
+        errorstr: core::ptr::null_mut::<c_char>(),
+        ready_sem: core::ptr::null_mut::<SDL_Semaphore>(),
+    };
+    memset(
+        &raw mut mgmtdata as *mut c_void,
+        0i32,
+        core::mem::size_of::<ManagementThreadEntryData>() as usize,
+    );
+    mgmtdata.ready_sem = SDL_CreateSemaphore_REAL(0u32);
+    if mgmtdata.ready_sem.is_null() {
+        return false;
+    }
+    SDL_SetAtomicPointer_REAL(
+        &raw mut ManagementThreadPendingTasks as *mut *mut c_void,
+        NULL,
+    );
+    SDL_SetAtomicInt_REAL(&raw mut ManagementThreadShutdown, 0i32);
+    ManagementThread = SDL_CreateThreadWithStackSize(
+        some(ManagementThreadEntry as unsafe extern "C" fn(*mut c_void) -> c_int),
+        c"SDLWASAPIMgmt".as_ptr(),
+        (256i32 * 1024i32) as usize,
+        &raw mut mgmtdata as *mut c_void,
+    );
+    if { ManagementThread }.is_null() {
+        return false;
+    }
+    SDL_WaitSemaphore_REAL(mgmtdata.ready_sem);
+    SDL_DestroySemaphore_REAL(mgmtdata.ready_sem);
+    if !mgmtdata.errorstr.is_null() {
+        SDL_WaitThread_REAL(ManagementThread, core::ptr::null_mut::<c_int>());
+        ManagementThread = core::ptr::null_mut::<SDL_Thread>();
+        SDL_SetError_REAL(c"%s".as_ptr(), mgmtdata.errorstr);
+        SDL_free_REAL(mgmtdata.errorstr as *mut c_void);
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn DeinitManagementThread() {
+    if !{ ManagementThread }.is_null() {
+        SDL_SetAtomicInt_REAL(&raw mut ManagementThreadShutdown, 1i32);
+        SDL_LockMutex_REAL(ManagementThreadLock);
+        SDL_SignalCondition_REAL(ManagementThreadCondition);
+        SDL_UnlockMutex_REAL(ManagementThreadLock);
+        SDL_WaitThread_REAL(ManagementThread, core::ptr::null_mut::<c_int>());
+        ManagementThread = core::ptr::null_mut::<SDL_Thread>();
+    }
+    SDL_DestroyCondition_REAL(ManagementThreadCondition);
+    SDL_DestroyMutex_REAL(ManagementThreadLock);
+    ManagementThreadCondition = core::ptr::null_mut::<SDL_Condition>();
+    ManagementThreadLock = core::ptr::null_mut::<SDL_Mutex>();
+    SDL_SetAtomicInt_REAL(&raw mut ManagementThreadShutdown, 0i32);
+}
+unsafe extern "C" fn mgmtthrtask_DetectDevices(*mut c_void userdata) -> bool {
+    let data: *mut mgmtthrtask_DetectDevicesData = userdata
+        as *mut mgmtthrtask_DetectDevicesData;
+    SDL_IMMDevice_EnumerateEndpoints(
+        (*data).default_playback as *mut *mut SDL_AudioDevice,
+        (*data).default_recording as *mut *mut SDL_AudioDevice,
+        SDL_AUDIO_F32,
+        supports_recording_on_playback_devices,
+    );
+    return true;
+}
+unsafe extern "C" fn WASAPI_DetectDevices(
+    mut *mut *mut SDL_AudioDevice default_playback,
+    mut *mut *mut SDL_AudioDevice default_recording,
+) {
+    let mut rc: bool = false;
+    let mut data: mgmtthrtask_DetectDevicesData = mgmtthrtask_DetectDevicesData {
+        default_playback: core::ptr::null_mut::<*mut SDL_AudioDevice>(),
+        default_recording: core::ptr::null_mut::<*mut SDL_AudioDevice>(),
+    };
+    data.default_playback = default_playback;
+    data.default_recording = default_recording;
+    WASAPI_ProxyToManagementThread(
+        some(mgmtthrtask_DetectDevices as unsafe extern "C" fn(*mut c_void) -> bool),
+        &raw mut data as *mut c_void,
+        &raw mut rc,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WASAPI_DisconnectDevice(mut *mut SDL_AudioDevice device) {
+    if !device.is_null()
+        && ((*device).hidden.is_null()
+            || SDL_CompareAndSwapAtomicInt_REAL(
+                &raw mut (*(*device).hidden).device_disconnecting,
+                0i32,
+                1i32,
+            ) as c_int != 0)
+    {
+        SDL_AudioDeviceDisconnected(device);
+    }
+}
+unsafe extern "C" fn WasapiFailed(
+    mut *mut SDL_AudioDevice device,
+    HRESULT err,
+) -> bool {
+    if err == S_OK {
+        return false
+    } else if err == AUDCLNT_E_DEVICE_INVALIDATED {
+        (*(*device).hidden).device_lost = true;
+    } else {
+        (*(*device).hidden).device_dead = true;
+    }
+    return true;
+}
+unsafe extern "C" fn mgmtthrtask_StopAndReleaseClient(*mut c_void userdata) -> bool {
+    let client: *mut IAudioClient = userdata as *mut IAudioClient;
+    (*(*client).lpVtbl).Stop.unwrap_or_else(|| abort_process())(client);
+    (*(*client).lpVtbl).Release.unwrap_or_else(|| abort_process())(client);
+    return true;
+}
+unsafe extern "C" fn mgmtthrtask_ReleaseCaptureClient(*mut c_void userdata) -> bool {
+    (*(*(userdata as *mut IAudioCaptureClient)).lpVtbl)
+        .Release
+        .unwrap_or_else(|| abort_process())(userdata as *mut IAudioCaptureClient);
+    return true;
+}
+unsafe extern "C" fn mgmtthrtask_ReleaseRenderClient(*mut c_void userdata) -> bool {
+    (*(*(userdata as *mut IAudioRenderClient)).lpVtbl)
+        .Release
+        .unwrap_or_else(|| abort_process())(userdata as *mut IAudioRenderClient);
+    return true;
+}
+unsafe extern "C" fn mgmtthrtask_CoTaskMemFree(*mut c_void userdata) -> bool {
+    CoTaskMemFree(userdata as LPVOID);
+    return true;
+}
+unsafe extern "C" fn mgmtthrtask_CloseHandle(*mut c_void userdata) -> bool {
+    CloseHandle(userdata);
+    return true;
+}
+unsafe extern "C" fn ResetWasapiDevice(mut *mut SDL_AudioDevice device) {
+    if device.is_null() || (*device).hidden.is_null() {
+        return;
+    }
+    if !(*(*device).hidden).client.is_null() {
+        let mut client: *mut IAudioClient = (*(*device).hidden).client;
+        (*(*device).hidden).client = core::ptr::null_mut::<IAudioClient>();
+        WASAPI_ProxyToManagementThread(
+            some(
+                mgmtthrtask_StopAndReleaseClient
+                    as unsafe extern "C" fn(*mut c_void) -> bool,
+            ),
+            client as *mut c_void,
+            core::ptr::null_mut::<bool>(),
+        );
+    }
+    if !(*(*device).hidden).render.is_null() {
+        let mut render: *mut IAudioRenderClient = (*(*device).hidden).render;
+        (*(*device).hidden).render = core::ptr::null_mut::<IAudioRenderClient>();
+        WASAPI_ProxyToManagementThread(
+            some(
+                mgmtthrtask_ReleaseRenderClient
+                    as unsafe extern "C" fn(*mut c_void) -> bool,
+            ),
+            render as *mut c_void,
+            core::ptr::null_mut::<bool>(),
+        );
+    }
+    if !(*(*device).hidden).capture.is_null() {
+        let mut capture: *mut IAudioCaptureClient = (*(*device).hidden).capture;
+        (*(*device).hidden).capture = core::ptr::null_mut::<IAudioCaptureClient>();
+        WASAPI_ProxyToManagementThread(
+            some(
+                mgmtthrtask_ReleaseCaptureClient
+                    as unsafe extern "C" fn(*mut c_void) -> bool,
+            ),
+            capture as *mut c_void,
+            core::ptr::null_mut::<bool>(),
+        );
+    }
+    if !(*(*device).hidden).waveformat.is_null() {
+        let ptr: *mut c_void = (*(*device).hidden).waveformat as *mut c_void;
+        (*(*device).hidden).waveformat = core::ptr::null_mut::<WAVEFORMATEX>();
+        WASAPI_ProxyToManagementThread(
+            some(mgmtthrtask_CoTaskMemFree as unsafe extern "C" fn(*mut c_void) -> bool),
+            ptr,
+            core::ptr::null_mut::<bool>(),
+        );
+    }
+    if !(*(*device).hidden).event.is_null() {
+        let mut event: HANDLE = (*(*device).hidden).event;
+        (*(*device).hidden).event = NULL as HANDLE;
+        WASAPI_ProxyToManagementThread(
+            some(mgmtthrtask_CloseHandle as unsafe extern "C" fn(*mut c_void) -> bool),
+            event,
+            core::ptr::null_mut::<bool>(),
+        );
+    }
+}
+unsafe extern "C" fn mgmtthrtask_ActivateDevice(*mut c_void userdata) -> bool {
+    let mut device: *mut SDL_AudioDevice = userdata as *mut SDL_AudioDevice;
+    let mut immdevice: *mut IMMDevice = core::ptr::null_mut::<IMMDevice>();
+    if !SDL_IMMDevice_Get(
+        device as *mut SDL_AudioDevice,
+        &raw mut immdevice,
+        (*device).recording,
+    ) {
+        (*(*device).hidden).client = core::ptr::null_mut::<IAudioClient>();
+        return false;
+    }
+    (*(*device).hidden).isplayback = !SDL_IMMDevice_GetIsCapture(immdevice);
+    let ret: HRESULT = (*(*immdevice).lpVtbl)
+        .Activate
+        .unwrap_or_else(|| abort_process())(
+        immdevice,
+        &raw const SDL_IID_IAudioClient,
+        (CLSCTX_INPROC_SERVER as c_int | CLSCTX_INPROC_HANDLER as c_int
+            | CLSCTX_LOCAL_SERVER as c_int | CLSCTX_REMOTE_SERVER as c_int) as DWORD,
+        core::ptr::null_mut::<PROPVARIANT>(),
+        &raw mut (*(*device).hidden).client as *mut *mut c_void,
+    );
+    (*(*immdevice).lpVtbl).Release.unwrap_or_else(|| abort_process())(immdevice);
+    if ret < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(
+            c"WASAPI can't activate audio endpoint".as_ptr(),
+            ret,
+        );
+    }
+    if !WASAPI_PrepDevice(device) {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn ActivateWasapiDevice(*mut SDL_AudioDevice device) -> bool {
+    let mut rc: bool = false;
+    return WASAPI_ProxyToManagementThread(
+        some(mgmtthrtask_ActivateDevice as unsafe extern "C" fn(*mut c_void) -> bool),
+        device as *mut c_void,
+        &raw mut rc,
+    ) as c_int != 0 && rc as c_int != 0;
+}
+unsafe extern "C" fn RecoverWasapiDevice(mut *mut SDL_AudioDevice device) -> bool {
+    ResetWasapiDevice(device);
+    if !ActivateWasapiDevice(device) {
+        WASAPI_DisconnectDevice(device);
+        return false;
+    }
+    (*(*device).hidden).device_lost = false;
+    return true;
+}
+unsafe extern "C" fn RecoverWasapiIfLost(mut *mut SDL_AudioDevice device) -> bool {
+    if SDL_GetAtomicInt_REAL(&raw mut (*device).shutdown) != 0 {
+        return false
+    } else if SDL_GetAtomicInt_REAL(&raw mut (*(*device).hidden).device_disconnecting)
+        != 0
+    {
+        return false
+    } else if (*(*device).hidden).device_dead {
+        (*(*(*(*device).hidden).client).lpVtbl)
+            .Stop
+            .unwrap_or_else(|| abort_process())((*(*device).hidden).client);
+        WASAPI_DisconnectDevice(device);
+        return false;
+    } else if SDL_GetAtomicInt_REAL(&raw mut (*device).zombie) != 0 {
+        return false
+    } else if (*(*device).hidden).client.is_null() {
+        return true
+    }
+    return if (*(*device).hidden).device_lost as c_int != 0 {
+        RecoverWasapiDevice(device) as c_int
+    } else {
+        true_0
+    } != 0;
+}
+unsafe extern "C" fn WASAPI_GetDeviceBuf(
+    *mut SDL_AudioDevice device,
+    mut *mut c_int buffer_size,
+) -> *mut u8 {
+    let mut buffer: *mut BYTE = core::ptr::null_mut::<BYTE>();
+    if !(*(*device).hidden).render.is_null() {
+        let ret: HRESULT = (*(*(*(*device).hidden).render).lpVtbl)
+            .GetBuffer
+            .unwrap_or_else(|| abort_process())(
+            (*(*device).hidden).render,
+            (*device).sample_frames as UINT32,
+            &raw mut buffer,
+        ) as HRESULT;
+        if ret == AUDCLNT_E_BUFFER_TOO_LARGE {
+            *buffer_size = 0i32;
+        } else if WasapiFailed(device, ret) {
+            if (*(*device).hidden).device_lost {
+                *buffer_size = 0i32;
+            }
+        }
+    }
+    return buffer as *mut u8;
+}
+unsafe extern "C" fn WASAPI_PlayDevice(
+    mut *mut SDL_AudioDevice device,
+    *const u8 buffer,
+    c_int buflen,
+) -> bool {
+    if !(*(*device).hidden).render.is_null()
+        && SDL_GetAtomicInt_REAL(&raw mut (*(*device).hidden).device_disconnecting) == 0
+    {
+        WasapiFailed(
+            device,
+            (*(*(*(*device).hidden).render).lpVtbl)
+                .ReleaseBuffer
+                .unwrap_or_else(|| abort_process())(
+                (*(*device).hidden).render,
+                (*device).sample_frames as UINT32,
+                0 as DWORD,
+            ),
+        );
+    }
+    return true;
+}
+unsafe extern "C" fn WASAPI_WaitDevice(*mut SDL_AudioDevice device) -> bool {
+    while RecoverWasapiIfLost(device) as c_int != 0
+        && !(*(*device).hidden).client.is_null() && !(*(*device).hidden).event.is_null()
+    {
+        if (*device).recording {
+            let mut padding: UINT32 = 0 as UINT32;
+            if !WasapiFailed(
+                device,
+                (*(*(*(*device).hidden).client).lpVtbl)
+                    .GetCurrentPadding
+                    .unwrap_or_else(|| abort_process())(
+                    (*(*device).hidden).client,
+                    &raw mut padding,
+                ),
+            ) {
+                if padding > 0 as UINT32 {
+                    break;
+                }
+            }
+            match WaitForSingleObjectEx((*(*device).hidden).event, 200 as DWORD, FALSE) {
+                WAIT_OBJECT_0 | 258 => {}
+                _ => {
+                    (*(*(*(*device).hidden).client).lpVtbl)
+                        .Stop
+                        .unwrap_or_else(|| abort_process())(
+                        (*(*device).hidden).client,
+                    );
+                    return false;
+                }
+            }
+        } else {
+            let waitResult: DWORD = WaitForSingleObjectEx(
+                (*(*device).hidden).event,
+                200 as DWORD,
+                FALSE,
+            );
+            if waitResult == WAIT_OBJECT_0 {
+                let mut padding_0: UINT32 = 0 as UINT32;
+                if WasapiFailed(
+                    device,
+                    (*(*(*(*device).hidden).client).lpVtbl)
+                        .GetCurrentPadding
+                        .unwrap_or_else(|| abort_process())(
+                        (*(*device).hidden).client,
+                        &raw mut padding_0,
+                    ),
+                ) {
+                    continue;
+                }
+                if padding_0 <= (*device).sample_frames as UINT32 {
+                    break;
+                }
+            } else if waitResult != 258 as DWORD {
+                (*(*(*(*device).hidden).client).lpVtbl)
+                    .Stop
+                    .unwrap_or_else(|| abort_process())((*(*device).hidden).client);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn WASAPI_RecordDevice(
+    mut *mut SDL_AudioDevice device,
+    *mut c_void buffer,
+    c_int buflen,
+) -> c_int {
+    let mut ptr: *mut BYTE = core::ptr::null_mut::<BYTE>();
+    let mut frames: UINT32 = 0 as UINT32;
+    let mut flags: DWORD = 0 as DWORD;
+    while !(*(*device).hidden).capture.is_null()
+        && SDL_GetAtomicInt_REAL(&raw mut (*(*device).hidden).device_disconnecting) == 0
+    {
+        let ret: HRESULT = (*(*(*(*device).hidden).capture).lpVtbl)
+            .GetBuffer
+            .unwrap_or_else(|| abort_process())(
+            (*(*device).hidden).capture,
+            &raw mut ptr,
+            &raw mut frames,
+            &raw mut flags,
+            core::ptr::null_mut::<UINT64>(),
+            core::ptr::null_mut::<UINT64>(),
+        ) as HRESULT;
+        if ret == AUDCLNT_S_BUFFER_EMPTY {
+            return 0i32;
+        }
+        WasapiFailed(device, ret);
+        if ret == S_OK {
+            let total: c_int = frames as c_int * (*(*device).hidden).framesize;
+            let cpy: c_int = if buflen < total { buflen } else { total };
+            let leftover: c_int = total - cpy;
+            let silent: bool = if flags & AUDCLNT_BUFFERFLAGS_SILENT as c_int as DWORD
+                != 0
+            {
+                true_0
+            } else {
+                false_0
+            } != 0;
+            if silent {
+                memset(buffer, (*device).silence_value, cpy as usize);
+            } else {
+                memcpy(buffer, ptr as *const c_void, cpy as usize);
+            }
+            WasapiFailed(
+                device,
+                (*(*(*(*device).hidden).capture).lpVtbl)
+                    .ReleaseBuffer
+                    .unwrap_or_else(|| abort_process())(
+                    (*(*device).hidden).capture,
+                    frames,
+                ),
+            );
+            return cpy;
+        }
+    }
+    return -(1i32);
+}
+unsafe extern "C" fn WASAPI_FlushRecording(mut *mut SDL_AudioDevice device) {
+    let mut ptr: *mut BYTE = core::ptr::null_mut::<BYTE>();
+    let mut frames: UINT32 = 0 as UINT32;
+    let mut flags: DWORD = 0 as DWORD;
+    while SDL_GetAtomicInt_REAL(&raw mut (*device).shutdown) == 0
+        && !(*(*device).hidden).capture.is_null()
+    {
+        let ret: HRESULT = (*(*(*(*device).hidden).capture).lpVtbl)
+            .GetBuffer
+            .unwrap_or_else(|| abort_process())(
+            (*(*device).hidden).capture,
+            &raw mut ptr,
+            &raw mut frames,
+            &raw mut flags,
+            core::ptr::null_mut::<UINT64>(),
+            core::ptr::null_mut::<UINT64>(),
+        ) as HRESULT;
+        if ret == AUDCLNT_S_BUFFER_EMPTY {
+            break;
+        }
+        if WasapiFailed(device, ret) {
+            break;
+        }
+        if WasapiFailed(
+            device,
+            (*(*(*(*device).hidden).capture).lpVtbl)
+                .ReleaseBuffer
+                .unwrap_or_else(|| abort_process())(
+                (*(*device).hidden).capture,
+                frames,
+            ),
+        ) {
+            break;
+        }
+    }
+}
+unsafe extern "C" fn WASAPI_CloseDevice(mut *mut SDL_AudioDevice device) {
+    if !(*device).hidden.is_null() {
+        ResetWasapiDevice(device);
+        SDL_free_REAL((*(*device).hidden).devid as *mut c_void);
+        SDL_free_REAL((*device).hidden as *mut c_void);
+        (*device).hidden = core::ptr::null_mut::<SDL_PrivateAudioData>();
+    }
+}
+unsafe extern "C" fn mgmtthrtask_PrepDevice(*mut c_void userdata) -> bool {
+    let mut device: *mut SDL_AudioDevice = userdata as *mut SDL_AudioDevice;
+    let sharemode: AUDCLNT_SHAREMODE = AUDCLNT_SHAREMODE_SHARED;
+    let client: *mut IAudioClient = (*(*device).hidden).client;
+    (*(*device).hidden).event = CreateEventW(
+        core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+        FALSE,
+        FALSE,
+        core::ptr::null::<WCHAR>(),
+    );
+    if (*(*device).hidden).event.is_null() {
+        return WIN_SetError(c"WASAPI can't create an event handle".as_ptr());
+    }
+    let mut ret: HRESULT = 0;
+    let mut waveformat: *mut WAVEFORMATEX = core::ptr::null_mut::<WAVEFORMATEX>();
+    ret = (*(*client).lpVtbl)
+        .GetMixFormat
+        .unwrap_or_else(|| abort_process())(client, &raw mut waveformat);
+    if ret < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(
+            c"WASAPI can't determine mix format".as_ptr(),
+            ret,
+        );
+    }
+    (*(*device).hidden).waveformat = waveformat;
+    let mut newspec: SDL_AudioSpec = SDL_AudioSpec {
+        format: SDL_AUDIO_UNKNOWN,
+        channels: 0,
+        freq: 0,
+    };
+    newspec.channels = (*waveformat).nChannels as u8 as c_int;
+    let wasapi_format: SDL_AudioFormat = SDL_WaveFormatExToSDLFormat(waveformat)
+        as SDL_AudioFormat;
+    let mut test_format: SDL_AudioFormat = SDL_AUDIO_UNKNOWN;
+    let mut closefmts: *const SDL_AudioFormat = SDL_ClosestAudioFormats(
+        (*device).spec.format,
+    );
+    loop {
+        let fresh0 = closefmts;
+        closefmts = closefmts.offset(1);
+        test_format = *fresh0;
+        if !(test_format as c_uint != 0u32) {
+            break;
+        }
+        if !(test_format as c_uint == wasapi_format as c_uint) {
+            continue;
+        }
+        newspec.format = test_format;
+        break;
+    }
+    if test_format as int == 0 {
+        return SDL_SetError_REAL(
+            c"%s: Unsupported audio format".as_ptr(),
+            c"wasapi".as_ptr(),
+        );
+    }
+    let mut default_period: REFERENCE_TIME = 0 as REFERENCE_TIME;
+    ret = (*(*client).lpVtbl)
+        .GetDevicePeriod
+        .unwrap_or_else(|| abort_process())(
+        client,
+        &raw mut default_period,
+        core::ptr::null_mut::<REFERENCE_TIME>(),
+    );
+    if ret < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(
+            c"WASAPI can't determine minimum device period".as_ptr(),
+            ret,
+        );
+    }
+    let mut streamflags: DWORD = 0 as DWORD;
+    if (*device).spec.freq as DWORD != (*waveformat).nSamplesPerSec {
+        streamflags
+            |= (AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY as c_uint) as DWORD;
+        (*waveformat).nSamplesPerSec = (*device).spec.freq as DWORD;
+        (*waveformat).nAvgBytesPerSec = (*waveformat)
+            .nSamplesPerSec
+            .wrapping_mul((*waveformat).nChannels as DWORD)
+            .wrapping_mul(((*waveformat).wBitsPerSample as c_int / 8i32) as DWORD);
+    }
+    newspec.freq = (*waveformat).nSamplesPerSec as c_int;
+    if (*device).recording as c_int != 0 && (*(*device).hidden).isplayback as c_int != 0
+    {
+        streamflags |= AUDCLNT_STREAMFLAGS_LOOPBACK as DWORD;
+    }
+    streamflags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK as DWORD;
+    let mut new_sample_frames: c_int = 0i32;
+    let mut iaudioclient3_initialized: bool = false;
+    let mut client2: *mut IAudioClient2 = core::ptr::null_mut::<IAudioClient2>();
+    ret = (*(*client).lpVtbl)
+        .QueryInterface
+        .unwrap_or_else(|| abort_process())(
+        client,
+        &raw const SDL_IID_IAudioClient2,
+        &raw mut client2 as *mut *mut c_void,
+    );
+    if ret >= 0 as HRESULT {
+        let mut audioProps: SDL_AudioClientProperties = SDL_AudioClientProperties {
+            a: AudioClientProperties {
+                cbSize: 0,
+                bIsOffload: 0,
+                eCategory: AudioCategory_Other,
+                Options: AUDCLNT_STREAMOPTIONS_NONE,
+            },
+        };
+        memset(
+            &raw mut audioProps as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_AudioClientProperties>() as usize,
+        );
+        audioProps.a.cbSize = core::mem::size_of::<SDL_AudioClientProperties>()
+            as UINT32;
+        if WIN_IsWindows81OrGreater() != 0
+            && SDL_GetHintBoolean_REAL(SDL_HINT_AUDIO_DEVICE_RAW_STREAM.as_ptr(), false)
+                as c_int != 0
+        {
+            audioProps.s.Options = SDL_AUDCLNT_STREAMOPTIONS_RAW;
+        } else {
+            audioProps.a.cbSize = core::mem::size_of::<AudioClientProperties>()
+                as UINT32;
+        }
+        ret = (*(*client2).lpVtbl)
+            .SetClientProperties
+            .unwrap_or_else(|| abort_process())(
+            client2,
+            &raw mut audioProps as *mut AudioClientProperties,
+        );
+        if ret < 0 as HRESULT {
+            SDL_LogWarn_REAL(
+                SDL_LOG_CATEGORY_AUDIO as c_int,
+                c"IAudioClient2_SetClientProperties failed: 0x%lx".as_ptr(),
+                ret,
+            );
+        }
+        (*(*client2).lpVtbl).Release.unwrap_or_else(|| abort_process())(client2);
+    }
+    if sharemode as c_uint == AUDCLNT_SHAREMODE_SHARED as c_int as c_uint {
+        let mut client3: *mut IAudioClient3 = core::ptr::null_mut::<IAudioClient3>();
+        ret = (*(*client).lpVtbl)
+            .QueryInterface
+            .unwrap_or_else(|| abort_process())(
+            client,
+            &raw const SDL_IID_IAudioClient3,
+            &raw mut client3 as *mut *mut c_void,
+        );
+        if ret >= 0 as HRESULT {
+            let mut default_period_in_frames: UINT32 = 0 as UINT32;
+            let mut fundamental_period_in_frames: UINT32 = 0 as UINT32;
+            let mut min_period_in_frames: UINT32 = 0 as UINT32;
+            let mut max_period_in_frames: UINT32 = 0 as UINT32;
+            ret = (*(*client3).lpVtbl)
+                .GetSharedModeEnginePeriod
+                .unwrap_or_else(|| abort_process())(
+                client3,
+                waveformat,
+                &raw mut default_period_in_frames,
+                &raw mut fundamental_period_in_frames,
+                &raw mut min_period_in_frames,
+                &raw mut max_period_in_frames,
+            );
+            if ret >= 0 as HRESULT {
+                let mut period_in_frames: UINT32 = fundamental_period_in_frames
+                    .wrapping_mul(
+                        SDL_round_REAL(
+                            (*device).sample_frames as c_double
+                                / fundamental_period_in_frames as c_double,
+                        ) as UINT32,
+                    );
+                period_in_frames = if period_in_frames < min_period_in_frames {
+                    min_period_in_frames
+                } else if period_in_frames > max_period_in_frames {
+                    max_period_in_frames
+                } else {
+                    period_in_frames
+                };
+                ret = (*(*client3).lpVtbl)
+                    .InitializeSharedAudioStream
+                    .unwrap_or_else(|| abort_process())(
+                    client3,
+                    streamflags,
+                    period_in_frames,
+                    waveformat,
+                    core::ptr::null::<GUID>(),
+                );
+                if ret >= 0 as HRESULT {
+                    new_sample_frames = period_in_frames as c_int;
+                    iaudioclient3_initialized = true;
+                }
+            }
+            (*(*client3).lpVtbl).Release.unwrap_or_else(|| abort_process())(client3);
+        }
+    }
+    if !iaudioclient3_initialized {
+        ret = (*(*client).lpVtbl)
+            .Initialize
+            .unwrap_or_else(|| abort_process())(
+            client,
+            sharemode,
+            streamflags,
+            0 as REFERENCE_TIME,
+            0 as REFERENCE_TIME,
+            waveformat,
+            core::ptr::null::<GUID>(),
+        );
+    }
+    if ret < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(
+            c"WASAPI can't initialize audio client".as_ptr(),
+            ret,
+        );
+    }
+    ret = (*(*client).lpVtbl)
+        .SetEventHandle
+        .unwrap_or_else(|| abort_process())(client, (*(*device).hidden).event);
+    if ret < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(c"WASAPI can't set event handle".as_ptr(), ret);
+    }
+    let mut bufsize: UINT32 = 0 as UINT32;
+    ret = (*(*client).lpVtbl)
+        .GetBufferSize
+        .unwrap_or_else(|| abort_process())(client, &raw mut bufsize);
+    if ret < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(
+            c"WASAPI can't determine buffer size".as_ptr(),
+            ret,
+        );
+    }
+    if new_sample_frames <= 0i32 {
+        let period_millis: c_float = default_period as c_float / 10000.0f32;
+        let period_frames: c_float = period_millis * newspec.freq as c_float / 1000.0f32;
+        new_sample_frames = SDL_ceilf_REAL(period_frames) as c_int;
+    }
+    if new_sample_frames > bufsize as c_int {
+        new_sample_frames = bufsize as c_int;
+    }
+    if !SDL_AudioDeviceFormatChangedAlreadyLocked(
+        device,
+        &raw mut newspec,
+        new_sample_frames,
+    ) {
+        return false;
+    }
+    (*(*device).hidden).framesize = ((*device).spec.format as c_uint
+        & SDL_AUDIO_MASK_BITSIZE)
+        .wrapping_div(8u32)
+        .wrapping_mul((*device).spec.channels as c_uint) as c_int;
+    if (*device).recording {
+        let mut capture: *mut IAudioCaptureClient = core::ptr::null_mut::<
+            IAudioCaptureClient,
+        >();
+        ret = (*(*client).lpVtbl)
+            .GetService
+            .unwrap_or_else(|| abort_process())(
+            client,
+            &raw const SDL_IID_IAudioCaptureClient,
+            &raw mut capture as *mut *mut c_void,
+        );
+        if ret < 0 as HRESULT {
+            return WIN_SetErrorFromHRESULT(
+                c"WASAPI can't get capture client service".as_ptr(),
+                ret,
+            );
+        }
+        (*(*device).hidden).capture = capture;
+        ret = (*(*client).lpVtbl).Start.unwrap_or_else(|| abort_process())(client);
+        if ret < 0 as HRESULT {
+            return WIN_SetErrorFromHRESULT(c"WASAPI can't start capture".as_ptr(), ret);
+        }
+        WASAPI_FlushRecording(device);
+    } else {
+        let mut render: *mut IAudioRenderClient = core::ptr::null_mut::<
+            IAudioRenderClient,
+        >();
+        ret = (*(*client).lpVtbl)
+            .GetService
+            .unwrap_or_else(|| abort_process())(
+            client,
+            &raw const SDL_IID_IAudioRenderClient,
+            &raw mut render as *mut *mut c_void,
+        );
+        if ret < 0 as HRESULT {
+            return WIN_SetErrorFromHRESULT(
+                c"WASAPI can't get render client service".as_ptr(),
+                ret,
+            );
+        }
+        (*(*device).hidden).render = render;
+        ret = (*(*client).lpVtbl).Start.unwrap_or_else(|| abort_process())(client);
+        if ret < 0 as HRESULT {
+            return WIN_SetErrorFromHRESULT(c"WASAPI can't start playback".as_ptr(), ret);
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WASAPI_PrepDevice(*mut SDL_AudioDevice device) -> bool {
+    let mut rc: bool = true;
+    return WASAPI_ProxyToManagementThread(
+        some(mgmtthrtask_PrepDevice as unsafe extern "C" fn(*mut c_void) -> bool),
+        device as *mut c_void,
+        &raw mut rc,
+    ) as c_int != 0 && rc as c_int != 0;
+}
+unsafe extern "C" fn WASAPI_OpenDevice(mut *mut SDL_AudioDevice device) -> bool {
+    (*device).hidden = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_PrivateAudioData>() as usize,
+    ) as *mut SDL_PrivateAudioData;
+    if (*device).hidden.is_null() {
+        return false
+    } else if !ActivateWasapiDevice(device) {
+        return false
+    }
+    return true;
+}
+unsafe extern "C" fn WASAPI_ThreadInit(mut *mut SDL_AudioDevice device) {
+    if WIN_CoInitialize() >= 0 as HRESULT {
+        (*(*device).hidden).coinitialized = true;
+    }
+    if is_some({ pAvSetMmThreadCharacteristicsW }) {
+        let mut idx: DWORD = 0 as DWORD;
+        (*(*device).hidden).task = pAvSetMmThreadCharacteristicsW
+            .unwrap_or_else(|| abort_process())(
+            wide!("Pro Audio") as LPCWSTR,
+            &raw mut idx,
+        );
+    } else {
+        SDL_SetCurrentThreadPriority_REAL(
+            (if (*device).recording as c_int != 0 {
+                SDL_THREAD_PRIORITY_HIGH as c_int
+            } else {
+                SDL_THREAD_PRIORITY_TIME_CRITICAL as c_int
+            }) as SDL_ThreadPriority,
+        );
+    };
+}
+unsafe extern "C" fn WASAPI_ThreadDeinit(mut *mut SDL_AudioDevice device) {
+    if !(*(*device).hidden).task.is_null()
+        && is_some({ pAvRevertMmThreadCharacteristics })
+    {
+        pAvRevertMmThreadCharacteristics
+            .unwrap_or_else(|| abort_process())((*(*device).hidden).task);
+        (*(*device).hidden).task = NULL as HANDLE;
+    }
+    if (*(*device).hidden).coinitialized {
+        WIN_CoUninitialize();
+        (*(*device).hidden).coinitialized = false;
+    }
+}
+unsafe extern "C" fn mgmtthrtask_FreeDeviceHandle(*mut c_void userdata) -> bool {
+    SDL_IMMDevice_FreeDeviceHandle(userdata as *mut SDL_AudioDevice);
+    return true;
+}
+unsafe extern "C" fn WASAPI_FreeDeviceHandle(*mut SDL_AudioDevice device) {
+    let mut rc: bool = false;
+    WASAPI_ProxyToManagementThread(
+        some(mgmtthrtask_FreeDeviceHandle as unsafe extern "C" fn(*mut c_void) -> bool),
+        device as *mut c_void,
+        &raw mut rc,
+    );
+}
+unsafe extern "C" fn mgmtthrtask_DeinitializeStart(*mut c_void userdata) -> bool {
+    StopWasapiHotplug();
+    return true;
+}
+unsafe extern "C" fn WASAPI_DeinitializeStart() {
+    let mut rc: bool = false;
+    WASAPI_ProxyToManagementThread(
+        some(mgmtthrtask_DeinitializeStart as unsafe extern "C" fn(*mut c_void) -> bool),
+        NULL,
+        &raw mut rc,
+    );
+}
+unsafe extern "C" fn WASAPI_Deinitialize() {
+    DeinitManagementThread();
+}
+unsafe extern "C" fn WASAPI_Init(mut *mut SDL_AudioDriverImpl r#impl) -> bool {
+    if !InitManagementThread() {
+        return false;
+    }
+    (*r#impl).DetectDevices = some(
+        WASAPI_DetectDevices
+            as unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+    )
+        as option<
+            unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+        >;
+    (*r#impl).ThreadInit = some(
+        WASAPI_ThreadInit as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).ThreadDeinit = some(
+        WASAPI_ThreadDeinit as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).OpenDevice = some(
+        WASAPI_OpenDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).PlayDevice = some(
+        WASAPI_PlayDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool>;
+    (*r#impl).WaitDevice = some(
+        WASAPI_WaitDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).GetDeviceBuf = some(
+        WASAPI_GetDeviceBuf
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8>;
+    (*r#impl).WaitRecordingDevice = some(
+        WASAPI_WaitDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).RecordDevice = some(
+        WASAPI_RecordDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int>;
+    (*r#impl).FlushRecording = some(
+        WASAPI_FlushRecording as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).CloseDevice = some(
+        WASAPI_CloseDevice as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).DeinitializeStart = some(
+        WASAPI_DeinitializeStart as unsafe extern "C" fn(),
+    ) as option<unsafe extern "C" fn()>;
+    (*r#impl).Deinitialize = some(WASAPI_Deinitialize as unsafe extern "C" fn())
+        as option<unsafe extern "C" fn()>;
+    (*r#impl).FreeDeviceHandle = some(
+        WASAPI_FreeDeviceHandle as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).HasRecordingSupport = true;
+    supports_recording_on_playback_devices = SDL_GetHintBoolean_REAL(
+        SDL_HINT_AUDIO_INCLUDE_MONITORS.as_ptr(),
+        false,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub static mut WASAPI_bootstrap: AudioBootStrap = unsafe {
+    AudioBootStrap {
+        name: c"wasapi".as_ptr(),
+        desc: c"WASAPI".as_ptr(),
+        init: some(
+            WASAPI_Init as unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool,
+        ),
+        demand_only: false,
+        is_preferred: false,
+    }
+};

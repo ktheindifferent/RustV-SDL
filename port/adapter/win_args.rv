@@ -1,0 +1,118 @@
+use rust native;
+// RustV-SDL Win64 variadic entries. SPDX-License-Identifier: Zlib
+// The caller reserves four eight-byte home slots and places any remaining
+// arguments directly after them. For a variadic call it also passes floating
+// point arguments in the matching integer registers. Spill just the unnamed
+// register arguments so va_list can walk all the slots in order.
+//
+// Give the called function its own shadow space. A tail jump would let that
+// function overwrite the values in our incoming slots. Each call site is
+// aligned to sixteen bytes and has unwind metadata for the new stack frame.
+use super::*;
+
+type Format = *const c_char;
+type Args = *mut c_void;
+
+macro_rules! thunk {
+    ($name:ident, $target:ident, $spill:literal) => {
+        core::arch::global_asm!(
+            concat!(
+                ".text\n.p2align 4\n.globl ", stringify!($name), "\n",
+                ".def ", stringify!($name), "\n.scl 2\n.type 32\n.endef\n",
+                ".seh_proc ", stringify!($name), "\n",
+                stringify!($name), ":\n",
+                "sub rsp, 40\n.seh_stackalloc 40\n.seh_endprologue\n",
+                $spill, "\ncall {target}\nadd rsp, 40\nret\n.seh_endproc\n",
+            ),
+            target = sym $target,
+        );
+    };
+}
+macro_rules! entry {
+    ($name:ident, 1, $target:ident) => {
+        thunk!($name, $target,
+            "mov [rsp+56], rdx\nmov [rsp+64], r8\nmov [rsp+72], r9\nlea rdx, [rsp+56]");
+    };
+    ($name:ident, 2, $target:ident) => {
+        thunk!($name, $target, "mov [rsp+64], r8\nmov [rsp+72], r9\nlea r8, [rsp+64]");
+    };
+    ($name:ident, 3, $target:ident) => {
+        thunk!($name, $target, "mov [rsp+72], r9\nlea r9, [rsp+72]");
+    };
+    ($name:ident, 4, $target:ident) => {
+        thunk!($name, $target, "lea rax, [rsp+80]\nmov [rsp+32], rax");
+    };
+}
+
+// The public entry points call the active provider's V functions. The
+// implementation slots always refer to this library's local SDL functions.
+entry!(SDL_IOprintf, 2, SDL_IOvprintf);
+entry!(SDL_IOprintf_REAL, 2, SDL_IOvprintf_REAL);
+entry!(SDL_sscanf, 2, SDL_vsscanf);
+entry!(SDL_sscanf_REAL, 2, SDL_vsscanf_REAL);
+entry!(SDL_snprintf, 3, SDL_vsnprintf);
+entry!(SDL_snprintf_REAL, 3, SDL_vsnprintf_REAL);
+entry!(SDL_swprintf, 3, SDL_vswprintf);
+entry!(SDL_swprintf_REAL, 3, SDL_vswprintf_REAL);
+entry!(SDL_asprintf, 2, SDL_vasprintf);
+entry!(SDL_asprintf_REAL, 2, SDL_vasprintf_REAL);
+entry!(SDL_LogMessage, 3, SDL_LogMessageV);
+entry!(SDL_LogMessage_REAL, 3, SDL_LogMessageV_REAL);
+
+macro_rules! logging {
+    ($name:ident, $local:ident, $call:ident, $implementation:ident) => {
+        unsafe extern "C" fn $call(format: Format, args: Args) {
+            SDL_LogMessageV(0, 4, format, args);
+        }
+        unsafe extern "C" fn $implementation(format: Format, args: Args) {
+            SDL_LogMessageV_REAL(0, 4, format, args);
+        }
+        entry!($name, 1, $call);
+        entry!($local, 1, $implementation);
+    };
+    ($name:ident, $local:ident, $call:ident, $implementation:ident, $priority:literal) => {
+        unsafe extern "C" fn $call(category: c_int, format: Format, args: Args) {
+            SDL_LogMessageV(category, $priority, format, args);
+        }
+        unsafe extern "C" fn $implementation(category: c_int, format: Format, args: Args) {
+            SDL_LogMessageV_REAL(category, $priority, format, args);
+        }
+        entry!($name, 2, $call);
+        entry!($local, 2, $implementation);
+    };
+}
+logging!(SDL_Log, SDL_Log_REAL, log, local_log);
+logging!(SDL_LogTrace, SDL_LogTrace_REAL, trace, local_trace, 1);
+logging!(SDL_LogVerbose, SDL_LogVerbose_REAL, verbose, local_verbose, 2);
+logging!(SDL_LogDebug, SDL_LogDebug_REAL, debug, local_debug, 3);
+logging!(SDL_LogInfo, SDL_LogInfo_REAL, info, local_info, 4);
+logging!(SDL_LogWarn, SDL_LogWarn_REAL, warn, local_warn, 5);
+logging!(SDL_LogError, SDL_LogError_REAL, error, local_error, 6);
+logging!(SDL_LogCritical, SDL_LogCritical_REAL, critical, local_critical, 7);
+
+entry!(SDL_SetError, 1, report_error);
+entry!(SDL_SetError_REAL, 1, SDL_SetErrorV_REAL);
+entry!(SDL_RenderDebugTextFormat, 4, draw);
+entry!(SDL_RenderDebugTextFormat_REAL, 4, local_draw);
+
+// A Win64 va_list is passed by value. Both passes start at the first slot.
+unsafe extern "C" fn report_error(Format format, Args args) -> bool {
+    RustV_DynamicFormat(false, core::ptr::null_mut(), 0.0, 0.0, format, args, args)
+}
+
+unsafe extern "C" fn draw(*mut SDL_Renderer renderer, f32 x, f32 y, Format format, Args args) -> bool {
+    RustV_DynamicFormat(true, renderer, x, y, format, args, args)
+}
+
+unsafe extern "C" fn local_draw(*mut SDL_Renderer renderer, f32 x, f32 y, Format format, Args args) -> bool {
+    if SDL_strcmp_REAL(format, c"%s".as_ptr()) == 0 {
+        return SDL_RenderDebugText_REAL(renderer, x, y, *args.cast::<Format>());
+    }
+    let mut output = core::ptr::null_mut::<c_char>();
+    if SDL_vasprintf_REAL(&raw mut output, format, args) < 0 {
+        return false;
+    }
+    let rendered = SDL_RenderDebugText_REAL(renderer, x, y, output);
+    SDL_free_REAL(output.cast());
+    rendered
+}

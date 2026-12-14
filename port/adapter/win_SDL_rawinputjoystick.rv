@@ -1,0 +1,3409 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/windows/SDL_rawinputjoystick.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_qsort_REAL(
+        *mut c_void base,
+        usize nmemb,
+        usize size,
+        SDL_CompareCallback compare,
+    );
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_sscanf_REAL(*const c_char text, *const c_char fmt, ...) -> c_int;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_AddAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_SetBooleanProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool value,
+    ) -> bool;
+    fn SDL_LockJoysticks_REAL();
+    fn SDL_UnlockJoysticks_REAL();
+    fn SDL_GetJoystickProperties_REAL(*mut SDL_Joystick joystick) -> SDL_PropertiesID;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_GetTicks_REAL() -> int;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_GetNextObjectID() -> u32;
+    fn SDL_JoystickHandledByAnotherDriver(
+        *mut SDL_JoystickDriver driver,
+        u16 vendor_id,
+        u16 product_id,
+        u16 version,
+        *const c_char name,
+    ) -> bool;
+    fn SDL_CreateJoystickName(
+        u16 vendor,
+        u16 product,
+        *const c_char vendor_name,
+        *const c_char product_name,
+    ) -> *mut c_char;
+    fn SDL_CreateJoystickGUID(
+        u16 bus,
+        u16 vendor,
+        u16 product,
+        u16 version,
+        *const c_char vendor_name,
+        *const c_char product_name,
+        u8 driver_signature,
+        u8 driver_data,
+    ) -> SDL_GUID;
+    fn SDL_IsJoystickXboxOne(u16 vendor_id, u16 product_id) -> bool;
+    fn SDL_ShouldIgnoreJoystick(
+        u16 vendor_id,
+        u16 product_id,
+        u16 version,
+        *const c_char name,
+    ) -> bool;
+    fn SDL_PrivateJoystickAdded(SDL_JoystickID instance_id);
+    fn SDL_PrivateJoystickRemoved(SDL_JoystickID instance_id);
+    fn SDL_SendJoystickAxis(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 axis,
+        i16 value,
+    );
+    fn SDL_SendJoystickHat(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 hat,
+        u8 value,
+    );
+    fn SDL_SendJoystickButton(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 button,
+        bool down,
+    );
+    fn SDL_SendJoystickPowerInfo(
+        *mut SDL_Joystick joystick,
+        SDL_PowerState state,
+        c_int percent,
+    );
+    fn CreateFileA(
+        LPCSTR lpFileName,
+        DWORD dwDesiredAccess,
+        DWORD dwShareMode,
+        LPSECURITY_ATTRIBUTES lpSecurityAttributes,
+        DWORD dwCreationDisposition,
+        DWORD dwFlagsAndAttributes,
+        HANDLE hTemplateFile,
+    ) -> HANDLE;
+    fn CloseHandle(HANDLE hObject) -> WINBOOL;
+    fn DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    fn CallWindowProcW(
+        WNDPROC lpPrevWndFunc,
+        HWND hWnd,
+        UINT Msg,
+        WPARAM wParam,
+        LPARAM lParam,
+    ) -> LRESULT;
+    fn GetSystemMetrics(c_int nIndex) -> c_int;
+    fn GetRawInputData(
+        HRAWINPUT hRawInput,
+        UINT uiCommand,
+        LPVOID pData,
+        PUINT pcbSize,
+        UINT cbSizeHeader,
+    ) -> UINT;
+    fn GetRawInputDeviceInfoA(
+        HANDLE hDevice,
+        UINT uiCommand,
+        LPVOID pData,
+        PUINT pcbSize,
+    ) -> UINT;
+    fn RegisterRawInputDevices(
+        PCRAWINPUTDEVICE pRawInputDevices,
+        UINT uiNumDevices,
+        UINT cbSize,
+    ) -> WINBOOL;
+    fn GetRawInputDeviceList(
+        PRAWINPUTDEVICELIST pRawInputDeviceList,
+        PUINT puiNumDevices,
+        UINT cbSize,
+    ) -> UINT;
+    fn WIN_LoadComBaseFunction(*const c_char name) -> FARPROC;
+    fn WIN_RoInitialize() -> HRESULT;
+    fn WIN_RoUninitialize();
+    fn WIN_IsWindowsVistaOrGreater() -> BOOL;
+    fn WIN_IsEqualIID(*const IID a, *const IID b) -> BOOL;
+    fn WIN_LoadHIDDLL() -> bool;
+    fn WIN_UnloadHIDDLL();
+    static mut SDL_HidD_GetManufacturerString: HidD_GetString_t;
+    static mut SDL_HidD_GetProductString: HidD_GetString_t;
+    static mut SDL_HidP_GetCaps: HidP_GetCaps_t;
+    static mut SDL_HidP_GetButtonCaps: HidP_GetButtonCaps_t;
+    static mut SDL_HidP_GetValueCaps: HidP_GetValueCaps_t;
+    static mut SDL_HidP_MaxDataListLength: HidP_MaxDataListLength_t;
+    static mut SDL_HidP_GetData: HidP_GetData_t;
+    fn WIN_LoadXInputDLL() -> bool;
+    fn WIN_UnloadXInputDLL();
+    static mut SDL_XInputGetState: XInputGetState_t;
+    static mut SDL_XInputSetState: XInputSetState_t;
+    static mut SDL_XInputGetCapabilities: XInputGetCapabilities_t;
+    static mut SDL_XInputGetBatteryInformation: XInputGetBatteryInformation_t;
+    static IID_IUnknown: GUID;
+    static IID_IMarshal: GUID;
+    static IID_IAgileObject: GUID;
+    fn WINDOWS_RAWINPUTEnabledChanged();
+    fn WINDOWS_JoystickDetect();
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Joystick {
+    pub SDL_JoystickID instance_id,
+    pub *mut c_char name,
+    pub *mut c_char path,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub u16 firmware_version,
+    pub int steam_handle,
+    pub bool swap_face_buttons,
+    pub bool is_virtual,
+    pub c_int naxes,
+    pub *mut SDL_JoystickAxisInfo axes,
+    pub c_int nballs,
+    pub *mut SDL_JoystickBallData balls,
+    pub c_int nhats,
+    pub *mut u8 hats,
+    pub c_int nbuttons,
+    pub *mut bool buttons,
+    pub c_int ntouchpads,
+    pub *mut SDL_JoystickTouchpadInfo touchpads,
+    pub c_int nsensors,
+    pub c_int nsensors_enabled,
+    pub *mut SDL_JoystickSensorInfo sensors,
+    pub u16 low_frequency_rumble,
+    pub u16 high_frequency_rumble,
+    pub int rumble_expiration,
+    pub int rumble_resend,
+    pub u16 left_trigger_rumble,
+    pub u16 right_trigger_rumble,
+    pub int trigger_rumble_expiration,
+    pub int trigger_rumble_resend,
+    pub u8 led_red,
+    pub u8 led_green,
+    pub u8 led_blue,
+    pub int led_expiration,
+    pub bool attached,
+    pub SDL_JoystickConnectionState connection_state,
+    pub SDL_PowerState battery_state,
+    pub c_int battery_percent,
+    pub bool delayed_guide_button,
+    pub SDL_SensorID accel_sensor,
+    pub *mut SDL_Sensor accel,
+    pub SDL_SensorID gyro_sensor,
+    pub *mut SDL_Sensor gyro,
+    pub [[c_float; 3]; 3] sensor_transform,
+    pub int update_complete,
+    pub *mut SDL_JoystickDriver driver,
+    pub *mut joystick_hwdata hwdata,
+    pub SDL_PropertiesID props,
+    pub c_int ref_count,
+    pub *mut SDL_Joystick next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct joystick_hwdata {
+    pub bool is_xinput,
+    pub bool is_xboxone,
+    pub PHIDP_PREPARSED_DATA preparsed_data,
+    pub ULONG max_data_length,
+    pub *mut HIDP_DATA data,
+    pub *mut USHORT button_indices,
+    pub *mut USHORT axis_indices,
+    pub *mut USHORT hat_indices,
+    pub bool guide_hack,
+    pub bool trigger_hack,
+    pub USHORT trigger_hack_index,
+    pub int match_state,
+    pub int last_state_packet,
+    pub bool xinput_enabled,
+    pub bool xinput_correlated,
+    pub u8 xinput_correlation_id,
+    pub u8 xinput_correlation_count,
+    pub u8 xinput_uncorrelate_count,
+    pub u8 xinput_slot,
+    pub bool wgi_correlated,
+    pub u8 wgi_correlation_id,
+    pub u8 wgi_correlation_count,
+    pub u8 wgi_uncorrelate_count,
+    pub *mut WindowsGamingInputGamepadState wgi_slot,
+    pub __x_ABI_CWindows_CGaming_CInput_CGamepadVibration vibration,
+    pub bool triggers_rumbling,
+    pub *mut SDL_RAWINPUT_Device device,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_RAWINPUT_Device {
+    pub SDL_AtomicInt refcount,
+    pub *mut c_char name,
+    pub *mut c_char path,
+    pub u16 vendor_id,
+    pub u16 product_id,
+    pub u16 version,
+    pub SDL_GUID guid,
+    pub bool is_xinput,
+    pub bool is_xboxone,
+    pub c_int steam_virtual_gamepad_slot,
+    pub PHIDP_PREPARSED_DATA preparsed_data,
+    pub HANDLE hDevice,
+    pub *mut SDL_Joystick joystick,
+    pub SDL_JoystickID joystick_id,
+    pub *mut SDL_RAWINPUT_Device next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct WindowsGamingInputGamepadState {
+    pub *mut __x_ABI_CWindows_CGaming_CInput_CIGamepad gamepad,
+    pub __x_ABI_CWindows_CGaming_CInput_CGamepadReading state,
+    pub *mut RAWINPUT_DeviceContext correlated_context,
+    pub bool used,
+    pub bool connected,
+    pub u8 correlation_id,
+}
+pub type RAWINPUT_DeviceContext = joystick_hwdata;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HIDP_DATA {
+    pub USHORT DataIndex,
+    pub USHORT Reserved,
+    pub HIDP_DATA_C2rustUnnamed c2rust_unnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union HIDP_DATA_C2rustUnnamed {
+    pub RawValue: ULONG,
+    pub On: BOOLEAN,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_JoystickDriver {
+    pub option<unsafe extern "C" fn() -> bool> Init,
+    pub option<unsafe extern "C" fn() -> c_int> GetCount,
+    pub option<unsafe extern "C" fn()> Detect,
+    pub option<
+        unsafe extern "C" fn(u16, u16, u16, *const c_char) -> bool,
+    > IsDevicePresent,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDeviceName,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDevicePath,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDeviceSteamVirtualGamepadSlot,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int, c_int)> SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_GUID> GetDeviceGUID,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_JoystickID> GetDeviceInstanceID,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, c_int) -> bool> Open,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool> Rumble,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleTriggers,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u8, u8, u8) -> bool> SetLED,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, *const c_void, c_int) -> bool,
+    > SendEffect,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, bool) -> bool> SetSensorsEnabled,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Update,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Close,
+    pub option<unsafe extern "C" fn()> Quit,
+    pub option<
+        unsafe extern "C" fn(c_int, *mut SDL_GamepadMapping) -> bool,
+    > GetGamepadMapping,
+}
+pub const SDL_GAMEPAD_BUTTON_DPAD_LEFT: SDL_GamepadButton = 13;
+pub const SDL_GAMEPAD_BUTTON_DPAD_DOWN: SDL_GamepadButton = 12;
+pub const SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: SDL_GamepadButton = 10;
+pub const SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: SDL_GamepadButton = 9;
+pub const SDL_GAMEPAD_BUTTON_RIGHT_STICK: SDL_GamepadButton = 8;
+pub const SDL_GAMEPAD_BUTTON_LEFT_STICK: SDL_GamepadButton = 7;
+pub const SDL_GAMEPAD_BUTTON_START: SDL_GamepadButton = 6;
+pub const SDL_GAMEPAD_BUTTON_BACK: SDL_GamepadButton = 4;
+pub const SDL_GAMEPAD_BUTTON_NORTH: SDL_GamepadButton = 3;
+pub const SDL_GAMEPAD_BUTTON_WEST: SDL_GamepadButton = 2;
+pub const SDL_GAMEPAD_BUTTON_EAST: SDL_GamepadButton = 1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_rawinputjoystick_Layout_0 {
+    pub XINPUT_STATE state,
+    pub XINPUT_BATTERY_INFORMATION_EX battery,
+    pub bool connected,
+    pub bool used,
+    pub u8 correlation_id,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_rawinputjoystick_Layout_1 {
+    pub *mut *mut WindowsGamingInputGamepadState per_gamepad,
+    pub c_int per_gamepad_count,
+    pub bool initialized,
+    pub bool dirty,
+    pub bool need_device_list_update,
+    pub c_int ref_count,
+    pub *mut __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics gamepad_statics,
+    pub EventRegistrationToken gamepad_added_token,
+    pub EventRegistrationToken gamepad_removed_token,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_rawinputjoystick_Layout_2 {
+    pub int last_state_packet,
+    pub *mut SDL_Joystick joystick,
+    pub *mut SDL_Joystick last_joystick,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct WindowsMatchState {
+    pub [SHORT; 6] match_axes,
+    pub WORD xinput_buttons,
+    pub u32 wgi_buttons,
+    pub bool any_data,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HIDP_VALUE_CAPS {
+    pub USAGE UsagePage,
+    pub UCHAR ReportID,
+    pub BOOLEAN IsAlias,
+    pub USHORT BitField,
+    pub USHORT LinkCollection,
+    pub USAGE LinkUsage,
+    pub USAGE LinkUsagePage,
+    pub BOOLEAN IsRange,
+    pub BOOLEAN IsStringRange,
+    pub BOOLEAN IsDesignatorRange,
+    pub BOOLEAN IsAbsolute,
+    pub BOOLEAN HasNull,
+    pub UCHAR Reserved,
+    pub USHORT BitSize,
+    pub USHORT ReportCount,
+    pub [USHORT; 5] Reserved2,
+    pub ULONG UnitsExp,
+    pub ULONG Units,
+    pub LONG LogicalMin,
+    pub LONG LogicalMax,
+    pub LONG PhysicalMin,
+    pub LONG PhysicalMax,
+    pub HIDP_VALUE_CAPS_C2rustUnnamed c2rust_unnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union HIDP_VALUE_CAPS_C2rustUnnamed {
+    pub Range: HIDP_VALUE_CAPS_C2rustUnnamed_Range,
+    pub NotRange: HIDP_VALUE_CAPS_C2rustUnnamed_NotRange,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HIDP_VALUE_CAPS_C2rustUnnamed_NotRange {
+    pub USAGE Usage,
+    pub USAGE Reserved1,
+    pub USHORT StringIndex,
+    pub USHORT Reserved2,
+    pub USHORT DesignatorIndex,
+    pub USHORT Reserved3,
+    pub USHORT DataIndex,
+    pub USHORT Reserved4,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HIDP_VALUE_CAPS_C2rustUnnamed_Range {
+    pub USAGE UsageMin,
+    pub USAGE UsageMax,
+    pub USHORT StringMin,
+    pub USHORT StringMax,
+    pub USHORT DesignatorMin,
+    pub USHORT DesignatorMax,
+    pub USHORT DataIndexMin,
+    pub USHORT DataIndexMax,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HIDP_CAPS {
+    pub USAGE Usage,
+    pub USAGE UsagePage,
+    pub USHORT InputReportByteLength,
+    pub USHORT OutputReportByteLength,
+    pub USHORT FeatureReportByteLength,
+    pub [USHORT; 17] Reserved,
+    pub USHORT NumberLinkCollectionNodes,
+    pub USHORT NumberInputButtonCaps,
+    pub USHORT NumberInputValueCaps,
+    pub USHORT NumberInputDataIndices,
+    pub USHORT NumberOutputButtonCaps,
+    pub USHORT NumberOutputValueCaps,
+    pub USHORT NumberOutputDataIndices,
+    pub USHORT NumberFeatureButtonCaps,
+    pub USHORT NumberFeatureValueCaps,
+    pub USHORT NumberFeatureDataIndices,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HIDP_BUTTON_CAPS {
+    pub USAGE UsagePage,
+    pub UCHAR ReportID,
+    pub BOOLEAN IsAlias,
+    pub USHORT BitField,
+    pub USHORT LinkCollection,
+    pub USAGE LinkUsage,
+    pub USAGE LinkUsagePage,
+    pub BOOLEAN IsRange,
+    pub BOOLEAN IsStringRange,
+    pub BOOLEAN IsDesignatorRange,
+    pub BOOLEAN IsAbsolute,
+    pub [ULONG; 10] Reserved,
+    pub HIDP_BUTTON_CAPS_C2rustUnnamed c2rust_unnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union HIDP_BUTTON_CAPS_C2rustUnnamed {
+    pub Range: HIDP_BUTTON_CAPS_C2rustUnnamed_Range,
+    pub NotRange: HIDP_BUTTON_CAPS_C2rustUnnamed_NotRange,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HIDP_BUTTON_CAPS_C2rustUnnamed_NotRange {
+    pub USAGE Usage,
+    pub USAGE Reserved1,
+    pub USHORT StringIndex,
+    pub USHORT Reserved2,
+    pub USHORT DesignatorIndex,
+    pub USHORT Reserved3,
+    pub USHORT DataIndex,
+    pub USHORT Reserved4,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HIDP_BUTTON_CAPS_C2rustUnnamed_Range {
+    pub USAGE UsageMin,
+    pub USAGE UsageMax,
+    pub USHORT StringMin,
+    pub USHORT StringMax,
+    pub USHORT DesignatorMin,
+    pub USHORT DesignatorMax,
+    pub USHORT DataIndexMin,
+    pub USHORT DataIndexMax,
+}
+pub const HidP_Input: HIDP_REPORT_TYPE = 0;
+pub type HidP_GetValueCaps_t = option<
+    unsafe extern "C" fn(
+        HIDP_REPORT_TYPE,
+        PHIDP_VALUE_CAPS,
+        PUSHORT,
+        PHIDP_PREPARSED_DATA,
+    ) -> NTSTATUS,
+>;
+pub type PHIDP_VALUE_CAPS = *mut HIDP_VALUE_CAPS;
+pub type HidP_GetButtonCaps_t = option<
+    unsafe extern "C" fn(
+        HIDP_REPORT_TYPE,
+        PHIDP_BUTTON_CAPS,
+        PUSHORT,
+        PHIDP_PREPARSED_DATA,
+    ) -> NTSTATUS,
+>;
+pub type PHIDP_BUTTON_CAPS = *mut HIDP_BUTTON_CAPS;
+pub type HidP_GetCaps_t = option<
+    unsafe extern "C" fn(PHIDP_PREPARSED_DATA, PHIDP_CAPS) -> NTSTATUS,
+>;
+pub type PHIDP_CAPS = *mut HIDP_CAPS;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct GamepadDelegate {
+    pub __FIEventHandler_1_Windows__CGaming__CInput__CGamepad iface,
+    pub SDL_AtomicInt refcount,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HRAWINPUT__ {
+    pub c_int unused,
+}
+pub type HRAWINPUT = *mut HRAWINPUT__;
+pub type PHIDP_DATA = *mut HIDP_DATA;
+pub type HidP_GetData_t = option<
+    unsafe extern "C" fn(
+        HIDP_REPORT_TYPE,
+        PHIDP_DATA,
+        PULONG,
+        PHIDP_PREPARSED_DATA,
+        PCHAR,
+        ULONG,
+    ) -> NTSTATUS,
+>;
+pub const USB_PRODUCT_XBOX_ONE_XBOXGIP_CONTROLLER: c_int = 0x2ffi32;
+pub const USB_USAGEPAGE_BUTTON: c_int = 0x9i32;
+pub const USB_USAGE_GENERIC_Z: c_int = 0x32i32;
+pub const USB_USAGE_GENERIC_HAT: c_int = 0x39i32;
+pub const SDL_MAX_SINT16: i16 = 0x7fffi32 as i16;
+pub const SDL_HINT_JOYSTICK_RAWINPUT: [c_char; 22] = unsafe {
+    core::mem::transmute::<[u8; 22], [c_char; 22]>(*b"SDL_JOYSTICK_RAWINPUT\0")
+};
+pub const SDL_HINT_JOYSTICK_RAWINPUT_CORRELATE_XINPUT: [c_char; 39] = unsafe {
+    core::mem::transmute::<
+        [u8; 39],
+        [c_char; 39],
+    >(*b"SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT\0")
+};
+pub const RID_INPUT: c_int = 0x10000003i32;
+pub const RIDEV_DEVNOTIFY: c_int = 0x2000i32;
+pub const HIDP_STATUS_SUCCESS: NTSTATUS = ((0i32) << 28i32 | (0x11i32) << 16i32 | 0i32)
+    as NTSTATUS;
+pub const XUSER_INDEX_ANY: c_int = 0xffi32;
+pub const GamepadButtons_GUIDE: c_int = 0x40000000i32;
+pub const SDL_JOYSTICK_RAWINPUT_MATCH_COUNT: c_int = 6i32;
+static mut SDL_RAWINPUT_inited: bool = false;
+static mut SDL_RAWINPUT_remote_desktop: bool = false;
+static mut SDL_RAWINPUT_numjoysticks: c_int = 0i32;
+#[unsafe(no_mangle)]
+pub static mut SDL_RAWINPUT_devices: *mut SDL_RAWINPUT_Device = core::ptr::null::<
+    SDL_RAWINPUT_Device,
+>() as *mut SDL_RAWINPUT_Device;
+static mut subscribed_devices: [u16; 1] = [USB_USAGE_GENERIC_GAMEPAD as u16];
+static mut guide_button_candidate: SDL_rawinputjoystick_Layout_2 = SDL_rawinputjoystick_Layout_2 {
+    last_state_packet: 0,
+    joystick: core::ptr::null::<SDL_Joystick>() as *mut SDL_Joystick,
+    last_joystick: core::ptr::null::<SDL_Joystick>() as *mut SDL_Joystick,
+};
+unsafe extern "C" fn RAWINPUT_FillMatchState(
+    mut *mut WindowsMatchState state,
+    int match_state,
+) {
+    let mut ii: c_int = 0;
+    let mut any_axes_data: bool = false;
+    ii = 0i32;
+    while ii < 4i32 {
+        (*state).match_axes[ii as usize] = ((match_state & (0xf0000u64) << ii * 4i32)
+            >> 4i32 + ii * 4i32) as SHORT;
+        any_axes_data = ((any_axes_data as c_int
+            | (((*state).match_axes[ii as usize] as c_int + 0x1000i32) as u32
+                > 0x2000u32) as c_int)) != 0;
+        ii += 1;
+    }
+    while ii < SDL_JOYSTICK_RAWINPUT_MATCH_COUNT {
+        (*state).match_axes[ii as usize] = ((match_state & (0xf0000u64) << ii * 4i32)
+            >> 4i32 + ii * 4i32) as SHORT;
+        any_axes_data = ((any_axes_data as c_int
+            | ((*state).match_axes[ii as usize] as c_int != SDL_MIN_SINT16 as c_int)
+                as c_int)) != 0;
+        ii += 1;
+    }
+    (*state).any_data = any_axes_data;
+    (*state).xinput_buttons = (match_state << 12i32 | (match_state & 0x780u64) >> 1i32
+        | (match_state & 0x10u64) << 1i32 | (match_state & 0x40u64) >> 2i32
+        | (match_state & 0x7800u64) >> 11i32) as WORD;
+    if (*state).xinput_buttons != 0 {
+        (*state).any_data = true;
+    }
+    (*state).wgi_buttons = ((match_state & 0x180u64) << 5i32
+        | (match_state & 0x600u64) << 1i32 | (match_state & 0x7800u64) >> 5i32
+        | (match_state & 0xfu64) << 2i32 | (match_state & 0x10u64) >> 3i32
+        | (match_state & 0x40u64) >> 6i32) as u32;
+    if (*state).wgi_buttons != 0 {
+        (*state).any_data = true;
+    }
+}
+static mut xinput_state: [SDL_rawinputjoystick_Layout_0; 4] = [SDL_rawinputjoystick_Layout_0 {
+    state: _XINPUT_STATE {
+        dwPacketNumber: 0,
+        Gamepad: _XINPUT_GAMEPAD {
+            wButtons: 0,
+            bLeftTrigger: 0,
+            bRightTrigger: 0,
+            sThumbLX: 0,
+            sThumbLY: 0,
+            sThumbRX: 0,
+            sThumbRY: 0,
+        },
+    },
+    battery: XINPUT_BATTERY_INFORMATION_EX {
+        BatteryType: 0,
+        BatteryLevel: 0,
+    },
+    connected: false,
+    used: false,
+    correlation_id: 0,
+}; 4];
+static mut xinput_device_change: bool = true;
+static mut xinput_state_dirty: bool = true;
+unsafe extern "C" fn RAWINPUT_UpdateXInput() {
+    let mut user_index: DWORD = 0;
+    if xinput_device_change {
+        user_index = 0 as DWORD;
+        while user_index < XUSER_MAX_COUNT as DWORD {
+            let mut capabilities: XINPUT_CAPABILITIES = _XINPUT_CAPABILITIES {
+                Type: 0,
+                SubType: 0,
+                Flags: 0,
+                Gamepad: _XINPUT_GAMEPAD {
+                    wButtons: 0,
+                    bLeftTrigger: 0,
+                    bRightTrigger: 0,
+                    sThumbLX: 0,
+                    sThumbLY: 0,
+                    sThumbRX: 0,
+                    sThumbRY: 0,
+                },
+                Vibration: _XINPUT_VIBRATION {
+                    wLeftMotorSpeed: 0,
+                    wRightMotorSpeed: 0,
+                },
+            };
+            xinput_state[user_index as usize].connected = SDL_XInputGetCapabilities
+                .unwrap_or_else(|| abort_process())(
+                user_index,
+                XINPUT_FLAG_GAMEPAD as DWORD,
+                &raw mut capabilities,
+            ) == 0 as DWORD;
+            user_index = user_index.wrapping_add(1);
+        }
+        xinput_device_change = false;
+        xinput_state_dirty = true;
+    }
+    if xinput_state_dirty {
+        xinput_state_dirty = false;
+        user_index = 0 as DWORD;
+        while (user_index as usize)
+            < (core::mem::size_of::<[SDL_rawinputjoystick_Layout_0; 4]>() as usize)
+                .wrapping_div(
+                    core::mem::size_of::<SDL_rawinputjoystick_Layout_0>() as usize,
+                )
+        {
+            if xinput_state[user_index as usize].connected {
+                if SDL_XInputGetState
+                    .unwrap_or_else(|| abort_process())(
+                    user_index,
+                    &raw mut (*(&raw mut xinput_state
+                        as *mut SDL_rawinputjoystick_Layout_0)
+                        .offset(user_index as isize))
+                        .state,
+                ) != 0 as DWORD
+                {
+                    xinput_state[user_index as usize].connected = false;
+                }
+                xinput_state[user_index as usize].battery.BatteryType = BATTERY_TYPE_UNKNOWN
+                    as BYTE;
+                if is_some({ SDL_XInputGetBatteryInformation }) {
+                    SDL_XInputGetBatteryInformation
+                        .unwrap_or_else(|| abort_process())(
+                        user_index,
+                        BATTERY_DEVTYPE_GAMEPAD as BYTE,
+                        &raw mut (*(&raw mut xinput_state
+                            as *mut SDL_rawinputjoystick_Layout_0)
+                            .offset(user_index as isize))
+                            .battery,
+                    );
+                }
+            }
+            user_index = user_index.wrapping_add(1);
+        }
+    }
+}
+unsafe extern "C" fn RAWINPUT_MarkXInputSlotUsed(mut u8 xinput_slot) {
+    if xinput_slot as c_int != XUSER_INDEX_ANY {
+        xinput_state[xinput_slot as usize].used = true;
+    }
+}
+unsafe extern "C" fn RAWINPUT_MarkXInputSlotFree(mut u8 xinput_slot) {
+    if xinput_slot as c_int != XUSER_INDEX_ANY {
+        xinput_state[xinput_slot as usize].used = false;
+    }
+}
+unsafe extern "C" fn RAWINPUT_MissingXInputSlot() -> bool {
+    let mut ii: c_int = 0i32;
+    while (ii as usize)
+        < (core::mem::size_of::<[SDL_rawinputjoystick_Layout_0; 4]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_rawinputjoystick_Layout_0>() as usize)
+    {
+        if xinput_state[ii as usize].connected as c_int != 0
+            && !xinput_state[ii as usize].used
+        {
+            return true;
+        }
+        ii += 1;
+    }
+    return false;
+}
+unsafe extern "C" fn RAWINPUT_XInputSlotMatches(
+    *const WindowsMatchState state,
+    u8 slot_idx,
+) -> bool {
+    if xinput_state[slot_idx as usize].connected {
+        let xinput_buttons: WORD = xinput_state[slot_idx as usize]
+            .state
+            .Gamepad
+            .wButtons;
+        if xinput_buttons as c_int & !XINPUT_GAMEPAD_GUIDE
+            == (*state).xinput_buttons as c_int
+            && ((xinput_state[slot_idx as usize].state.Gamepad.sThumbLX as c_int
+                - (*state).match_axes[0i32 as usize] as c_int + 0x1000i32) as u32
+                <= 0x2fffu32
+                && (!(xinput_state[slot_idx as usize].state.Gamepad.sThumbLY as c_int)
+                    - (*state).match_axes[1i32 as usize] as c_int + 0x1000i32) as u32
+                    <= 0x2fffu32
+                && (xinput_state[slot_idx as usize].state.Gamepad.sThumbRX as c_int
+                    - (*state).match_axes[2i32 as usize] as c_int + 0x1000i32) as u32
+                    <= 0x2fffu32
+                && (!(xinput_state[slot_idx as usize].state.Gamepad.sThumbRY as c_int)
+                    - (*state).match_axes[3i32 as usize] as c_int + 0x1000i32) as u32
+                    <= 0x2fffu32)
+            && ((*state).match_axes[4i32 as usize] as c_int == SDL_MIN_SINT16 as c_int
+                && (*state).match_axes[5i32 as usize] as c_int == SDL_MIN_SINT16 as c_int
+                || xinput_state[slot_idx as usize].state.Gamepad.bLeftTrigger as c_int
+                    != 0i32
+                    && xinput_state[slot_idx as usize].state.Gamepad.bRightTrigger
+                        as c_int != 0i32
+                || (xinput_state[slot_idx as usize].state.Gamepad.bLeftTrigger as c_int
+                    * 257i32 - 32768i32 - (*state).match_axes[4i32 as usize] as c_int)
+                    as u32 <= 0x2fffu32
+                || (xinput_state[slot_idx as usize].state.Gamepad.bRightTrigger as c_int
+                    * 257i32 - 32768i32 - (*state).match_axes[5i32 as usize] as c_int)
+                    as u32 <= 0x2fffu32)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+unsafe extern "C" fn RAWINPUT_GuessXInputSlot(
+    *const WindowsMatchState state,
+    mut *mut u8 correlation_id,
+    mut *mut u8 slot_idx,
+) -> bool {
+    let mut user_index: u8 = 0;
+    let mut match_count: c_int = 0i32;
+    user_index = 0u8;
+    while (user_index as c_int) < XUSER_MAX_COUNT {
+        if xinput_state[user_index as usize].connected as c_int != 0
+            && !xinput_state[user_index as usize].used
+        {
+            *slot_idx = user_index;
+            match_count += 1;
+        }
+        user_index = user_index.wrapping_add(1);
+    }
+    if match_count == 1i32 {
+        xinput_state[*slot_idx as usize].correlation_id = xinput_state[*slot_idx
+                as usize]
+            .correlation_id
+            .wrapping_add(1);
+        *correlation_id = xinput_state[*slot_idx as usize].correlation_id;
+        return true;
+    }
+    *slot_idx = 0u8;
+    match_count = 0i32;
+    user_index = 0u8;
+    while (user_index as c_int) < XUSER_MAX_COUNT {
+        if !xinput_state[user_index as usize].used
+            && RAWINPUT_XInputSlotMatches(state, user_index) as c_int != 0
+        {
+            match_count += 1;
+            *slot_idx = user_index;
+            xinput_state[user_index as usize].correlation_id = xinput_state[user_index
+                    as usize]
+                .correlation_id
+                .wrapping_add(1);
+            *correlation_id = xinput_state[user_index as usize].correlation_id;
+        }
+        user_index = user_index.wrapping_add(1);
+    }
+    if match_count == 1i32 && (*state).any_data as c_int != 0 {
+        return true;
+    }
+    return false;
+}
+static mut wgi_state: SDL_rawinputjoystick_Layout_1 = SDL_rawinputjoystick_Layout_1 {
+    per_gamepad: core::ptr::null::<*mut WindowsGamingInputGamepadState>()
+        as *mut *mut WindowsGamingInputGamepadState,
+    per_gamepad_count: 0,
+    initialized: false,
+    dirty: false,
+    need_device_list_update: false,
+    ref_count: 0,
+    gamepad_statics: core::ptr::null::<
+        __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics,
+    >() as *mut __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics,
+    gamepad_added_token: EventRegistrationToken { value: 0 },
+    gamepad_removed_token: EventRegistrationToken { value: 0 },
+};
+static mut IID_IEventHandler_Gamepad: IID = _GUID {
+    Data1: 0x8a7639eeu32,
+    Data2: 0x624au16,
+    Data3: 0x501au16,
+    Data4: [
+        0xbbi32 as c_uchar,
+        0x53i32 as c_uchar,
+        0x56i32 as c_uchar,
+        0x2di32 as c_uchar,
+        0x1ei32 as c_uchar,
+        0xc1i32 as c_uchar,
+        0x1bi32 as c_uchar,
+        0x52i32 as c_uchar,
+    ],
+};
+unsafe extern "C" fn IEventHandler_CGamepadVtbl_QueryInterface(
+    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad This,
+    *const IID riid,
+    mut *mut *mut c_void ppvObject,
+) -> HRESULT {
+    if ppvObject.is_null() {
+        return E_INVALIDARG;
+    }
+    *ppvObject = NULL;
+    if WIN_IsEqualIID(riid, &raw const IID_IUnknown) != 0
+        || WIN_IsEqualIID(riid, &raw const IID_IAgileObject) != 0
+        || WIN_IsEqualIID(riid, &raw const IID_IEventHandler_Gamepad) != 0
+    {
+        *ppvObject = This as *mut c_void;
+        (*(*This).lpVtbl).AddRef.unwrap_or_else(|| abort_process())(This);
+        return S_OK;
+    } else if WIN_IsEqualIID(riid, &raw const IID_IMarshal) != 0 {
+        return E_OUTOFMEMORY
+    } else {
+        return E_NOINTERFACE
+    };
+}
+unsafe extern "C" fn IEventHandler_CGamepadVtbl_AddRef(
+    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad This,
+) -> ULONG {
+    let mut self_0: *mut GamepadDelegate = This as *mut GamepadDelegate;
+    return (SDL_AddAtomicInt_REAL(&raw mut (*self_0).refcount, 1i32) as ULONG)
+        .wrapping_add(1 as ULONG);
+}
+unsafe extern "C" fn IEventHandler_CGamepadVtbl_Release(
+    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad This,
+) -> ULONG {
+    let mut self_0: *mut GamepadDelegate = This as *mut GamepadDelegate;
+    let rc: c_int = SDL_AddAtomicInt_REAL(&raw mut (*self_0).refcount, -(1i32)) - 1i32;
+    return rc as ULONG;
+}
+unsafe extern "C" fn IEventHandler_CGamepadVtbl_InvokeAdded(
+    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad This,
+    *mut IInspectable sender,
+    *mut __x_ABI_CWindows_CGaming_CInput_CIGamepad e,
+) -> HRESULT {
+    wgi_state.need_device_list_update = true;
+    return S_OK;
+}
+unsafe extern "C" fn IEventHandler_CGamepadVtbl_InvokeRemoved(
+    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad This,
+    *mut IInspectable sender,
+    *mut __x_ABI_CWindows_CGaming_CInput_CIGamepad e,
+) -> HRESULT {
+    wgi_state.need_device_list_update = true;
+    return S_OK;
+}
+static mut gamepad_added_vtbl: __FIEventHandler_1_Windows__CGaming__CInput__CGamepadVtbl = unsafe {
+    __FIEventHandler_1_Windows__CGaming__CInput__CGamepadVtbl {
+        QueryInterface: some(
+            IEventHandler_CGamepadVtbl_QueryInterface
+                as unsafe extern "C" fn(
+                    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad,
+                    *const IID,
+                    *mut *mut c_void,
+                ) -> HRESULT,
+        ),
+        AddRef: some(
+            IEventHandler_CGamepadVtbl_AddRef
+                as unsafe extern "C" fn(
+                    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad,
+                ) -> ULONG,
+        ),
+        Release: some(
+            IEventHandler_CGamepadVtbl_Release
+                as unsafe extern "C" fn(
+                    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad,
+                ) -> ULONG,
+        ),
+        Invoke: some(
+            IEventHandler_CGamepadVtbl_InvokeAdded
+                as unsafe extern "C" fn(
+                    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad,
+                    *mut IInspectable,
+                    *mut __x_ABI_CWindows_CGaming_CInput_CIGamepad,
+                ) -> HRESULT,
+        ),
+    }
+};
+static mut gamepad_added: GamepadDelegate = unsafe {
+    GamepadDelegate {
+        iface: __FIEventHandler_1_Windows__CGaming__CInput__CGamepad {
+            lpVtbl: &raw const gamepad_added_vtbl
+                as *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepadVtbl,
+        },
+        refcount: SDL_AtomicInt { value: 1i32 },
+    }
+};
+static mut gamepad_removed_vtbl: __FIEventHandler_1_Windows__CGaming__CInput__CGamepadVtbl = unsafe {
+    __FIEventHandler_1_Windows__CGaming__CInput__CGamepadVtbl {
+        QueryInterface: some(
+            IEventHandler_CGamepadVtbl_QueryInterface
+                as unsafe extern "C" fn(
+                    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad,
+                    *const IID,
+                    *mut *mut c_void,
+                ) -> HRESULT,
+        ),
+        AddRef: some(
+            IEventHandler_CGamepadVtbl_AddRef
+                as unsafe extern "C" fn(
+                    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad,
+                ) -> ULONG,
+        ),
+        Release: some(
+            IEventHandler_CGamepadVtbl_Release
+                as unsafe extern "C" fn(
+                    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad,
+                ) -> ULONG,
+        ),
+        Invoke: some(
+            IEventHandler_CGamepadVtbl_InvokeRemoved
+                as unsafe extern "C" fn(
+                    *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepad,
+                    *mut IInspectable,
+                    *mut __x_ABI_CWindows_CGaming_CInput_CIGamepad,
+                ) -> HRESULT,
+        ),
+    }
+};
+static mut gamepad_removed: GamepadDelegate = unsafe {
+    GamepadDelegate {
+        iface: __FIEventHandler_1_Windows__CGaming__CInput__CGamepad {
+            lpVtbl: &raw const gamepad_removed_vtbl
+                as *mut __FIEventHandler_1_Windows__CGaming__CInput__CGamepadVtbl,
+        },
+        refcount: SDL_AtomicInt { value: 1i32 },
+    }
+};
+unsafe extern "C" fn RAWINPUT_MarkWindowsGamingInputSlotUsed(
+    mut *mut WindowsGamingInputGamepadState wgi_slot,
+    *mut RAWINPUT_DeviceContext ctx,
+) {
+    (*wgi_slot).used = true;
+    (*wgi_slot).correlated_context = ctx;
+}
+unsafe extern "C" fn RAWINPUT_MarkWindowsGamingInputSlotFree(
+    mut *mut WindowsGamingInputGamepadState wgi_slot,
+) {
+    (*wgi_slot).used = false;
+    (*wgi_slot).correlated_context = core::ptr::null_mut::<RAWINPUT_DeviceContext>();
+}
+unsafe extern "C" fn RAWINPUT_MissingWindowsGamingInputSlot() -> bool {
+    let mut ii: c_int = 0i32;
+    while ii < wgi_state.per_gamepad_count {
+        if !(**wgi_state.per_gamepad.offset(ii as isize)).used {
+            return true;
+        }
+        ii += 1;
+    }
+    return false;
+}
+unsafe extern "C" fn RAWINPUT_UpdateWindowsGamingInput() -> bool {
+    let mut ii: c_int = 0;
+    if { wgi_state.gamepad_statics }.is_null() {
+        return true;
+    }
+    if !wgi_state.dirty {
+        return true;
+    }
+    wgi_state.dirty = false;
+    if wgi_state.need_device_list_update {
+        let mut hr: HRESULT = 0;
+        let mut gamepads: *mut __FIVectorView_1_Windows__CGaming__CInput__CGamepad = core::ptr::null_mut::<
+            __FIVectorView_1_Windows__CGaming__CInput__CGamepad,
+        >();
+        wgi_state.need_device_list_update = false;
+        ii = 0i32;
+        while ii < wgi_state.per_gamepad_count {
+            (**wgi_state.per_gamepad.offset(ii as isize)).connected = false;
+            ii += 1;
+        }
+        hr = (*(*wgi_state.gamepad_statics).lpVtbl)
+            .get_Gamepads
+            .unwrap_or_else(|| abort_process())(
+            wgi_state.gamepad_statics,
+            &raw mut gamepads,
+        );
+        if hr >= 0 as HRESULT {
+            let mut num_gamepads: c_uint = 0;
+            hr = (*(*gamepads).lpVtbl)
+                .get_Size
+                .unwrap_or_else(|| abort_process())(gamepads, &raw mut num_gamepads);
+            if hr >= 0 as HRESULT {
+                let mut i: c_uint = 0u32;
+                while i < num_gamepads {
+                    let mut gamepad: *mut __x_ABI_CWindows_CGaming_CInput_CIGamepad = core::ptr::null_mut::<
+                        __x_ABI_CWindows_CGaming_CInput_CIGamepad,
+                    >();
+                    hr = (*(*gamepads).lpVtbl)
+                        .GetAt
+                        .unwrap_or_else(|| abort_process())(
+                        gamepads,
+                        i as UINT32,
+                        &raw mut gamepad,
+                    );
+                    if hr >= 0 as HRESULT {
+                        let mut found: bool = false;
+                        let mut jj: c_int = 0i32;
+                        while jj < wgi_state.per_gamepad_count {
+                            if (**wgi_state.per_gamepad.offset(jj as isize)).gamepad
+                                == gamepad
+                            {
+                                found = true;
+                                (**wgi_state.per_gamepad.offset(jj as isize)).connected = true_0
+                                    != 0;
+                                break;
+                            } else {
+                                jj += 1;
+                            }
+                        }
+                        if !found {
+                            let mut gamepad_state: *mut WindowsGamingInputGamepadState = core::ptr::null_mut::<
+                                WindowsGamingInputGamepadState,
+                            >();
+                            let mut new_per_gamepad: *mut *mut WindowsGamingInputGamepadState = core::ptr::null_mut::<
+                                *mut WindowsGamingInputGamepadState,
+                            >();
+                            gamepad_state = SDL_calloc_REAL(
+                                1usize,
+                                core::mem::size_of::<WindowsGamingInputGamepadState>()
+                                    as usize,
+                            ) as *mut WindowsGamingInputGamepadState;
+                            if gamepad_state.is_null() {
+                                return false;
+                            }
+                            new_per_gamepad = SDL_realloc_REAL(
+                                wgi_state.per_gamepad as *mut c_void,
+                                (core::mem::size_of::<*mut WindowsGamingInputGamepadState>()
+                                    as usize)
+                                    .wrapping_mul((wgi_state.per_gamepad_count + 1i32) as usize),
+                            ) as *mut *mut WindowsGamingInputGamepadState;
+                            if new_per_gamepad.is_null() {
+                                SDL_free_REAL(gamepad_state as *mut c_void);
+                                return false;
+                            }
+                            wgi_state.per_gamepad = new_per_gamepad;
+                            wgi_state.per_gamepad_count += 1;
+                            let ref mut fresh0 = *wgi_state
+                                .per_gamepad
+                                .offset((wgi_state.per_gamepad_count - 1i32) as isize);
+                            *fresh0 = gamepad_state;
+                            (*gamepad_state).gamepad = gamepad;
+                            (*gamepad_state).connected = true;
+                        } else {
+                            (*(*gamepad).lpVtbl)
+                                .Release
+                                .unwrap_or_else(|| abort_process())(gamepad);
+                        }
+                    }
+                    i = i.wrapping_add(1);
+                }
+                ii = wgi_state.per_gamepad_count - 1i32;
+                while ii >= 0i32 {
+                    let mut gamepad_state_0: *mut WindowsGamingInputGamepadState = *wgi_state
+                        .per_gamepad
+                        .offset(ii as isize);
+                    if !(*gamepad_state_0).connected {
+                        if !(*gamepad_state_0).correlated_context.is_null() {
+                            (*(*gamepad_state_0).correlated_context).wgi_correlated = false_0
+                                != 0;
+                            (*(*gamepad_state_0).correlated_context).wgi_slot = core::ptr::null_mut::<
+                                WindowsGamingInputGamepadState,
+                            >();
+                        }
+                        (*(*(*gamepad_state_0).gamepad).lpVtbl)
+                            .Release
+                            .unwrap_or_else(|| abort_process())(
+                            (*gamepad_state_0).gamepad,
+                        );
+                        SDL_free_REAL(gamepad_state_0 as *mut c_void);
+                        let ref mut fresh1 = *wgi_state.per_gamepad.offset(ii as isize);
+                        *fresh1 = *wgi_state
+                            .per_gamepad
+                            .offset((wgi_state.per_gamepad_count - 1i32) as isize);
+                        wgi_state.per_gamepad_count -= 1;
+                    }
+                    ii -= 1;
+                }
+            }
+            (*(*gamepads).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())(gamepads);
+        }
+    }
+    ii = 0i32;
+    while ii < wgi_state.per_gamepad_count {
+        let hr_0: HRESULT = (*(*(**wgi_state.per_gamepad.offset(ii as isize)).gamepad)
+            .lpVtbl)
+            .GetCurrentReading
+            .unwrap_or_else(|| abort_process())(
+            (**wgi_state.per_gamepad.offset(ii as isize)).gamepad,
+            &raw mut (**wgi_state.per_gamepad.offset(ii as isize)).state,
+        );
+        if !(hr_0 >= 0 as HRESULT) {
+            (**wgi_state.per_gamepad.offset(ii as isize)).connected = false;
+        }
+        ii += 1;
+    }
+    return true;
+}
+unsafe extern "C" fn RAWINPUT_InitWindowsGamingInput(*mut RAWINPUT_DeviceContext ctx) {
+    if !SDL_GetHintBoolean_REAL(SDL_HINT_JOYSTICK_WGI.as_ptr(), true) {
+        return;
+    }
+    wgi_state.ref_count += 1;
+    if !wgi_state.initialized {
+        static mut SDL_IID_IGamepadStatics: IID = _GUID {
+            Data1: 0x8bbce529u32,
+            Data2: 0xd49cu16,
+            Data3: 0x39e9u16,
+            Data4: [
+                0x95i32 as c_uchar,
+                0x60i32 as c_uchar,
+                0xe4i32 as c_uchar,
+                0x7di32 as c_uchar,
+                0xdei32 as c_uchar,
+                0x96i32 as c_uchar,
+                0xb7i32 as c_uchar,
+                0xc8i32 as c_uchar,
+            ],
+        };
+        let mut hr: HRESULT = 0;
+        if WIN_RoInitialize() < 0 as HRESULT {
+            return;
+        }
+        wgi_state.initialized = true;
+        wgi_state.dirty = true;
+        let WindowsCreateStringReferenceFunc: WindowsCreateStringReference_t = core::mem::transmute::<
+            FARPROC,
+            WindowsCreateStringReference_t,
+        >(WIN_LoadComBaseFunction(c"WindowsCreateStringReference".as_ptr()));
+        let RoGetActivationFactoryFunc: RoGetActivationFactory_t = core::mem::transmute::<
+            FARPROC,
+            RoGetActivationFactory_t,
+        >(WIN_LoadComBaseFunction(c"RoGetActivationFactory".as_ptr()));
+        if is_some(WindowsCreateStringReferenceFunc)
+            && is_some(RoGetActivationFactoryFunc)
+        {
+            let pNamespace: PCWSTR = wide!("Windows.Gaming.Input.Gamepad") as PCWSTR;
+            let mut hNamespaceStringHeader: HSTRING_HEADER = HSTRING_HEADER {
+                Reserved: HSTRING_HEADER_Reserved {
+                    Reserved1: core::ptr::null_mut::<c_void>(),
+                },
+            };
+            let mut hNamespaceString: HSTRING = core::ptr::null_mut::<HSTRING__>();
+            hr = WindowsCreateStringReferenceFunc
+                .unwrap_or_else(|| abort_process())(
+                pNamespace,
+                SDL_wcslen_REAL(pNamespace as *const wchar_t) as UINT32,
+                &raw mut hNamespaceStringHeader,
+                &raw mut hNamespaceString,
+            );
+            if hr >= 0 as HRESULT {
+                RoGetActivationFactoryFunc
+                    .unwrap_or_else(|| abort_process())(
+                    hNamespaceString,
+                    &raw const SDL_IID_IGamepadStatics,
+                    &raw mut wgi_state.gamepad_statics as *mut *mut c_void,
+                );
+            }
+            if !{ wgi_state.gamepad_statics }.is_null() {
+                wgi_state.need_device_list_update = true;
+                hr = (*(*wgi_state.gamepad_statics).lpVtbl)
+                    .add_GamepadAdded
+                    .unwrap_or_else(|| abort_process())(
+                    wgi_state.gamepad_statics,
+                    &raw mut gamepad_added.iface,
+                    &raw mut wgi_state.gamepad_added_token,
+                );
+                if !(hr >= 0 as HRESULT) {
+                    SDL_SetError_REAL(c"add_GamepadAdded() failed: 0x%lx".as_ptr(), hr);
+                }
+                hr = (*(*wgi_state.gamepad_statics).lpVtbl)
+                    .add_GamepadRemoved
+                    .unwrap_or_else(|| abort_process())(
+                    wgi_state.gamepad_statics,
+                    &raw mut gamepad_removed.iface,
+                    &raw mut wgi_state.gamepad_removed_token,
+                );
+                if !(hr >= 0 as HRESULT) {
+                    SDL_SetError_REAL(
+                        c"add_GamepadRemoved() failed: 0x%lx".as_ptr(),
+                        hr,
+                    );
+                }
+            }
+        }
+    }
+}
+unsafe extern "C" fn RAWINPUT_WindowsGamingInputSlotMatches(
+    *const WindowsMatchState state,
+    *mut WindowsGamingInputGamepadState slot,
+    bool xinput_correlated,
+) -> bool {
+    let wgi_buttons: u32 = (*slot).state.Buttons as u32;
+    if wgi_buttons & 0x3fffu32 == (*state).wgi_buttons
+        && (((((*slot).state.LeftThumbstickX * SDL_MAX_SINT16 as c_int as DOUBLE) as i16
+            as c_int & 0xf000i32) - (*state).match_axes[0i32 as usize] as c_int
+            + 0x1000i32) as u16 as c_int <= 0x2fffi32
+            && ((!(((*slot).state.LeftThumbstickY * SDL_MAX_SINT16 as c_int as DOUBLE)
+                as i16 as c_int) & 0xf000i32)
+                - (*state).match_axes[1i32 as usize] as c_int + 0x1000i32) as u16
+                as c_int <= 0x2fffi32
+            && ((((*slot).state.RightThumbstickX * SDL_MAX_SINT16 as c_int as DOUBLE)
+                as i16 as c_int & 0xf000i32)
+                - (*state).match_axes[2i32 as usize] as c_int + 0x1000i32) as u16
+                as c_int <= 0x2fffi32
+            && ((!(((*slot).state.RightThumbstickY * SDL_MAX_SINT16 as c_int as DOUBLE)
+                as i16 as c_int) & 0xf000i32)
+                - (*state).match_axes[3i32 as usize] as c_int + 0x1000i32) as u16
+                as c_int <= 0x2fffi32)
+        && (xinput_correlated as c_int != 0
+            || ((*state).match_axes[4i32 as usize] as c_int == SDL_MIN_SINT16 as c_int
+                && (*state).match_axes[5i32 as usize] as c_int == SDL_MIN_SINT16 as c_int
+                || (*slot).state.LeftTrigger == 0.0f64
+                    && (*slot).state.RightTrigger == 0.0f64
+                || (((*slot).state.LeftTrigger * SDL_MAX_UINT16 as c_int as DOUBLE)
+                    as c_int - 32768i32 - (*state).match_axes[4i32 as usize] as c_int)
+                    as u16 as c_int <= 0x2fffi32
+                || (((*slot).state.RightTrigger * SDL_MAX_UINT16 as c_int as DOUBLE)
+                    as c_int - 32768i32 - (*state).match_axes[5i32 as usize] as c_int)
+                    as u16 as c_int <= 0x2fffi32))
+    {
+        return true;
+    }
+    return false;
+}
+unsafe extern "C" fn RAWINPUT_GuessWindowsGamingInputSlot(
+    *const WindowsMatchState state,
+    mut *mut u8 correlation_id,
+    mut *mut *mut WindowsGamingInputGamepadState slot,
+    bool xinput_correlated,
+) -> bool {
+    let mut match_count: c_int = 0;
+    let mut user_index: c_int = 0;
+    let mut gamepad_state: *mut WindowsGamingInputGamepadState = core::ptr::null_mut::<
+        WindowsGamingInputGamepadState,
+    >();
+    match_count = 0i32;
+    user_index = 0i32;
+    while user_index < wgi_state.per_gamepad_count {
+        gamepad_state = *wgi_state.per_gamepad.offset(user_index as isize);
+        if (*gamepad_state).connected as c_int != 0 && !(*gamepad_state).used {
+            *slot = gamepad_state;
+            match_count += 1;
+        }
+        user_index += 1;
+    }
+    if match_count == 1i32 {
+        (*gamepad_state).correlation_id = (*gamepad_state)
+            .correlation_id
+            .wrapping_add(1);
+        *correlation_id = (*gamepad_state).correlation_id;
+        return true;
+    }
+    match_count = 0i32;
+    user_index = 0i32;
+    while user_index < wgi_state.per_gamepad_count {
+        gamepad_state = *wgi_state.per_gamepad.offset(user_index as isize);
+        if RAWINPUT_WindowsGamingInputSlotMatches(
+            state,
+            gamepad_state,
+            xinput_correlated,
+        ) {
+            match_count += 1;
+            *slot = gamepad_state;
+            (*gamepad_state).correlation_id = (*gamepad_state)
+                .correlation_id
+                .wrapping_add(1);
+            *correlation_id = (*gamepad_state).correlation_id;
+        }
+        user_index += 1;
+    }
+    if match_count == 1i32 && (*state).any_data as c_int != 0 {
+        return true;
+    }
+    return false;
+}
+unsafe extern "C" fn RAWINPUT_QuitWindowsGamingInput(*mut RAWINPUT_DeviceContext ctx) {
+    wgi_state.ref_count -= 1;
+    if wgi_state.ref_count == 0 && wgi_state.initialized as c_int != 0 {
+        let mut ii: c_int = 0i32;
+        while ii < wgi_state.per_gamepad_count {
+            (*(*(**wgi_state.per_gamepad.offset(ii as isize)).gamepad).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())(
+                (**wgi_state.per_gamepad.offset(ii as isize)).gamepad,
+            );
+            ii += 1;
+        }
+        if !{ wgi_state.per_gamepad }.is_null() {
+            SDL_free_REAL(wgi_state.per_gamepad as *mut c_void);
+            wgi_state.per_gamepad = core::ptr::null_mut::<
+                *mut WindowsGamingInputGamepadState,
+            >();
+        }
+        wgi_state.per_gamepad_count = 0i32;
+        if !{ wgi_state.gamepad_statics }.is_null() {
+            (*(*wgi_state.gamepad_statics).lpVtbl)
+                .remove_GamepadAdded
+                .unwrap_or_else(|| abort_process())(
+                wgi_state.gamepad_statics,
+                wgi_state.gamepad_added_token,
+            );
+            (*(*wgi_state.gamepad_statics).lpVtbl)
+                .remove_GamepadRemoved
+                .unwrap_or_else(|| abort_process())(
+                wgi_state.gamepad_statics,
+                wgi_state.gamepad_removed_token,
+            );
+            (*(*wgi_state.gamepad_statics).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())(wgi_state.gamepad_statics);
+            wgi_state.gamepad_statics = core::ptr::null_mut::<
+                __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics,
+            >();
+        }
+        WIN_RoUninitialize();
+        wgi_state.initialized = false;
+    }
+}
+unsafe extern "C" fn RAWINPUT_AcquireDevice(
+    mut *mut SDL_RAWINPUT_Device device,
+) -> *mut SDL_RAWINPUT_Device {
+    SDL_AddAtomicInt_REAL(&raw mut (*device).refcount, 1i32);
+    return device;
+}
+unsafe extern "C" fn RAWINPUT_ReleaseDevice(mut *mut SDL_RAWINPUT_Device device) {
+    if !(*device).joystick.is_null() {
+        let mut ctx: *mut RAWINPUT_DeviceContext = (*(*device).joystick).hwdata
+            as *mut RAWINPUT_DeviceContext;
+        if (*ctx).xinput_enabled as c_int != 0 && (*ctx).xinput_correlated as c_int != 0
+        {
+            RAWINPUT_MarkXInputSlotFree((*ctx).xinput_slot);
+            (*ctx).xinput_correlated = false;
+        }
+    }
+    if SDL_AddAtomicInt_REAL(&raw mut (*device).refcount, -(1i32)) == 1i32 {
+        SDL_free_REAL((*device).preparsed_data as *mut c_void);
+        SDL_free_REAL((*device).name as *mut c_void);
+        SDL_free_REAL((*device).path as *mut c_void);
+        SDL_free_REAL(device as *mut c_void);
+    }
+}
+unsafe extern "C" fn RAWINPUT_DeviceFromHandle(
+    HANDLE hDevice,
+) -> *mut SDL_RAWINPUT_Device {
+    let mut curr: *mut SDL_RAWINPUT_Device = SDL_RAWINPUT_devices;
+    while !curr.is_null() {
+        if (*curr).hDevice == hDevice {
+            return curr;
+        }
+        curr = (*curr).next as *mut SDL_RAWINPUT_Device;
+    }
+    return core::ptr::null_mut::<SDL_RAWINPUT_Device>();
+}
+unsafe extern "C" fn GetSteamVirtualGamepadSlot(
+    u16 vendor_id,
+    u16 product_id,
+    *const c_char device_path,
+) -> c_int {
+    let mut slot: c_int = -(1i32);
+    if vendor_id as c_int == USB_VENDOR_VALVE
+        && product_id as c_int == USB_PRODUCT_STEAM_VIRTUAL_GAMEPAD
+    {
+        SDL_sscanf_REAL(
+            device_path,
+            b"\\\\.\\pipe\\HID#VID_045E&PID_028E&IG_00#%*X&%*X&%*X#%d#%*u\0" as *const u8
+                as *const c_char,
+            &raw mut slot,
+        );
+    }
+    return slot;
+}
+unsafe extern "C" fn RAWINPUT_AddDevice(mut HANDLE hDevice) {
+    let mut device: *mut SDL_RAWINPUT_Device = core::ptr::null_mut::<
+        SDL_RAWINPUT_Device,
+    >();
+    let mut curr: *mut SDL_RAWINPUT_Device = core::ptr::null_mut::<
+        SDL_RAWINPUT_Device,
+    >();
+    let mut last: *mut SDL_RAWINPUT_Device = core::ptr::null_mut::<
+        SDL_RAWINPUT_Device,
+    >();
+    let mut rdi: RID_DEVICE_INFO = tagRID_DEVICE_INFO {
+        cbSize: 0,
+        dwType: 0,
+        c2rust_unnamed: tagRID_DEVICE_INFO_C2rustUnnamed {
+            mouse: tagRID_DEVICE_INFO_MOUSE {
+                dwId: 0,
+                dwNumberOfButtons: 0,
+                dwSampleRate: 0,
+                fHasHorizontalWheel: 0,
+            },
+        },
+    };
+    let mut size: UINT = 0;
+    let mut dev_name: [c_char; 260] = [
+        0i32 as c_char,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut hFile: HANDLE = INVALID_HANDLE_VALUE;
+    if !RAWINPUT_DeviceFromHandle(hDevice).is_null() {
+        return;
+    }
+    size = core::mem::size_of::<RID_DEVICE_INFO>() as UINT;
+    memset(
+        &raw mut rdi as *mut c_void,
+        0i32,
+        core::mem::size_of::<RID_DEVICE_INFO>() as usize,
+    );
+    if GetRawInputDeviceInfoA(
+        hDevice,
+        0x2000000bi32 as UINT,
+        &raw mut rdi as LPVOID,
+        &raw mut size,
+    ) != -(1i32) as UINT
+    {
+        if rdi.dwType == 2 as DWORD {
+            size = (core::mem::size_of::<[c_char; 260]>() as usize)
+                .wrapping_div(core::mem::size_of::<c_char>() as usize) as UINT;
+            if GetRawInputDeviceInfoA(
+                hDevice,
+                0x20000007i32 as UINT,
+                &raw mut dev_name as *mut c_char as LPVOID,
+                &raw mut size,
+            ) != -(1i32) as UINT
+            {
+                if !SDL_strstr_REAL(&raw mut dev_name as *mut c_char, c"IG_".as_ptr())
+                    .is_null()
+                {
+                    if !SDL_ShouldIgnoreJoystick(
+                        rdi.c2rust_unnamed.hid.dwVendorId as u16,
+                        rdi.c2rust_unnamed.hid.dwProductId as u16,
+                        rdi.c2rust_unnamed.hid.dwVersionNumber as u16,
+                        c"".as_ptr(),
+                    ) {
+                        if !SDL_JoystickHandledByAnotherDriver(
+                            &raw mut SDL_RAWINPUT_JoystickDriver,
+                            rdi.c2rust_unnamed.hid.dwVendorId as u16,
+                            rdi.c2rust_unnamed.hid.dwProductId as u16,
+                            rdi.c2rust_unnamed.hid.dwVersionNumber as u16,
+                            c"".as_ptr(),
+                        ) {
+                            device = SDL_calloc_REAL(
+                                1usize,
+                                core::mem::size_of::<SDL_RAWINPUT_Device>() as usize,
+                            ) as *mut SDL_RAWINPUT_Device;
+                            if !device.is_null() {
+                                (*device).hDevice = hDevice;
+                                (*device).vendor_id = rdi.c2rust_unnamed.hid.dwVendorId
+                                    as u16;
+                                (*device).product_id = rdi.c2rust_unnamed.hid.dwProductId
+                                    as u16;
+                                (*device).version = rdi.c2rust_unnamed.hid.dwVersionNumber
+                                    as u16;
+                                (*device).is_xinput = true;
+                                (*device).is_xboxone = SDL_IsJoystickXboxOne(
+                                    (*device).vendor_id,
+                                    (*device).product_id,
+                                );
+                                (*device).steam_virtual_gamepad_slot = GetSteamVirtualGamepadSlot(
+                                    (*device).vendor_id,
+                                    (*device).product_id,
+                                    &raw mut dev_name as *mut c_char,
+                                );
+                                size = 0 as UINT;
+                                if GetRawInputDeviceInfoA(
+                                    hDevice,
+                                    0x20000005i32 as UINT,
+                                    core::ptr::null_mut::<c_void>(),
+                                    &raw mut size,
+                                ) != -(1i32) as UINT
+                                {
+                                    (*device).preparsed_data = SDL_calloc_REAL(
+                                        size as usize,
+                                        core::mem::size_of::<BYTE>() as usize,
+                                    ) as PHIDP_PREPARSED_DATA;
+                                    if !(*device).preparsed_data.is_null() {
+                                        if GetRawInputDeviceInfoA(
+                                            hDevice,
+                                            0x20000005i32 as UINT,
+                                            (*device).preparsed_data as LPVOID,
+                                            &raw mut size,
+                                        ) != -(1i32) as UINT
+                                        {
+                                            hFile = CreateFileA(
+                                                &raw mut dev_name as *mut c_char as LPCSTR,
+                                                GENERIC_READ,
+                                                (FILE_SHARE_READ | FILE_SHARE_WRITE) as DWORD,
+                                                core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+                                                OPEN_EXISTING as DWORD,
+                                                0 as DWORD,
+                                                NULL,
+                                            );
+                                            if hFile != -(1i32) as LONG_PTR as HANDLE {
+                                                let mut manufacturer_string: *mut c_char = core::ptr::null_mut::<
+                                                    c_char,
+                                                >();
+                                                let mut product_string: *mut c_char = core::ptr::null_mut::<
+                                                    c_char,
+                                                >();
+                                                let mut string: [WCHAR; 128] = [0; 128];
+                                                string[0i32 as usize] = 0 as WCHAR;
+                                                if SDL_HidD_GetManufacturerString
+                                                    .unwrap_or_else(|| abort_process())(
+                                                    hFile,
+                                                    &raw mut string as *mut WCHAR as PVOID,
+                                                    core::mem::size_of::<[WCHAR; 128]>() as ULONG,
+                                                ) != 0
+                                                {
+                                                    manufacturer_string = SDL_iconv_string_REAL(
+                                                        c"UTF-8".as_ptr(),
+                                                        c"UTF-16LE".as_ptr(),
+                                                        &raw mut string as *mut WCHAR as *const c_char,
+                                                        SDL_wcslen_REAL(&raw mut string as *mut WCHAR)
+                                                            .wrapping_add(1usize)
+                                                            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+                                                    );
+                                                }
+                                                string[0i32 as usize] = 0 as WCHAR;
+                                                if SDL_HidD_GetProductString
+                                                    .unwrap_or_else(|| abort_process())(
+                                                    hFile,
+                                                    &raw mut string as *mut WCHAR as PVOID,
+                                                    core::mem::size_of::<[WCHAR; 128]>() as ULONG,
+                                                ) != 0
+                                                {
+                                                    product_string = SDL_iconv_string_REAL(
+                                                        c"UTF-8".as_ptr(),
+                                                        c"UTF-16LE".as_ptr(),
+                                                        &raw mut string as *mut WCHAR as *const c_char,
+                                                        SDL_wcslen_REAL(&raw mut string as *mut WCHAR)
+                                                            .wrapping_add(1usize)
+                                                            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+                                                    );
+                                                }
+                                                (*device).name = SDL_CreateJoystickName(
+                                                    (*device).vendor_id,
+                                                    (*device).product_id,
+                                                    manufacturer_string,
+                                                    product_string,
+                                                );
+                                                (*device).guid = SDL_CreateJoystickGUID(
+                                                    SDL_HARDWARE_BUS_USB as u16,
+                                                    (*device).vendor_id,
+                                                    (*device).product_id,
+                                                    (*device).version,
+                                                    manufacturer_string,
+                                                    product_string,
+                                                    'r' as i32 as u8,
+                                                    0u8,
+                                                );
+                                                SDL_free_REAL(manufacturer_string as *mut c_void);
+                                                SDL_free_REAL(product_string as *mut c_void);
+                                                (*device).path = SDL_strdup_REAL(
+                                                    &raw mut dev_name as *mut c_char,
+                                                );
+                                                CloseHandle(hFile);
+                                                hFile = INVALID_HANDLE_VALUE;
+                                                (*device).joystick_id = SDL_GetNextObjectID()
+                                                    as SDL_JoystickID;
+                                                RAWINPUT_AcquireDevice(device);
+                                                curr = SDL_RAWINPUT_devices;
+                                                last = core::ptr::null_mut::<SDL_RAWINPUT_Device>();
+                                                while !curr.is_null() {
+                                                    last = curr;
+                                                    curr = (*curr).next as *mut SDL_RAWINPUT_Device;
+                                                }
+                                                if !last.is_null() {
+                                                    (*last).next = device as *mut SDL_RAWINPUT_Device;
+                                                } else {
+                                                    SDL_RAWINPUT_devices = device;
+                                                }
+                                                SDL_RAWINPUT_numjoysticks += 1;
+                                                SDL_PrivateJoystickAdded((*device).joystick_id);
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if hFile != INVALID_HANDLE_VALUE {
+        CloseHandle(hFile);
+    }
+    if !device.is_null() {
+        SDL_free_REAL((*device).name as *mut c_void);
+        SDL_free_REAL((*device).path as *mut c_void);
+        SDL_free_REAL(device as *mut c_void);
+    }
+}
+unsafe extern "C" fn RAWINPUT_DelDevice(
+    *mut SDL_RAWINPUT_Device device,
+    bool send_event,
+) {
+    let mut curr: *mut SDL_RAWINPUT_Device = core::ptr::null_mut::<
+        SDL_RAWINPUT_Device,
+    >();
+    let mut last: *mut SDL_RAWINPUT_Device = core::ptr::null_mut::<
+        SDL_RAWINPUT_Device,
+    >();
+    curr = SDL_RAWINPUT_devices;
+    last = core::ptr::null_mut::<SDL_RAWINPUT_Device>();
+    while !curr.is_null() {
+        if curr == device {
+            if !last.is_null() {
+                (*last).next = (*curr).next;
+            } else {
+                SDL_RAWINPUT_devices = (*curr).next as *mut SDL_RAWINPUT_Device;
+            }
+            SDL_RAWINPUT_numjoysticks -= 1;
+            SDL_PrivateJoystickRemoved((*device).joystick_id);
+            RAWINPUT_ReleaseDevice(device);
+            return;
+        }
+        last = curr;
+        curr = (*curr).next as *mut SDL_RAWINPUT_Device;
+    }
+}
+unsafe extern "C" fn RAWINPUT_DetectDevices() {
+    let mut device_count: UINT = 0 as UINT;
+    if GetRawInputDeviceList(
+        core::ptr::null_mut::<tagRAWINPUTDEVICELIST>(),
+        &raw mut device_count,
+        core::mem::size_of::<RAWINPUTDEVICELIST>() as UINT,
+    ) != -(1i32) as UINT && device_count > 0 as UINT
+    {
+        let mut devices: PRAWINPUTDEVICELIST = core::ptr::null_mut::<
+            tagRAWINPUTDEVICELIST,
+        >();
+        let mut i: UINT = 0;
+        devices = SDL_malloc_REAL(
+            (core::mem::size_of::<RAWINPUTDEVICELIST>() as usize)
+                .wrapping_mul(device_count as usize),
+        ) as PRAWINPUTDEVICELIST;
+        if !devices.is_null() {
+            device_count = GetRawInputDeviceList(
+                devices,
+                &raw mut device_count,
+                core::mem::size_of::<RAWINPUTDEVICELIST>() as UINT,
+            );
+            if device_count != -(1i32) as UINT {
+                i = 0 as UINT;
+                while i < device_count {
+                    RAWINPUT_AddDevice((*devices.offset(i as isize)).hDevice);
+                    i = i.wrapping_add(1);
+                }
+            }
+            SDL_free_REAL(devices as *mut c_void);
+        }
+    }
+}
+unsafe extern "C" fn RAWINPUT_RemoveDevices() {
+    while !{ SDL_RAWINPUT_devices }.is_null() {
+        RAWINPUT_DelDevice(SDL_RAWINPUT_devices, false);
+    }
+}
+unsafe extern "C" fn RAWINPUT_JoystickInit() -> bool {
+    if !SDL_GetHintBoolean_REAL(SDL_HINT_JOYSTICK_RAWINPUT.as_ptr(), false) {
+        return true;
+    }
+    if WIN_IsWindowsVistaOrGreater() == 0 {
+        return false;
+    }
+    if !WIN_LoadHIDDLL() {
+        return false;
+    }
+    SDL_RAWINPUT_inited = true;
+    RAWINPUT_DetectDevices();
+    return true;
+}
+unsafe extern "C" fn RAWINPUT_JoystickGetCount() -> c_int {
+    return SDL_RAWINPUT_numjoysticks;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RAWINPUT_IsEnabled() -> bool {
+    return SDL_RAWINPUT_inited as c_int != 0 && !SDL_RAWINPUT_remote_desktop;
+}
+unsafe extern "C" fn RAWINPUT_PostUpdate() {
+    let mut unmapped_guide_pressed: bool = false;
+    if !wgi_state.dirty {
+        let mut ii: c_int = 0i32;
+        while ii < wgi_state.per_gamepad_count {
+            let gamepad_state: *mut WindowsGamingInputGamepadState = *wgi_state
+                .per_gamepad
+                .offset(ii as isize);
+            if !(*gamepad_state).used
+                && (*gamepad_state).state.Buttons as c_uint
+                    & GamepadButtons_GUIDE as c_uint != 0
+            {
+                unmapped_guide_pressed = true;
+                break;
+            } else {
+                ii += 1;
+            }
+        }
+    }
+    wgi_state.dirty = true;
+    if !xinput_state_dirty {
+        let mut ii_0: c_int = 0i32;
+        while (ii_0 as usize)
+            < (core::mem::size_of::<[SDL_rawinputjoystick_Layout_0; 4]>() as usize)
+                .wrapping_div(
+                    core::mem::size_of::<SDL_rawinputjoystick_Layout_0>() as usize,
+                )
+        {
+            if xinput_state[ii_0 as usize].connected as c_int != 0
+                && !xinput_state[ii_0 as usize].used
+                && xinput_state[ii_0 as usize].state.Gamepad.wButtons as c_int
+                    & XINPUT_GAMEPAD_GUIDE != 0
+            {
+                unmapped_guide_pressed = true;
+                break;
+            } else {
+                ii_0 += 1;
+            }
+        }
+    }
+    xinput_state_dirty = true;
+    if unmapped_guide_pressed {
+        if !{ guide_button_candidate.joystick }.is_null()
+            && { guide_button_candidate.last_joystick }.is_null()
+        {
+            let mut joystick: *mut SDL_Joystick = guide_button_candidate.joystick;
+            let ctx: *mut RAWINPUT_DeviceContext = (*joystick).hwdata
+                as *mut RAWINPUT_DeviceContext;
+            if (*ctx).guide_hack {
+                let guide_button: c_int = (*joystick).nbuttons - 1i32;
+                SDL_SendJoystickButton(
+                    SDL_GetTicksNS_REAL(),
+                    guide_button_candidate.joystick,
+                    guide_button as u8,
+                    true,
+                );
+            }
+            guide_button_candidate.last_joystick = guide_button_candidate.joystick;
+        }
+    } else if !{ guide_button_candidate.last_joystick }.is_null() {
+        let joystick_0: *mut SDL_Joystick = guide_button_candidate.last_joystick;
+        let ctx_0: *mut RAWINPUT_DeviceContext = (*joystick_0).hwdata
+            as *mut RAWINPUT_DeviceContext;
+        if (*ctx_0).guide_hack {
+            let guide_button_0: c_int = (*joystick_0).nbuttons - 1i32;
+            SDL_SendJoystickButton(
+                SDL_GetTicksNS_REAL(),
+                joystick_0,
+                guide_button_0 as u8,
+                false,
+            );
+        }
+        guide_button_candidate.last_joystick = core::ptr::null_mut::<SDL_Joystick>();
+    }
+    guide_button_candidate.joystick = core::ptr::null_mut::<SDL_Joystick>();
+}
+unsafe extern "C" fn RAWINPUT_JoystickDetect() {
+    let mut remote_desktop: bool = false;
+    if !SDL_RAWINPUT_inited {
+        return;
+    }
+    remote_desktop = if GetSystemMetrics(SM_REMOTESESSION) != 0 {
+        true_0
+    } else {
+        false_0
+    } != 0;
+    if remote_desktop as c_int != SDL_RAWINPUT_remote_desktop as c_int {
+        SDL_RAWINPUT_remote_desktop = remote_desktop;
+        WINDOWS_RAWINPUTEnabledChanged();
+        if remote_desktop {
+            RAWINPUT_RemoveDevices();
+            WINDOWS_JoystickDetect();
+        } else {
+            WINDOWS_JoystickDetect();
+            RAWINPUT_DetectDevices();
+        }
+    }
+    RAWINPUT_PostUpdate();
+}
+unsafe extern "C" fn RAWINPUT_JoystickIsDevicePresent(
+    u16 vendor_id,
+    u16 product_id,
+    u16 version,
+    *const c_char name,
+) -> bool {
+    let mut device: *mut SDL_RAWINPUT_Device = core::ptr::null_mut::<
+        SDL_RAWINPUT_Device,
+    >();
+    xinput_device_change = true;
+    device = SDL_RAWINPUT_devices;
+    while !device.is_null() {
+        if vendor_id as c_int == (*device).vendor_id as c_int
+            && product_id as c_int == (*device).product_id as c_int
+        {
+            return true;
+        }
+        if vendor_id as c_int == (*device).vendor_id as c_int
+            && product_id as c_int == 0i32
+            && (!name.is_null() && !SDL_strstr_REAL((*device).name, name).is_null()
+                || (*device).vendor_id as c_int == USB_VENDOR_MICROSOFT
+                    && (*device).product_id as c_int
+                        == USB_PRODUCT_XBOX360_XUSB_CONTROLLER)
+        {
+            return true;
+        }
+        if !name.is_null()
+            && SDL_strcmp_REAL(name, c"Xbox One Game Controller".as_ptr()) == 0i32
+            && (*device).vendor_id as c_int == USB_VENDOR_MICROSOFT
+            && (*device).product_id as c_int == USB_PRODUCT_XBOX_ONE_XBOXGIP_CONTROLLER
+        {
+            return true;
+        }
+        device = (*device).next as *mut SDL_RAWINPUT_Device;
+    }
+    return false;
+}
+unsafe extern "C" fn RAWINPUT_GetDeviceByIndex(
+    mut c_int device_index,
+) -> *mut SDL_RAWINPUT_Device {
+    let mut device: *mut SDL_RAWINPUT_Device = SDL_RAWINPUT_devices;
+    while !device.is_null() {
+        if device_index == 0i32 {
+            break;
+        }
+        device_index -= 1;
+        device = (*device).next as *mut SDL_RAWINPUT_Device;
+    }
+    return device;
+}
+unsafe extern "C" fn RAWINPUT_JoystickGetDeviceName(
+    c_int device_index,
+) -> *const c_char {
+    return (*RAWINPUT_GetDeviceByIndex(device_index)).name;
+}
+unsafe extern "C" fn RAWINPUT_JoystickGetDevicePath(
+    c_int device_index,
+) -> *const c_char {
+    return (*RAWINPUT_GetDeviceByIndex(device_index)).path;
+}
+unsafe extern "C" fn RAWINPUT_JoystickGetDeviceSteamVirtualGamepadSlot(
+    c_int device_index,
+) -> c_int {
+    return (*RAWINPUT_GetDeviceByIndex(device_index)).steam_virtual_gamepad_slot;
+}
+unsafe extern "C" fn RAWINPUT_JoystickGetDevicePlayerIndex(
+    c_int device_index,
+) -> c_int {
+    return false_0;
+}
+unsafe extern "C" fn RAWINPUT_JoystickSetDevicePlayerIndex(
+    c_int device_index,
+    c_int player_index,
+) {}
+unsafe extern "C" fn RAWINPUT_JoystickGetDeviceGUID(c_int device_index) -> SDL_GUID {
+    return (*RAWINPUT_GetDeviceByIndex(device_index)).guid;
+}
+unsafe extern "C" fn RAWINPUT_JoystickGetDeviceInstanceID(
+    c_int device_index,
+) -> SDL_JoystickID {
+    return (*RAWINPUT_GetDeviceByIndex(device_index)).joystick_id;
+}
+unsafe extern "C" fn RAWINPUT_SortValueCaps(
+    *const c_void A,
+    *const c_void B,
+) -> c_int {
+    let capsA: *mut HIDP_VALUE_CAPS = A as *mut HIDP_VALUE_CAPS;
+    let capsB: *mut HIDP_VALUE_CAPS = B as *mut HIDP_VALUE_CAPS;
+    return (*capsA).c2rust_unnamed.NotRange.Usage as c_int
+        - (*capsB).c2rust_unnamed.NotRange.Usage as c_int;
+}
+unsafe extern "C" fn RAWINPUT_JoystickOpen(
+    mut *mut SDL_Joystick joystick,
+    c_int device_index,
+) -> bool {
+    let mut device: *mut SDL_RAWINPUT_Device = RAWINPUT_GetDeviceByIndex(device_index);
+    let mut ctx: *mut RAWINPUT_DeviceContext = core::ptr::null_mut::<
+        RAWINPUT_DeviceContext,
+    >();
+    let mut caps: HIDP_CAPS = HIDP_CAPS {
+        Usage: 0,
+        UsagePage: 0,
+        InputReportByteLength: 0,
+        OutputReportByteLength: 0,
+        FeatureReportByteLength: 0,
+        Reserved: [0; 17],
+        NumberLinkCollectionNodes: 0,
+        NumberInputButtonCaps: 0,
+        NumberInputValueCaps: 0,
+        NumberInputDataIndices: 0,
+        NumberOutputButtonCaps: 0,
+        NumberOutputValueCaps: 0,
+        NumberOutputDataIndices: 0,
+        NumberFeatureButtonCaps: 0,
+        NumberFeatureValueCaps: 0,
+        NumberFeatureDataIndices: 0,
+    };
+    let mut button_caps: *mut HIDP_BUTTON_CAPS = core::ptr::null_mut::<
+        HIDP_BUTTON_CAPS,
+    >();
+    let mut value_caps: *mut HIDP_VALUE_CAPS = core::ptr::null_mut::<HIDP_VALUE_CAPS>();
+    let mut i: ULONG = 0;
+    ctx = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<RAWINPUT_DeviceContext>() as usize,
+    ) as *mut RAWINPUT_DeviceContext;
+    if ctx.is_null() {
+        return false;
+    }
+    (*joystick).hwdata = ctx as *mut joystick_hwdata;
+    (*ctx).device = RAWINPUT_AcquireDevice(device);
+    (*device).joystick = joystick;
+    if (*device).is_xinput {
+        xinput_device_change = true;
+        (*ctx).xinput_enabled = SDL_GetHintBoolean_REAL(
+            SDL_HINT_JOYSTICK_RAWINPUT_CORRELATE_XINPUT.as_ptr(),
+            true,
+        );
+        if (*ctx).xinput_enabled as c_int != 0
+            && (!WIN_LoadXInputDLL() || is_none({ SDL_XInputGetState }))
+        {
+            (*ctx).xinput_enabled = false;
+        }
+        (*ctx).xinput_slot = XUSER_INDEX_ANY as u8;
+        RAWINPUT_InitWindowsGamingInput(ctx);
+    }
+    (*ctx).is_xinput = (*device).is_xinput;
+    (*ctx).is_xboxone = (*device).is_xboxone;
+    (*ctx).match_state = 0x8800000000 as c_ulonglong as int;
+    (*ctx).preparsed_data = (*device).preparsed_data;
+    (*ctx).max_data_length = SDL_HidP_MaxDataListLength
+        .unwrap_or_else(|| abort_process())(HidP_Input, (*ctx).preparsed_data)
+        as ULONG;
+    (*ctx).data = SDL_malloc_REAL(
+        ((*ctx).max_data_length as usize)
+            .wrapping_mul(core::mem::size_of::<HIDP_DATA>() as usize),
+    ) as *mut HIDP_DATA;
+    if (*ctx).data.is_null() {
+        RAWINPUT_JoystickClose(joystick);
+        return false;
+    }
+    if SDL_HidP_GetCaps
+        .unwrap_or_else(|| abort_process())((*ctx).preparsed_data, &raw mut caps)
+        != HIDP_STATUS_SUCCESS
+    {
+        RAWINPUT_JoystickClose(joystick);
+        return SDL_SetError_REAL(c"Couldn't get device capabilities".as_ptr());
+    }
+    let mut button_caps_buf = super::DriverBuffer::<HIDP_BUTTON_CAPS>::new(caps.NumberInputButtonCaps as usize);
+    button_caps = button_caps_buf.data();
+    if button_caps.is_null() {
+        RAWINPUT_JoystickClose(joystick);
+        return SDL_SetError_REAL(c"Out of memory".as_ptr());
+    }
+    if SDL_HidP_GetButtonCaps
+        .unwrap_or_else(|| abort_process())(
+        HidP_Input,
+        button_caps as PHIDP_BUTTON_CAPS,
+        &raw mut caps.NumberInputButtonCaps,
+        (*ctx).preparsed_data,
+    ) != HIDP_STATUS_SUCCESS
+    {
+        RAWINPUT_JoystickClose(joystick);
+        return SDL_SetError_REAL(c"Couldn't get device button capabilities".as_ptr());
+    }
+    let mut value_caps_buf = super::DriverBuffer::<HIDP_VALUE_CAPS>::new(caps.NumberInputValueCaps as usize);
+    value_caps = value_caps_buf.data();
+    if value_caps.is_null() {
+        RAWINPUT_JoystickClose(joystick);
+        return SDL_SetError_REAL(c"Out of memory".as_ptr());
+    }
+    if SDL_HidP_GetValueCaps
+        .unwrap_or_else(|| abort_process())(
+        HidP_Input,
+        value_caps as PHIDP_VALUE_CAPS,
+        &raw mut caps.NumberInputValueCaps,
+        (*ctx).preparsed_data,
+    ) != HIDP_STATUS_SUCCESS
+    {
+        RAWINPUT_JoystickClose(joystick);
+        return SDL_SetError_REAL(c"Couldn't get device value capabilities".as_ptr());
+    }
+    SDL_qsort_REAL(
+        value_caps as *mut c_void,
+        caps.NumberInputValueCaps as usize,
+        core::mem::size_of::<HIDP_VALUE_CAPS>() as usize,
+        some(
+            RAWINPUT_SortValueCaps
+                as unsafe extern "C" fn(*const c_void, *const c_void) -> c_int,
+        ),
+    );
+    i = 0 as ULONG;
+    while i < caps.NumberInputButtonCaps as ULONG {
+        let cap: *mut HIDP_BUTTON_CAPS = button_caps.offset(i as isize)
+            as *mut HIDP_BUTTON_CAPS;
+        if (*cap).UsagePage as c_int == USB_USAGEPAGE_BUTTON {
+            let mut count: c_int = 0;
+            if (*cap).IsRange != 0 {
+                count = 1i32
+                    + ((*cap).c2rust_unnamed.Range.DataIndexMax as c_int
+                        - (*cap).c2rust_unnamed.Range.DataIndexMin as c_int);
+            } else {
+                count = 1i32;
+            }
+            (*joystick).nbuttons += count;
+        }
+        i = i.wrapping_add(1);
+    }
+    if (*joystick).nbuttons > 0i32 {
+        let mut button_index: c_int = 0i32;
+        (*ctx).button_indices = SDL_malloc_REAL(
+            ((*joystick).nbuttons as usize)
+                .wrapping_mul(core::mem::size_of::<USHORT>() as usize),
+        ) as *mut USHORT;
+        if (*ctx).button_indices.is_null() {
+            RAWINPUT_JoystickClose(joystick);
+            return false;
+        }
+        i = 0 as ULONG;
+        while i < caps.NumberInputButtonCaps as ULONG {
+            let cap_0: *mut HIDP_BUTTON_CAPS = button_caps.offset(i as isize)
+                as *mut HIDP_BUTTON_CAPS;
+            if (*cap_0).UsagePage as c_int == USB_USAGEPAGE_BUTTON {
+                if (*cap_0).IsRange != 0 {
+                    let mut j: c_int = 0;
+                    let count_0: c_int = 1i32
+                        + ((*cap_0).c2rust_unnamed.Range.DataIndexMax as c_int
+                            - (*cap_0).c2rust_unnamed.Range.DataIndexMin as c_int);
+                    j = 0i32;
+                    while j < count_0 {
+                        let fresh2 = button_index;
+                        button_index = button_index + 1;
+                        *(*ctx).button_indices.offset(fresh2 as isize) = ((*cap_0)
+                            .c2rust_unnamed
+                            .Range
+                            .DataIndexMin as c_int + j) as USHORT;
+                        j += 1;
+                    }
+                } else {
+                    let fresh3 = button_index;
+                    button_index = button_index + 1;
+                    *(*ctx).button_indices.offset(fresh3 as isize) = (*cap_0)
+                        .c2rust_unnamed
+                        .NotRange
+                        .DataIndex as USHORT;
+                }
+            }
+            i = i.wrapping_add(1);
+        }
+    }
+    if (*ctx).is_xinput as c_int != 0 && (*joystick).nbuttons == 10i32 {
+        (*ctx).guide_hack = true;
+        (*joystick).nbuttons += 1i32;
+    }
+    i = 0 as ULONG;
+    while i < caps.NumberInputValueCaps as ULONG {
+        let cap_1: *mut HIDP_VALUE_CAPS = value_caps.offset(i as isize)
+            as *mut HIDP_VALUE_CAPS;
+        if !((*cap_1).IsRange != 0) {
+            if !((*ctx).trigger_hack as c_int != 0
+                && (*cap_1).c2rust_unnamed.NotRange.Usage as c_int
+                    == USB_USAGE_GENERIC_Z)
+            {
+                if (*cap_1).c2rust_unnamed.NotRange.Usage as c_int
+                    == USB_USAGE_GENERIC_HAT
+                {
+                    (*joystick).nhats += 1i32;
+                } else if !((*ctx).is_xinput as c_int != 0
+                    && (*cap_1).c2rust_unnamed.NotRange.Usage as c_int
+                        == USB_USAGE_GENERIC_Z)
+                {
+                    (*joystick).naxes += 1i32;
+                }
+            }
+        }
+        i = i.wrapping_add(1);
+    }
+    if (*joystick).naxes > 0i32 {
+        let mut axis_index: c_int = 0i32;
+        (*ctx).axis_indices = SDL_malloc_REAL(
+            ((*joystick).naxes as usize)
+                .wrapping_mul(core::mem::size_of::<USHORT>() as usize),
+        ) as *mut USHORT;
+        if (*ctx).axis_indices.is_null() {
+            RAWINPUT_JoystickClose(joystick);
+            return false;
+        }
+        i = 0 as ULONG;
+        while i < caps.NumberInputValueCaps as ULONG {
+            let cap_2: *mut HIDP_VALUE_CAPS = value_caps.offset(i as isize)
+                as *mut HIDP_VALUE_CAPS;
+            if !((*cap_2).IsRange != 0) {
+                if !((*cap_2).c2rust_unnamed.NotRange.Usage as c_int
+                    == USB_USAGE_GENERIC_HAT)
+                {
+                    if (*ctx).is_xinput as c_int != 0
+                        && (*cap_2).c2rust_unnamed.NotRange.Usage as c_int
+                            == USB_USAGE_GENERIC_Z
+                    {
+                        (*ctx).trigger_hack = true;
+                        (*ctx).trigger_hack_index = (*cap_2)
+                            .c2rust_unnamed
+                            .NotRange
+                            .DataIndex as USHORT;
+                    } else {
+                        let fresh4 = axis_index;
+                        axis_index = axis_index + 1;
+                        *(*ctx).axis_indices.offset(fresh4 as isize) = (*cap_2)
+                            .c2rust_unnamed
+                            .NotRange
+                            .DataIndex as USHORT;
+                    }
+                }
+            }
+            i = i.wrapping_add(1);
+        }
+    }
+    if (*ctx).trigger_hack {
+        (*joystick).naxes += 2i32;
+    }
+    if (*joystick).nhats > 0i32 {
+        let mut hat_index: c_int = 0i32;
+        (*ctx).hat_indices = SDL_malloc_REAL(
+            ((*joystick).nhats as usize)
+                .wrapping_mul(core::mem::size_of::<USHORT>() as usize),
+        ) as *mut USHORT;
+        if (*ctx).hat_indices.is_null() {
+            RAWINPUT_JoystickClose(joystick);
+            return false;
+        }
+        i = 0 as ULONG;
+        while i < caps.NumberInputValueCaps as ULONG {
+            let cap_3: *mut HIDP_VALUE_CAPS = value_caps.offset(i as isize)
+                as *mut HIDP_VALUE_CAPS;
+            if !((*cap_3).IsRange != 0) {
+                if !((*cap_3).c2rust_unnamed.NotRange.Usage as c_int
+                    != USB_USAGE_GENERIC_HAT)
+                {
+                    let fresh5 = hat_index;
+                    hat_index = hat_index + 1;
+                    *(*ctx).hat_indices.offset(fresh5 as isize) = (*cap_3)
+                        .c2rust_unnamed
+                        .NotRange
+                        .DataIndex as USHORT;
+                }
+            }
+            i = i.wrapping_add(1);
+        }
+    }
+    if (*ctx).is_xinput {
+        SDL_SetBooleanProperty_REAL(
+            SDL_GetJoystickProperties_REAL(joystick),
+            SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN.as_ptr(),
+            true,
+        );
+    }
+    if (*ctx).is_xinput {
+        SDL_SetBooleanProperty_REAL(
+            SDL_GetJoystickProperties_REAL(joystick),
+            SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN.as_ptr(),
+            true,
+        );
+        if (*ctx).is_xboxone {
+            SDL_SetBooleanProperty_REAL(
+                SDL_GetJoystickProperties_REAL(joystick),
+                SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN.as_ptr(),
+                true,
+            );
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn RAWINPUT_JoystickRumble(
+    *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    let mut ctx: *mut RAWINPUT_DeviceContext = (*joystick).hwdata
+        as *mut RAWINPUT_DeviceContext;
+    let mut rumbled: bool = false;
+    if !rumbled && (*ctx).xinput_correlated as c_int != 0 && !(*ctx).triggers_rumbling {
+        let mut XVibration: XINPUT_VIBRATION = _XINPUT_VIBRATION {
+            wLeftMotorSpeed: 0,
+            wRightMotorSpeed: 0,
+        };
+        if is_none({ SDL_XInputSetState }) {
+            return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        }
+        XVibration.wLeftMotorSpeed = low_frequency_rumble as WORD;
+        XVibration.wRightMotorSpeed = high_frequency_rumble as WORD;
+        if SDL_XInputSetState
+            .unwrap_or_else(|| abort_process())(
+            (*ctx).xinput_slot as DWORD,
+            &raw mut XVibration,
+        ) == 0 as DWORD
+        {
+            rumbled = true;
+        } else {
+            return SDL_SetError_REAL(c"XInputSetState() failed".as_ptr())
+        }
+    }
+    (*ctx).vibration.LeftMotor = low_frequency_rumble as DOUBLE
+        / SDL_MAX_UINT16 as c_int as DOUBLE;
+    (*ctx).vibration.RightMotor = high_frequency_rumble as DOUBLE
+        / SDL_MAX_UINT16 as c_int as DOUBLE;
+    if !rumbled && (*ctx).wgi_correlated as c_int != 0 {
+        let gamepad_state: *mut WindowsGamingInputGamepadState = (*ctx).wgi_slot
+            as *mut WindowsGamingInputGamepadState;
+        let hr: HRESULT = (*(*(*gamepad_state).gamepad).lpVtbl)
+            .put_Vibration
+            .unwrap_or_else(|| abort_process())(
+            (*gamepad_state).gamepad,
+            (*ctx).vibration,
+        );
+        if hr >= 0 as HRESULT {
+            rumbled = true;
+        }
+    }
+    if !rumbled {
+        return SDL_SetError_REAL(
+            c"Controller isn't correlated yet, try hitting a button first".as_ptr(),
+        );
+    }
+    return true;
+}
+unsafe extern "C" fn RAWINPUT_JoystickRumbleTriggers(
+    *mut SDL_Joystick joystick,
+    u16 left_rumble,
+    u16 right_rumble,
+) -> bool {
+    let mut ctx: *mut RAWINPUT_DeviceContext = (*joystick).hwdata
+        as *mut RAWINPUT_DeviceContext;
+    (*ctx).vibration.LeftTrigger = left_rumble as DOUBLE
+        / SDL_MAX_UINT16 as c_int as DOUBLE;
+    (*ctx).vibration.RightTrigger = right_rumble as DOUBLE
+        / SDL_MAX_UINT16 as c_int as DOUBLE;
+    if (*ctx).wgi_correlated {
+        let gamepad_state: *mut WindowsGamingInputGamepadState = (*ctx).wgi_slot
+            as *mut WindowsGamingInputGamepadState;
+        let hr: HRESULT = (*(*(*gamepad_state).gamepad).lpVtbl)
+            .put_Vibration
+            .unwrap_or_else(|| abort_process())(
+            (*gamepad_state).gamepad,
+            (*ctx).vibration,
+        );
+        if !(hr >= 0 as HRESULT) {
+            return SDL_SetError_REAL(c"Setting vibration failed: 0x%lx".as_ptr(), hr);
+        }
+        (*ctx).triggers_rumbling = left_rumble as c_int > 0i32
+            || right_rumble as c_int > 0i32;
+        return true;
+    } else {
+        return SDL_SetError_REAL(
+            c"Controller isn't correlated yet, try hitting a button first".as_ptr(),
+        )
+    };
+}
+unsafe extern "C" fn RAWINPUT_JoystickSetLED(
+    *mut SDL_Joystick joystick,
+    u8 red,
+    u8 green,
+    u8 blue,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn RAWINPUT_JoystickSendEffect(
+    *mut SDL_Joystick joystick,
+    *const c_void data,
+    c_int size,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn RAWINPUT_JoystickSetSensorsEnabled(
+    *mut SDL_Joystick joystick,
+    bool enabled,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn GetData(
+    USHORT index,
+    *mut HIDP_DATA data,
+    ULONG length,
+) -> *mut HIDP_DATA {
+    let mut i: ULONG = 0;
+    if (index as ULONG) < length
+        && (*data.offset(index as isize)).DataIndex as c_int == index as c_int
+    {
+        return data.offset(index as isize) as *mut HIDP_DATA;
+    }
+    i = 0 as ULONG;
+    while i < length {
+        if (*data.offset(i as isize)).DataIndex as c_int == index as c_int {
+            return data.offset(i as isize) as *mut HIDP_DATA;
+        }
+        i = i.wrapping_add(1);
+    }
+    return core::ptr::null_mut::<HIDP_DATA>();
+}
+unsafe extern "C" fn RAWINPUT_HandleStatePacket(
+    *mut SDL_Joystick joystick,
+    *mut u8 data,
+    c_int size,
+) {
+    let mut ctx: *mut RAWINPUT_DeviceContext = (*joystick).hwdata
+        as *mut RAWINPUT_DeviceContext;
+    static mut button_map: [c_int; 10] = [
+        SDL_GAMEPAD_BUTTON_SOUTH as c_int,
+        SDL_GAMEPAD_BUTTON_EAST as c_int,
+        SDL_GAMEPAD_BUTTON_WEST as c_int,
+        SDL_GAMEPAD_BUTTON_NORTH as c_int,
+        SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int,
+        SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int,
+        SDL_GAMEPAD_BUTTON_BACK as c_int,
+        SDL_GAMEPAD_BUTTON_START as c_int,
+        SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int,
+        SDL_GAMEPAD_BUTTON_RIGHT_STICK as c_int,
+    ];
+    static mut hat_map: [c_int; 10] = [
+        0i32,
+        (1i32) << SDL_GAMEPAD_BUTTON_DPAD_UP as c_int,
+        (1i32) << SDL_GAMEPAD_BUTTON_DPAD_UP as c_int
+            | (1i32) << SDL_GAMEPAD_BUTTON_DPAD_RIGHT as c_int,
+        (1i32) << SDL_GAMEPAD_BUTTON_DPAD_RIGHT as c_int,
+        (1i32) << SDL_GAMEPAD_BUTTON_DPAD_DOWN as c_int
+            | (1i32) << SDL_GAMEPAD_BUTTON_DPAD_RIGHT as c_int,
+        (1i32) << SDL_GAMEPAD_BUTTON_DPAD_DOWN as c_int,
+        (1i32) << SDL_GAMEPAD_BUTTON_DPAD_DOWN as c_int
+            | (1i32) << SDL_GAMEPAD_BUTTON_DPAD_LEFT as c_int,
+        (1i32) << SDL_GAMEPAD_BUTTON_DPAD_LEFT as c_int,
+        (1i32) << SDL_GAMEPAD_BUTTON_DPAD_UP as c_int
+            | (1i32) << SDL_GAMEPAD_BUTTON_DPAD_LEFT as c_int,
+        0i32,
+    ];
+    let mut match_state: int = (*ctx).match_state;
+    let mut data_length: ULONG = (*ctx).max_data_length;
+    let mut i: c_int = 0;
+    let nbuttons: c_int = (*joystick).nbuttons - (*ctx).guide_hack as c_int * 1i32;
+    let naxes: c_int = (*joystick).naxes - (*ctx).trigger_hack as c_int * 2i32;
+    let nhats: c_int = (*joystick).nhats;
+    let mut button_mask: u32 = 0u32;
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    if SDL_HidP_GetData
+        .unwrap_or_else(|| abort_process())(
+        HidP_Input,
+        (*ctx).data as PHIDP_DATA,
+        &raw mut data_length,
+        (*ctx).preparsed_data,
+        data as PCHAR,
+        size as ULONG,
+    ) != HIDP_STATUS_SUCCESS
+    {
+        return;
+    }
+    i = 0i32;
+    while i < nbuttons {
+        let item: *mut HIDP_DATA = GetData(
+            *(*ctx).button_indices.offset(i as isize),
+            (*ctx).data,
+            data_length,
+        );
+        if !item.is_null() && (*item).c2rust_unnamed.On as c_int != 0 {
+            button_mask |= ((1i32) << i) as u32;
+        }
+        i += 1;
+    }
+    i = 0i32;
+    while i < nbuttons {
+        if (i as u8 as usize)
+            < (core::mem::size_of::<[c_int; 10]>() as usize)
+                .wrapping_div(core::mem::size_of::<c_int>() as usize)
+        {
+            let button_bit: int = (1u64) << button_map[i as u8 as usize];
+            match_state = match_state & !button_bit
+                | button_bit
+                    .wrapping_mul(
+                        (button_mask & ((1i32) << i) as u32 != 0u32) as c_int as int,
+                    );
+        }
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            i as u8,
+            button_mask & ((1i32) << i) as u32 != 0u32,
+        );
+        i += 1;
+    }
+    i = 0i32;
+    while i < naxes {
+        let item_0: *mut HIDP_DATA = GetData(
+            *(*ctx).axis_indices.offset(i as isize),
+            (*ctx).data,
+            data_length,
+        );
+        if !item_0.is_null() {
+            let axis: i16 = ((*item_0).c2rust_unnamed.RawValue as u16 as c_int
+                - 0x8000i32) as i16;
+            if (i as u8 as c_int) < 4i32 {
+                match_state = match_state
+                    & !((0xfu64) << 4i32 * i as u8 as c_int + 16i32)
+                    | (axis as int & 0xf000u64) << 4i32 * i as u8 as c_int + 4i32;
+            }
+            SDL_SendJoystickAxis(timestamp, joystick, i as u8, axis);
+        }
+        i += 1;
+    }
+    i = 0i32;
+    while i < nhats {
+        let item_1: *mut HIDP_DATA = GetData(
+            *(*ctx).hat_indices.offset(i as isize),
+            (*ctx).data,
+            data_length,
+        );
+        if !item_1.is_null() {
+            let mut hat: u8 = SDL_HAT_CENTERED as u8;
+            let hat_states: [u8; 10] = [
+                SDL_HAT_CENTERED as u8,
+                SDL_HAT_UP as u8,
+                (SDL_HAT_UP | SDL_HAT_RIGHT) as u8,
+                SDL_HAT_RIGHT as u8,
+                (SDL_HAT_DOWN | SDL_HAT_RIGHT) as u8,
+                SDL_HAT_DOWN as u8,
+                (SDL_HAT_DOWN | SDL_HAT_LEFT) as u8,
+                SDL_HAT_LEFT as u8,
+                (SDL_HAT_UP | SDL_HAT_LEFT) as u8,
+                SDL_HAT_CENTERED as u8,
+            ];
+            let state: ULONG = (*item_1).c2rust_unnamed.RawValue as ULONG;
+            if (state as usize)
+                < (core::mem::size_of::<[u8; 10]>() as usize)
+                    .wrapping_div(core::mem::size_of::<u8>() as usize)
+            {
+                match_state = match_state
+                    & !((1i32) << SDL_GAMEPAD_BUTTON_DPAD_UP as c_int
+                        | (1i32) << SDL_GAMEPAD_BUTTON_DPAD_DOWN as c_int
+                        | (1i32) << SDL_GAMEPAD_BUTTON_DPAD_LEFT as c_int
+                        | (1i32) << SDL_GAMEPAD_BUTTON_DPAD_RIGHT as c_int) as int
+                    | hat_map[state as usize] as int;
+                hat = hat_states[state as usize];
+            }
+            SDL_SendJoystickHat(timestamp, joystick, i as u8, hat);
+        }
+        i += 1;
+    }
+    if (*ctx).trigger_hack {
+        let mut has_trigger_data: bool = false;
+        let left_trigger: c_int = (*joystick).naxes - 2i32;
+        let right_trigger: c_int = (*joystick).naxes - 1i32;
+        if !has_trigger_data && (*ctx).xinput_enabled as c_int != 0
+            && (*ctx).xinput_correlated as c_int != 0
+        {
+            has_trigger_data = true;
+        }
+        if !has_trigger_data && (*ctx).wgi_correlated as c_int != 0 {
+            has_trigger_data = true;
+        }
+        let item_2: *mut HIDP_DATA = GetData(
+            (*ctx).trigger_hack_index,
+            (*ctx).data,
+            data_length,
+        );
+        if !item_2.is_null() {
+            let value: i16 = ((*item_2).c2rust_unnamed.RawValue as u16 as c_int
+                - 0x8000i32) as i16;
+            let left_value: i16 = (if value as c_int > 0i32 {
+                value as c_int * 2i32 - 32767i32
+            } else {
+                SDL_MIN_SINT16 as c_int
+            }) as i16;
+            let right_value: i16 = (if (value as c_int) < 0i32 {
+                -(value as c_int) * 2i32 - 32769i32
+            } else {
+                SDL_MIN_SINT16 as c_int
+            }) as i16;
+            let match_axis: c_int = left_trigger + SDL_JOYSTICK_RAWINPUT_MATCH_COUNT
+                - (*joystick).naxes;
+            match_state = match_state & !((0xfu64) << 4i32 * match_axis + 16i32)
+                | (left_value as int & 0xf000u64) << 4i32 * match_axis + 4i32;
+            let match_axis_0: c_int = right_trigger + SDL_JOYSTICK_RAWINPUT_MATCH_COUNT
+                - (*joystick).naxes;
+            match_state = match_state & !((0xfu64) << 4i32 * match_axis_0 + 16i32)
+                | (right_value as int & 0xf000u64) << 4i32 * match_axis_0 + 4i32;
+            if !has_trigger_data {
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    left_trigger as u8,
+                    left_value,
+                );
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    right_trigger as u8,
+                    right_value,
+                );
+            }
+        }
+    }
+    if (*ctx).is_xinput {
+        (*ctx).match_state = match_state;
+        (*ctx).last_state_packet = SDL_GetTicks_REAL();
+    }
+}
+unsafe extern "C" fn RAWINPUT_UpdateOtherAPIs(mut *mut SDL_Joystick joystick) {
+    let mut ctx: *mut RAWINPUT_DeviceContext = (*joystick).hwdata
+        as *mut RAWINPUT_DeviceContext;
+    let mut has_trigger_data: bool = false;
+    let mut correlated: bool = false;
+    let mut match_state_xinput: WindowsMatchState = WindowsMatchState {
+        match_axes: [0; 6],
+        xinput_buttons: 0,
+        wgi_buttons: 0,
+        any_data: false,
+    };
+    let guide_button: c_int = (*joystick).nbuttons - 1i32;
+    let left_trigger: c_int = (*joystick).naxes - 2i32;
+    let right_trigger: c_int = (*joystick).naxes - 1i32;
+    let mut xinput_correlated: bool = false;
+    RAWINPUT_FillMatchState(&raw mut match_state_xinput, (*ctx).match_state);
+    xinput_correlated = (*ctx).xinput_correlated;
+    RAWINPUT_UpdateWindowsGamingInput();
+    if (*ctx).wgi_correlated as c_int != 0 && (*joystick).low_frequency_rumble == 0
+        && (*joystick).high_frequency_rumble == 0 && (*joystick).left_trigger_rumble == 0
+        && (*joystick).right_trigger_rumble == 0
+    {
+        if RAWINPUT_WindowsGamingInputSlotMatches(
+            &raw mut match_state_xinput,
+            (*ctx).wgi_slot as *mut WindowsGamingInputGamepadState,
+            xinput_correlated,
+        ) {
+            (*ctx).wgi_uncorrelate_count = 0u8;
+        } else {
+            (*ctx).wgi_uncorrelate_count = (*ctx).wgi_uncorrelate_count.wrapping_add(1);
+            if (*ctx).wgi_uncorrelate_count as c_int >= 5i32 {
+                RAWINPUT_MarkWindowsGamingInputSlotFree(
+                    (*ctx).wgi_slot as *mut WindowsGamingInputGamepadState,
+                );
+                (*ctx).wgi_correlated = false;
+                (*ctx).wgi_correlation_count = 0u8;
+                if (*ctx).guide_hack {
+                    SDL_SendJoystickButton(0u64, joystick, guide_button as u8, false);
+                }
+            }
+        }
+    }
+    if !(*ctx).wgi_correlated {
+        let mut new_correlation_count: u8 = 0u8;
+        if RAWINPUT_MissingWindowsGamingInputSlot() {
+            let mut correlation_id: u8 = 0u8;
+            let mut slot_idx: *mut WindowsGamingInputGamepadState = core::ptr::null_mut::<
+                WindowsGamingInputGamepadState,
+            >();
+            if RAWINPUT_GuessWindowsGamingInputSlot(
+                &raw mut match_state_xinput,
+                &raw mut correlation_id,
+                &raw mut slot_idx,
+                xinput_correlated,
+            ) {
+                if (*ctx).wgi_correlation_count as c_int != 0
+                    && (*ctx).wgi_slot == slot_idx
+                {
+                    if (*ctx).wgi_correlation_id as c_int + 1i32
+                        == correlation_id as c_int
+                    {
+                        new_correlation_count = ((*ctx).wgi_correlation_count as c_int
+                            + 1i32) as u8;
+                        if new_correlation_count as c_int == 2i32 {
+                            (*ctx).wgi_correlated = true;
+                            correlated = true;
+                            RAWINPUT_MarkWindowsGamingInputSlotUsed(
+                                (*ctx).wgi_slot as *mut WindowsGamingInputGamepadState,
+                                ctx,
+                            );
+                            if guide_button_candidate.joystick == joystick {
+                                guide_button_candidate.joystick = core::ptr::null_mut::<
+                                    SDL_Joystick,
+                                >();
+                            }
+                            if guide_button_candidate.last_joystick == joystick {
+                                guide_button_candidate.last_joystick = core::ptr::null_mut::<
+                                    SDL_Joystick,
+                                >();
+                            }
+                        }
+                    } else {
+                        new_correlation_count = 1u8;
+                    }
+                } else {
+                    new_correlation_count = 1u8;
+                    (*ctx).wgi_slot = slot_idx as *mut WindowsGamingInputGamepadState;
+                }
+                (*ctx).wgi_correlation_id = correlation_id;
+            }
+        }
+        (*ctx).wgi_correlation_count = new_correlation_count;
+    } else {
+        correlated = true;
+    }
+    if (*ctx).xinput_enabled {
+        RAWINPUT_UpdateXInput();
+        if (*ctx).xinput_correlated as c_int != 0
+            && (*joystick).low_frequency_rumble == 0
+            && (*joystick).high_frequency_rumble == 0
+        {
+            if RAWINPUT_XInputSlotMatches(
+                &raw mut match_state_xinput,
+                (*ctx).xinput_slot,
+            ) {
+                (*ctx).xinput_uncorrelate_count = 0u8;
+            } else {
+                (*ctx).xinput_uncorrelate_count = (*ctx)
+                    .xinput_uncorrelate_count
+                    .wrapping_add(1);
+                if (*ctx).xinput_uncorrelate_count as c_int >= 5i32 {
+                    RAWINPUT_MarkXInputSlotFree((*ctx).xinput_slot);
+                    (*ctx).xinput_correlated = false;
+                    (*ctx).xinput_correlation_count = 0u8;
+                    if (*ctx).guide_hack {
+                        SDL_SendJoystickButton(
+                            0u64,
+                            joystick,
+                            guide_button as u8,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+        if !(*ctx).xinput_correlated {
+            let mut new_correlation_count_0: u8 = 0u8;
+            if RAWINPUT_MissingXInputSlot() {
+                let mut correlation_id_0: u8 = 0u8;
+                let mut slot_idx_0: u8 = 0u8;
+                if RAWINPUT_GuessXInputSlot(
+                    &raw mut match_state_xinput,
+                    &raw mut correlation_id_0,
+                    &raw mut slot_idx_0,
+                ) {
+                    if (*ctx).xinput_correlation_count as c_int != 0
+                        && (*ctx).xinput_slot as c_int == slot_idx_0 as c_int
+                    {
+                        if (*ctx).xinput_correlation_id as c_int + 1i32
+                            == correlation_id_0 as c_int
+                        {
+                            new_correlation_count_0 = ((*ctx).xinput_correlation_count
+                                as c_int + 1i32) as u8;
+                            if new_correlation_count_0 as c_int == 2i32 {
+                                (*ctx).xinput_correlated = true;
+                                correlated = true;
+                                RAWINPUT_MarkXInputSlotUsed((*ctx).xinput_slot);
+                                if guide_button_candidate.joystick == joystick {
+                                    guide_button_candidate.joystick = core::ptr::null_mut::<
+                                        SDL_Joystick,
+                                    >();
+                                }
+                                if guide_button_candidate.last_joystick == joystick {
+                                    guide_button_candidate.last_joystick = core::ptr::null_mut::<
+                                        SDL_Joystick,
+                                    >();
+                                }
+                            }
+                        } else {
+                            new_correlation_count_0 = 1u8;
+                        }
+                    } else {
+                        new_correlation_count_0 = 1u8;
+                        (*ctx).xinput_slot = slot_idx_0;
+                    }
+                    (*ctx).xinput_correlation_id = correlation_id_0;
+                }
+            }
+            (*ctx).xinput_correlation_count = new_correlation_count_0;
+        } else {
+            correlated = true;
+        }
+    }
+    if !has_trigger_data && (*ctx).xinput_enabled as c_int != 0
+        && (*ctx).xinput_correlated as c_int != 0
+    {
+        RAWINPUT_UpdateXInput();
+        if xinput_state[(*ctx).xinput_slot as usize].connected {
+            let battery_info: *mut XINPUT_BATTERY_INFORMATION_EX = &raw mut (*(&raw mut xinput_state
+                as *mut SDL_rawinputjoystick_Layout_0)
+                .offset((*ctx).xinput_slot as isize))
+                .battery;
+            let mut timestamp: int = 0;
+            if (*ctx).guide_hack as c_int != 0 || (*ctx).trigger_hack as c_int != 0 {
+                timestamp = SDL_GetTicksNS_REAL();
+            } else {
+                timestamp = 0u64;
+            }
+            if (*ctx).guide_hack {
+                let down: bool = xinput_state[(*ctx).xinput_slot as usize]
+                    .state
+                    .Gamepad
+                    .wButtons as c_int & XINPUT_GAMEPAD_GUIDE != 0i32;
+                SDL_SendJoystickButton(timestamp, joystick, guide_button as u8, down);
+            }
+            if (*ctx).trigger_hack {
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    left_trigger as u8,
+                    (xinput_state[(*ctx).xinput_slot as usize].state.Gamepad.bLeftTrigger
+                        as c_int * 257i32 - 32768i32) as i16,
+                );
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    right_trigger as u8,
+                    (xinput_state[(*ctx).xinput_slot as usize]
+                        .state
+                        .Gamepad
+                        .bRightTrigger as c_int * 257i32 - 32768i32) as i16,
+                );
+            }
+            has_trigger_data = true;
+            let mut state: SDL_PowerState = SDL_POWERSTATE_UNKNOWN;
+            let mut percent: c_int = 0;
+            match (*battery_info).BatteryType as c_int {
+                BATTERY_TYPE_WIRED => {
+                    state = SDL_POWERSTATE_CHARGING;
+                }
+                BATTERY_TYPE_UNKNOWN | BATTERY_TYPE_DISCONNECTED => {
+                    state = SDL_POWERSTATE_UNKNOWN;
+                }
+                _ => {
+                    state = SDL_POWERSTATE_ON_BATTERY;
+                }
+            }
+            if state as c_int == SDL_POWERSTATE_ON_BATTERY as c_int
+                || state as c_int == SDL_POWERSTATE_CHARGING as c_int
+            {
+                match (*battery_info).BatteryLevel as c_int {
+                    BATTERY_LEVEL_EMPTY => {
+                        percent = 10i32;
+                    }
+                    BATTERY_LEVEL_LOW => {
+                        percent = 40i32;
+                    }
+                    BATTERY_LEVEL_MEDIUM => {
+                        percent = 70i32;
+                    }
+                    BATTERY_LEVEL_FULL | _ => {
+                        percent = 100i32;
+                    }
+                }
+            } else {
+                percent = -(1i32);
+            }
+            SDL_SendJoystickPowerInfo(joystick, state, percent);
+        }
+    }
+    if !has_trigger_data && (*ctx).wgi_correlated as c_int != 0 {
+        RAWINPUT_UpdateWindowsGamingInput();
+        if (*ctx).wgi_correlated {
+            let state_0: *mut __x_ABI_CWindows_CGaming_CInput_CGamepadReading = &raw mut (*(*ctx)
+                .wgi_slot)
+                .state;
+            let mut timestamp_0: int = 0;
+            if (*ctx).guide_hack as c_int != 0 || (*ctx).trigger_hack as c_int != 0 {
+                timestamp_0 = SDL_GetTicksNS_REAL();
+            } else {
+                timestamp_0 = 0u64;
+            }
+            if (*ctx).guide_hack {
+                let down_0: bool = (*state_0).Buttons as c_uint
+                    & GamepadButtons_GUIDE as c_uint != 0u32;
+                SDL_SendJoystickButton(
+                    timestamp_0,
+                    joystick,
+                    guide_button as u8,
+                    down_0,
+                );
+            }
+            if (*ctx).trigger_hack {
+                SDL_SendJoystickAxis(
+                    timestamp_0,
+                    joystick,
+                    left_trigger as u8,
+                    (((*state_0).LeftTrigger * SDL_MAX_UINT16 as c_int as DOUBLE)
+                        as c_int - 32768i32) as i16,
+                );
+                SDL_SendJoystickAxis(
+                    timestamp_0,
+                    joystick,
+                    right_trigger as u8,
+                    (((*state_0).RightTrigger * SDL_MAX_UINT16 as c_int as DOUBLE)
+                        as c_int - 32768i32) as i16,
+                );
+            }
+            has_trigger_data = true;
+        }
+    }
+    if !correlated {
+        if { guide_button_candidate.joystick }.is_null()
+            || (*ctx).last_state_packet != 0
+                && (guide_button_candidate.last_state_packet == 0
+                    || (*ctx).last_state_packet
+                        >= guide_button_candidate.last_state_packet)
+        {
+            guide_button_candidate.joystick = joystick;
+            guide_button_candidate.last_state_packet = (*ctx).last_state_packet;
+        }
+    }
+}
+unsafe extern "C" fn RAWINPUT_JoystickUpdate(*mut SDL_Joystick joystick) {
+    RAWINPUT_UpdateOtherAPIs(joystick);
+}
+unsafe extern "C" fn RAWINPUT_JoystickClose(mut *mut SDL_Joystick joystick) {
+    let ctx: *mut RAWINPUT_DeviceContext = (*joystick).hwdata
+        as *mut RAWINPUT_DeviceContext;
+    if guide_button_candidate.joystick == joystick {
+        guide_button_candidate.joystick = core::ptr::null_mut::<SDL_Joystick>();
+    }
+    if guide_button_candidate.last_joystick == joystick {
+        guide_button_candidate.last_joystick = core::ptr::null_mut::<SDL_Joystick>();
+    }
+    if !ctx.is_null() {
+        let mut device: *mut SDL_RAWINPUT_Device = core::ptr::null_mut::<
+            SDL_RAWINPUT_Device,
+        >();
+        xinput_device_change = true;
+        if (*ctx).xinput_enabled {
+            if (*ctx).xinput_correlated {
+                RAWINPUT_MarkXInputSlotFree((*ctx).xinput_slot);
+            }
+            WIN_UnloadXInputDLL();
+        }
+        RAWINPUT_QuitWindowsGamingInput(ctx);
+        device = (*ctx).device;
+        if !device.is_null() {
+            (*device).joystick = core::ptr::null_mut::<SDL_Joystick>();
+            RAWINPUT_ReleaseDevice(device);
+        }
+        SDL_free_REAL((*ctx).data as *mut c_void);
+        SDL_free_REAL((*ctx).button_indices as *mut c_void);
+        SDL_free_REAL((*ctx).axis_indices as *mut c_void);
+        SDL_free_REAL((*ctx).hat_indices as *mut c_void);
+        SDL_free_REAL(ctx as *mut c_void);
+        (*joystick).hwdata = core::ptr::null_mut::<joystick_hwdata>();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RAWINPUT_RegisterNotifications(HWND hWnd) -> bool {
+    let mut i: c_int = 0;
+    let mut rid: [RAWINPUTDEVICE; 1] = [tagRAWINPUTDEVICE {
+        usUsagePage: 0,
+        usUsage: 0,
+        dwFlags: 0,
+        hwndTarget: core::ptr::null_mut::<HWND__>(),
+    }; 1];
+    if !SDL_RAWINPUT_inited {
+        return true;
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[u16; 1]>() as usize)
+            .wrapping_div(core::mem::size_of::<u16>() as usize)
+    {
+        rid[i as usize].usUsagePage = USB_USAGEPAGE_GENERIC_DESKTOP as USHORT;
+        rid[i as usize].usUsage = subscribed_devices[i as usize] as USHORT;
+        rid[i as usize].dwFlags = (RIDEV_DEVNOTIFY | RIDEV_INPUTSINK) as DWORD;
+        rid[i as usize].hwndTarget = hWnd;
+        i += 1;
+    }
+    if RegisterRawInputDevices(
+        &raw mut rid as *mut RAWINPUTDEVICE as PCRAWINPUTDEVICE,
+        (core::mem::size_of::<[RAWINPUTDEVICE; 1]>() as usize)
+            .wrapping_div(core::mem::size_of::<RAWINPUTDEVICE>() as usize) as UINT,
+        core::mem::size_of::<RAWINPUTDEVICE>() as UINT,
+    ) == 0
+    {
+        return SDL_SetError_REAL(c"Couldn't register for raw input events".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RAWINPUT_UnregisterNotifications() -> bool {
+    let mut i: c_int = 0;
+    let mut rid: [RAWINPUTDEVICE; 1] = [tagRAWINPUTDEVICE {
+        usUsagePage: 0,
+        usUsage: 0,
+        dwFlags: 0,
+        hwndTarget: core::ptr::null_mut::<HWND__>(),
+    }; 1];
+    if !SDL_RAWINPUT_inited {
+        return true;
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[u16; 1]>() as usize)
+            .wrapping_div(core::mem::size_of::<u16>() as usize)
+    {
+        rid[i as usize].usUsagePage = USB_USAGEPAGE_GENERIC_DESKTOP as USHORT;
+        rid[i as usize].usUsage = subscribed_devices[i as usize] as USHORT;
+        rid[i as usize].dwFlags = RIDEV_REMOVE as DWORD;
+        rid[i as usize].hwndTarget = core::ptr::null_mut::<HWND__>();
+        i += 1;
+    }
+    if RegisterRawInputDevices(
+        &raw mut rid as *mut RAWINPUTDEVICE as PCRAWINPUTDEVICE,
+        (core::mem::size_of::<[RAWINPUTDEVICE; 1]>() as usize)
+            .wrapping_div(core::mem::size_of::<RAWINPUTDEVICE>() as usize) as UINT,
+        core::mem::size_of::<RAWINPUTDEVICE>() as UINT,
+    ) == 0
+    {
+        return SDL_SetError_REAL(c"Couldn't unregister for raw input events".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RAWINPUT_WindowProc(
+    HWND hWnd,
+    UINT msg,
+    WPARAM wParam,
+    LPARAM lParam,
+) -> LRESULT {
+    let mut result: LRESULT = -(1i32) as LRESULT;
+    if SDL_RAWINPUT_inited {
+        SDL_LockJoysticks_REAL();
+        match msg {
+            254 => {
+                let hDevice: HANDLE = lParam as HANDLE;
+                match wParam {
+                    1 => {
+                        RAWINPUT_AddDevice(hDevice);
+                    }
+                    2 => {
+                        let mut device: *mut SDL_RAWINPUT_Device = RAWINPUT_DeviceFromHandle(
+                            hDevice,
+                        );
+                        if !device.is_null() {
+                            RAWINPUT_DelDevice(device, true);
+                        }
+                    }
+                    _ => {}
+                }
+                result = 0 as LRESULT;
+            }
+            255 => {
+                let mut data: [u8; 100] = [0; 100];
+                let mut buffer_size: UINT = (core::mem::size_of::<[u8; 100]>() as usize)
+                    .wrapping_div(core::mem::size_of::<u8>() as usize) as UINT;
+                if GetRawInputData(
+                    lParam as HRAWINPUT,
+                    RID_INPUT as UINT,
+                    &raw mut data as *mut u8 as LPVOID,
+                    &raw mut buffer_size,
+                    core::mem::size_of::<RAWINPUTHEADER>() as UINT,
+                ) as c_int > 0i32
+                {
+                    let mut raw_input: PRAWINPUT = &raw mut data as *mut u8 as PRAWINPUT;
+                    let device_0: *mut SDL_RAWINPUT_Device = RAWINPUT_DeviceFromHandle(
+                        (*raw_input).header.hDevice,
+                    );
+                    if !device_0.is_null() {
+                        let joystick: *mut SDL_Joystick = (*device_0).joystick;
+                        if !joystick.is_null() {
+                            RAWINPUT_HandleStatePacket(
+                                joystick,
+                                &raw mut (*raw_input).data.hid.bRawData as *mut u8,
+                                (*raw_input).data.hid.dwSizeHid as c_int,
+                            );
+                        }
+                    }
+                }
+                result = 0 as LRESULT;
+            }
+            _ => {}
+        }
+        SDL_UnlockJoysticks_REAL();
+    }
+    if result >= 0 as LRESULT {
+        return result;
+    }
+    return CallWindowProcW(
+        some(
+            DefWindowProcW as unsafe extern "C" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT,
+        ),
+        hWnd,
+        msg,
+        wParam,
+        lParam,
+    );
+}
+unsafe extern "C" fn RAWINPUT_JoystickQuit() {
+    if !SDL_RAWINPUT_inited {
+        return;
+    }
+    RAWINPUT_RemoveDevices();
+    WIN_UnloadHIDDLL();
+    SDL_RAWINPUT_inited = false;
+}
+unsafe extern "C" fn RAWINPUT_JoystickGetGamepadMapping(
+    c_int device_index,
+    *mut SDL_GamepadMapping out,
+) -> bool {
+    return false;
+}
+#[unsafe(no_mangle)]
+pub static mut SDL_RAWINPUT_JoystickDriver: SDL_JoystickDriver = unsafe {
+    SDL_JoystickDriver {
+        Init: some(RAWINPUT_JoystickInit as unsafe extern "C" fn() -> bool),
+        GetCount: some(RAWINPUT_JoystickGetCount as unsafe extern "C" fn() -> c_int),
+        Detect: some(RAWINPUT_JoystickDetect as unsafe extern "C" fn()),
+        IsDevicePresent: some(
+            RAWINPUT_JoystickIsDevicePresent
+                as unsafe extern "C" fn(u16, u16, u16, *const c_char) -> bool,
+        ),
+        GetDeviceName: some(
+            RAWINPUT_JoystickGetDeviceName
+                as unsafe extern "C" fn(c_int) -> *const c_char,
+        ),
+        GetDevicePath: some(
+            RAWINPUT_JoystickGetDevicePath
+                as unsafe extern "C" fn(c_int) -> *const c_char,
+        ),
+        GetDeviceSteamVirtualGamepadSlot: some(
+            RAWINPUT_JoystickGetDeviceSteamVirtualGamepadSlot
+                as unsafe extern "C" fn(c_int) -> c_int,
+        ),
+        GetDevicePlayerIndex: some(
+            RAWINPUT_JoystickGetDevicePlayerIndex as unsafe extern "C" fn(c_int) -> c_int,
+        ),
+        SetDevicePlayerIndex: some(
+            RAWINPUT_JoystickSetDevicePlayerIndex as unsafe extern "C" fn(c_int, c_int),
+        ),
+        GetDeviceGUID: some(
+            RAWINPUT_JoystickGetDeviceGUID as unsafe extern "C" fn(c_int) -> SDL_GUID,
+        ),
+        GetDeviceInstanceID: some(
+            RAWINPUT_JoystickGetDeviceInstanceID
+                as unsafe extern "C" fn(c_int) -> SDL_JoystickID,
+        ),
+        Open: some(
+            RAWINPUT_JoystickOpen
+                as unsafe extern "C" fn(*mut SDL_Joystick, c_int) -> bool,
+        ),
+        Rumble: some(
+            RAWINPUT_JoystickRumble
+                as unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+        ),
+        RumbleTriggers: some(
+            RAWINPUT_JoystickRumbleTriggers
+                as unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+        ),
+        SetLED: some(
+            RAWINPUT_JoystickSetLED
+                as unsafe extern "C" fn(*mut SDL_Joystick, u8, u8, u8) -> bool,
+        ),
+        SendEffect: some(
+            RAWINPUT_JoystickSendEffect
+                as unsafe extern "C" fn(*mut SDL_Joystick, *const c_void, c_int) -> bool,
+        ),
+        SetSensorsEnabled: some(
+            RAWINPUT_JoystickSetSensorsEnabled
+                as unsafe extern "C" fn(*mut SDL_Joystick, bool) -> bool,
+        ),
+        Update: some(RAWINPUT_JoystickUpdate as unsafe extern "C" fn(*mut SDL_Joystick)),
+        Close: some(RAWINPUT_JoystickClose as unsafe extern "C" fn(*mut SDL_Joystick)),
+        Quit: some(RAWINPUT_JoystickQuit as unsafe extern "C" fn()),
+        GetGamepadMapping: some(
+            RAWINPUT_JoystickGetGamepadMapping
+                as unsafe extern "C" fn(c_int, *mut SDL_GamepadMapping) -> bool,
+        ),
+    }
+};

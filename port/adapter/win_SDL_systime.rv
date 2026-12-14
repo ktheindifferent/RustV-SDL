@@ -1,0 +1,282 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/time/windows/SDL_systime.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_TimeToWindows_REAL(
+        SDL_Time ticks,
+        *mut u32 dwLowDateTime,
+        *mut u32 dwHighDateTime,
+    );
+    fn SDL_TimeFromWindows_REAL(u32 dwLowDateTime, u32 dwHighDateTime) -> SDL_Time;
+    fn GetLastError() -> DWORD;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime);
+    fn SystemTimeToTzSpecificLocalTime(
+        *const TIME_ZONE_INFORMATION lpTimeZoneInformation,
+        *const SYSTEMTIME lpUniversalTime,
+        LPSYSTEMTIME lpLocalTime,
+    ) -> WINBOOL;
+    fn FileTimeToSystemTime(
+        *const FILETIME lpFileTime,
+        LPSYSTEMTIME lpSystemTime,
+    ) -> WINBOOL;
+    fn SystemTimeToFileTime(
+        *const SYSTEMTIME lpSystemTime,
+        LPFILETIME lpFileTime,
+    ) -> WINBOOL;
+    fn GetLocaleInfoW(
+        LCID Locale,
+        LCTYPE LCType,
+        LPWSTR lpLCData,
+        c_int cchData,
+    ) -> c_int;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_DateTime {
+    pub c_int year,
+    pub c_int month,
+    pub c_int day,
+    pub c_int hour,
+    pub c_int minute,
+    pub c_int second,
+    pub c_int nanosecond,
+    pub c_int day_of_week,
+    pub c_int utc_offset,
+}
+pub type SDL_DateFormat = c_uint;
+pub const SDL_DATE_FORMAT_MMDDYYYY: SDL_DateFormat = 2;
+pub const SDL_DATE_FORMAT_DDMMYYYY: SDL_DateFormat = 1;
+pub const SDL_DATE_FORMAT_YYYYMMDD: SDL_DateFormat = 0;
+pub type SDL_TimeFormat = c_uint;
+pub const SDL_TIME_FORMAT_12HR: SDL_TimeFormat = 1;
+pub const SDL_TIME_FORMAT_24HR: SDL_TimeFormat = 0;
+pub type pfnGetSystemTimePreciseAsFileTime = option<unsafe extern "C" fn(*mut FILETIME)>;
+pub type SYSTEMTIME = _SYSTEMTIME;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _SYSTEMTIME {
+    pub WORD wYear,
+    pub WORD wMonth,
+    pub WORD wDayOfWeek,
+    pub WORD wDay,
+    pub WORD wHour,
+    pub WORD wMinute,
+    pub WORD wSecond,
+    pub WORD wMilliseconds,
+}
+pub type TIME_ZONE_INFORMATION = _TIME_ZONE_INFORMATION;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _TIME_ZONE_INFORMATION {
+    pub LONG Bias,
+    pub [WCHAR; 32] StandardName,
+    pub SYSTEMTIME StandardDate,
+    pub LONG StandardBias,
+    pub [WCHAR; 32] DaylightName,
+    pub SYSTEMTIME DaylightDate,
+    pub LONG DaylightBias,
+}
+pub type LPSYSTEMTIME = *mut _SYSTEMTIME;
+pub const LOCALE_SSHORTDATE: c_int = 0x1fi32;
+pub const LOCALE_STIMEFORMAT: c_int = 0x1003i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetSystemTimeLocalePreferences(
+    mut *mut SDL_DateFormat df,
+    mut *mut SDL_TimeFormat tf,
+) {
+    let mut str: [WCHAR; 80] = [0; 80];
+    if !df.is_null()
+        && GetLocaleInfoW(
+            LOCALE_USER_DEFAULT,
+            LOCALE_SSHORTDATE as LCTYPE,
+            &raw mut str as LPWSTR,
+            (core::mem::size_of::<[WCHAR; 80]>() as usize)
+                .wrapping_div(core::mem::size_of::<WCHAR>() as usize) as c_int,
+        ) != 0
+    {
+        let mut s: LPWSTR = &raw mut str as LPWSTR;
+        while *s != 0 {
+            let fresh0 = s;
+            s = s.offset(1);
+            match *fresh0 as c_int {
+                121 => {
+                    *df = SDL_DATE_FORMAT_YYYYMMDD;
+                    break;
+                }
+                100 => {
+                    *df = SDL_DATE_FORMAT_DDMMYYYY;
+                    break;
+                }
+                77 => {
+                    *df = SDL_DATE_FORMAT_MMDDYYYY;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !tf.is_null()
+        && GetLocaleInfoW(
+            LOCALE_USER_DEFAULT,
+            LOCALE_STIMEFORMAT as LCTYPE,
+            &raw mut str as LPWSTR,
+            (core::mem::size_of::<[WCHAR; 80]>() as usize)
+                .wrapping_div(core::mem::size_of::<WCHAR>() as usize) as c_int,
+        ) != 0
+    {
+        let mut s_0: LPWSTR = &raw mut str as LPWSTR;
+        while *s_0 != 0 {
+            let fresh1 = s_0;
+            s_0 = s_0.offset(1);
+            match *fresh1 as c_int {
+                72 => {
+                    *tf = SDL_TIME_FORMAT_24HR;
+                    return;
+                }
+                104 => {
+                    *tf = SDL_TIME_FORMAT_12HR;
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetCurrentTime_REAL(mut *mut SDL_Time ticks) -> bool {
+    let mut ft: FILETIME = _FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    if ticks.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"ticks".as_ptr(),
+        );
+    }
+    // The two kernel32 entry points share an ABI and remain loaded for
+    // the lifetime of the process. Publish a single resolved implementation.
+    use core::sync::atomic::{AtomicPtr, Ordering};
+    static CLOCK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+    let mut address = CLOCK.load(Ordering::Acquire);
+    if address.is_null() {
+        address = GetSystemTimeAsFileTime as *mut c_void;
+        let kernel = GetModuleHandleW(wide!("kernel32.dll"));
+        if !kernel.is_null() {
+            if let some(precise) = GetProcAddress(kernel, c"GetSystemTimePreciseAsFileTime".as_ptr()) {
+                address = precise as *mut c_void;
+            }
+        }
+        CLOCK.store(address, Ordering::Release);
+    }
+    let read_time = core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut FILETIME)>(address);
+    read_time(&raw mut ft);
+    *ticks = SDL_TimeFromWindows_REAL(ft.dwLowDateTime as u32, ft.dwHighDateTime as u32);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TimeToDateTime_REAL(
+    SDL_Time ticks,
+    mut *mut SDL_DateTime dt,
+    bool localTime,
+) -> bool {
+    let mut ft: FILETIME = _FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut local_ft: FILETIME = _FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut utc_st: SYSTEMTIME = _SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    let mut local_st: SYSTEMTIME = _SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    let mut st: *mut SYSTEMTIME = core::ptr::null_mut::<SYSTEMTIME>();
+    let mut low: u32 = 0;
+    let mut high: u32 = 0;
+    if dt.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"dt".as_ptr());
+    }
+    SDL_TimeToWindows_REAL(ticks, &raw mut low, &raw mut high);
+    ft.dwLowDateTime = low as DWORD;
+    ft.dwHighDateTime = high as DWORD;
+    if FileTimeToSystemTime(&raw mut ft, &raw mut utc_st) != 0 {
+        if localTime {
+            if SystemTimeToTzSpecificLocalTime(
+                core::ptr::null::<TIME_ZONE_INFORMATION>(),
+                &raw mut utc_st,
+                &raw mut local_st,
+            ) != 0
+            {
+                SystemTimeToFileTime(&raw mut local_st, &raw mut local_ft);
+                let local_ticks: SDL_Time = SDL_TimeFromWindows_REAL(
+                    local_ft.dwLowDateTime as u32,
+                    local_ft.dwHighDateTime as u32,
+                ) as SDL_Time;
+                (*dt).utc_offset = ((local_ticks - ticks)
+                    / SDL_NS_PER_SECOND as SDL_Time) as c_int;
+                st = &raw mut local_st;
+            }
+        } else {
+            (*dt).utc_offset = 0i32;
+            st = &raw mut utc_st;
+        }
+        if !st.is_null() {
+            (*dt).year = (*st).wYear as c_int;
+            (*dt).month = (*st).wMonth as c_int;
+            (*dt).day = (*st).wDay as c_int;
+            (*dt).hour = (*st).wHour as c_int;
+            (*dt).minute = (*st).wMinute as c_int;
+            (*dt).second = (*st).wSecond as c_int;
+            (*dt).nanosecond = (ticks % SDL_NS_PER_SECOND as SDL_Time) as c_int;
+            (*dt).day_of_week = (*st).wDayOfWeek as c_int;
+            return true;
+        }
+    }
+    return SDL_SetError_REAL(
+        c"SDL_DateTime conversion failed (%lu)".as_ptr(),
+        GetLastError(),
+    );
+}

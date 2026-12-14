@@ -1,0 +1,2824 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/windows/SDL_windowskeyboard.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct SDL_Renderer {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn memmove(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_abs_REAL(c_int x) -> c_int;
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_wcslcpy_REAL(*mut wchar_t dst, *const wchar_t src, usize maxlen) -> usize;
+    fn SDL_wcslcat_REAL(*mut wchar_t dst, *const wchar_t src, usize maxlen) -> usize;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_asprintf_REAL(*mut *mut c_char strp, *const c_char fmt, ...) -> c_int;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_ClearError_REAL() -> bool;
+    fn SDL_SetScancodeName_REAL(SDL_Scancode scancode, *const c_char name) -> bool;
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_LoadObject_REAL(*const c_char sofile) -> *mut SDL_SharedObject;
+    fn SDL_LoadFunction_REAL(
+        *mut SDL_SharedObject handle,
+        *const c_char name,
+    ) -> SDL_FunctionPointer;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+    fn GetKeyboardLayout(DWORD idThread) -> HKL;
+    fn GetKeyState(c_int nVirtKey) -> SHORT;
+    fn GetKeyboardState(PBYTE lpKeyState) -> WINBOOL;
+    fn ToUnicode(
+        UINT wVirtKey,
+        UINT wScanCode,
+        *const BYTE lpKeyState,
+        LPWSTR pwszBuff,
+        c_int cchBuff,
+        UINT wFlags,
+    ) -> c_int;
+    fn MapVirtualKeyW(UINT uCode, UINT uMapType) -> UINT;
+    fn CompareStringA(
+        LCID Locale,
+        DWORD dwCmpFlags,
+        PCNZCH lpString1,
+        c_int cchCount1,
+        PCNZCH lpString2,
+        c_int cchCount2,
+    ) -> c_int;
+    fn GetFileVersionInfoSizeA(LPCSTR lptstrFilename, LPDWORD lpdwHandle) -> DWORD;
+    fn GetFileVersionInfoA(
+        LPCSTR lptstrFilename,
+        DWORD dwHandle,
+        DWORD dwLen,
+        LPVOID lpData,
+    ) -> WINBOOL;
+    fn VerQueryValueA(
+        LPCVOID pBlock,
+        LPCSTR lpSubBlock,
+        *mut LPVOID lplpBuffer,
+        PUINT puLen,
+    ) -> WINBOOL;
+    fn ImmGetIMEFileNameA(HKL _, LPSTR _, UINT uBufLen) -> UINT;
+    fn ImmGetContext(HWND _) -> HIMC;
+    fn ImmReleaseContext(HWND _, HIMC _) -> WINBOOL;
+    fn ImmAssociateContext(HWND _, HIMC _) -> HIMC;
+    fn ImmGetCompositionStringW(HIMC _, DWORD _, LPVOID _, DWORD _) -> LONG;
+    fn ImmSetCompositionStringW(
+        HIMC _,
+        DWORD dwIndex,
+        LPVOID lpComp,
+        DWORD _,
+        LPVOID lpRead,
+        DWORD _,
+    ) -> WINBOOL;
+    fn ImmGetCandidateListW(
+        HIMC _,
+        DWORD deIndex,
+        LPCANDIDATELIST _,
+        DWORD dwBufLen,
+    ) -> DWORD;
+    fn ImmGetCompositionFontW(HIMC _, LPLOGFONTW _) -> WINBOOL;
+    fn ImmNotifyIME(HIMC _, DWORD dwAction, DWORD dwIndex, DWORD dwValue) -> WINBOOL;
+    fn ImmSetCompositionWindow(HIMC _, LPCOMPOSITIONFORM _) -> WINBOOL;
+    fn ImmSetCandidateWindow(HIMC _, LPCANDIDATEFORM _) -> WINBOOL;
+    fn SDL_CreateKeymap(bool auto_release) -> *mut SDL_Keymap;
+    fn SDL_SetKeymapEntry(
+        *mut SDL_Keymap keymap,
+        SDL_Scancode scancode,
+        SDL_Keymod modstate,
+        SDL_Keycode keycode,
+    );
+    fn SDL_GetKeymapKeycode(
+        *mut SDL_Keymap keymap,
+        SDL_Scancode scancode,
+        SDL_Keymod modstate,
+    ) -> SDL_Keycode;
+    fn SDL_DestroyKeymap(*mut SDL_Keymap keymap);
+    fn SDL_SetKeymap(*mut SDL_Keymap keymap, bool send_event);
+    fn SDL_SendKeyboardText(*const c_char text);
+    fn SDL_SendEditingText(*const c_char text, c_int start, c_int length);
+    fn SDL_SendEditingTextCandidates(
+        *mut *mut c_char candidates,
+        c_int num_candidates,
+        c_int selected_candidate,
+        bool horizontal,
+    );
+    fn SDL_ToggleModState(SDL_Keymod modstate, bool toggle);
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Window {
+    pub SDL_WindowID id,
+    pub *mut c_char title,
+    pub *mut SDL_Surface icon,
+    pub c_int x,
+    pub c_int y,
+    pub c_int w,
+    pub c_int h,
+    pub c_int min_w,
+    pub c_int min_h,
+    pub c_int max_w,
+    pub c_int max_h,
+    pub c_float min_aspect,
+    pub c_float max_aspect,
+    pub c_int last_pixel_w,
+    pub c_int last_pixel_h,
+    pub SDL_WindowFlags flags,
+    pub SDL_WindowFlags pending_flags,
+    pub c_float display_scale,
+    pub bool external_graphics_context,
+    pub bool fullscreen_exclusive,
+    pub SDL_DisplayID last_fullscreen_exclusive_display,
+    pub SDL_DisplayID displayID,
+    pub SDL_DisplayID pending_displayID,
+    pub SDL_Rect windowed,
+    pub SDL_Rect floating,
+    pub SDL_Rect pending,
+    pub bool tiled,
+    pub bool undefined_x,
+    pub bool undefined_y,
+    pub SDL_DisplayMode requested_fullscreen_mode,
+    pub SDL_DisplayMode current_fullscreen_mode,
+    pub SDL_HDROutputProperties HDR,
+    pub c_float opacity,
+    pub *mut SDL_Surface surface,
+    pub bool surface_valid,
+    pub bool is_hiding,
+    pub bool restore_on_show,
+    pub bool last_position_pending,
+    pub bool last_size_pending,
+    pub bool update_fullscreen_on_display_changed,
+    pub bool constrain_popup,
+    pub bool is_destroying,
+    pub bool is_dropping,
+    pub c_int safe_inset_left,
+    pub c_int safe_inset_right,
+    pub c_int safe_inset_top,
+    pub c_int safe_inset_bottom,
+    pub SDL_Rect safe_rect,
+    pub SDL_PropertiesID text_input_props,
+    pub bool text_input_active,
+    pub SDL_Rect text_input_rect,
+    pub c_int text_input_cursor,
+    pub SDL_Rect mouse_rect,
+    pub SDL_HitTest hit_test,
+    pub *mut c_void hit_test_data,
+    pub SDL_ProgressState progress_state,
+    pub c_float progress_value,
+    pub SDL_PropertiesID props,
+    pub c_int num_renderers,
+    pub *mut *mut SDL_Renderer renderers,
+    pub *mut SDL_WindowData internal,
+    pub *mut SDL_Window keyboard_focus,
+    pub *mut SDL_Window prev,
+    pub *mut SDL_Window next,
+    pub *mut SDL_Window parent,
+    pub *mut SDL_Window first_child,
+    pub *mut SDL_Window prev_sibling,
+    pub *mut SDL_Window next_sibling,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_WindowData {
+    pub *mut SDL_Window window,
+    pub HWND hwnd,
+    pub HWND parent,
+    pub HDC hdc,
+    pub HDC mdc,
+    pub HINSTANCE hinstance,
+    pub HBITMAP hbm,
+    pub HICON hicon,
+    pub WNDPROC wndproc,
+    pub HHOOK keyboard_hook,
+    pub WPARAM mouse_button_flags,
+    pub LPARAM last_pointer_update,
+    pub WCHAR high_surrogate,
+    pub bool initializing,
+    pub bool expected_resize,
+    pub bool in_border_change,
+    pub bool in_title_click,
+    pub u8 focus_click_pending,
+    pub bool postpone_clipcursor,
+    pub bool clipcursor_queued,
+    pub bool windowed_mode_was_maximized,
+    pub bool in_window_deactivation,
+    pub bool force_ws_maximizebox,
+    pub bool disable_move_size_events,
+    pub bool showing_window,
+    pub c_int in_modal_loop,
+    pub c_int last_modal_width,
+    pub c_int last_modal_height,
+    pub RECT initial_size_rect,
+    pub RECT cursor_clipped_rect,
+    pub RECT cursor_ctrlock_rect,
+    pub bool mouse_tracked,
+    pub bool destroy_parent_with_window,
+    pub *mut WCHAR ICMFileName,
+    pub SDL_WindowEraseBackgroundMode hint_erase_background_mode,
+    pub bool taskbar_button_created,
+    pub *mut SDL_VideoData videodata,
+    pub EGLSurface egl_surface,
+    pub UINT copybits_flag,
+    pub *mut SDLDropTarget drop_target,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDLDropTarget {
+    pub *mut *mut c_void lpVtbl,
+    pub c_int refcount,
+    pub *mut SDL_Window window,
+    pub HWND hwnd,
+    pub UINT format_text,
+    pub UINT format_file,
+}
+pub type SDL_HitTest = option<
+    unsafe extern "C" fn(
+        *mut SDL_Window,
+        *const SDL_Point,
+        *mut c_void,
+    ) -> SDL_HitTestResult,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_MessageBoxData {
+    pub SDL_MessageBoxFlags flags,
+    pub *mut SDL_Window window,
+    pub *const c_char title,
+    pub *const c_char message,
+    pub c_int numbuttons,
+    pub *const SDL_MessageBoxButtonData buttons,
+    pub *const SDL_MessageBoxColorScheme colorScheme,
+}
+pub type PCNZCH = *const CHAR;
+pub type LPLOGFONTW = *mut tagLOGFONTW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct tagVS_FIXEDFILEINFO {
+    pub DWORD dwSignature,
+    pub DWORD dwStrucVersion,
+    pub DWORD dwFileVersionMS,
+    pub DWORD dwFileVersionLS,
+    pub DWORD dwProductVersionMS,
+    pub DWORD dwProductVersionLS,
+    pub DWORD dwFileFlagsMask,
+    pub DWORD dwFileFlags,
+    pub DWORD dwFileOS,
+    pub DWORD dwFileType,
+    pub DWORD dwFileSubtype,
+    pub DWORD dwFileDateMS,
+    pub DWORD dwFileDateLS,
+}
+pub type VS_FIXEDFILEINFO = tagVS_FIXEDFILEINFO;
+pub type LPCOMPOSITIONFORM = *mut tagCOMPOSITIONFORM;
+pub type LPCANDIDATEFORM = *mut tagCANDIDATEFORM;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct tagCANDIDATELIST {
+    pub DWORD dwSize,
+    pub DWORD dwStyle,
+    pub DWORD dwCount,
+    pub DWORD dwSelection,
+    pub DWORD dwPageStart,
+    pub DWORD dwPageSize,
+    pub [DWORD; 1] dwOffset,
+}
+pub type LPCANDIDATELIST = *mut tagCANDIDATELIST;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_VideoDisplay {
+    pub SDL_DisplayID id,
+    pub *mut c_char name,
+    pub c_int max_fullscreen_modes,
+    pub c_int num_fullscreen_modes,
+    pub *mut SDL_DisplayMode fullscreen_modes,
+    pub SDL_DisplayMode desktop_mode,
+    pub *const SDL_DisplayMode current_mode,
+    pub SDL_DisplayOrientation natural_orientation,
+    pub SDL_DisplayOrientation current_orientation,
+    pub c_float content_scale,
+    pub SDL_HDROutputProperties HDR,
+    pub bool fullscreen_active,
+    pub *mut SDL_Window fullscreen_window,
+    pub *mut SDL_VideoDevice device,
+    pub SDL_PropertiesID props,
+    pub *mut SDL_DisplayData internal,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_VideoDevice {
+    pub *const c_char name,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> VideoInit,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> VideoQuit,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> ResetTouch,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> RefreshDisplays,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_Rect,
+        ) -> bool,
+    > GetDisplayBounds,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_Rect,
+        ) -> bool,
+    > GetDisplayUsableBounds,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_VideoDisplay) -> bool,
+    > GetDisplayModes,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_DisplayMode,
+        ) -> bool,
+    > SetDisplayMode,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_PropertiesID,
+        ) -> bool,
+    > CreateSDLWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowTitle,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Surface,
+        ) -> bool,
+    > SetWindowIcon,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SetWindowPosition,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowMinimumSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowMaximumSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowAspectRatio,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+        ) -> bool,
+    > GetWindowBordersSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> c_float,
+    > GetWindowContentScale,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut c_int,
+            *mut c_int,
+        ),
+    > GetWindowSizeInPixels,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, c_float) -> bool,
+    > SetWindowOpacity,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Window,
+        ) -> bool,
+    > SetWindowParent,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowModal,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> ShowWindow,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> HideWindow,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> RaiseWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > MaximizeWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > MinimizeWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > RestoreWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowBordered,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowResizable,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowAlwaysOnTop,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_VideoDisplay,
+            SDL_FullscreenOp,
+        ) -> SDL_FullscreenResult,
+    > SetWindowFullscreen,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut usize,
+        ) -> *mut c_void,
+    > GetWindowICCProfile,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_DisplayID,
+    > GetDisplayForWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SetWindowMouseRect,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowMouseGrab,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowKeyboardGrab,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > DestroyWindow,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_PixelFormat,
+            *mut *mut c_void,
+            *mut c_int,
+        ) -> bool,
+    > CreateWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, c_int) -> bool,
+    > SetWindowFramebufferVSync,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, *mut c_int) -> bool,
+    > GetWindowFramebufferVSync,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *const SDL_Rect,
+            c_int,
+        ) -> bool,
+    > UpdateWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > DestroyWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > OnWindowEnter,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Surface,
+        ) -> bool,
+    > UpdateWindowShape,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_FlashOperation,
+        ) -> bool,
+    > FlashWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > ApplyWindowProgress,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowFocusable,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowFillDocument,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SyncWindow,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_WindowFlags,
+        ) -> bool,
+    > ReconfigureWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > GL_LoadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> SDL_FunctionPointer,
+    > GL_GetProcAddress,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> GL_UnloadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_GLContext,
+    > GL_CreateContext,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_GLContext,
+        ) -> bool,
+    > GL_MakeCurrent,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_EGLSurface,
+    > GL_GetEGLSurface,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool,
+    > GL_SetSwapInterval,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool,
+    > GL_GetSwapInterval,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > GL_SwapWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool,
+    > GL_DestroyContext,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int, *mut c_int, *mut c_int),
+    > GL_DefaultProfileConfig,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > Vulkan_LoadLibrary,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> Vulkan_UnloadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut u32) -> *const *const c_char,
+    > Vulkan_GetInstanceExtensions,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            VkInstance,
+            *const VkAllocationCallbacks,
+            *mut VkSurfaceKHR,
+        ) -> bool,
+    > Vulkan_CreateSurface,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            VkInstance,
+            VkSurfaceKHR,
+            *const VkAllocationCallbacks,
+        ),
+    > Vulkan_DestroySurface,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            VkInstance,
+            VkPhysicalDevice,
+            u32,
+        ) -> bool,
+    > Vulkan_GetPresentationSupport,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_MetalView,
+    > Metal_CreateView,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_MetalView),
+    > Metal_DestroyView,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_MetalView) -> *mut c_void,
+    > Metal_GetLayer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, i64) -> c_int,
+    > WaitEventTimeout,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SendWakeupEvent,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> PumpEvents,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> SuspendScreenSaver,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_PropertiesID,
+        ) -> bool,
+    > StartTextInput,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > StopTextInput,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > UpdateTextInputArea,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > ClearComposition,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    > HasScreenKeyboardSupport,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, SDL_PropertiesID),
+    > ShowScreenKeyboard,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > HideScreenKeyboard,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, SDL_PropertiesID),
+    > SetTextInputProperties,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut usize) -> *const *const c_char,
+    > GetTextMimeTypes,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> SetClipboardData,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *const c_char,
+            *mut usize,
+        ) -> *mut c_void,
+    > GetClipboardData,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > HasClipboardData,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > SetClipboardText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char,
+    > GetClipboardText,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> HasClipboardText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > SetPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char,
+    > GetPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    > HasPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *const SDL_MessageBoxData,
+            *mut c_int,
+        ) -> bool,
+    > ShowMessageBox,
+    pub option<unsafe extern "C" fn(*mut SDL_Window, bool) -> bool> SetWindowHitTest,
+    pub option<unsafe extern "C" fn(*mut SDL_Window, bool)> AcceptDragAndDrop,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Window, c_int, c_int),
+    > ShowWindowSystemMenu,
+    pub SDL_ThreadID thread,
+    pub bool checked_texture_framebuffer,
+    pub bool is_dummy,
+    pub bool suspend_screensaver,
+    pub *mut c_void wakeup_window,
+    pub c_int num_displays,
+    pub *mut *mut SDL_VideoDisplay displays,
+    pub SDL_Rect desktop_bounds,
+    pub *mut SDL_Window windows,
+    pub *mut SDL_Window grabbed_window,
+    pub u32 clipboard_sequence,
+    pub SDL_ClipboardDataCallback clipboard_callback,
+    pub SDL_ClipboardCleanupCallback clipboard_cleanup,
+    pub *mut c_void clipboard_userdata,
+    pub *mut *mut c_char clipboard_mime_types,
+    pub usize num_clipboard_mime_types,
+    pub *mut c_char primary_selection_text,
+    pub bool setting_display_mode,
+    pub u32 device_caps,
+    pub SDL_SystemTheme system_theme,
+    pub bool screen_keyboard_shown,
+    pub bool is_quitting,
+    pub SDL_VideoDevice_GlConfig gl_config,
+    pub SDL_EGLAttribArrayCallback egl_platformattrib_callback,
+    pub SDL_EGLIntArrayCallback egl_surfaceattrib_callback,
+    pub SDL_EGLIntArrayCallback egl_contextattrib_callback,
+    pub *mut c_void egl_attrib_callback_userdata,
+    pub *mut SDL_Window current_glwin,
+    pub SDL_GLContext current_glctx,
+    pub SDL_TLSID current_glwin_tls,
+    pub SDL_TLSID current_glctx_tls,
+    pub bool gl_allow_no_surface,
+    pub SDL_VideoDevice_VulkanConfig vulkan_config,
+    pub *mut SDL_VideoData internal,
+    pub *mut SDL_GLDriverData gl_data,
+    pub *mut SDL_EGL_VideoData egl_data,
+    pub *mut SDL_PrivateGLESData gles_data,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> free,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct WIN_KeymapCache {
+    pub HKL keyboard_layout,
+    pub *mut SDL_Keymap keymap,
+}
+pub const SDLK_BACKSPACE: c_uint = 0x8u32;
+pub const SDLK_CAPSLOCK: c_uint = 0x40000039u32;
+pub const SDL_KMOD_MODE: c_uint = 0x4000u32;
+pub const SDL_HINT_IME_IMPLEMENTED_UI: [c_char; 23] = unsafe {
+    core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"SDL_IME_IMPLEMENTED_UI\0")
+};
+pub const LANG_KOREAN: c_int = 0x12i32;
+pub const VK_BACK: c_int = 0x8i32;
+pub const VK_SHIFT: c_int = 0x10i32;
+pub const VK_SPACE: c_int = 0x20i32;
+pub const VK_PROCESSKEY: c_int = 0xe5i32;
+pub const WM_IME_STARTCOMPOSITION: c_int = 0x10di32;
+pub const WM_IME_SETCONTEXT: c_int = 0x281i32;
+pub const MAPVK_VK_TO_VSC: c_int = 0i32;
+pub const NORM_IGNORECASE: c_int = 0x1i32;
+pub const NI_CLOSECANDIDATE: c_int = 0x11i32;
+pub const NI_COMPOSITIONSTR: c_int = 0x15i32;
+pub const ISC_SHOWUICOMPOSITIONWINDOW: c_uint = 0x80000000u32;
+pub const ISC_SHOWUIALLCANDIDATEWINDOW: c_int = 0xfi32;
+pub const ISC_SHOWUIALL: c_uint = 0xc000000fu32;
+pub const CPS_CANCEL: c_int = 0x4i32;
+pub const GCS_COMPREADSTR: c_int = 0x1i32;
+pub const GCS_COMPSTR: c_int = 0x8i32;
+pub const GCS_COMPATTR: c_int = 0x10i32;
+pub const GCS_CURSORPOS: c_int = 0x80i32;
+pub const GCS_RESULTSTR: c_int = 0x800i32;
+pub const SCS_SETSTR: c_int = GCS_COMPREADSTR | GCS_COMPSTR;
+pub const ATTR_TARGET_CONVERTED: c_int = 0x1i32;
+pub const ATTR_TARGET_NOTCONVERTED: c_int = 0x3i32;
+pub const CFS_RECT: c_int = 0x1i32;
+pub const CFS_EXCLUDE: c_int = 0x80i32;
+static mut windows_scancode_table: [SDL_Scancode; 256] = [
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_ESCAPE,
+    SDL_SCANCODE_1,
+    SDL_SCANCODE_2,
+    SDL_SCANCODE_3,
+    SDL_SCANCODE_4,
+    SDL_SCANCODE_5,
+    SDL_SCANCODE_6,
+    SDL_SCANCODE_7,
+    SDL_SCANCODE_8,
+    SDL_SCANCODE_9,
+    SDL_SCANCODE_0,
+    SDL_SCANCODE_MINUS,
+    SDL_SCANCODE_EQUALS,
+    SDL_SCANCODE_BACKSPACE,
+    SDL_SCANCODE_TAB,
+    SDL_SCANCODE_Q,
+    SDL_SCANCODE_W,
+    SDL_SCANCODE_E,
+    SDL_SCANCODE_R,
+    SDL_SCANCODE_T,
+    SDL_SCANCODE_Y,
+    SDL_SCANCODE_U,
+    SDL_SCANCODE_I,
+    SDL_SCANCODE_O,
+    SDL_SCANCODE_P,
+    SDL_SCANCODE_LEFTBRACKET,
+    SDL_SCANCODE_RIGHTBRACKET,
+    SDL_SCANCODE_RETURN,
+    SDL_SCANCODE_LCTRL,
+    SDL_SCANCODE_A,
+    SDL_SCANCODE_S,
+    SDL_SCANCODE_D,
+    SDL_SCANCODE_F,
+    SDL_SCANCODE_G,
+    SDL_SCANCODE_H,
+    SDL_SCANCODE_J,
+    SDL_SCANCODE_K,
+    SDL_SCANCODE_L,
+    SDL_SCANCODE_SEMICOLON,
+    SDL_SCANCODE_APOSTROPHE,
+    SDL_SCANCODE_GRAVE,
+    SDL_SCANCODE_LSHIFT,
+    SDL_SCANCODE_BACKSLASH,
+    SDL_SCANCODE_Z,
+    SDL_SCANCODE_X,
+    SDL_SCANCODE_C,
+    SDL_SCANCODE_V,
+    SDL_SCANCODE_B,
+    SDL_SCANCODE_N,
+    SDL_SCANCODE_M,
+    SDL_SCANCODE_COMMA,
+    SDL_SCANCODE_PERIOD,
+    SDL_SCANCODE_SLASH,
+    SDL_SCANCODE_RSHIFT,
+    SDL_SCANCODE_KP_MULTIPLY,
+    SDL_SCANCODE_LALT,
+    SDL_SCANCODE_SPACE,
+    SDL_SCANCODE_CAPSLOCK,
+    SDL_SCANCODE_F1,
+    SDL_SCANCODE_F2,
+    SDL_SCANCODE_F3,
+    SDL_SCANCODE_F4,
+    SDL_SCANCODE_F5,
+    SDL_SCANCODE_F6,
+    SDL_SCANCODE_F7,
+    SDL_SCANCODE_F8,
+    SDL_SCANCODE_F9,
+    SDL_SCANCODE_F10,
+    SDL_SCANCODE_NUMLOCKCLEAR,
+    SDL_SCANCODE_SCROLLLOCK,
+    SDL_SCANCODE_KP_7,
+    SDL_SCANCODE_KP_8,
+    SDL_SCANCODE_KP_9,
+    SDL_SCANCODE_KP_MINUS,
+    SDL_SCANCODE_KP_4,
+    SDL_SCANCODE_KP_5,
+    SDL_SCANCODE_KP_6,
+    SDL_SCANCODE_KP_PLUS,
+    SDL_SCANCODE_KP_1,
+    SDL_SCANCODE_KP_2,
+    SDL_SCANCODE_KP_3,
+    SDL_SCANCODE_KP_0,
+    SDL_SCANCODE_KP_PERIOD,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_NONUSBACKSLASH,
+    SDL_SCANCODE_F11,
+    SDL_SCANCODE_F12,
+    SDL_SCANCODE_KP_EQUALS,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_INTERNATIONAL6,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_F13,
+    SDL_SCANCODE_F14,
+    SDL_SCANCODE_F15,
+    SDL_SCANCODE_F16,
+    SDL_SCANCODE_F17,
+    SDL_SCANCODE_F18,
+    SDL_SCANCODE_F19,
+    SDL_SCANCODE_F20,
+    SDL_SCANCODE_F21,
+    SDL_SCANCODE_F22,
+    SDL_SCANCODE_F23,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_INTERNATIONAL2,
+    SDL_SCANCODE_LANG2,
+    SDL_SCANCODE_LANG1,
+    SDL_SCANCODE_INTERNATIONAL1,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_F24,
+    SDL_SCANCODE_LANG4,
+    SDL_SCANCODE_LANG3,
+    SDL_SCANCODE_INTERNATIONAL4,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_INTERNATIONAL5,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_INTERNATIONAL3,
+    SDL_SCANCODE_KP_COMMA,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_PASTE,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_MEDIA_PREVIOUS_TRACK,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_CUT,
+    SDL_SCANCODE_COPY,
+    SDL_SCANCODE_MEDIA_NEXT_TRACK,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_KP_ENTER,
+    SDL_SCANCODE_RCTRL,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_MUTE,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_MEDIA_PLAY_PAUSE,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_MEDIA_STOP,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_MEDIA_EJECT,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_VOLUMEDOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_VOLUMEUP,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_AC_HOME,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_KP_DIVIDE,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_PRINTSCREEN,
+    SDL_SCANCODE_RALT,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_HELP,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_NUMLOCKCLEAR,
+    SDL_SCANCODE_PAUSE,
+    SDL_SCANCODE_HOME,
+    SDL_SCANCODE_UP,
+    SDL_SCANCODE_PAGEUP,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_LEFT,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_RIGHT,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_END,
+    SDL_SCANCODE_DOWN,
+    SDL_SCANCODE_PAGEDOWN,
+    SDL_SCANCODE_INSERT,
+    SDL_SCANCODE_DELETE,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_LGUI,
+    SDL_SCANCODE_RGUI,
+    SDL_SCANCODE_APPLICATION,
+    SDL_SCANCODE_POWER,
+    SDL_SCANCODE_SLEEP,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_AC_SEARCH,
+    SDL_SCANCODE_AC_BOOKMARKS,
+    SDL_SCANCODE_AC_REFRESH,
+    SDL_SCANCODE_AC_STOP,
+    SDL_SCANCODE_AC_FORWARD,
+    SDL_SCANCODE_AC_BACK,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_MEDIA_SELECT,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+    SDL_SCANCODE_UNKNOWN,
+];
+static mut keymap_cache: [WIN_KeymapCache; 4] = [WIN_KeymapCache {
+    keyboard_layout: core::ptr::null::<HKL__>() as *mut HKL__,
+    keymap: core::ptr::null::<SDL_Keymap>() as *mut SDL_Keymap,
+}; 4];
+static mut keymap_cache_size: c_int = 0;
+unsafe extern "C" fn WIN_GetCachedKeymap(HKL layout) -> *mut SDL_Keymap {
+    let mut keymap: *mut SDL_Keymap = core::ptr::null_mut::<SDL_Keymap>();
+    let mut i: c_int = 0i32;
+    while i < keymap_cache_size {
+        if keymap_cache[i as usize].keyboard_layout == layout {
+            keymap = keymap_cache[i as usize].keymap;
+            if i != 0 {
+                memmove(
+                    (&raw mut keymap_cache as *mut WIN_KeymapCache).offset(1i32 as isize)
+                        as *mut c_void,
+                    &raw mut keymap_cache as *mut WIN_KeymapCache as *const c_void,
+                    (core::mem::size_of::<WIN_KeymapCache>() as usize)
+                        .wrapping_mul(i as usize),
+                );
+                keymap_cache[0i32 as usize].keyboard_layout = layout;
+                keymap_cache[0i32 as usize].keymap = keymap;
+            }
+            break;
+        } else {
+            i += 1;
+        }
+    }
+    return keymap;
+}
+unsafe extern "C" fn WIN_CacheKeymap(HKL layout, mut *mut SDL_Keymap keymap) {
+    if keymap_cache_size as usize
+        == (core::mem::size_of::<[WIN_KeymapCache; 4]>() as usize)
+            .wrapping_div(core::mem::size_of::<WIN_KeymapCache>() as usize)
+    {
+        keymap_cache_size -= 1;
+        SDL_DestroyKeymap(keymap_cache[keymap_cache_size as usize].keymap);
+    }
+    if keymap_cache_size != 0 {
+        memmove(
+            (&raw mut keymap_cache as *mut WIN_KeymapCache).offset(1i32 as isize)
+                as *mut c_void,
+            &raw mut keymap_cache as *mut WIN_KeymapCache as *const c_void,
+            (core::mem::size_of::<WIN_KeymapCache>() as usize)
+                .wrapping_mul(keymap_cache_size as usize),
+        );
+    }
+    keymap_cache[0i32 as usize].keyboard_layout = layout;
+    keymap_cache[0i32 as usize].keymap = keymap;
+    keymap_cache_size += 1;
+}
+unsafe extern "C" fn WIN_BuildKeymap() -> *mut SDL_Keymap {
+    let mut scancode: SDL_Scancode = SDL_SCANCODE_UNKNOWN;
+    let mut keyboardState: [BYTE; 256] = [
+        0i32 as BYTE,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut buffer: [WCHAR; 16] = [0; 16];
+    let mods: [SDL_Keymod; 8] = [
+        SDL_KMOD_NONE as SDL_Keymod,
+        SDL_KMOD_SHIFT as SDL_Keymod,
+        SDL_KMOD_CAPS as SDL_Keymod,
+        (SDL_KMOD_SHIFT | SDL_KMOD_CAPS) as SDL_Keymod,
+        SDL_KMOD_MODE as SDL_Keymod,
+        (SDL_KMOD_MODE | SDL_KMOD_SHIFT) as SDL_Keymod,
+        (SDL_KMOD_MODE | SDL_KMOD_CAPS) as SDL_Keymod,
+        (SDL_KMOD_MODE | SDL_KMOD_SHIFT | SDL_KMOD_CAPS) as SDL_Keymod,
+    ];
+    WIN_ResetDeadKeys();
+    let keymap: *mut SDL_Keymap = SDL_CreateKeymap(false);
+    if keymap.is_null() {
+        return core::ptr::null_mut::<SDL_Keymap>();
+    }
+    let mut m: c_int = 0i32;
+    while (m as usize)
+        < (core::mem::size_of::<[SDL_Keymod; 8]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_Keymod>() as usize)
+    {
+        let mut i: c_int = 0i32;
+        while (i as usize)
+            < (core::mem::size_of::<[SDL_Scancode; 256]>() as usize)
+                .wrapping_div(core::mem::size_of::<SDL_Scancode>() as usize)
+        {
+            let mut vk: c_int = 0;
+            let mut sc: c_int = 0;
+            let mut result: c_int = 0;
+            let mut ch: *mut u32 = core::ptr::null_mut::<u32>();
+            scancode = windows_scancode_table[i as usize];
+            if scancode as c_uint == SDL_SCANCODE_UNKNOWN as c_int as c_uint
+                || scancode as c_uint == SDL_SCANCODE_DELETE as c_int as c_uint
+                || SDL_GetKeymapKeycode(
+                    core::ptr::null_mut::<SDL_Keymap>(),
+                    scancode,
+                    SDL_KMOD_NONE as SDL_Keymod,
+                ) & SDLK_SCANCODE_MASK as SDL_Keycode != 0
+            {
+                if mods[m as usize] as c_uint == SDL_KMOD_NONE
+                    && (scancode as c_uint == SDL_SCANCODE_CAPSLOCK as c_int as c_uint
+                        || scancode as c_uint
+                            == SDL_SCANCODE_BACKSPACE as c_int as c_uint)
+                {
+                    vk = (MapVirtualKeyW(i as UINT, 1 as UINT) as DWORD_PTR
+                        & 0xff as DWORD_PTR) as BYTE as c_int;
+                    if vk == VK_CAPITAL {
+                        SDL_SetKeymapEntry(
+                            keymap,
+                            scancode,
+                            mods[m as usize],
+                            SDLK_CAPSLOCK as SDL_Keycode,
+                        );
+                    } else if vk == VK_BACK {
+                        SDL_SetKeymapEntry(
+                            keymap,
+                            scancode,
+                            mods[m as usize],
+                            SDLK_BACKSPACE as SDL_Keycode,
+                        );
+                    }
+                }
+            } else {
+                sc = (((i & 0x7fi32) as DWORD_PTR & 0xff as DWORD_PTR) as BYTE as c_int
+                    | (((if i & 0x80i32 != 0 { 0xe0i32 } else { 0i32 }) as DWORD_PTR
+                        & 0xff as DWORD_PTR) as BYTE as WORD as c_int) << 8i32) as WORD
+                    as c_int;
+                vk = (MapVirtualKeyW(sc as UINT, 1 as UINT) as DWORD_PTR
+                    & 0xff as DWORD_PTR) as BYTE as c_int;
+                if !(vk == 0) {
+                    keyboardState[VK_SHIFT as usize] = (if mods[m as usize] as c_uint
+                        & SDL_KMOD_SHIFT != 0
+                    {
+                        0x80i32
+                    } else {
+                        0i32
+                    }) as BYTE;
+                    keyboardState[VK_CAPITAL as usize] = (if mods[m as usize] as c_uint
+                        & SDL_KMOD_CAPS != 0
+                    {
+                        0x1i32
+                    } else {
+                        0i32
+                    }) as BYTE;
+                    keyboardState[VK_CONTROL as usize] = (if mods[m as usize] as c_uint
+                        & SDL_KMOD_MODE != 0
+                    {
+                        0x80i32
+                    } else {
+                        0i32
+                    }) as BYTE;
+                    keyboardState[VK_MENU as usize] = (if mods[m as usize] as c_uint
+                        & SDL_KMOD_MODE != 0
+                    {
+                        0x80i32
+                    } else {
+                        0i32
+                    }) as BYTE;
+                    result = ToUnicode(
+                        vk as UINT,
+                        sc as UINT,
+                        &raw mut keyboardState as *mut BYTE,
+                        &raw mut buffer as LPWSTR,
+                        16i32,
+                        0 as UINT,
+                    );
+                    buffer[SDL_abs_REAL(result) as usize] = 0 as WCHAR;
+                    ch = SDL_iconv_string_REAL(
+                        c"UTF-32LE".as_ptr(),
+                        c"UTF-16LE".as_ptr(),
+                        &raw mut buffer as *mut WCHAR as *const c_char,
+                        ((SDL_abs_REAL(result) + 1i32) as usize)
+                            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+                    ) as *mut u32;
+                    if !ch.is_null() {
+                        SDL_SetKeymapEntry(
+                            keymap,
+                            scancode,
+                            mods[m as usize],
+                            if *ch.offset(1i32 as isize) == 0u32 {
+                                *ch.offset(0i32 as isize) as SDL_Keycode
+                            } else {
+                                0xfffd as SDL_Keycode
+                            },
+                        );
+                        SDL_free_REAL(ch as *mut c_void);
+                    } else if mods[m as usize] as c_uint & SDL_KMOD_MODE == 0 {
+                        SDL_SetKeymapEntry(
+                            keymap,
+                            scancode,
+                            mods[m as usize],
+                            SDLK_UNKNOWN as SDL_Keycode,
+                        );
+                    }
+                    if result < 0i32 {
+                        WIN_ResetDeadKeys();
+                    }
+                }
+            }
+            i += 1;
+        }
+        m += 1;
+    }
+    return keymap;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_UpdateKeymap(bool send_event) {
+    let layout: HKL = GetKeyboardLayout(0 as DWORD);
+    let mut keymap: *mut SDL_Keymap = WIN_GetCachedKeymap(layout);
+    if keymap.is_null() {
+        keymap = WIN_BuildKeymap();
+        if !keymap.is_null() {
+            WIN_CacheKeymap(layout, keymap);
+        }
+    }
+    SDL_SetKeymap(keymap, send_event);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_InitKeyboard(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    (*data).ime_candlistindexbase = 1i32;
+    (*data).ime_composition_length = (32usize)
+        .wrapping_mul(core::mem::size_of::<WCHAR>() as usize) as c_int;
+    (*data).ime_composition = SDL_calloc_REAL(
+        (*data).ime_composition_length as usize,
+        core::mem::size_of::<WCHAR>() as usize,
+    ) as *mut WCHAR;
+    WIN_UpdateKeymap(false);
+    SDL_SetScancodeName_REAL(SDL_SCANCODE_APPLICATION, c"Menu".as_ptr());
+    SDL_SetScancodeName_REAL(SDL_SCANCODE_LGUI, c"Left Windows".as_ptr());
+    SDL_SetScancodeName_REAL(SDL_SCANCODE_RGUI, c"Right Windows".as_ptr());
+    SDL_ToggleModState(
+        SDL_KMOD_CAPS as SDL_Keymod,
+        if GetKeyState(VK_CAPITAL) as c_int & 0x1i32 != 0 { true_0 } else { false_0 }
+            != 0,
+    );
+    SDL_ToggleModState(
+        SDL_KMOD_NUM as SDL_Keymod,
+        if GetKeyState(VK_NUMLOCK) as c_int & 0x1i32 != 0 { true_0 } else { false_0 }
+            != 0,
+    );
+    SDL_ToggleModState(
+        SDL_KMOD_SCROLL as SDL_Keymod,
+        if GetKeyState(VK_SCROLL) as c_int & 0x1i32 != 0 { true_0 } else { false_0 } != 0,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_QuitKeyboard(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    IME_Quit(data);
+    if !(*data).ime_composition.is_null() {
+        SDL_free_REAL((*data).ime_composition as *mut c_void);
+        (*data).ime_composition = core::ptr::null_mut::<WCHAR>();
+    }
+    let mut i: c_int = 0i32;
+    while i < keymap_cache_size {
+        SDL_DestroyKeymap(keymap_cache[i as usize].keymap);
+        i += 1;
+    }
+    memset(
+        &raw mut keymap_cache as *mut WIN_KeymapCache as *mut c_void,
+        0i32,
+        core::mem::size_of::<[WIN_KeymapCache; 4]>() as usize,
+    );
+    keymap_cache_size = 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_ResetDeadKeys() {
+    let mut keyboardState: [BYTE; 256] = [0; 256];
+    let mut buffer: [WCHAR; 16] = [0; 16];
+    let mut vk: c_int = 0;
+    let mut sc: c_int = 0;
+    let mut result: c_int = 0;
+    let mut i: c_int = 0;
+    if GetKeyboardState(&raw mut keyboardState as PBYTE) == 0 {
+        return;
+    }
+    vk = VK_SPACE;
+    sc = MapVirtualKeyW(vk as UINT, MAPVK_VK_TO_VSC as UINT) as c_int;
+    if sc == 0i32 {
+        return;
+    }
+    i = 0i32;
+    while i < 5i32 {
+        result = ToUnicode(
+            vk as UINT,
+            sc as UINT,
+            &raw mut keyboardState as *mut BYTE,
+            &raw mut buffer as LPWSTR,
+            16i32,
+            0 as UINT,
+        );
+        if result > 0i32 {
+            return;
+        }
+        i += 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_StartTextInput(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    SDL_PropertiesID props,
+) -> bool {
+    WIN_ResetDeadKeys();
+    let hwnd: HWND = (*(*window).internal).hwnd;
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    IME_Init(videodata, window);
+    IME_Enable(videodata, hwnd);
+    WIN_UpdateTextInputArea(_this, window);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_StopTextInput(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    WIN_ResetDeadKeys();
+    let hwnd: HWND = (*(*window).internal).hwnd;
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    IME_Init(videodata, window);
+    IME_Disable(videodata, hwnd);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_UpdateTextInputArea(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+) -> bool {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let data: *mut SDL_WindowData = (*window).internal;
+    IME_SetTextInputArea(
+        videodata,
+        (*data).hwnd,
+        &raw mut (*window).text_input_rect,
+        (*window).text_input_cursor,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_ClearComposition(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    IME_ClearComposition(videodata);
+    return true;
+}
+pub const LANG_CHT: c_int = (0x1i32 as WORD as c_int) << 10i32 | 0x4i32 as WORD as c_int;
+pub const LANG_CHS: c_int = (0x2i32 as WORD as c_int) << 10i32 | 0x4i32 as WORD as c_int;
+pub const CHT_HKL_DAYI: HKL = 0xe0060404u32 as UINT_PTR as HKL;
+pub const CHT_HKL_NEW_PHONETIC: HKL = 0xe0080404u32 as UINT_PTR as HKL;
+pub const CHT_HKL_NEW_CHANG_JIE: HKL = 0xe0090404u32 as UINT_PTR as HKL;
+pub const CHT_HKL_NEW_QUICK: HKL = 0xe00a0404u32 as UINT_PTR as HKL;
+pub const CHT_HKL_HK_CANTONESE: HKL = 0xe00b0404u32 as UINT_PTR as HKL;
+pub const CHT_IMEFILENAME1: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"TINTLGNT.IME\0")
+};
+pub const CHT_IMEFILENAME2: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"CINTLGNT.IME\0")
+};
+pub const CHT_IMEFILENAME3: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"MSTCIPHA.IME\0")
+};
+pub const IMEID_CHT_VER42: DWORD = 67240964;
+pub const IMEID_CHT_VER43: DWORD = 67306500;
+pub const IMEID_CHT_VER44: DWORD = 67372036;
+pub const IMEID_CHT_VER50: DWORD = 83887108;
+pub const IMEID_CHT_VER51: DWORD = 83952644;
+pub const IMEID_CHT_VER52: DWORD = 84018180;
+pub const IMEID_CHT_VER60: DWORD = 100664324;
+pub const IMEID_CHT_VER_VISTA: DWORD = LANG_CHT as DWORD
+    | ((7i32 as BYTE as c_int) << 24i32 | (0i32 as BYTE as c_int) << 16i32) as DWORD;
+pub const CHS_HKL: HKL = 0xe00e0804u32 as UINT_PTR as HKL;
+pub const CHS_IMEFILENAME1: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"PINTLGNT.IME\0")
+};
+pub const CHS_IMEFILENAME2: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"MSSCIPYA.IME\0")
+};
+pub const IMEID_CHS_VER41: DWORD = 67176452;
+pub const IMEID_CHS_VER42: DWORD = 67241988;
+pub const IMEID_CHS_VER53: DWORD = 84084740;
+unsafe extern "C" fn IME_Init(
+    mut *mut SDL_VideoData videodata,
+    *mut SDL_Window window,
+) -> bool {
+    let hwnd: HWND = (*(*window).internal).hwnd;
+    if (*videodata).ime_initialized {
+        return true;
+    }
+    let hint: *const c_char = SDL_GetHint_REAL(SDL_HINT_IME_IMPLEMENTED_UI.as_ptr());
+    if !hint.is_null() && !SDL_strstr_REAL(hint, c"composition".as_ptr()).is_null() {
+        (*videodata).ime_internal_composition = true;
+    }
+    if !hint.is_null() && !SDL_strstr_REAL(hint, c"candidates".as_ptr()).is_null() {
+        (*videodata).ime_internal_candidates = true;
+    }
+    (*videodata).ime_hwnd_main = hwnd;
+    (*videodata).ime_initialized = true;
+    (*videodata).ime_himm32 = SDL_LoadObject_REAL(c"imm32.dll".as_ptr());
+    if (*videodata).ime_himm32.is_null() {
+        (*videodata).ime_available = false;
+        SDL_ClearError_REAL();
+        return true;
+    }
+    (*videodata).ImmLockIMC = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(HIMC) -> LPINPUTCONTEXT2>,
+    >(SDL_LoadFunction_REAL((*videodata).ime_himm32, c"ImmLockIMC".as_ptr()));
+    (*videodata).ImmUnlockIMC = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(HIMC) -> BOOL>,
+    >(SDL_LoadFunction_REAL((*videodata).ime_himm32, c"ImmUnlockIMC".as_ptr()));
+    (*videodata).ImmLockIMCC = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(HIMCC) -> LPVOID>,
+    >(SDL_LoadFunction_REAL((*videodata).ime_himm32, c"ImmLockIMCC".as_ptr()));
+    (*videodata).ImmUnlockIMCC = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(HIMCC) -> BOOL>,
+    >(SDL_LoadFunction_REAL((*videodata).ime_himm32, c"ImmUnlockIMCC".as_ptr()));
+    IME_SetWindow(videodata, window);
+    (*videodata).ime_himc = ImmGetContext(hwnd);
+    ImmReleaseContext(hwnd, (*videodata).ime_himc);
+    if (*videodata).ime_himc.is_null() {
+        (*videodata).ime_available = false;
+        IME_Disable(videodata, hwnd);
+        return true;
+    }
+    (*videodata).ime_available = true;
+    IME_UpdateInputLocale(videodata);
+    IME_SetupAPI(videodata);
+    IME_UpdateInputLocale(videodata);
+    IME_Disable(videodata, hwnd);
+    return true;
+}
+unsafe extern "C" fn IME_Enable(mut *mut SDL_VideoData videodata, HWND hwnd) {
+    if !(*videodata).ime_initialized || (*videodata).ime_hwnd_current.is_null() {
+        return;
+    }
+    if !(*videodata).ime_available {
+        IME_Disable(videodata, hwnd);
+        return;
+    }
+    if (*videodata).ime_hwnd_current == (*videodata).ime_hwnd_main {
+        ImmAssociateContext((*videodata).ime_hwnd_current, (*videodata).ime_himc);
+    }
+    (*videodata).ime_enabled = true;
+    IME_UpdateInputLocale(videodata);
+}
+unsafe extern "C" fn IME_Disable(mut *mut SDL_VideoData videodata, HWND hwnd) {
+    if !(*videodata).ime_initialized || (*videodata).ime_hwnd_current.is_null() {
+        return;
+    }
+    IME_ClearComposition(videodata);
+    if (*videodata).ime_hwnd_current == (*videodata).ime_hwnd_main {
+        ImmAssociateContext(
+            (*videodata).ime_hwnd_current,
+            core::ptr::null_mut::<HIMC__>(),
+        );
+    }
+    (*videodata).ime_enabled = false;
+}
+unsafe extern "C" fn IME_Quit(mut *mut SDL_VideoData videodata) {
+    if !(*videodata).ime_initialized {
+        return;
+    }
+    if !(*videodata).ime_hwnd_main.is_null() {
+        ImmAssociateContext((*videodata).ime_hwnd_main, (*videodata).ime_himc);
+    }
+    (*videodata).ime_hwnd_main = core::ptr::null_mut::<HWND__>();
+    (*videodata).ime_himc = core::ptr::null_mut::<HIMC__>();
+    if !(*videodata).ime_himm32.is_null() {
+        SDL_UnloadObject_REAL((*videodata).ime_himm32);
+        (*videodata).ime_himm32 = core::ptr::null_mut::<SDL_SharedObject>();
+    }
+    let mut i: c_int = 0i32;
+    while i < (*videodata).ime_candcount {
+        SDL_free_REAL((*videodata).ime_candidates[i as usize] as *mut c_void);
+        (*videodata).ime_candidates[i as usize] = core::ptr::null_mut::<c_char>();
+        i += 1;
+    }
+    (*videodata).ime_initialized = false;
+}
+unsafe extern "C" fn IME_GetReadingString(
+    mut *mut SDL_VideoData videodata,
+    HWND hwnd,
+) {
+    let mut id: DWORD = 0 as DWORD;
+    let mut himc: HIMC = core::ptr::null_mut::<HIMC__>();
+    let mut buffer: [WCHAR; 16] = [0; 16];
+    let mut s: *mut WCHAR = &raw mut buffer as *mut WCHAR;
+    let mut len: DWORD = 0 as DWORD;
+    let mut err: INT = 0 as INT;
+    let mut vertical: BOOL = FALSE;
+    let mut maxuilen: UINT = 0 as UINT;
+    (*videodata).ime_readingstring[0i32 as usize] = 0 as WCHAR;
+    id = IME_GetId(videodata, 0 as UINT);
+    if id == 0 {
+        return;
+    }
+    himc = ImmGetContext(hwnd);
+    if himc.is_null() {
+        return;
+    }
+    if is_some((*videodata).GetReadingString) {
+        len = (*videodata)
+            .GetReadingString
+            .unwrap_or_else(|| abort_process())(
+            himc,
+            0 as UINT,
+            core::ptr::null_mut::<WCHAR>(),
+            &raw mut err,
+            &raw mut vertical,
+            &raw mut maxuilen,
+        ) as DWORD;
+        if len != 0 {
+            if len as usize
+                > (core::mem::size_of::<[WCHAR; 16]>() as usize)
+                    .wrapping_div(core::mem::size_of::<WCHAR>() as usize)
+            {
+                len = (core::mem::size_of::<[WCHAR; 16]>() as usize)
+                    .wrapping_div(core::mem::size_of::<WCHAR>() as usize) as DWORD;
+            }
+            len = (*videodata)
+                .GetReadingString
+                .unwrap_or_else(|| abort_process())(
+                himc,
+                len as UINT,
+                s as LPWSTR,
+                &raw mut err,
+                &raw mut vertical,
+                &raw mut maxuilen,
+            ) as DWORD;
+        }
+        SDL_wcslcpy_REAL(
+            &raw mut (*videodata).ime_readingstring as *mut wchar_t,
+            s,
+            len as usize,
+        );
+    } else {
+        let lpimc: LPINPUTCONTEXT2 = (*videodata)
+            .ImmLockIMC
+            .unwrap_or_else(|| abort_process())(himc);
+        let mut p: LPBYTE = core::ptr::null_mut::<BYTE>();
+        s = core::ptr::null_mut::<WCHAR>();
+        match id {
+            IMEID_CHT_VER42 | IMEID_CHT_VER43 | IMEID_CHT_VER44 => {
+                p = *(((*videodata)
+                    .ImmLockIMCC
+                    .unwrap_or_else(|| abort_process())((*lpimc).hPrivate) as LPBYTE)
+                    .offset(24i32 as isize) as *mut LPBYTE);
+                if !p.is_null() {
+                    len = *(p
+                        .offset((7i32 * 4i32) as isize)
+                        .offset((32i32 * 4i32) as isize) as *mut DWORD);
+                    s = p.offset(56i32 as isize) as *mut WCHAR;
+                }
+            }
+            IMEID_CHT_VER51 | IMEID_CHT_VER52 | IMEID_CHS_VER53 => {
+                p = *(((*videodata)
+                    .ImmLockIMCC
+                    .unwrap_or_else(|| abort_process())((*lpimc).hPrivate) as LPBYTE)
+                    .offset(4i32 as isize) as *mut LPBYTE);
+                if !p.is_null() {
+                    p = *(p.offset((1i32 * 4i32) as isize).offset((5i32 * 4i32) as isize)
+                        as *mut LPBYTE);
+                    if !p.is_null() {
+                        len = *(p
+                            .offset((1i32 * 4i32) as isize)
+                            .offset((16i32 * 2i32 + 2i32 * 4i32) as isize)
+                            .offset((5i32 * 4i32) as isize)
+                            .offset((16i32 * 2i32) as isize) as *mut DWORD);
+                        s = p
+                            .offset((1i32 * 4i32) as isize)
+                            .offset((16i32 * 2i32 + 2i32 * 4i32) as isize)
+                            .offset((5i32 * 4i32) as isize) as *mut WCHAR;
+                    }
+                }
+            }
+            IMEID_CHS_VER41 => {
+                let offset: c_int = if IME_GetId(videodata, 1 as UINT) >= 0x2 as DWORD {
+                    8i32
+                } else {
+                    7i32
+                };
+                p = *(((*videodata)
+                    .ImmLockIMCC
+                    .unwrap_or_else(|| abort_process())((*lpimc).hPrivate) as LPBYTE)
+                    .offset((offset * 4i32) as isize) as *mut LPBYTE);
+                if !p.is_null() {
+                    len = *(p
+                        .offset((7i32 * 4i32) as isize)
+                        .offset((16i32 * 2i32 * 4i32) as isize) as *mut DWORD);
+                    s = p
+                        .offset((6i32 * 4i32) as isize)
+                        .offset((16i32 * 2i32 * 1i32) as isize) as *mut WCHAR;
+                }
+            }
+            IMEID_CHS_VER42 => {
+                p = *(((*videodata)
+                    .ImmLockIMCC
+                    .unwrap_or_else(|| abort_process())((*lpimc).hPrivate) as LPBYTE)
+                    .offset((1i32 * 4i32) as isize)
+                    .offset((1i32 * 4i32) as isize)
+                    .offset((6i32 * 4i32) as isize) as *mut LPBYTE);
+                if !p.is_null() {
+                    len = *(p
+                        .offset((1i32 * 4i32) as isize)
+                        .offset((16i32 * 2i32 + 2i32 * 4i32) as isize)
+                        .offset((5i32 * 4i32) as isize)
+                        .offset((16i32 * 2i32) as isize) as *mut DWORD);
+                    s = p
+                        .offset((1i32 * 4i32) as isize)
+                        .offset((16i32 * 2i32 + 2i32 * 4i32) as isize)
+                        .offset((5i32 * 4i32) as isize) as *mut WCHAR;
+                }
+            }
+            _ => {}
+        }
+        if !s.is_null() {
+            let size: usize = if (len.wrapping_add(1 as DWORD) as usize)
+                < (core::mem::size_of::<[WCHAR; 16]>() as usize)
+                    .wrapping_div(core::mem::size_of::<WCHAR>() as usize)
+            {
+                len.wrapping_add(1 as DWORD) as usize
+            } else {
+                (core::mem::size_of::<[WCHAR; 16]>() as usize)
+                    .wrapping_div(core::mem::size_of::<WCHAR>() as usize)
+            };
+            SDL_wcslcpy_REAL(
+                &raw mut (*videodata).ime_readingstring as *mut wchar_t,
+                s,
+                size,
+            );
+        }
+        (*videodata)
+            .ImmUnlockIMCC
+            .unwrap_or_else(|| abort_process())((*lpimc).hPrivate);
+        (*videodata).ImmUnlockIMC.unwrap_or_else(|| abort_process())(himc);
+    }
+    ImmReleaseContext(hwnd, himc);
+    IME_SendEditingEvent(videodata);
+}
+unsafe extern "C" fn IME_InputLangChanged(*mut SDL_VideoData videodata) {
+    let lang: UINT = (((*videodata).ime_hkl as DWORD_PTR & 0xffff as DWORD_PTR) as WORD
+        as c_int & 0x3ffi32) as WORD as UINT;
+    IME_UpdateInputLocale(videodata);
+    IME_SetupAPI(videodata);
+    if lang
+        != (((*videodata).ime_hkl as DWORD_PTR & 0xffff as DWORD_PTR) as WORD as c_int
+            & 0x3ffi32) as WORD as UINT
+    {
+        IME_ClearComposition(videodata);
+    }
+}
+unsafe extern "C" fn IME_GetId(*mut SDL_VideoData videodata, UINT uIndex) -> DWORD {
+    static mut hklprev: HKL = core::ptr::null::<HKL__>() as *mut HKL__;
+    static mut dwRet: [DWORD; 2] = [0i32 as DWORD, 0];
+    let mut dwVerSize: DWORD = 0 as DWORD;
+    let mut lpVerBuffer: LPVOID = core::ptr::null_mut::<c_void>();
+    let mut lpVerData: LPVOID = core::ptr::null_mut::<c_void>();
+    let mut cbVerData: UINT = 0 as UINT;
+    let mut szTemp: [c_char; 256] = [0; 256];
+    let mut hkl: HKL = core::ptr::null_mut::<HKL__>();
+    let mut dwLang: DWORD = 0 as DWORD;
+    hkl = (*videodata).ime_hkl;
+    if hklprev == hkl {
+        return dwRet[uIndex as usize];
+    }
+    hklprev = hkl;
+    dwLang = (hkl as DWORD_PTR & 0xffff as DWORD_PTR) as DWORD;
+    if (*videodata).ime_internal_candidates as c_int != 0 && dwLang == LANG_CHT as DWORD
+    {
+        dwRet[0i32 as usize] = IMEID_CHT_VER_VISTA;
+        dwRet[1i32 as usize] = 0 as DWORD;
+        return dwRet[0i32 as usize];
+    }
+    if hkl != CHT_HKL_NEW_PHONETIC && hkl != CHT_HKL_NEW_CHANG_JIE
+        && hkl != CHT_HKL_NEW_QUICK && hkl != CHT_HKL_HK_CANTONESE && hkl != CHS_HKL
+    {
+        dwRet[1i32 as usize] = 0 as DWORD;
+        dwRet[0i32 as usize] = dwRet[1i32 as usize];
+        return dwRet[0i32 as usize];
+    }
+    if ImmGetIMEFileNameA(
+        hkl,
+        &raw mut szTemp as LPSTR,
+        (core::mem::size_of::<[c_char; 256]>() as usize).wrapping_sub(1usize) as UINT,
+    ) == 0
+    {
+        dwRet[1i32 as usize] = 0 as DWORD;
+        dwRet[0i32 as usize] = dwRet[1i32 as usize];
+        return dwRet[0i32 as usize];
+    }
+    if is_none((*videodata).GetReadingString) {
+        if CompareStringA(
+            LCID_INVARIANT,
+            NORM_IGNORECASE as DWORD,
+            &raw mut szTemp as *mut c_char as PCNZCH,
+            -(1i32),
+            CHT_IMEFILENAME1.as_ptr() as PCNZCH,
+            -(1i32),
+        ) != 2i32
+            && CompareStringA(
+                LCID_INVARIANT,
+                NORM_IGNORECASE as DWORD,
+                &raw mut szTemp as *mut c_char as PCNZCH,
+                -(1i32),
+                CHT_IMEFILENAME2.as_ptr() as PCNZCH,
+                -(1i32),
+            ) != 2i32
+            && CompareStringA(
+                LCID_INVARIANT,
+                NORM_IGNORECASE as DWORD,
+                &raw mut szTemp as *mut c_char as PCNZCH,
+                -(1i32),
+                CHT_IMEFILENAME3.as_ptr() as PCNZCH,
+                -(1i32),
+            ) != 2i32
+            && CompareStringA(
+                LCID_INVARIANT,
+                NORM_IGNORECASE as DWORD,
+                &raw mut szTemp as *mut c_char as PCNZCH,
+                -(1i32),
+                CHS_IMEFILENAME1.as_ptr() as PCNZCH,
+                -(1i32),
+            ) != 2i32
+            && CompareStringA(
+                LCID_INVARIANT,
+                NORM_IGNORECASE as DWORD,
+                &raw mut szTemp as *mut c_char as PCNZCH,
+                -(1i32),
+                CHS_IMEFILENAME2.as_ptr() as PCNZCH,
+                -(1i32),
+            ) != 2i32
+        {
+            dwRet[1i32 as usize] = 0 as DWORD;
+            dwRet[0i32 as usize] = dwRet[1i32 as usize];
+            return dwRet[0i32 as usize];
+        }
+        dwVerSize = GetFileVersionInfoSizeA(
+            &raw mut szTemp as *mut c_char as LPCSTR,
+            core::ptr::null_mut::<DWORD>(),
+        );
+        if dwVerSize != 0 {
+            lpVerBuffer = SDL_malloc_REAL(dwVerSize as usize) as LPVOID;
+            if !lpVerBuffer.is_null() {
+                if GetFileVersionInfoA(
+                    &raw mut szTemp as *mut c_char as LPCSTR,
+                    0 as DWORD,
+                    dwVerSize,
+                    lpVerBuffer,
+                ) != 0
+                {
+                    if VerQueryValueA(
+                        lpVerBuffer as LPCVOID,
+                        b"\\\0" as *const u8 as LPCSTR,
+                        &raw mut lpVerData,
+                        &raw mut cbVerData,
+                    ) != 0
+                    {
+                        let mut dwVer: DWORD = (*(lpVerData as *mut VS_FIXEDFILEINFO))
+                            .dwFileVersionMS;
+                        dwVer = (dwVer & 0xff0000 as DWORD) << 8i32
+                            | (dwVer & 0xff as DWORD) << 16i32;
+                        if is_some((*videodata).GetReadingString)
+                            || dwLang == LANG_CHT as DWORD
+                                && (dwVer
+                                    == ((4i32 as BYTE as c_int) << 24i32
+                                        | (2i32 as BYTE as c_int) << 16i32) as DWORD
+                                    || dwVer
+                                        == ((4i32 as BYTE as c_int) << 24i32
+                                            | (3i32 as BYTE as c_int) << 16i32) as DWORD
+                                    || dwVer
+                                        == ((4i32 as BYTE as c_int) << 24i32
+                                            | (4i32 as BYTE as c_int) << 16i32) as DWORD
+                                    || dwVer
+                                        == ((5i32 as BYTE as c_int) << 24i32
+                                            | (0i32 as BYTE as c_int) << 16i32) as DWORD
+                                    || dwVer
+                                        == ((5i32 as BYTE as c_int) << 24i32
+                                            | (1i32 as BYTE as c_int) << 16i32) as DWORD
+                                    || dwVer
+                                        == ((5i32 as BYTE as c_int) << 24i32
+                                            | (2i32 as BYTE as c_int) << 16i32) as DWORD
+                                    || dwVer
+                                        == ((6i32 as BYTE as c_int) << 24i32
+                                            | (0i32 as BYTE as c_int) << 16i32) as DWORD)
+                            || dwLang == LANG_CHS as DWORD
+                                && (dwVer
+                                    == ((4i32 as BYTE as c_int) << 24i32
+                                        | (1i32 as BYTE as c_int) << 16i32) as DWORD
+                                    || dwVer
+                                        == ((4i32 as BYTE as c_int) << 24i32
+                                            | (2i32 as BYTE as c_int) << 16i32) as DWORD
+                                    || dwVer
+                                        == ((5i32 as BYTE as c_int) << 24i32
+                                            | (3i32 as BYTE as c_int) << 16i32) as DWORD)
+                        {
+                            dwRet[0i32 as usize] = dwVer | dwLang;
+                            dwRet[1i32 as usize] = (*(lpVerData
+                                as *mut VS_FIXEDFILEINFO))
+                                .dwFileVersionLS;
+                            SDL_free_REAL(lpVerBuffer as *mut c_void);
+                            return dwRet[0i32 as usize];
+                        }
+                    }
+                }
+            }
+            SDL_free_REAL(lpVerBuffer as *mut c_void);
+        }
+    }
+    dwRet[1i32 as usize] = 0 as DWORD;
+    dwRet[0i32 as usize] = dwRet[1i32 as usize];
+    return dwRet[0i32 as usize];
+}
+pub const LCID_INVARIANT: DWORD = (0i32 as WORD as DWORD) << 16i32
+    | ((0x1i32 as WORD as c_int) << 10i32 | 0x9i32 as WORD as c_int) as WORD as DWORD;
+unsafe extern "C" fn IME_SetupAPI(mut *mut SDL_VideoData videodata) {
+    let mut ime_file: [c_char; 261] = [0; 261];
+    let mut hime: *mut SDL_SharedObject = core::ptr::null_mut::<SDL_SharedObject>();
+    let mut hkl: HKL = core::ptr::null_mut::<HKL__>();
+    (*videodata).GetReadingString = none();
+    (*videodata).ShowReadingWindow = none();
+    hkl = (*videodata).ime_hkl;
+    if ImmGetIMEFileNameA(
+        hkl,
+        &raw mut ime_file as LPSTR,
+        (core::mem::size_of::<[c_char; 261]>() as usize).wrapping_sub(1usize) as UINT,
+    ) == 0
+    {
+        return;
+    }
+    hime = SDL_LoadObject_REAL(&raw mut ime_file as *mut c_char);
+    if hime.is_null() {
+        return;
+    }
+    (*videodata).GetReadingString = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(HIMC, UINT, LPWSTR, PINT, *mut BOOL, PUINT) -> UINT>,
+    >(SDL_LoadFunction_REAL(hime, c"GetReadingString".as_ptr()));
+    (*videodata).ShowReadingWindow = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(HIMC, BOOL) -> BOOL>,
+    >(SDL_LoadFunction_REAL(hime, c"ShowReadingWindow".as_ptr()));
+    if is_some((*videodata).ShowReadingWindow) {
+        let himc: HIMC = ImmGetContext((*videodata).ime_hwnd_current);
+        if !himc.is_null() {
+            (*videodata)
+                .ShowReadingWindow
+                .unwrap_or_else(|| abort_process())(himc, FALSE);
+            ImmReleaseContext((*videodata).ime_hwnd_current, himc);
+        }
+    }
+}
+unsafe extern "C" fn IME_SetWindow(
+    mut *mut SDL_VideoData videodata,
+    mut *mut SDL_Window window,
+) {
+    let hwnd: HWND = (*(*window).internal).hwnd;
+    if hwnd != (*videodata).ime_hwnd_current {
+        (*videodata).ime_hwnd_current = hwnd;
+        memset(
+            &raw mut (*videodata).ime_composition_area as *mut c_void,
+            0i32,
+            core::mem::size_of::<COMPOSITIONFORM>() as usize,
+        );
+        memset(
+            &raw mut (*videodata).ime_candidate_area as *mut c_void,
+            0i32,
+            core::mem::size_of::<CANDIDATEFORM>() as usize,
+        );
+    }
+    IME_SetTextInputArea(
+        videodata,
+        hwnd,
+        &raw mut (*window).text_input_rect,
+        (*window).text_input_cursor,
+    );
+}
+unsafe extern "C" fn IME_SetTextInputArea(
+    mut *mut SDL_VideoData videodata,
+    HWND hwnd,
+    *const SDL_Rect rect,
+    c_int cursor,
+) {
+    let mut himc: HIMC = ImmGetContext(hwnd);
+    if !himc.is_null() {
+        let mut cof: COMPOSITIONFORM = tagCOMPOSITIONFORM {
+            dwStyle: 0,
+            ptCurrentPos: tagPOINT { x: 0, y: 0 },
+            rcArea: tagRECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+        };
+        let mut caf: CANDIDATEFORM = tagCANDIDATEFORM {
+            dwIndex: 0,
+            dwStyle: 0,
+            ptCurrentPos: tagPOINT { x: 0, y: 0 },
+            rcArea: tagRECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+        };
+        let mut font_height: c_int = (*rect).h;
+        let mut font: LOGFONTW = tagLOGFONTW {
+            lfHeight: 0,
+            lfWidth: 0,
+            lfEscapement: 0,
+            lfOrientation: 0,
+            lfWeight: 0,
+            lfItalic: 0,
+            lfUnderline: 0,
+            lfStrikeOut: 0,
+            lfCharSet: 0,
+            lfOutPrecision: 0,
+            lfClipPrecision: 0,
+            lfQuality: 0,
+            lfPitchAndFamily: 0,
+            lfFaceName: [0; 32],
+        };
+        if ImmGetCompositionFontW(himc, &raw mut font) != 0 {
+            font_height = font.lfHeight as c_int;
+        }
+        memset(
+            &raw mut cof as *mut c_void,
+            0i32,
+            core::mem::size_of::<COMPOSITIONFORM>() as usize,
+        );
+        cof.dwStyle = CFS_RECT as DWORD;
+        cof.ptCurrentPos.x = ((*rect).x + cursor) as LONG;
+        cof.ptCurrentPos.y = ((*rect).y + ((*rect).h - font_height) / 2i32) as LONG;
+        cof.rcArea.left = (*rect).x as LONG;
+        cof.rcArea.right = (*rect).x as LONG + (*rect).w as LONG;
+        cof.rcArea.top = (*rect).y as LONG;
+        cof.rcArea.bottom = (*rect).y as LONG + (*rect).h as LONG;
+        if SDL_memcmp_REAL(
+            &raw mut cof as *const c_void,
+            &raw mut (*videodata).ime_composition_area as *const c_void,
+            core::mem::size_of::<COMPOSITIONFORM>() as usize,
+        ) != 0i32
+        {
+            memcpy(
+                &raw mut (*videodata).ime_composition_area as *mut c_void,
+                &raw mut cof as *const c_void,
+                core::mem::size_of::<COMPOSITIONFORM>() as usize,
+            );
+            ImmSetCompositionWindow(himc, &raw mut cof);
+        }
+        memset(
+            &raw mut caf as *mut c_void,
+            0i32,
+            core::mem::size_of::<CANDIDATEFORM>() as usize,
+        );
+        caf.dwIndex = 0 as DWORD;
+        caf.dwStyle = CFS_EXCLUDE as DWORD;
+        caf.ptCurrentPos.x = ((*rect).x + cursor) as LONG;
+        caf.ptCurrentPos.y = (*rect).y as LONG;
+        caf.rcArea.left = (*rect).x as LONG;
+        caf.rcArea.right = (*rect).x as LONG + (*rect).w as LONG;
+        caf.rcArea.top = (*rect).y as LONG;
+        caf.rcArea.bottom = (*rect).y as LONG + (*rect).h as LONG;
+        if SDL_memcmp_REAL(
+            &raw mut caf as *const c_void,
+            &raw mut (*videodata).ime_candidate_area as *const c_void,
+            core::mem::size_of::<CANDIDATEFORM>() as usize,
+        ) != 0i32
+        {
+            memcpy(
+                &raw mut (*videodata).ime_candidate_area as *mut c_void,
+                &raw mut caf as *const c_void,
+                core::mem::size_of::<CANDIDATEFORM>() as usize,
+            );
+            ImmSetCandidateWindow(himc, &raw mut caf);
+        }
+        ImmReleaseContext(hwnd, himc);
+    }
+}
+unsafe extern "C" fn IME_UpdateInputLocale(mut *mut SDL_VideoData videodata) {
+    let hklnext: HKL = GetKeyboardLayout(0 as DWORD);
+    if hklnext == (*videodata).ime_hkl {
+        return;
+    }
+    (*videodata).ime_hkl = hklnext;
+    (*videodata).ime_horizontal_candidates = (((*videodata).ime_hkl as DWORD_PTR
+        & 0xffff as DWORD_PTR) as WORD as c_int & 0x3ffi32) as WORD as c_int
+        == LANG_KOREAN
+        || ((*videodata).ime_hkl as DWORD_PTR & 0xffff as DWORD_PTR) as WORD as c_int
+            == LANG_CHS;
+    (*videodata).ime_candlistindexbase = if (*videodata).ime_hkl == CHT_HKL_DAYI {
+        0i32
+    } else {
+        1i32
+    };
+}
+unsafe extern "C" fn IME_ClearComposition(*mut SDL_VideoData videodata) {
+    let mut himc: HIMC = core::ptr::null_mut::<HIMC__>();
+    if !(*videodata).ime_initialized {
+        return;
+    }
+    himc = ImmGetContext((*videodata).ime_hwnd_current);
+    if himc.is_null() {
+        return;
+    }
+    ImmNotifyIME(himc, NI_COMPOSITIONSTR as DWORD, CPS_CANCEL as DWORD, 0 as DWORD);
+    ImmSetCompositionStringW(
+        himc,
+        SCS_SETSTR as DWORD,
+        wide!("")
+            as *const c_ushort as LPVOID,
+        core::mem::size_of::<TCHAR>() as DWORD,
+        wide!("")
+            as *const c_ushort as LPVOID,
+        core::mem::size_of::<TCHAR>() as DWORD,
+    );
+    ImmNotifyIME(himc, NI_CLOSECANDIDATE as DWORD, 0 as DWORD, 0 as DWORD);
+    ImmReleaseContext((*videodata).ime_hwnd_current, himc);
+    IME_SendClearComposition(videodata);
+}
+unsafe extern "C" fn IME_GetCompositionString(
+    mut *mut SDL_VideoData videodata,
+    HIMC himc,
+    *mut LPARAM lParam,
+    DWORD string,
+) {
+    let mut length: LONG = 0;
+    let dwLang: DWORD = ((*videodata).ime_hkl as DWORD_PTR & 0xffff as DWORD_PTR)
+        as DWORD;
+    if *lParam & GCS_CURSORPOS as LPARAM != 0 {
+        (*videodata).ime_cursor = (ImmGetCompositionStringW(
+            himc,
+            0x80 as DWORD,
+            core::ptr::null_mut::<c_void>(),
+            0 as DWORD,
+        ) as DWORD_PTR & 0xffff as DWORD_PTR) as WORD as c_int;
+    }
+    (*videodata).ime_selected_start = 0i32;
+    (*videodata).ime_selected_length = 0i32;
+    length = ImmGetCompositionStringW(himc, string, NULL, 0 as DWORD);
+    if length > 0 as LONG && ((*videodata).ime_composition_length as LONG) < length {
+        SDL_free_REAL((*videodata).ime_composition as *mut c_void);
+        (*videodata).ime_composition = SDL_malloc_REAL(
+            (length as usize).wrapping_add(core::mem::size_of::<WCHAR>() as usize),
+        ) as *mut WCHAR;
+        (*videodata).ime_composition_length = length as c_int;
+    }
+    length = ImmGetCompositionStringW(
+        himc,
+        string,
+        (*videodata).ime_composition as LPVOID,
+        (*videodata).ime_composition_length as DWORD,
+    );
+    if length < 0 as LONG {
+        length = 0 as LONG;
+    }
+    length = (length as c_ulonglong)
+        .wrapping_div(core::mem::size_of::<WCHAR>() as usize as c_ulonglong) as LONG;
+    if *lParam & GCS_CURSORPOS as LPARAM == 0 {
+        (*videodata).ime_cursor = length as c_int;
+    }
+    if (dwLang == LANG_CHT as DWORD || dwLang == LANG_CHS as DWORD)
+        && (*videodata).ime_cursor > 0i32
+        && (*videodata).ime_cursor
+            < ((*videodata).ime_composition_length as usize)
+                .wrapping_div(core::mem::size_of::<WCHAR>() as usize) as c_int
+        && (*(*videodata).ime_composition.offset(0i32 as isize) as c_int == 0x3000i32
+            || *(*videodata).ime_composition.offset(0i32 as isize) as c_int == 0x20i32)
+    {
+        let mut i: c_int = (*videodata).ime_cursor + 1i32;
+        while (i as LONG) < length {
+            *(*videodata).ime_composition.offset((i - 1i32) as isize) = *(*videodata)
+                .ime_composition
+                .offset(i as isize);
+            i += 1;
+        }
+        length -= 1;
+    }
+    *(*videodata).ime_composition.offset(length as isize) = 0 as WCHAR;
+    length = ImmGetCompositionStringW(himc, GCS_COMPATTR as DWORD, NULL, 0 as DWORD);
+    if length > 0 as LONG {
+        let attributes: *mut u8 = SDL_malloc_REAL(length as usize) as *mut u8;
+        if !attributes.is_null() {
+            let mut start: c_int = 0i32;
+            let mut end: c_int = 0i32;
+            length = ImmGetCompositionStringW(
+                himc,
+                GCS_COMPATTR as DWORD,
+                attributes as LPVOID,
+                length as DWORD,
+            );
+            if length < 0 as LONG {
+                length = 0 as LONG;
+            }
+            let mut i_0: LONG = 0 as LONG;
+            while i_0 < length {
+                i_0 += 1;
+            }
+            start = 0i32;
+            while (start as LONG) < length {
+                if *attributes.offset(start as isize) as c_int == ATTR_TARGET_CONVERTED
+                    || *attributes.offset(start as isize) as c_int
+                        == ATTR_TARGET_NOTCONVERTED
+                {
+                    break;
+                }
+                start += 1;
+            }
+            end = start;
+            while (end as LONG) < length {
+                if *attributes.offset(end as isize) as c_int != ATTR_TARGET_CONVERTED
+                    && *attributes.offset(end as isize) as c_int
+                        != ATTR_TARGET_NOTCONVERTED
+                {
+                    break;
+                }
+                end += 1;
+            }
+            if end > start {
+                (*videodata).ime_selected_start = start;
+                (*videodata).ime_selected_length = end - start;
+            }
+            SDL_free_REAL(attributes as *mut c_void);
+        }
+    }
+}
+unsafe extern "C" fn IME_SendInputEvent(mut *mut SDL_VideoData videodata) {
+    let mut s: *mut c_char = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        (*videodata).ime_composition as *const c_char,
+        SDL_wcslen_REAL((*videodata).ime_composition)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    SDL_SendKeyboardText(s);
+    SDL_free_REAL(s as *mut c_void);
+    *(*videodata).ime_composition.offset(0i32 as isize) = 0 as WCHAR;
+    (*videodata).ime_readingstring[0i32 as usize] = 0 as WCHAR;
+    (*videodata).ime_cursor = 0i32;
+}
+unsafe extern "C" fn IME_SendEditingEvent(mut *mut SDL_VideoData videodata) {
+    let mut s: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut buffer: *mut WCHAR = core::ptr::null_mut::<WCHAR>();
+    let mut size: usize = (*videodata).ime_composition_length as usize;
+    if (*videodata).ime_readingstring[0i32 as usize] != 0 {
+        let len: usize = if SDL_wcslen_REAL((*videodata).ime_composition)
+            < (*videodata).ime_cursor as usize
+        {
+            SDL_wcslen_REAL((*videodata).ime_composition)
+        } else {
+            (*videodata).ime_cursor as usize
+        };
+        size = (size as c_ulonglong)
+            .wrapping_add(core::mem::size_of::<[WCHAR; 16]>() as usize as c_ulonglong)
+            as usize;
+        buffer = SDL_malloc_REAL(
+            size.wrapping_add(core::mem::size_of::<WCHAR>() as usize),
+        ) as *mut WCHAR;
+        if buffer.is_null() {
+            return;
+        }
+        *buffer.offset(0i32 as isize) = 0 as WCHAR;
+        SDL_wcslcpy_REAL(
+            buffer as *mut wchar_t,
+            (*videodata).ime_composition,
+            len.wrapping_add(1usize),
+        );
+        SDL_wcslcat_REAL(
+            buffer as *mut wchar_t,
+            &raw mut (*videodata).ime_readingstring as *mut WCHAR,
+            size,
+        );
+        SDL_wcslcat_REAL(
+            buffer as *mut wchar_t,
+            (*videodata).ime_composition.offset(len as isize) as *mut WCHAR,
+            size,
+        );
+    } else {
+        buffer = SDL_malloc_REAL(
+            size.wrapping_add(core::mem::size_of::<WCHAR>() as usize),
+        ) as *mut WCHAR;
+        if buffer.is_null() {
+            return;
+        }
+        *buffer.offset(0i32 as isize) = 0 as WCHAR;
+        SDL_wcslcpy_REAL(buffer as *mut wchar_t, (*videodata).ime_composition, size);
+    }
+    s = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        buffer as *const c_char,
+        SDL_wcslen_REAL(buffer)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    if !s.is_null() {
+        if (*videodata).ime_readingstring[0i32 as usize] != 0 {
+            SDL_SendEditingText(
+                s,
+                (*videodata).ime_cursor,
+                SDL_wcslen_REAL(&raw mut (*videodata).ime_readingstring as *mut WCHAR)
+                    as c_int,
+            );
+        } else if (*videodata).ime_cursor == (*videodata).ime_selected_start {
+            SDL_SendEditingText(
+                s,
+                (*videodata).ime_selected_start,
+                (*videodata).ime_selected_length,
+            );
+        } else {
+            SDL_SendEditingText(s, (*videodata).ime_cursor, 0i32);
+        }
+        if *s != 0 {
+            (*videodata).ime_needs_clear_composition = true;
+        }
+        SDL_free_REAL(s as *mut c_void);
+    }
+    SDL_free_REAL(buffer as *mut c_void);
+}
+unsafe extern "C" fn IME_SendClearComposition(mut *mut SDL_VideoData videodata) {
+    if (*videodata).ime_needs_clear_composition {
+        SDL_SendEditingText(c"".as_ptr(), 0i32, 0i32);
+        (*videodata).ime_needs_clear_composition = false;
+    }
+}
+unsafe extern "C" fn IME_OpenCandidateList(mut *mut SDL_VideoData videodata) -> bool {
+    (*videodata).ime_candidates_open = true;
+    (*videodata).ime_candcount = 0i32;
+    return true;
+}
+unsafe extern "C" fn IME_AddCandidate(
+    mut *mut SDL_VideoData videodata,
+    mut UINT i,
+    LPCWSTR candidate,
+) {
+    if !(*videodata).ime_candidates[i as usize].is_null() {
+        SDL_free_REAL((*videodata).ime_candidates[i as usize] as *mut c_void);
+        (*videodata).ime_candidates[i as usize] = core::ptr::null_mut::<c_char>();
+    }
+    let candidate_utf8: *mut c_char = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        candidate as *const c_char,
+        SDL_wcslen_REAL(candidate as *const wchar_t)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    SDL_asprintf_REAL(
+        (&raw mut (*videodata).ime_candidates as *mut *mut c_char).offset(i as isize)
+            as *mut *mut c_char,
+        c"%d %s".as_ptr(),
+        i
+            .wrapping_add((*videodata).ime_candlistindexbase as UINT)
+            .wrapping_rem(10 as UINT),
+        candidate_utf8,
+    );
+    SDL_free_REAL(candidate_utf8 as *mut c_void);
+    (*videodata).ime_candcount = i.wrapping_add(1 as UINT) as c_int;
+}
+unsafe extern "C" fn IME_SendCandidateList(mut *mut SDL_VideoData videodata) {
+    SDL_SendEditingTextCandidates(
+        &raw mut (*videodata).ime_candidates as *mut *mut c_char,
+        (*videodata).ime_candcount,
+        (*videodata).ime_candsel as c_int,
+        (*videodata).ime_horizontal_candidates,
+    );
+}
+unsafe extern "C" fn IME_CloseCandidateList(mut *mut SDL_VideoData videodata) {
+    (*videodata).ime_candidates_open = false;
+    if (*videodata).ime_candcount > 0i32 {
+        let mut i: c_int = 0i32;
+        while i < (*videodata).ime_candcount {
+            SDL_free_REAL((*videodata).ime_candidates[i as usize] as *mut c_void);
+            (*videodata).ime_candidates[i as usize] = core::ptr::null_mut::<c_char>();
+            i += 1;
+        }
+        (*videodata).ime_candcount = 0i32;
+        SDL_SendEditingTextCandidates(
+            core::ptr::null_mut::<*mut c_char>(),
+            0i32,
+            -(1i32),
+            false,
+        );
+    }
+}
+unsafe extern "C" fn IME_GetCandidateList(
+    mut *mut SDL_VideoData videodata,
+    HWND hwnd,
+) {
+    let mut himc: HIMC = core::ptr::null_mut::<HIMC__>();
+    let mut size: DWORD = 0;
+    let mut cand_list: LPCANDIDATELIST = core::ptr::null_mut::<tagCANDIDATELIST>();
+    let mut has_candidates: bool = false;
+    himc = ImmGetContext(hwnd);
+    if !himc.is_null() {
+        size = ImmGetCandidateListW(
+            himc,
+            0 as DWORD,
+            core::ptr::null_mut::<tagCANDIDATELIST>(),
+            0 as DWORD,
+        );
+        if size != 0 as DWORD {
+            cand_list = SDL_malloc_REAL(size as usize) as LPCANDIDATELIST;
+            if !cand_list.is_null() {
+                size = ImmGetCandidateListW(himc, 0 as DWORD, cand_list, size);
+                if size != 0 as DWORD {
+                    if IME_OpenCandidateList(videodata) {
+                        let mut i: UINT = 0;
+                        let mut j: UINT = 0;
+                        let mut page_start: UINT = 0 as UINT;
+                        let mut page_size: UINT = 0 as UINT;
+                        (*videodata).ime_candsel = (*cand_list).dwSelection;
+                        if ((*videodata).ime_hkl as DWORD_PTR & 0xffff as DWORD_PTR)
+                            as WORD as c_int == LANG_CHS
+                            && IME_GetId(videodata, 0 as UINT) != 0
+                        {
+                            let maxcandchar: UINT = 18 as UINT;
+                            let mut cchars: usize = 0usize;
+                            i = 0 as UINT;
+                            while (i as DWORD) < (*cand_list).dwCount {
+                                let len: usize = SDL_wcslen_REAL(
+                                        (cand_list as DWORD_PTR)
+                                            .wrapping_add(
+                                                *(&raw mut (*cand_list).dwOffset as *mut DWORD)
+                                                    .offset(i as isize) as DWORD_PTR,
+                                            ) as LPWSTR as *const wchar_t,
+                                    )
+                                    .wrapping_add(1usize);
+                                if len.wrapping_add(cchars) > maxcandchar as usize {
+                                    if i as DWORD > (*cand_list).dwSelection {
+                                        break;
+                                    }
+                                    page_start = i;
+                                    cchars = len;
+                                } else {
+                                    cchars = cchars.wrapping_add(len);
+                                }
+                                i = i.wrapping_add(1);
+                            }
+                            page_size = i.wrapping_sub(page_start);
+                        } else {
+                            page_size = (if (if (*cand_list).dwPageSize == 0 as DWORD {
+                                10 as DWORD
+                            } else {
+                                (*cand_list).dwPageSize
+                            }) < 10 as DWORD
+                            {
+                                if (*cand_list).dwPageSize == 0 as DWORD {
+                                    10 as DWORD
+                                } else {
+                                    (*cand_list).dwPageSize
+                                }
+                            } else {
+                                10 as DWORD
+                            }) as UINT;
+                            page_start = (*cand_list)
+                                .dwSelection
+                                .wrapping_div(page_size as DWORD)
+                                .wrapping_mul(page_size as DWORD) as UINT;
+                        }
+                        i = page_start;
+                        j = 0 as UINT;
+                        while (i as DWORD) < (*cand_list).dwCount && j < page_size {
+                            let candidate: LPCWSTR = (cand_list as DWORD_PTR)
+                                .wrapping_add(
+                                    *(&raw mut (*cand_list).dwOffset as *mut DWORD)
+                                        .offset(i as isize) as DWORD_PTR,
+                                ) as LPCWSTR;
+                            IME_AddCandidate(videodata, j, candidate);
+                            i = i.wrapping_add(1);
+                            j = j.wrapping_add(1);
+                        }
+                        has_candidates = true;
+                        IME_SendCandidateList(videodata);
+                    }
+                }
+                SDL_free_REAL(cand_list as *mut c_void);
+            }
+        }
+        ImmReleaseContext(hwnd, himc);
+    }
+    if !has_candidates {
+        IME_CloseCandidateList(videodata);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_HandleIMEMessage(
+    HWND hwnd,
+    UINT msg,
+    WPARAM wParam,
+    mut *mut LPARAM lParam,
+    mut *mut SDL_VideoData videodata,
+) -> bool {
+    let mut trap: bool = false;
+    let mut himc: HIMC = core::ptr::null_mut::<HIMC__>();
+    if msg == WM_IME_SETCONTEXT as UINT {
+        let mut element_mask: LPARAM = ISC_SHOWUIALL as LPARAM;
+        if (*videodata).ime_internal_composition {
+            element_mask &= !ISC_SHOWUICOMPOSITIONWINDOW as LPARAM;
+        }
+        if (*videodata).ime_internal_candidates {
+            element_mask &= !ISC_SHOWUIALLCANDIDATEWINDOW as LPARAM;
+        }
+        *lParam &= element_mask;
+        return false;
+    } else if msg == WM_IME_STARTCOMPOSITION as UINT {
+        if (*videodata).ime_internal_composition {
+            (*videodata).ime_cursor = 0i32;
+            return true;
+        }
+    }
+    if !(*videodata).ime_initialized || !(*videodata).ime_available
+        || !(*videodata).ime_enabled
+    {
+        return false;
+    }
+    match msg {
+        256 => {
+            if wParam == VK_PROCESSKEY as WPARAM {
+                trap = true;
+            }
+        }
+        260 => {
+            if wParam == VK_PROCESSKEY as WPARAM {
+                trap = true;
+            }
+        }
+        81 => {
+            IME_InputLangChanged(videodata);
+        }
+        271 => {
+            if (*videodata).ime_internal_composition {
+                trap = true;
+                himc = ImmGetContext(hwnd);
+                if *lParam & GCS_RESULTSTR as LPARAM != 0 {
+                    IME_GetCompositionString(
+                        videodata,
+                        himc,
+                        lParam,
+                        GCS_RESULTSTR as DWORD,
+                    );
+                    IME_SendClearComposition(videodata);
+                    IME_SendInputEvent(videodata);
+                }
+                if *lParam & GCS_COMPSTR as LPARAM != 0 {
+                    (*videodata).ime_readingstring[0i32 as usize] = 0 as WCHAR;
+                    IME_GetCompositionString(
+                        videodata,
+                        himc,
+                        lParam,
+                        GCS_COMPSTR as DWORD,
+                    );
+                    IME_SendEditingEvent(videodata);
+                }
+                ImmReleaseContext(hwnd, himc);
+            }
+        }
+        270 => {
+            if (*videodata).ime_internal_composition {
+                trap = true;
+                *(*videodata).ime_composition.offset(0i32 as isize) = 0 as WCHAR;
+                (*videodata).ime_readingstring[0i32 as usize] = 0 as WCHAR;
+                (*videodata).ime_cursor = 0i32;
+                (*videodata).ime_selected_start = 0i32;
+                (*videodata).ime_selected_length = 0i32;
+                IME_SendClearComposition(videodata);
+            }
+        }
+        642 => {
+            match wParam {
+                11 | 10 | 9 => {}
+                6 | 8 => {
+                    IME_UpdateInputLocale(videodata);
+                }
+                5 | 3 => {
+                    if (*videodata).ime_internal_candidates {
+                        trap = true;
+                        (*videodata).ime_update_candidates = true;
+                    }
+                }
+                4 => {
+                    if (*videodata).ime_internal_candidates {
+                        trap = true;
+                        (*videodata).ime_update_candidates = false;
+                        IME_CloseCandidateList(videodata);
+                    }
+                }
+                14 => {
+                    let dwId: DWORD = IME_GetId(videodata, 0 as UINT);
+                    IME_GetReadingString(videodata, hwnd);
+                    match dwId {
+                        IMEID_CHT_VER42
+                        | IMEID_CHT_VER43
+                        | IMEID_CHT_VER44
+                        | IMEID_CHS_VER41
+                        | IMEID_CHS_VER42 => {
+                            if *lParam == 1 as LPARAM || *lParam == 2 as LPARAM {
+                                trap = true;
+                            }
+                        }
+                        IMEID_CHT_VER50
+                        | IMEID_CHT_VER51
+                        | IMEID_CHT_VER52
+                        | IMEID_CHT_VER60
+                        | IMEID_CHS_VER53 => {
+                            if *lParam == 16 as LPARAM || *lParam == 17 as LPARAM
+                                || *lParam == 26 as LPARAM || *lParam == 27 as LPARAM
+                                || *lParam == 28 as LPARAM
+                            {
+                                trap = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {
+                    trap = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    return trap;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_UpdateIMECandidates(*mut SDL_VideoDevice _this) {
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    if (*videodata).ime_update_candidates {
+        IME_GetCandidateList(videodata, (*videodata).ime_hwnd_current);
+        (*videodata).ime_update_candidates = false;
+    }
+}

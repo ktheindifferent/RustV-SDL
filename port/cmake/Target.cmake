@@ -62,3 +62,29 @@ function(rustv_software_adapter name sha256)
         message(FATAL_ERROR "Check ${name}.rv against the updated ${name}.c.in.")
     endif()
 endfunction()
+
+# The C overlay and its upstream source were checked together. Drop each
+# overlay only after its RustV replacement has been selected.
+function(rustv_target_overlay name relative)
+    set(output "${rustv_gen}/${name}.c")
+    if(NOT output IN_LIST rustv_overlays)
+        message(FATAL_ERROR "Missing RustV overlay for ${relative}")
+    endif()
+    list(REMOVE_ITEM rustv_overlays "${output}")
+    set(rustv_overlays ${rustv_overlays} PARENT_SCOPE)
+endfunction()
+
+# The complete ports have no C or C++ implementation left to tell CMake
+# which linker to use. Only the static RustV objects and platform resources
+# remain. Apply this inside rustv_sdl_link after selecting all drivers.
+macro(rustv_target_complete)
+    if(rustv_overlays)
+        message(FATAL_ERROR "Unported cross-target overlays: ${rustv_overlays}")
+    endif()
+    list(REMOVE_ITEM rustv_adapters "${rustv_port}/adapter/rv_linux.c")
+    foreach(library SDL3-static SDL3-shared)
+        if(TARGET ${library})
+            set_property(TARGET ${library} PROPERTY LINKER_LANGUAGE C)
+        endif()
+    endforeach()
+endmacro()

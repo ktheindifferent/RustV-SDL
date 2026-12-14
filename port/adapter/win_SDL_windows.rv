@@ -1,0 +1,1232 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/windows/SDL_windows.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_DestroySurface_REAL(*mut SDL_Surface surface);
+    fn SDL_ConvertSurface_REAL(
+        *mut SDL_Surface surface,
+        SDL_PixelFormat format,
+    ) -> *mut SDL_Surface;
+    fn SDL_GetSystemTheme_REAL() -> SDL_SystemTheme;
+    fn VerSetConditionMask(
+        ULONGLONG ConditionMask,
+        DWORD TypeMask,
+        BYTE Condition,
+    ) -> ULONGLONG;
+    fn GetLastError() -> DWORD;
+    fn HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes) -> LPVOID;
+    fn HeapFree(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem) -> WINBOOL;
+    fn GetProcessHeap() -> HANDLE;
+    fn LoadLibraryW(LPCWSTR lpLibFileName) -> HMODULE;
+    fn FreeLibrary(HMODULE hLibModule) -> WINBOOL;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetModuleFileNameW(HMODULE hModule, LPWSTR lpFilename, DWORD nSize) -> DWORD;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) -> HMODULE;
+    fn GetCommandLineW() -> LPWSTR;
+    fn LocalFree(HLOCAL hMem) -> HLOCAL;
+    fn FormatMessageW(
+        DWORD dwFlags,
+        LPCVOID lpSource,
+        DWORD dwMessageId,
+        DWORD dwLanguageId,
+        LPWSTR lpBuffer,
+        DWORD nSize,
+        *mut *mut c_void Arguments,
+    ) -> DWORD;
+    fn VerifyVersionInfoW(
+        LPOSVERSIONINFOEXW lpVersionInformation,
+        DWORD dwTypeMask,
+        DWORDLONG dwlConditionMask,
+    ) -> WINBOOL;
+    fn CreateBitmap(
+        c_int nWidth,
+        c_int nHeight,
+        UINT nPlanes,
+        UINT nBitCount,
+        *const c_void lpBits,
+    ) -> HBITMAP;
+    fn CreateCompatibleDC(HDC hdc) -> HDC;
+    fn DeleteDC(HDC hdc) -> WINBOOL;
+    fn DeleteObject(HGDIOBJ ho) -> WINBOOL;
+    fn SelectObject(HDC hdc, HGDIOBJ h) -> HGDIOBJ;
+    fn SetPixel(HDC hdc, c_int x, c_int y, COLORREF color) -> COLORREF;
+    fn CreateDIBSection(
+        HDC hdc,
+        *const BITMAPINFO lpbmi,
+        UINT usage,
+        *mut *mut c_void ppvBits,
+        HANDLE hSection,
+        DWORD offset,
+    ) -> HBITMAP;
+    fn DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    fn RegisterClassW(*const WNDCLASSW lpWndClass) -> ATOM;
+    fn UnregisterClassW(LPCWSTR lpClassName, HINSTANCE hInstance) -> WINBOOL;
+    fn CreateWindowExW(
+        DWORD dwExStyle,
+        LPCWSTR lpClassName,
+        LPCWSTR lpWindowName,
+        DWORD dwStyle,
+        c_int X,
+        c_int Y,
+        c_int nWidth,
+        c_int nHeight,
+        HWND hWndParent,
+        HMENU hMenu,
+        HINSTANCE hInstance,
+        LPVOID lpParam,
+    ) -> HWND;
+    fn DestroyWindow(HWND hWnd) -> WINBOOL;
+    fn GetDC(HWND hWnd) -> HDC;
+    fn ReleaseDC(HWND hWnd, HDC hDC) -> c_int;
+    fn SetPropW(HWND hWnd, LPCWSTR lpString, HANDLE hData) -> WINBOOL;
+    fn CreateIconIndirect(PICONINFO piconinfo) -> HICON;
+    fn WideCharToMultiByte(
+        UINT CodePage,
+        DWORD dwFlags,
+        LPCWCH lpWideCharStr,
+        c_int cchWideChar,
+        LPSTR lpMultiByteStr,
+        c_int cbMultiByte,
+        LPCCH lpDefaultChar,
+        LPBOOL lpUsedDefaultChar,
+    ) -> c_int;
+    fn RegCloseKey(HKEY hKey) -> LONG;
+    fn RegOpenKeyExW(
+        HKEY hKey,
+        LPCWSTR lpSubKey,
+        DWORD ulOptions,
+        REGSAM samDesired,
+        PHKEY phkResult,
+    ) -> LONG;
+    fn RegQueryValueExW(
+        HKEY hKey,
+        LPCWSTR lpValueName,
+        LPDWORD lpReserved,
+        LPDWORD lpType,
+        LPBYTE lpData,
+        LPDWORD lpcbData,
+    ) -> LONG;
+    fn CommandLineToArgvW(LPCWSTR lpCmdLine, *mut c_int pNumArgs) -> *mut LPWSTR;
+    fn CoUninitialize();
+    fn CoInitializeEx(LPVOID pvReserved, DWORD dwCoInit) -> HRESULT;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _OSVERSIONINFOEXW {
+    pub DWORD dwOSVersionInfoSize,
+    pub DWORD dwMajorVersion,
+    pub DWORD dwMinorVersion,
+    pub DWORD dwBuildNumber,
+    pub DWORD dwPlatformId,
+    pub [WCHAR; 128] szCSDVersion,
+    pub WORD wServicePackMajor,
+    pub WORD wServicePackMinor,
+    pub WORD wSuiteMask,
+    pub BYTE wProductType,
+    pub BYTE wReserved,
+}
+pub type OSVERSIONINFOEXW = _OSVERSIONINFOEXW;
+pub type LPOSVERSIONINFOEXW = *mut _OSVERSIONINFOEXW;
+pub type HLOCAL = HANDLE;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct tagWNDCLASSW {
+    pub UINT style,
+    pub WNDPROC lpfnWndProc,
+    pub c_int cbClsExtra,
+    pub c_int cbWndExtra,
+    pub HINSTANCE hInstance,
+    pub HICON hIcon,
+    pub HCURSOR hCursor,
+    pub HBRUSH hbrBackground,
+    pub LPCWSTR lpszMenuName,
+    pub LPCWSTR lpszClassName,
+}
+pub type WNDCLASSW = tagWNDCLASSW;
+pub type WNDCLASS = WNDCLASSW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _ICONINFO {
+    pub WINBOOL fIcon,
+    pub DWORD xHotspot,
+    pub DWORD yHotspot,
+    pub HBITMAP hbmMask,
+    pub HBITMAP hbmColor,
+}
+pub type ICONINFO = _ICONINFO;
+pub type PICONINFO = *mut ICONINFO;
+pub const COINIT_APARTMENTTHREADED: tagCOINIT = 2;
+pub const COINIT_MULTITHREADED: tagCOINIT = 0;
+pub type RO_INIT_TYPE = c_uint;
+pub const RO_INIT_MULTITHREADED: RO_INIT_TYPE = 1;
+pub const RO_INIT_SINGLETHREADED: RO_INIT_TYPE = 0;
+pub type RoInitialize_t = option<unsafe extern "C" fn(RO_INIT_TYPE) -> HRESULT>;
+pub type RoUninitialize_t = option<unsafe extern "C" fn()>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct NT_OSVERSIONINFOW {
+    pub ULONG dwOSVersionInfoSize,
+    pub ULONG dwMajorVersion,
+    pub ULONG dwMinorVersion,
+    pub ULONG dwBuildNumber,
+    pub ULONG dwPlatformId,
+    pub [WCHAR; 128] szCSDVersion,
+}
+pub type RtlGetVersion_t = option<unsafe extern "C" fn(*mut NT_OSVERSIONINFOW)>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct WINDOWCOMPOSITIONATTRIBDATA {
+    pub WINDOWCOMPOSITIONATTRIB Attrib,
+    pub PVOID pvData,
+    pub SIZE_T cbData,
+}
+pub type WINDOWCOMPOSITIONATTRIB = c_uint;
+pub const WCA_USEDARKMODECOLORS: WINDOWCOMPOSITIONATTRIB = 26;
+pub type SetWindowCompositionAttribute_t = option<
+    unsafe extern "C" fn(HWND, *const WINDOWCOMPOSITIONATTRIBDATA) -> BOOL,
+>;
+pub type ShouldAppsUseDarkMode_t = option<unsafe extern "C" fn() -> bool>;
+pub type AllowDarkModeForWindow_t = option<unsafe extern "C" fn(HWND, bool)>;
+pub type RefreshImmersiveColorPolicyState_t = option<unsafe extern "C" fn()>;
+pub type UxthemePreferredAppMode = c_uint;
+pub const UXTHEME_APPMODE_ALLOW_DARK: UxthemePreferredAppMode = 1;
+pub type SetPreferredAppMode_t = option<
+    unsafe extern "C" fn(UxthemePreferredAppMode) -> UxthemePreferredAppMode,
+>;
+pub type AllowDarkModeForApp_t = option<unsafe extern "C" fn(bool)>;
+pub type tagCOINIT = c_uint;
+pub const RPC_E_CHANGED_MODE: HRESULT = 0x80010106u32 as HRESULT;
+pub const HEAP_ZERO_MEMORY: c_int = 0x8i32;
+pub const VER_GREATER_EQUAL: c_int = 3i32;
+pub const VER_MINORVERSION: c_int = 0x1i32;
+pub const VER_MAJORVERSION: c_int = 0x2i32;
+pub const VER_SERVICEPACKMAJOR: c_int = 0x20i32;
+pub const LOAD_LIBRARY_SEARCH_SYSTEM32: c_int = 0x800i32;
+pub const CW_USEDEFAULT: c_int = 0x80000000u32 as c_int;
+pub const HKEY_LOCAL_MACHINE: HKEY = 0x80000002u32 as LONG as ULONG_PTR as HKEY;
+#[unsafe(no_mangle)]
+pub static mut SDL_HelperWindow: HWND = core::ptr::null::<HWND__>() as *mut HWND__;
+static mut SDL_HelperWindowClassName: *const TCHAR = unsafe {
+    wide!("SDLHelperWindowInputCatcher") as *const TCHAR
+};
+static mut SDL_HelperWindowName: *const TCHAR = unsafe {
+    wide!("SDLHelperWindowInputMsgWindow") as *const TCHAR
+};
+static mut SDL_HelperWindowClass: ATOM = 0 as ATOM;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HelperWindowCreate() -> bool {
+    let mut hInstance: HINSTANCE = GetModuleHandleW(core::ptr::null::<WCHAR>())
+        as HINSTANCE;
+    let mut wce: WNDCLASS = tagWNDCLASSW {
+        style: 0,
+        lpfnWndProc: none(),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: core::ptr::null_mut::<HINSTANCE__>(),
+        hIcon: core::ptr::null_mut::<HICON__>(),
+        hCursor: core::ptr::null_mut::<HICON__>(),
+        hbrBackground: core::ptr::null_mut::<HBRUSH__>(),
+        lpszMenuName: core::ptr::null::<WCHAR>(),
+        lpszClassName: core::ptr::null::<WCHAR>(),
+    };
+    if !{ SDL_HelperWindow }.is_null() {
+        return true;
+    }
+    memset(&raw mut wce as *mut c_void, 0i32, core::mem::size_of::<WNDCLASS>() as usize);
+    wce.lpfnWndProc = some(
+        DefWindowProcW as unsafe extern "C" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT,
+    ) as WNDPROC;
+    wce.lpszClassName = SDL_HelperWindowClassName as LPCWSTR;
+    wce.hInstance = hInstance;
+    SDL_HelperWindowClass = RegisterClassW(&raw mut wce);
+    if SDL_HelperWindowClass as c_int == 0i32 && GetLastError() != 1410 as DWORD {
+        return WIN_SetError(c"Unable to create Helper Window Class".as_ptr());
+    }
+    SDL_HelperWindow = CreateWindowExW(
+        0 as DWORD,
+        SDL_HelperWindowClassName as LPCWSTR,
+        SDL_HelperWindowName as LPCWSTR,
+        0 as DWORD,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        HWND_MESSAGE,
+        core::ptr::null_mut::<HMENU__>(),
+        hInstance,
+        NULL,
+    );
+    if { SDL_HelperWindow }.is_null() {
+        UnregisterClassW(SDL_HelperWindowClassName as LPCWSTR, hInstance);
+        return WIN_SetError(c"Unable to create Helper Window".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HelperWindowDestroy() {
+    let hInstance: HINSTANCE = GetModuleHandleW(core::ptr::null::<WCHAR>()) as HINSTANCE;
+    if !{ SDL_HelperWindow }.is_null() {
+        if DestroyWindow(SDL_HelperWindow) == 0i32 {
+            WIN_SetError(c"Unable to destroy Helper Window".as_ptr());
+            return;
+        }
+        SDL_HelperWindow = core::ptr::null_mut::<HWND__>();
+    }
+    if SDL_HelperWindowClass as c_int != 0i32 {
+        if UnregisterClassW(SDL_HelperWindowClassName as LPCWSTR, hInstance) == 0i32 {
+            WIN_SetError(c"Unable to destroy Helper Window Class".as_ptr());
+            return;
+        }
+        SDL_HelperWindowClass = 0 as ATOM;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetErrorFromHRESULT(
+    *const c_char prefix,
+    HRESULT hr,
+) -> bool {
+    let mut buffer: [TCHAR; 1024] = [0; 1024];
+    let mut message: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut p: *mut TCHAR = &raw mut buffer as *mut TCHAR;
+    let mut c: DWORD = FormatMessageW(
+        FORMAT_MESSAGE_FROM_SYSTEM as DWORD,
+        core::ptr::null::<c_void>(),
+        hr as DWORD,
+        0 as DWORD,
+        &raw mut buffer as LPWSTR,
+        (core::mem::size_of::<[TCHAR; 1024]>() as usize)
+            .wrapping_div(core::mem::size_of::<TCHAR>() as usize) as DWORD,
+        core::ptr::null_mut::<*mut c_void>(),
+    );
+    buffer[c as usize] = 0 as TCHAR;
+    while *p != 0 {
+        if *p as c_int == '\r' as i32 {
+            *p = 0 as TCHAR;
+            break;
+        } else {
+            p = p.offset(1);
+        }
+    }
+    message = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        &raw mut buffer as *mut TCHAR as *const c_char,
+        SDL_wcslen_REAL(&raw mut buffer as *mut TCHAR)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    SDL_SetError_REAL(
+        c"%s%s%s".as_ptr(),
+        if !prefix.is_null() { prefix } else { c"".as_ptr() },
+        if !prefix.is_null() { c": ".as_ptr() } else { c"".as_ptr() },
+        message,
+    );
+    SDL_free_REAL(message as *mut c_void);
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetError(*const c_char prefix) -> bool {
+    return WIN_SetErrorFromHRESULT(prefix, GetLastError() as HRESULT);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_CoInitialize() -> HRESULT {
+    let mut hr: HRESULT = CoInitializeEx(
+        NULL,
+        COINIT_APARTMENTTHREADED as c_int as DWORD,
+    );
+    if hr == RPC_E_CHANGED_MODE {
+        hr = CoInitializeEx(NULL, COINIT_MULTITHREADED as c_int as DWORD);
+    }
+    if hr == S_FALSE {
+        return S_OK;
+    }
+    return hr;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_CoUninitialize() {
+    CoUninitialize();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_LoadComBaseFunction(*const c_char name) -> FARPROC {
+    static mut s_bLoaded: bool = false;
+    static mut s_hComBase: HMODULE = core::ptr::null::<HINSTANCE__>()
+        as *mut HINSTANCE__;
+    if !s_bLoaded {
+        s_hComBase = LoadLibraryExW(
+            wide!("combase.dll") as LPCWSTR,
+            NULL,
+            LOAD_LIBRARY_SEARCH_SYSTEM32 as DWORD,
+        );
+        s_bLoaded = true;
+    }
+    if !s_hComBase.is_null() {
+        return GetProcAddress(s_hComBase, name as LPCSTR)
+    } else {
+        return none()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_RoInitialize() -> HRESULT {
+    let RoInitializeFunc: RoInitialize_t = core::mem::transmute::<
+        FARPROC,
+        RoInitialize_t,
+    >(WIN_LoadComBaseFunction(c"RoInitialize".as_ptr()));
+    if is_some(RoInitializeFunc) {
+        let mut hr: HRESULT = RoInitializeFunc
+            .unwrap_or_else(|| abort_process())(RO_INIT_SINGLETHREADED);
+        if hr == RPC_E_CHANGED_MODE {
+            hr = RoInitializeFunc
+                .unwrap_or_else(|| abort_process())(RO_INIT_MULTITHREADED);
+        }
+        if hr == S_FALSE {
+            return S_OK;
+        }
+        return hr;
+    } else {
+        return E_NOINTERFACE
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_RoUninitialize() {
+    let RoUninitializeFunc: RoUninitialize_t = core::mem::transmute::<
+        FARPROC,
+        RoUninitialize_t,
+    >(WIN_LoadComBaseFunction(c"RoUninitialize".as_ptr()));
+    if is_some(RoUninitializeFunc) {
+        RoUninitializeFunc.unwrap_or_else(|| abort_process())();
+    }
+}
+unsafe extern "C" fn IsWindowsVersionOrGreater(
+    WORD wMajorVersion,
+    WORD wMinorVersion,
+    mut WORD wServicePackMajor,
+) -> BOOL {
+    let mut osvi: OSVERSIONINFOEXW = _OSVERSIONINFOEXW {
+        dwOSVersionInfoSize: 0,
+        dwMajorVersion: 0,
+        dwMinorVersion: 0,
+        dwBuildNumber: 0,
+        dwPlatformId: 0,
+        szCSDVersion: [0; 128],
+        wServicePackMajor: 0,
+        wServicePackMinor: 0,
+        wSuiteMask: 0,
+        wProductType: 0,
+        wReserved: 0,
+    };
+    let dwlConditionMask: DWORDLONG = VerSetConditionMask(
+        VerSetConditionMask(
+            VerSetConditionMask(
+                0 as ULONGLONG,
+                VER_MAJORVERSION as DWORD,
+                VER_GREATER_EQUAL as BYTE,
+            ),
+            VER_MINORVERSION as DWORD,
+            VER_GREATER_EQUAL as BYTE,
+        ),
+        VER_SERVICEPACKMAJOR as DWORD,
+        VER_GREATER_EQUAL as BYTE,
+    ) as DWORDLONG;
+    memset(
+        &raw mut osvi as *mut c_void,
+        0i32,
+        core::mem::size_of::<OSVERSIONINFOEXW>() as usize,
+    );
+    osvi.dwOSVersionInfoSize = core::mem::size_of::<OSVERSIONINFOEXW>() as DWORD;
+    osvi.dwMajorVersion = wMajorVersion as DWORD;
+    osvi.dwMinorVersion = wMinorVersion as DWORD;
+    osvi.wServicePackMajor = wServicePackMajor;
+    return (VerifyVersionInfoW(
+        &raw mut osvi,
+        (VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR) as DWORD,
+        dwlConditionMask,
+    ) != FALSE) as c_int;
+}
+static mut WIN_BuildNumber: DWORD = 0 as DWORD;
+unsafe extern "C" fn IsWindowsBuildVersionAtLeast(mut DWORD dwBuildNumber) -> BOOL {
+    if WIN_BuildNumber != 0 as DWORD {
+        return (WIN_BuildNumber >= dwBuildNumber) as c_int;
+    }
+    let ntdll: HMODULE = LoadLibraryW(
+        wide!("ntdll.dll") as LPCWSTR,
+    );
+    if ntdll.is_null() {
+        return false_0;
+    }
+    let RtlGetVersionFunc: RtlGetVersion_t = core::mem::transmute::<
+        FARPROC,
+        RtlGetVersion_t,
+    >(GetProcAddress(ntdll, b"RtlGetVersion\0" as *const u8 as LPCSTR));
+    let mut os_info: NT_OSVERSIONINFOW = NT_OSVERSIONINFOW {
+        dwOSVersionInfoSize: 0,
+        dwMajorVersion: 0,
+        dwMinorVersion: 0,
+        dwBuildNumber: 0,
+        dwPlatformId: 0,
+        szCSDVersion: [0; 128],
+    };
+    os_info.dwOSVersionInfoSize = core::mem::size_of::<NT_OSVERSIONINFOW>() as ULONG;
+    os_info.dwBuildNumber = 0 as ULONG;
+    if is_some(RtlGetVersionFunc) {
+        RtlGetVersionFunc.unwrap_or_else(|| abort_process())(&raw mut os_info);
+    }
+    FreeLibrary(ntdll);
+    WIN_BuildNumber = (os_info.dwBuildNumber & !(0xf0000000u32) as ULONG) as DWORD;
+    return (WIN_BuildNumber >= dwBuildNumber) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsWine() -> BOOL {
+    static mut checked: bool = false;
+    static mut is_wine: bool = false;
+    if !checked {
+        let ntdll: HMODULE = LoadLibraryW(
+            wide!("ntdll.dll") as LPCWSTR,
+        );
+        if !ntdll.is_null() {
+            if GetProcAddress(ntdll, b"wine_get_version\0" as *const u8 as LPCSTR)
+                .is_some()
+            {
+                is_wine = true;
+            }
+            FreeLibrary(ntdll);
+        }
+        checked = true;
+    }
+    return is_wine as BOOL;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsWindowsXP() -> BOOL {
+    static mut checked: bool = false;
+    static mut result: BOOL = FALSE;
+    if !checked {
+        result = (WIN_IsWindowsVistaOrGreater() == 0
+            && IsWindowsVersionOrGreater(
+                (0x501i32 as DWORD_PTR >> 8i32 & 0xff as DWORD_PTR) as BYTE as WORD,
+                (0x501i32 as DWORD_PTR & 0xff as DWORD_PTR) as BYTE as WORD,
+                0 as WORD,
+            ) != 0) as c_int as BOOL;
+        checked = true;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsWindowsVistaOrGreater() -> BOOL {
+    static mut checked: bool = false;
+    static mut result: BOOL = FALSE;
+    if !checked {
+        result = IsWindowsVersionOrGreater(
+            (0x600i32 as DWORD_PTR >> 8i32 & 0xff as DWORD_PTR) as BYTE as WORD,
+            (0x600i32 as DWORD_PTR & 0xff as DWORD_PTR) as BYTE as WORD,
+            0 as WORD,
+        );
+        checked = true;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsWindows7OrGreater() -> BOOL {
+    static mut checked: bool = false;
+    static mut result: BOOL = FALSE;
+    if !checked {
+        result = IsWindowsVersionOrGreater(
+            (0x601i32 as DWORD_PTR >> 8i32 & 0xff as DWORD_PTR) as BYTE as WORD,
+            (0x601i32 as DWORD_PTR & 0xff as DWORD_PTR) as BYTE as WORD,
+            0 as WORD,
+        );
+        checked = true;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsWindows8OrGreater() -> BOOL {
+    static mut checked: bool = false;
+    static mut result: BOOL = FALSE;
+    if !checked {
+        result = IsWindowsVersionOrGreater(
+            (0x602i32 as DWORD_PTR >> 8i32 & 0xff as DWORD_PTR) as BYTE as WORD,
+            (0x602i32 as DWORD_PTR & 0xff as DWORD_PTR) as BYTE as WORD,
+            0 as WORD,
+        );
+        checked = true;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsWindows81OrGreater() -> BOOL {
+    static mut checked: bool = false;
+    static mut result: BOOL = FALSE;
+    if !checked {
+        result = IsWindowsVersionOrGreater(
+            (0x603i32 as DWORD_PTR >> 8i32 & 0xff as DWORD_PTR) as BYTE as WORD,
+            (0x603i32 as DWORD_PTR & 0xff as DWORD_PTR) as BYTE as WORD,
+            0 as WORD,
+        );
+        checked = true;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsWindows11OrGreater() -> BOOL {
+    return IsWindowsBuildVersionAtLeast(22000 as DWORD);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_LookupAudioDeviceName(
+    *const WCHAR name,
+    *const GUID guid,
+) -> *mut c_char {
+    static mut nullguid: GUID = _GUID {
+        Data1: 0u32,
+        Data2: 0,
+        Data3: 0,
+        Data4: [0; 8],
+    };
+    let mut ptr: *const c_uchar = core::ptr::null::<c_uchar>();
+    let mut keystr: [c_char; 128] = [0; 128];
+    let mut strw: *mut WCHAR = core::ptr::null_mut::<WCHAR>();
+    let mut rc: bool = false;
+    let mut hkey: HKEY = core::ptr::null_mut::<HKEY__>();
+    let mut len: DWORD = 0 as DWORD;
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    if WIN_IsEqualGUID(guid, &raw const nullguid) != 0 {
+        return SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"UTF-16LE".as_ptr(),
+            name as *const c_char,
+            SDL_wcslen_REAL(name as *const wchar_t)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        );
+    }
+    ptr = guid as *const c_uchar;
+    SDL_snprintf_REAL(
+        &raw mut keystr as *mut c_char,
+        core::mem::size_of::<[c_char; 128]>() as usize,
+        b"System\\CurrentControlSet\\Control\\MediaCategories\\{%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X}\0"
+            as *const u8 as *const c_char,
+        *ptr.offset(3i32 as isize) as c_int,
+        *ptr.offset(2i32 as isize) as c_int,
+        *ptr.offset(1i32 as isize) as c_int,
+        *ptr.offset(0i32 as isize) as c_int,
+        *ptr.offset(5i32 as isize) as c_int,
+        *ptr.offset(4i32 as isize) as c_int,
+        *ptr.offset(7i32 as isize) as c_int,
+        *ptr.offset(6i32 as isize) as c_int,
+        *ptr.offset(8i32 as isize) as c_int,
+        *ptr.offset(9i32 as isize) as c_int,
+        *ptr.offset(10i32 as isize) as c_int,
+        *ptr.offset(11i32 as isize) as c_int,
+        *ptr.offset(12i32 as isize) as c_int,
+        *ptr.offset(13i32 as isize) as c_int,
+        *ptr.offset(14i32 as isize) as c_int,
+        *ptr.offset(15i32 as isize) as c_int,
+    );
+    strw = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        &raw mut keystr as *mut c_char as *const c_char,
+        SDL_strlen_REAL(&raw mut keystr as *mut c_char).wrapping_add(1usize),
+    ) as *mut WCHAR;
+    rc = RegOpenKeyExW(
+        HKEY_LOCAL_MACHINE,
+        strw as LPCWSTR,
+        0 as DWORD,
+        KEY_QUERY_VALUE as REGSAM,
+        &raw mut hkey,
+    ) == 0i32;
+    SDL_free_REAL(strw as *mut c_void);
+    if !rc {
+        return SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"UTF-16LE".as_ptr(),
+            name as *const c_char,
+            SDL_wcslen_REAL(name as *const wchar_t)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        );
+    }
+    rc = RegQueryValueExW(
+        hkey,
+        wide!("Name")
+            as LPCWSTR,
+        core::ptr::null_mut::<DWORD>(),
+        core::ptr::null_mut::<DWORD>(),
+        core::ptr::null_mut::<BYTE>(),
+        &raw mut len,
+    ) == 0i32;
+    if !rc {
+        RegCloseKey(hkey);
+        return SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"UTF-16LE".as_ptr(),
+            name as *const c_char,
+            SDL_wcslen_REAL(name as *const wchar_t)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        );
+    }
+    strw = SDL_malloc_REAL(
+        (len as usize).wrapping_add(core::mem::size_of::<WCHAR>() as usize),
+    ) as *mut WCHAR;
+    if strw.is_null() {
+        RegCloseKey(hkey);
+        return SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"UTF-16LE".as_ptr(),
+            name as *const c_char,
+            SDL_wcslen_REAL(name as *const wchar_t)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        );
+    }
+    rc = RegQueryValueExW(
+        hkey,
+        wide!("Name")
+            as LPCWSTR,
+        core::ptr::null_mut::<DWORD>(),
+        core::ptr::null_mut::<DWORD>(),
+        strw as LPBYTE,
+        &raw mut len,
+    ) == 0i32;
+    RegCloseKey(hkey);
+    if !rc {
+        SDL_free_REAL(strw as *mut c_void);
+        return SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"UTF-16LE".as_ptr(),
+            name as *const c_char,
+            SDL_wcslen_REAL(name as *const wchar_t)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        );
+    }
+    *strw.offset(len.wrapping_div(2 as DWORD) as isize) = 0 as WCHAR;
+    result = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        strw as *const c_char,
+        SDL_wcslen_REAL(strw)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    SDL_free_REAL(strw as *mut c_void);
+    return if !result.is_null() {
+        result
+    } else {
+        SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"UTF-16LE".as_ptr(),
+            name as *const c_char,
+            SDL_wcslen_REAL(name as *const wchar_t)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        )
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsEqualGUID(*const GUID a, *const GUID b) -> BOOL {
+    return (SDL_memcmp_REAL(
+        a as *const c_void,
+        b as *const c_void,
+        core::mem::size_of::<GUID>() as usize,
+    ) == 0i32) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_IsEqualIID(*const IID a, *const IID b) -> BOOL {
+    return (SDL_memcmp_REAL(
+        a as *const c_void,
+        b as *const c_void,
+        core::mem::size_of::<IID>() as usize,
+    ) == 0i32) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_RECTToRect(
+    *const RECT winrect,
+    mut *mut SDL_Rect sdlrect,
+) {
+    (*sdlrect).x = (*winrect).left as c_int;
+    (*sdlrect).w = ((*winrect).right - (*winrect).left + 1 as LONG) as c_int;
+    (*sdlrect).y = (*winrect).top as c_int;
+    (*sdlrect).h = ((*winrect).bottom - (*winrect).top + 1 as LONG) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_RectToRECT(
+    *const SDL_Rect sdlrect,
+    mut *mut RECT winrect,
+) {
+    (*winrect).left = (*sdlrect).x as LONG;
+    (*winrect).right = ((*sdlrect).x + (*sdlrect).w - 1i32) as LONG;
+    (*winrect).top = (*sdlrect).y as LONG;
+    (*winrect).bottom = ((*sdlrect).y + (*sdlrect).h - 1i32) as LONG;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_WindowRectValid(*const RECT rect) -> bool {
+    return (*rect).right > 0 as LONG;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_UpdateDarkModeForHWND(HWND hwnd) {
+    if IsWindowsBuildVersionAtLeast(17763 as DWORD) == 0 {
+        return;
+    }
+    let uxtheme: HMODULE = LoadLibraryW(
+        wide!("uxtheme.dll") as LPCWSTR,
+    );
+    if uxtheme.is_null() {
+        return;
+    }
+    let RefreshImmersiveColorPolicyStateFunc: RefreshImmersiveColorPolicyState_t = core::mem::transmute::<
+        FARPROC,
+        RefreshImmersiveColorPolicyState_t,
+    >(GetProcAddress(uxtheme, 104i32 as WORD as ULONG_PTR as LPSTR as LPCSTR));
+    let ShouldAppsUseDarkModeFunc: ShouldAppsUseDarkMode_t = core::mem::transmute::<
+        FARPROC,
+        ShouldAppsUseDarkMode_t,
+    >(GetProcAddress(uxtheme, 132i32 as WORD as ULONG_PTR as LPSTR as LPCSTR));
+    let AllowDarkModeForWindowFunc: AllowDarkModeForWindow_t = core::mem::transmute::<
+        FARPROC,
+        AllowDarkModeForWindow_t,
+    >(GetProcAddress(uxtheme, 133i32 as WORD as ULONG_PTR as LPSTR as LPCSTR));
+    if IsWindowsBuildVersionAtLeast(18362 as DWORD) == 0 {
+        let AllowDarkModeForAppFunc: AllowDarkModeForApp_t = core::mem::transmute::<
+            FARPROC,
+            AllowDarkModeForApp_t,
+        >(GetProcAddress(uxtheme, 135i32 as WORD as ULONG_PTR as LPSTR as LPCSTR));
+        if is_some(AllowDarkModeForAppFunc) {
+            AllowDarkModeForAppFunc.unwrap_or_else(|| abort_process())(true);
+        }
+    } else {
+        let SetPreferredAppModeFunc: SetPreferredAppMode_t = core::mem::transmute::<
+            FARPROC,
+            SetPreferredAppMode_t,
+        >(GetProcAddress(uxtheme, 135i32 as WORD as ULONG_PTR as LPSTR as LPCSTR));
+        if is_some(SetPreferredAppModeFunc) {
+            SetPreferredAppModeFunc
+                .unwrap_or_else(|| abort_process())(UXTHEME_APPMODE_ALLOW_DARK);
+        }
+    }
+    if is_some(RefreshImmersiveColorPolicyStateFunc) {
+        RefreshImmersiveColorPolicyStateFunc.unwrap_or_else(|| abort_process())();
+    }
+    if is_some(AllowDarkModeForWindowFunc) {
+        AllowDarkModeForWindowFunc.unwrap_or_else(|| abort_process())(hwnd, true);
+    }
+    let mut value: BOOL = 0;
+    if is_some(ShouldAppsUseDarkModeFunc) {
+        value = (if ShouldAppsUseDarkModeFunc.unwrap_or_else(|| abort_process())()
+            as c_int != 0
+        {
+            TRUE
+        } else {
+            FALSE
+        }) as BOOL;
+    } else {
+        value = (if SDL_GetSystemTheme_REAL() as c_uint
+            == SDL_SYSTEM_THEME_DARK as c_int as c_uint
+        {
+            TRUE
+        } else {
+            FALSE
+        }) as BOOL;
+    }
+    FreeLibrary(uxtheme);
+    if IsWindowsBuildVersionAtLeast(18362 as DWORD) == 0 {
+        SetPropW(
+            hwnd,
+            wide!("UseImmersiveDarkModeColors") as LPCWSTR,
+            value as INT_PTR as HANDLE,
+        );
+    } else {
+        let user32: HMODULE = GetModuleHandleW(
+            wide!("user32.dll") as LPCWSTR,
+        );
+        if !user32.is_null() {
+            let SetWindowCompositionAttributeFunc: SetWindowCompositionAttribute_t = core::mem::transmute::<
+                FARPROC,
+                SetWindowCompositionAttribute_t,
+            >(
+                GetProcAddress(
+                    user32,
+                    b"SetWindowCompositionAttribute\0" as *const u8 as LPCSTR,
+                ),
+            );
+            if is_some(SetWindowCompositionAttributeFunc) {
+                let mut data: WINDOWCOMPOSITIONATTRIBDATA = WINDOWCOMPOSITIONATTRIBDATA {
+                    Attrib: WCA_USEDARKMODECOLORS,
+                    pvData: &raw mut value as PVOID,
+                    cbData: core::mem::size_of::<BOOL>() as SIZE_T,
+                };
+                SetWindowCompositionAttributeFunc
+                    .unwrap_or_else(|| abort_process())(hwnd, &raw mut data);
+            }
+        }
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_CreateIconFromSurface(*mut SDL_Surface surface) -> HICON {
+    let s: *mut SDL_Surface = SDL_ConvertSurface_REAL(surface, SDL_PIXELFORMAT_ARGB8888);
+    if s.is_null() {
+        return core::ptr::null_mut::<HICON__>();
+    }
+    let width: c_int = (*s).w;
+    let height: c_int = (*s).h;
+    let mut bmpInfo: BITMAPINFO = tagBITMAPINFO {
+        bmiHeader: tagBITMAPINFOHEADER {
+            biSize: 0,
+            biWidth: 0,
+            biHeight: 0,
+            biPlanes: 0,
+            biBitCount: 0,
+            biCompression: 0,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [tagRGBQUAD {
+            rgbBlue: 0,
+            rgbGreen: 0,
+            rgbRed: 0,
+            rgbReserved: 0,
+        }; 1],
+    };
+    memset(
+        &raw mut bmpInfo as *mut c_void,
+        0i32,
+        core::mem::size_of::<BITMAPINFO>() as usize,
+    );
+    bmpInfo.bmiHeader.biSize = core::mem::size_of::<BITMAPINFOHEADER>() as DWORD;
+    bmpInfo.bmiHeader.biWidth = width as LONG;
+    bmpInfo.bmiHeader.biHeight = -height as LONG;
+    bmpInfo.bmiHeader.biPlanes = 1 as WORD;
+    bmpInfo.bmiHeader.biBitCount = 32 as WORD;
+    bmpInfo.bmiHeader.biCompression = 0 as DWORD;
+    let hdc: HDC = GetDC(core::ptr::null_mut::<HWND__>());
+    let mut pBits: *mut c_void = NULL;
+    let hBitmap: HBITMAP = CreateDIBSection(
+        hdc,
+        &raw mut bmpInfo,
+        DIB_RGB_COLORS as UINT,
+        &raw mut pBits,
+        NULL,
+        0 as DWORD,
+    );
+    if hBitmap.is_null() {
+        ReleaseDC(core::ptr::null_mut::<HWND__>(), hdc);
+        SDL_DestroySurface_REAL(s);
+        return core::ptr::null_mut::<HICON__>();
+    }
+    memcpy(pBits, (*s).pixels, (width * height * 4i32) as usize);
+    SDL_DestroySurface_REAL(s);
+    let hMask: HBITMAP = CreateBitmap(
+        width,
+        height,
+        1 as UINT,
+        1 as UINT,
+        core::ptr::null::<c_void>(),
+    );
+    if hMask.is_null() {
+        DeleteObject(hBitmap as HGDIOBJ);
+        ReleaseDC(core::ptr::null_mut::<HWND__>(), hdc);
+        return core::ptr::null_mut::<HICON__>();
+    }
+    let hdcMem: HDC = CreateCompatibleDC(hdc);
+    let oldBitmap: HGDIOBJ = SelectObject(hdcMem, hMask as HGDIOBJ);
+    let mut y: c_int = 0i32;
+    while y < height {
+        let mut x: c_int = 0i32;
+        while x < width {
+            let pixel: *mut BYTE = (pBits as *mut BYTE)
+                .offset(((y * width + x) * 4i32) as isize);
+            let alpha: BYTE = *pixel.offset(3i32 as isize);
+            let maskColor: COLORREF = if alpha as c_int == 0i32 {
+                (255i32 as BYTE as c_int | (255i32 as BYTE as WORD as c_int) << 8i32)
+                    as DWORD | (255i32 as BYTE as DWORD) << 16i32
+            } else {
+                (0i32 as BYTE as c_int | (0i32 as BYTE as WORD as c_int) << 8i32)
+                    as DWORD | (0i32 as BYTE as DWORD) << 16i32
+            };
+            SetPixel(hdcMem, x, y, maskColor);
+            x += 1;
+        }
+        y += 1;
+    }
+    let mut iconInfo: ICONINFO = _ICONINFO {
+        fIcon: 0,
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: core::ptr::null_mut::<HBITMAP__>(),
+        hbmColor: core::ptr::null_mut::<HBITMAP__>(),
+    };
+    iconInfo.fIcon = TRUE as WINBOOL;
+    iconInfo.xHotspot = 0 as DWORD;
+    iconInfo.yHotspot = 0 as DWORD;
+    iconInfo.hbmMask = hMask;
+    iconInfo.hbmColor = hBitmap;
+    let hIcon: HICON = CreateIconIndirect(&raw mut iconInfo);
+    SelectObject(hdcMem, oldBitmap);
+    DeleteDC(hdcMem);
+    DeleteObject(hBitmap as HGDIOBJ);
+    DeleteObject(hMask as HGDIOBJ);
+    ReleaseDC(core::ptr::null_mut::<HWND__>(), hdc);
+    return hIcon;
+}
+static mut SDL_KSDATAFORMAT_SUBTYPE_PCM: GUID = _GUID {
+    Data1: 0x1u32,
+    Data2: 0u16,
+    Data3: 0x10u16,
+    Data4: [
+        0x80i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0xaai32 as c_uchar,
+        0i32 as c_uchar,
+        0x38i32 as c_uchar,
+        0x9bi32 as c_uchar,
+        0x71i32 as c_uchar,
+    ],
+};
+static mut SDL_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID = _GUID {
+    Data1: 0x3u32,
+    Data2: 0u16,
+    Data3: 0x10u16,
+    Data4: [
+        0x80i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0xaai32 as c_uchar,
+        0i32 as c_uchar,
+        0x38i32 as c_uchar,
+        0x9bi32 as c_uchar,
+        0x71i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaveFormatExToSDLFormat(
+    *mut WAVEFORMATEX waveformat,
+) -> SDL_AudioFormat {
+    if (*waveformat).wFormatTag as c_int == WAVE_FORMAT_IEEE_FLOAT
+        && (*waveformat).wBitsPerSample as c_int == 32i32
+    {
+        return SDL_AUDIO_F32
+    } else if (*waveformat).wFormatTag as c_int == WAVE_FORMAT_PCM
+        && (*waveformat).wBitsPerSample as c_int == 16i32
+    {
+        return SDL_AUDIO_S16
+    } else if (*waveformat).wFormatTag as c_int == WAVE_FORMAT_PCM
+        && (*waveformat).wBitsPerSample as c_int == 32i32
+    {
+        return SDL_AUDIO_S32
+    } else if (*waveformat).wFormatTag as c_int == WAVE_FORMAT_EXTENSIBLE {
+        let ext: *const WAVEFORMATEXTENSIBLE = waveformat as *const WAVEFORMATEXTENSIBLE;
+        if SDL_memcmp_REAL(
+            &raw const (*ext).SubFormat as *const c_void,
+            &raw const SDL_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32 && (*waveformat).wBitsPerSample as c_int == 32i32
+        {
+            return SDL_AUDIO_F32
+        } else if SDL_memcmp_REAL(
+            &raw const (*ext).SubFormat as *const c_void,
+            &raw const SDL_KSDATAFORMAT_SUBTYPE_PCM as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32 && (*waveformat).wBitsPerSample as c_int == 16i32
+        {
+            return SDL_AUDIO_S16
+        } else if SDL_memcmp_REAL(
+            &raw const (*ext).SubFormat as *const c_void,
+            &raw const SDL_KSDATAFORMAT_SUBTYPE_PCM as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32 && (*waveformat).wBitsPerSample as c_int == 32i32
+        {
+            return SDL_AUDIO_S32
+        }
+    }
+    return SDL_AUDIO_UNKNOWN;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_WideCharToMultiByte(
+    UINT CodePage,
+    mut DWORD dwFlags,
+    LPCWCH lpWideCharStr,
+    c_int cchWideChar,
+    LPSTR lpMultiByteStr,
+    c_int cbMultiByte,
+    LPCCH lpDefaultChar,
+    LPBOOL lpUsedDefaultChar,
+) -> c_int {
+    if WIN_IsWindowsXP() != 0 {
+        dwFlags &= !WC_ERR_INVALID_CHARS as DWORD;
+    }
+    return WideCharToMultiByte(
+        CodePage,
+        dwFlags,
+        lpWideCharStr,
+        cchWideChar,
+        lpMultiByteStr,
+        cbMultiByte,
+        lpDefaultChar,
+        lpUsedDefaultChar,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_CheckDefaultArgcArgv(
+    mut *mut c_int pargc,
+    mut *mut *mut *mut c_char pargv,
+    mut *mut *mut c_void pallocated,
+) -> *const c_char {
+    let out_of_mem_str: *const c_char = c"Out of memory - aborting".as_ptr();
+    let proc_err_str: *const c_char = c"Error processing command line arguments - aborting"
+        .as_ptr();
+    *pallocated = NULL;
+    if !(*pargv).is_null() {
+        return core::ptr::null::<c_char>();
+    }
+    let mut argvw: *mut LPWSTR = core::ptr::null_mut::<LPWSTR>();
+    let mut argv: *mut *mut c_char = core::ptr::null_mut::<*mut c_char>();
+    let command_line: LPWSTR = GetCommandLineW() as LPWSTR;
+    let argdata_size: c_int = WideCharToMultiByte(
+        CP_UTF8 as UINT,
+        0 as DWORD,
+        command_line as LPCWCH,
+        -(1i32),
+        core::ptr::null_mut::<CHAR>(),
+        0i32,
+        core::ptr::null::<CHAR>(),
+        core::ptr::null_mut::<WINBOOL>(),
+    ) as c_int;
+    if argdata_size == 0 {
+        return proc_err_str;
+    }
+    let mut argc: c_int = -(1i32);
+    argvw = CommandLineToArgvW(command_line as LPCWSTR, &raw mut argc);
+    if argvw.is_null() || argc < 0i32 {
+        return out_of_mem_str;
+    }
+    argv = HeapAlloc(
+        GetProcessHeap(),
+        HEAP_ZERO_MEMORY as DWORD,
+        ((argc + 1i32) as SIZE_T)
+            .wrapping_mul(core::mem::size_of::<*mut c_char>() as SIZE_T)
+            .wrapping_add(argdata_size as SIZE_T),
+    ) as *mut *mut c_char;
+    if argv.is_null() {
+        LocalFree(argvw as HLOCAL);
+        return out_of_mem_str;
+    }
+    let argdata: *mut c_char = (argv as *mut c_char)
+        .offset(
+            ((argc + 1i32) as usize)
+                .wrapping_mul(core::mem::size_of::<*mut c_char>() as usize) as isize,
+        );
+    let mut argdata_index: c_int = 0i32;
+    let mut i: c_int = 0i32;
+    while i < argc {
+        let bytes_written: c_int = WideCharToMultiByte(
+            CP_UTF8 as UINT,
+            0 as DWORD,
+            *argvw.offset(i as isize) as LPCWCH,
+            -(1i32),
+            argdata.offset(argdata_index as isize),
+            argdata_size - argdata_index,
+            core::ptr::null::<CHAR>(),
+            core::ptr::null_mut::<WINBOOL>(),
+        ) as c_int;
+        if bytes_written == 0 {
+            HeapFree(GetProcessHeap(), 0 as DWORD, argv as LPVOID);
+            LocalFree(argvw as HLOCAL);
+            return proc_err_str;
+        }
+        let ref mut fresh0 = *argv.offset(i as isize);
+        *fresh0 = argdata.offset(argdata_index as isize);
+        argdata_index += bytes_written;
+        i += 1;
+    }
+    let ref mut fresh1 = *argv.offset(argc as isize);
+    *fresh1 = core::ptr::null_mut::<c_char>();
+    LocalFree(argvw as HLOCAL);
+    *pargc = argc;
+    *pallocated = argv as *mut c_void;
+    *pargv = argv;
+    return core::ptr::null::<c_char>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_GetModulePath(HMODULE handle) -> *mut c_char {
+    let mut buflen: DWORD = 128 as DWORD;
+    let mut path: *mut WCHAR = core::ptr::null_mut::<WCHAR>();
+    let mut len: DWORD = 0 as DWORD;
+    loop {
+        let ptr: *mut c_void = SDL_realloc_REAL(
+            path as *mut c_void,
+            (buflen as usize).wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        );
+        if ptr.is_null() {
+            SDL_free_REAL(path as *mut c_void);
+            return core::ptr::null_mut::<c_char>();
+        }
+        path = ptr as *mut WCHAR;
+        len = GetModuleFileNameW(handle, path as LPWSTR, buflen);
+        if len < buflen.wrapping_sub(1 as DWORD) {
+            break;
+        }
+        buflen = buflen.wrapping_mul(2 as DWORD);
+    }
+    let mut retval: *mut c_char = core::ptr::null_mut::<c_char>();
+    if len == 0 as DWORD {
+        WIN_SetError(c"Couldn't locate module".as_ptr());
+    } else {
+        retval = SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"UTF-16LE".as_ptr(),
+            path as *const c_char,
+            SDL_wcslen_REAL(path)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        );
+    }
+    SDL_free_REAL(path as *mut c_void);
+    return retval;
+}

@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/events/SDL_quit.c (Linux x86-64 and wasm32 Emscripten).
+// RustV-SDL port of SDL 3.4.14 src/events/SDL_quit.c (Linux x86-64, Win64 and wasm32 Emscripten).
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -27,6 +27,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 // A signal disposition can be SIG_IGN (1) or SIG_DFL (0).
 // Keep those values as raw pointers, never as callable Rust functions.
+#[cfg(not(target_os = "windows"))]
 #[repr(C)]
 struct SignalAction {
     *const c_void handler,
@@ -45,6 +46,9 @@ const _: [(); 152] = [(); core::mem::size_of::<SignalAction>()];
 const _: [(); 136] = [(); core::mem::offset_of!(SignalAction, flags)];
 
 unsafe extern "C" {
+    #[cfg(target_os = "windows")]
+    fn signal(c_int number, *const c_void handler) -> *const c_void;
+    #[cfg(not(target_os = "windows"))]
     fn sigaction(c_int signal, *const SignalAction action, *mut SignalAction old) -> c_int;
     #[link_name = api_name!(SDL_GetHintBoolean)]
     fn SDL_GetHintBoolean(*const c_char name, bool default_value) -> bool;
@@ -57,12 +61,28 @@ unsafe extern "C" {
 static PENDING: AtomicBool = AtomicBool::new(false);
 const SDL_EVENT_QUIT: SDL_EventType = 0x100;
 
-extern "C" fn handle_signal(c_int signal) {
-    if signal == SIGINT || signal == SIGTERM {
+extern "C" fn handle_signal(c_int number) {
+    if number == SIGINT || number == SIGTERM {
+        // The Win64 CRT restores the default action before entering us.
+        #[cfg(target_os = "windows")]
+        unsafe {
+            signal(number, handle_signal as *const c_void);
+        }
         PENDING.store(true, Ordering::Relaxed);
     }
 }
 
+#[cfg(target_os = "windows")]
+unsafe fn replace_handler(c_int number, *const c_void from, *const c_void to) {
+    // signal() returns the old disposition, including special pointer
+    // values such as SIG_IGN. SIG_ERR (-1) indicates a failed installation.
+    let old = signal(number, to);
+    if old != from && old as usize != usize::MAX {
+        signal(number, old);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 pub(super) unsafe fn replace_handler(c_int signal, *const c_void from, *const c_void to) {
     let mut action: SignalAction = core::mem::zeroed();
     if sigaction(signal, null(), &raw mut action) == 0 && action.handler == from {

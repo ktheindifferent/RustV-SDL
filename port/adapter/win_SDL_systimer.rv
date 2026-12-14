@@ -1,0 +1,280 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/timer/windows/SDL_systimer.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_GetTLS_REAL(*mut SDL_TLSID id) -> *mut c_void;
+    fn SDL_SetTLS_REAL(
+        *mut SDL_TLSID id,
+        *const c_void value,
+        SDL_TLSDestructorCallback destructor,
+    ) -> bool;
+    fn CloseHandle(HANDLE hObject) -> WINBOOL;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn QueryPerformanceCounter(*mut LARGE_INTEGER lpPerformanceCount) -> WINBOOL;
+    fn QueryPerformanceFrequency(*mut LARGE_INTEGER lpFrequency) -> WINBOOL;
+    fn WaitForSingleObjectEx(
+        HANDLE hHandle,
+        DWORD dwMilliseconds,
+        WINBOOL bAlertable,
+    ) -> DWORD;
+    fn WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds) -> DWORD;
+    fn CreateEventW(
+        LPSECURITY_ATTRIBUTES lpEventAttributes,
+        WINBOOL bManualReset,
+        WINBOOL bInitialState,
+        LPCWSTR lpName,
+    ) -> HANDLE;
+    fn Sleep(DWORD dwMilliseconds);
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _REASON_CONTEXT {
+    pub ULONG Version,
+    pub DWORD Flags,
+    pub _REASON_CONTEXT_Reason Reason,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union _REASON_CONTEXT_Reason {
+    pub Detailed: _REASON_CONTEXT_Reason_Detailed,
+    pub SimpleReasonString: LPWSTR,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _REASON_CONTEXT_Reason_Detailed {
+    pub HMODULE LocalizedReasonModule,
+    pub ULONG LocalizedReasonId,
+    pub ULONG ReasonStringCount,
+    pub *mut LPWSTR ReasonStrings,
+}
+pub type PREASON_CONTEXT = *mut _REASON_CONTEXT;
+pub type PTIMERAPCROUTINE = option<unsafe extern "C" fn(LPVOID, DWORD, DWORD)>;
+pub type pfnCreateWaitableTimerExW = option<
+    unsafe extern "C" fn(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD) -> HANDLE,
+>;
+pub type pfnSetWaitableTimerEx = option<
+    unsafe extern "C" fn(
+        HANDLE,
+        *const LARGE_INTEGER,
+        LONG,
+        PTIMERAPCROUTINE,
+        LPVOID,
+        PREASON_CONTEXT,
+        ULONG,
+    ) -> BOOL,
+>;
+pub type pfnCreateWaitableTimerW = option<
+    unsafe extern "C" fn(LPSECURITY_ATTRIBUTES, BOOL, LPCWSTR) -> HANDLE,
+>;
+pub type pfnSetWaitableTimer = option<
+    unsafe extern "C" fn(
+        HANDLE,
+        *const LARGE_INTEGER,
+        LONG,
+        PTIMERAPCROUTINE,
+        LPVOID,
+        BOOL,
+    ) -> BOOL,
+>;
+pub const STANDARD_RIGHTS_REQUIRED: c_long = 0xf0000i32;
+pub const TIMER_QUERY_STATE: c_int = 0x1i32;
+pub const TIMER_MODIFY_STATE: c_int = 0x2i32;
+pub const TIMER_ALL_ACCESS: c_long = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE
+    | TIMER_QUERY_STATE as c_long | TIMER_MODIFY_STATE as c_long;
+pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: c_int = 0x2i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPerformanceCounter_REAL() -> int {
+    let mut counter: LARGE_INTEGER = _LARGE_INTEGER {
+        c2rust_unnamed: _LARGE_INTEGER_C2rustUnnamed {
+            LowPart: 0,
+            HighPart: 0,
+        },
+    };
+    let rc: BOOL = QueryPerformanceCounter(&raw mut counter) as BOOL;
+    return counter.QuadPart as int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPerformanceFrequency_REAL() -> int {
+    let mut frequency: LARGE_INTEGER = _LARGE_INTEGER {
+        c2rust_unnamed: _LARGE_INTEGER_C2rustUnnamed {
+            LowPart: 0,
+            HighPart: 0,
+        },
+    };
+    let rc: BOOL = QueryPerformanceFrequency(&raw mut frequency) as BOOL;
+    return frequency.QuadPart as int;
+}
+unsafe extern "C" fn SDL_CleanupWaitableHandle(*mut c_void handle) {
+    CloseHandle(handle as HANDLE);
+}
+unsafe extern "C" fn SDL_GetWaitableEvent() -> HANDLE {
+    static mut TLS_event_handle: SDL_TLSID = SDL_AtomicInt { value: 0 };
+    let mut event: HANDLE = SDL_GetTLS_REAL(&raw mut TLS_event_handle) as HANDLE;
+    if event.is_null() {
+        event = CreateEventW(
+            core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+            FALSE,
+            FALSE,
+            core::ptr::null::<WCHAR>(),
+        );
+        if !event.is_null() {
+            SDL_SetTLS_REAL(
+                &raw mut TLS_event_handle,
+                event as *const c_void,
+                some(SDL_CleanupWaitableHandle as unsafe extern "C" fn(*mut c_void)),
+            );
+        }
+    }
+    return event;
+}
+static mut pCreateWaitableTimerExW: pfnCreateWaitableTimerExW = none();
+static mut pSetWaitableTimerEx: pfnSetWaitableTimerEx = none();
+static mut pCreateWaitableTimerW: pfnCreateWaitableTimerW = none();
+static mut pSetWaitableTimer: pfnSetWaitableTimer = none();
+unsafe extern "C" fn SDL_GetWaitableTimer() -> HANDLE {
+    static mut TLS_timer_handle: SDL_TLSID = SDL_AtomicInt { value: 0 };
+    let mut timer: HANDLE = core::ptr::null_mut::<c_void>();
+    static mut initialized: bool = false;
+    if !initialized {
+        let module: HMODULE = GetModuleHandleW(
+            wide!("kernel32.dll") as LPCWSTR,
+        );
+        if !module.is_null() {
+            pCreateWaitableTimerExW = core::mem::transmute::<
+                FARPROC,
+                pfnCreateWaitableTimerExW,
+            >(
+                GetProcAddress(
+                    module,
+                    b"CreateWaitableTimerExW\0" as *const u8 as LPCSTR,
+                ),
+            );
+            if is_none({ pCreateWaitableTimerExW }) {
+                pCreateWaitableTimerW = core::mem::transmute::<
+                    FARPROC,
+                    pfnCreateWaitableTimerW,
+                >(
+                    GetProcAddress(
+                        module,
+                        b"CreateWaitableTimerW\0" as *const u8 as LPCSTR,
+                    ),
+                );
+            }
+            pSetWaitableTimerEx = core::mem::transmute::<
+                FARPROC,
+                pfnSetWaitableTimerEx,
+            >(GetProcAddress(module, b"SetWaitableTimerEx\0" as *const u8 as LPCSTR));
+            if is_none({ pSetWaitableTimerEx }) {
+                pSetWaitableTimer = core::mem::transmute::<
+                    FARPROC,
+                    pfnSetWaitableTimer,
+                >(GetProcAddress(module, b"SetWaitableTimer\0" as *const u8 as LPCSTR));
+            }
+            initialized = (is_some({ pCreateWaitableTimerExW })
+                || is_some({ pCreateWaitableTimerW }))
+                && (is_some({ pSetWaitableTimerEx })
+                    || is_some({ pSetWaitableTimer }));
+        }
+        if !initialized {
+            return NULL;
+        }
+    }
+    timer = SDL_GetTLS_REAL(&raw mut TLS_timer_handle) as HANDLE;
+    if timer.is_null() {
+        if is_some({ pCreateWaitableTimerExW }) {
+            timer = pCreateWaitableTimerExW
+                .unwrap_or_else(|| abort_process())(
+                core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+                core::ptr::null::<WCHAR>(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION as DWORD,
+                TIMER_ALL_ACCESS as DWORD,
+            );
+        } else {
+            timer = pCreateWaitableTimerW
+                .unwrap_or_else(|| abort_process())(
+                core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+                TRUE,
+                core::ptr::null::<WCHAR>(),
+            );
+        }
+        if !timer.is_null() {
+            SDL_SetTLS_REAL(
+                &raw mut TLS_timer_handle,
+                timer as *const c_void,
+                some(SDL_CleanupWaitableHandle as unsafe extern "C" fn(*mut c_void)),
+            );
+        }
+    }
+    return timer;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_DelayNS(mut int ns) {
+    let timer: HANDLE = SDL_GetWaitableTimer();
+    if !timer.is_null() {
+        let mut due_time: LARGE_INTEGER = _LARGE_INTEGER {
+            c2rust_unnamed: _LARGE_INTEGER_C2rustUnnamed {
+                LowPart: 0,
+                HighPart: 0,
+            },
+        };
+        due_time.QuadPart = -(ns as LONGLONG / 100 as LONGLONG);
+        if is_some({ pSetWaitableTimerEx })
+            && pSetWaitableTimerEx
+                .unwrap_or_else(|| abort_process())(
+                timer,
+                &raw mut due_time,
+                0 as LONG,
+                none(),
+                NULL,
+                core::ptr::null_mut::<_REASON_CONTEXT>(),
+                0 as ULONG,
+            ) != 0
+            || pSetWaitableTimer
+                .unwrap_or_else(|| abort_process())(
+                timer,
+                &raw mut due_time,
+                0 as LONG,
+                none(),
+                NULL,
+                0 as BOOL,
+            ) != 0
+        {
+            WaitForSingleObject(timer, INFINITE as DWORD);
+        }
+        return;
+    }
+    let max_delay: int = (0xffffffff as c_longlong * SDL_NS_PER_MS as c_longlong) as int;
+    if ns > max_delay {
+        ns = max_delay;
+    }
+    let delay: DWORD = ns.wrapping_div(SDL_NS_PER_MS as int) as DWORD;
+    let event: HANDLE = SDL_GetWaitableEvent();
+    if !event.is_null() {
+        WaitForSingleObjectEx(event, delay, FALSE);
+        return;
+    }
+    Sleep(delay);
+}

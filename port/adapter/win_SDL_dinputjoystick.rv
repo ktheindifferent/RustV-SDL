@@ -1,0 +1,3068 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/windows/SDL_dinputjoystick.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_qsort_REAL(
+        *mut c_void base,
+        usize nmemb,
+        usize size,
+        SDL_CompareCallback compare,
+    );
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strupr_REAL(*mut c_char str) -> *mut c_char;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_sscanf_REAL(*const c_char text, *const c_char fmt, ...) -> c_int;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_SetBooleanProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool value,
+    ) -> bool;
+    fn SDL_GetJoystickProperties_REAL(*mut SDL_Joystick joystick) -> SDL_PropertiesID;
+    fn SDL_GlobDirectory_REAL(
+        *const c_char path,
+        *const c_char pattern,
+        SDL_GlobFlags flags,
+        *mut c_int count,
+    ) -> *mut *mut c_char;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_LogWarn_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_Delay_REAL(u32 ms);
+    fn SDL_JoystickHandledByAnotherDriver(
+        *mut SDL_JoystickDriver driver,
+        u16 vendor_id,
+        u16 product_id,
+        u16 version,
+        *const c_char name,
+    ) -> bool;
+    fn SDL_CreateJoystickName(
+        u16 vendor,
+        u16 product,
+        *const c_char vendor_name,
+        *const c_char product_name,
+    ) -> *mut c_char;
+    fn SDL_CreateJoystickGUID(
+        u16 bus,
+        u16 vendor,
+        u16 product,
+        u16 version,
+        *const c_char vendor_name,
+        *const c_char product_name,
+        u8 driver_signature,
+        u8 driver_data,
+    ) -> SDL_GUID;
+    fn SDL_GetGamepadTypeFromVIDPID(
+        u16 vendor,
+        u16 product,
+        *const c_char name,
+        bool forUI,
+    ) -> SDL_GamepadType;
+    fn SDL_ShouldIgnoreJoystick(
+        u16 vendor_id,
+        u16 product_id,
+        u16 version,
+        *const c_char name,
+    ) -> bool;
+    fn SDL_SendJoystickAxis(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 axis,
+        i16 value,
+    );
+    fn SDL_SendJoystickHat(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 hat,
+        u8 value,
+    );
+    fn SDL_SendJoystickButton(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 button,
+        bool down,
+    );
+    static mut SDL_WINDOWS_JoystickDriver: SDL_JoystickDriver;
+    fn GetLastError() -> DWORD;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn WIN_CoInitialize() -> HRESULT;
+    fn WIN_CoUninitialize();
+    fn CoCreateInstance(
+        *const IID rclsid,
+        LPUNKNOWN pUnkOuter,
+        DWORD dwClsContext,
+        *const IID riid,
+        *mut LPVOID ppv,
+    ) -> HRESULT;
+    static CLSID_DirectInput8: GUID;
+    static IID_IDirectInput8W: GUID;
+    static GUID_XAxis: GUID;
+    static GUID_YAxis: GUID;
+    static GUID_ZAxis: GUID;
+    static GUID_RxAxis: GUID;
+    static GUID_RyAxis: GUID;
+    static GUID_RzAxis: GUID;
+    static GUID_Slider: GUID;
+    static GUID_POV: GUID;
+    static GUID_Sine: GUID;
+    static mut SYS_Joystick: *mut JoyStick_DeviceData;
+    fn WINDOWS_AddJoystickDevice(*mut JoyStick_DeviceData device);
+    fn RAWINPUT_IsEnabled() -> bool;
+    fn SDL_XINPUT_Enabled() -> bool;
+    static mut SDL_HelperWindow: HWND;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Joystick {
+    pub SDL_JoystickID instance_id,
+    pub *mut c_char name,
+    pub *mut c_char path,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub u16 firmware_version,
+    pub int steam_handle,
+    pub bool swap_face_buttons,
+    pub bool is_virtual,
+    pub c_int naxes,
+    pub *mut SDL_JoystickAxisInfo axes,
+    pub c_int nballs,
+    pub *mut SDL_JoystickBallData balls,
+    pub c_int nhats,
+    pub *mut u8 hats,
+    pub c_int nbuttons,
+    pub *mut bool buttons,
+    pub c_int ntouchpads,
+    pub *mut SDL_JoystickTouchpadInfo touchpads,
+    pub c_int nsensors,
+    pub c_int nsensors_enabled,
+    pub *mut SDL_JoystickSensorInfo sensors,
+    pub u16 low_frequency_rumble,
+    pub u16 high_frequency_rumble,
+    pub int rumble_expiration,
+    pub int rumble_resend,
+    pub u16 left_trigger_rumble,
+    pub u16 right_trigger_rumble,
+    pub int trigger_rumble_expiration,
+    pub int trigger_rumble_resend,
+    pub u8 led_red,
+    pub u8 led_green,
+    pub u8 led_blue,
+    pub int led_expiration,
+    pub bool attached,
+    pub SDL_JoystickConnectionState connection_state,
+    pub SDL_PowerState battery_state,
+    pub c_int battery_percent,
+    pub bool delayed_guide_button,
+    pub SDL_SensorID accel_sensor,
+    pub *mut SDL_Sensor accel,
+    pub SDL_SensorID gyro_sensor,
+    pub *mut SDL_Sensor gyro,
+    pub [[c_float; 3]; 3] sensor_transform,
+    pub int update_complete,
+    pub *mut SDL_JoystickDriver driver,
+    pub *mut joystick_hwdata hwdata,
+    pub SDL_PropertiesID props,
+    pub c_int ref_count,
+    pub *mut SDL_Joystick next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct joystick_hwdata {
+    pub SDL_GUID guid,
+    pub LPDIRECTINPUTDEVICE8 InputDevice,
+    pub DIDEVCAPS Capabilities,
+    pub bool buffered,
+    pub bool first_update,
+    pub [input_t; 256] Inputs,
+    pub c_int NumInputs,
+    pub c_int NumSliders,
+    pub bool ff_initialized,
+    pub *mut DIEFFECT ffeffect,
+    pub LPDIRECTINPUTEFFECT ffeffect_ref,
+    pub bool bXInputDevice,
+    pub bool bXInputHaptic,
+    pub u8 userid,
+    pub DWORD dwPacketNumber,
+}
+pub const HAT: Type = 2;
+pub const AXIS: Type = 1;
+pub const BUTTON: Type = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_JoystickDriver {
+    pub option<unsafe extern "C" fn() -> bool> Init,
+    pub option<unsafe extern "C" fn() -> c_int> GetCount,
+    pub option<unsafe extern "C" fn()> Detect,
+    pub option<
+        unsafe extern "C" fn(u16, u16, u16, *const c_char) -> bool,
+    > IsDevicePresent,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDeviceName,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDevicePath,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDeviceSteamVirtualGamepadSlot,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int, c_int)> SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_GUID> GetDeviceGUID,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_JoystickID> GetDeviceInstanceID,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, c_int) -> bool> Open,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool> Rumble,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleTriggers,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u8, u8, u8) -> bool> SetLED,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, *const c_void, c_int) -> bool,
+    > SendEffect,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, bool) -> bool> SetSensorsEnabled,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Update,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Close,
+    pub option<unsafe extern "C" fn()> Quit,
+    pub option<
+        unsafe extern "C" fn(c_int, *mut SDL_GamepadMapping) -> bool,
+    > GetGamepadMapping,
+}
+pub type LPDIENUMDEVICESCALLBACKW = option<
+    unsafe extern "C" fn(LPCDIDEVICEINSTANCEW, LPVOID) -> WINBOOL,
+>;
+pub type LPCDIDEVICEINSTANCEW = *const DIDEVICEINSTANCEW;
+pub type DICOLORSET = _DICOLORSET;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _DICOLORSET {
+    pub DWORD dwSize,
+    pub D3DCOLOR cTextFore,
+    pub D3DCOLOR cTextHighlight,
+    pub D3DCOLOR cCalloutLine,
+    pub D3DCOLOR cCalloutHighlight,
+    pub D3DCOLOR cBorder,
+    pub D3DCOLOR cControlFill,
+    pub D3DCOLOR cHighlightFill,
+    pub D3DCOLOR cAreaFill,
+}
+pub type LPDICONFIGUREDEVICESCALLBACK = option<
+    unsafe extern "C" fn(LPUNKNOWN, LPVOID) -> WINBOOL,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDirectInput8W {
+    pub *mut IDirectInput8WVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDirectInput8WVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInput8W,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IDirectInput8W) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IDirectInput8W) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInput8W,
+            *const GUID,
+            *mut LPDIRECTINPUTDEVICE8W,
+            LPUNKNOWN,
+        ) -> HRESULT,
+    > CreateDevice,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInput8W,
+            DWORD,
+            LPDIENUMDEVICESCALLBACKW,
+            LPVOID,
+            DWORD,
+        ) -> HRESULT,
+    > EnumDevices,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInput8W, *const GUID) -> HRESULT,
+    > GetDeviceStatus,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInput8W, HWND, DWORD) -> HRESULT,
+    > RunControlPanel,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInput8W, HINSTANCE, DWORD) -> HRESULT,
+    > Initialize,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInput8W,
+            *const GUID,
+            LPCWSTR,
+            LPGUID,
+        ) -> HRESULT,
+    > FindDevice,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInput8W,
+            LPCWSTR,
+            LPDIACTIONFORMATW,
+            LPDIENUMDEVICESBYSEMANTICSCBW,
+            LPVOID,
+            DWORD,
+        ) -> HRESULT,
+    > EnumDevicesBySemantics,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInput8W,
+            LPDICONFIGUREDEVICESCALLBACK,
+            LPDICONFIGUREDEVICESPARAMSW,
+            DWORD,
+            LPVOID,
+        ) -> HRESULT,
+    > ConfigureDevices,
+}
+pub type LPDICONFIGUREDEVICESPARAMSW = *mut _DICONFIGUREDEVICESPARAMSW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _DICONFIGUREDEVICESPARAMSW {
+    pub DWORD dwSize,
+    pub DWORD dwcUsers,
+    pub LPWSTR lptszUserNames,
+    pub DWORD dwcFormats,
+    pub LPDIACTIONFORMATW lprgFormats,
+    pub HWND hwnd,
+    pub DICOLORSET dics,
+    pub LPUNKNOWN lpUnkDDSTarget,
+}
+pub type LPDIENUMDEVICESBYSEMANTICSCBW = option<
+    unsafe extern "C" fn(
+        LPCDIDEVICEINSTANCEW,
+        LPDIRECTINPUTDEVICE8W,
+        DWORD,
+        DWORD,
+        LPVOID,
+    ) -> WINBOOL,
+>;
+pub type LPDIRECTINPUT8W = *mut IDirectInput8W;
+pub type LPDIRECTINPUT8 = LPDIRECTINPUT8W;
+pub type LPCDIDEVICEOBJECTINSTANCE = LPCDIDEVICEOBJECTINSTANCEW;
+pub type LPCDIDEVICEINSTANCE = LPCDIDEVICEINSTANCEW;
+pub type DIOBJECTDATAFORMAT = _DIOBJECTDATAFORMAT;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIPROPDWORD {
+    pub DIPROPHEADER diph,
+    pub DWORD dwData,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIPROPRANGE {
+    pub DIPROPHEADER diph,
+    pub LONG lMin,
+    pub LONG lMax,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIPROPGUIDANDPATH {
+    pub DIPROPHEADER diph,
+    pub GUID guidClass,
+    pub [WCHAR; 260] wszPath,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIPROPSTRING {
+    pub DIPROPHEADER diph,
+    pub [WCHAR; 260] wsz,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIPERIODIC {
+    pub DWORD dwMagnitude,
+    pub LONG lOffset,
+    pub DWORD dwPhase,
+    pub DWORD dwPeriod,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIJOYSTATE2 {
+    pub LONG lX,
+    pub LONG lY,
+    pub LONG lZ,
+    pub LONG lRx,
+    pub LONG lRy,
+    pub LONG lRz,
+    pub [LONG; 2] rglSlider,
+    pub [DWORD; 4] rgdwPOV,
+    pub [BYTE; 128] rgbButtons,
+    pub LONG lVX,
+    pub LONG lVY,
+    pub LONG lVZ,
+    pub LONG lVRx,
+    pub LONG lVRy,
+    pub LONG lVRz,
+    pub [LONG; 2] rglVSlider,
+    pub LONG lAX,
+    pub LONG lAY,
+    pub LONG lAZ,
+    pub LONG lARx,
+    pub LONG lARy,
+    pub LONG lARz,
+    pub [LONG; 2] rglASlider,
+    pub LONG lFX,
+    pub LONG lFY,
+    pub LONG lFZ,
+    pub LONG lFRx,
+    pub LONG lFRy,
+    pub LONG lFRz,
+    pub [LONG; 2] rglFSlider,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Joystick_PresentData {
+    pub u16 vendor,
+    pub u16 product,
+    pub bool present,
+}
+pub const SDL_JOYSTICK_AXIS_MIN: c_int = -(32768i32);
+pub const SDL_HINT_JOYSTICK_DIRECTINPUT: [c_char; 25] = unsafe {
+    core::mem::transmute::<[u8; 25], [c_char; 25]>(*b"SDL_JOYSTICK_DIRECTINPUT\0")
+};
+pub const SDL_MAX_RUMBLE_DURATION_MS: c_int = 0xffffi32;
+pub const DI_OK: HRESULT = S_OK;
+pub const DI_BUFFEROVERFLOW: HRESULT = S_FALSE;
+pub const DI_POLLEDDEVICE: HRESULT = 0x2i32;
+pub const DIERR_INPUTLOST: HRESULT = ((1i32 as c_ulong) << 31i32
+    | (7i32 as c_ulong) << 16i32 | 30i32 as c_ulong) as HRESULT;
+pub const DIERR_NOTACQUIRED: HRESULT = ((1i32 as c_ulong) << 31i32
+    | (7i32 as c_ulong) << 16i32 | 12i32 as c_ulong) as HRESULT;
+pub const DIERR_NOTEXCLUSIVEACQUIRED: c_ulong = 0x80040205u32;
+pub const DIENUM_STOP: c_int = 0i32;
+pub const DIENUM_CONTINUE: c_int = 1i32;
+pub const DIDFT_AXIS: c_int = 0x3i32;
+pub const DIDFT_BUTTON: c_int = 0xci32;
+pub const DIDFT_POV: c_int = 0x10i32;
+pub const DIDFT_ANYINSTANCE: c_int = 0xffff00i32;
+pub const DIDFT_OPTIONAL: c_uint = 0x80000000u32;
+pub const DIDF_ABSAXIS: c_int = 0x1i32;
+pub const DIDOI_ASPECTPOSITION: c_int = 0x100i32;
+pub const DIDOI_ASPECTVELOCITY: c_int = 0x200i32;
+pub const DIDOI_ASPECTACCEL: c_int = 0x300i32;
+pub const DIDOI_ASPECTFORCE: c_int = 0x400i32;
+pub const DIPH_DEVICE: c_int = 0i32;
+pub const DIPH_BYID: c_int = 2i32;
+pub const DIPROPAUTOCENTER_ON: c_int = 1i32;
+pub const DIDC_FORCEFEEDBACK: c_int = 0x100i32;
+pub const DIEFF_OBJECTOFFSETS: c_int = 0x2i32;
+pub const DIEFF_CARTESIAN: c_int = 0x10i32;
+pub const DIEB_NOTRIGGER: c_uint = 0xffffffffu32;
+pub const DIJOFS_X: LONG = 0 as c_ulonglong as LONG;
+pub const DIJOFS_Y: LONG = 4 as c_ulonglong as LONG;
+pub const DIJOFS_Z: LONG = 8 as c_ulonglong as LONG;
+pub const DIJOFS_RX: LONG = 12 as c_ulonglong as LONG;
+pub const DIJOFS_RY: LONG = 16 as c_ulonglong as LONG;
+pub const DIJOFS_RZ: LONG = 20 as c_ulonglong as LONG;
+pub const DIJOFS_BUTTON0: LONG = 48 as c_ulonglong as LONG + 0 as LONG;
+pub const MAX_INPUTS: c_int = 256i32;
+pub const INPUT_QSIZE: c_int = 128i32;
+static mut coinitialized: bool = false;
+static mut dinput: LPDIRECTINPUT8 = core::ptr::null::<IDirectInput8W>()
+    as *mut IDirectInput8W;
+static mut has_broken_EZFRD64DLL: bool = false;
+static mut dfDIJoystick2: [DIOBJECTDATAFORMAT; 164] = [
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_XAxis,
+        dwOfs: DIJOFS_X as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTPOSITION as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_YAxis,
+        dwOfs: DIJOFS_Y as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTPOSITION as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_ZAxis,
+        dwOfs: DIJOFS_Z as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTPOSITION as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RxAxis,
+        dwOfs: DIJOFS_RX as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTPOSITION as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RyAxis,
+        dwOfs: DIJOFS_RY as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTPOSITION as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RzAxis,
+        dwOfs: DIJOFS_RZ as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTPOSITION as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_Slider,
+        dwOfs: (24 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (0usize).wrapping_mul(core::mem::size_of::<LONG>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTPOSITION as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_Slider,
+        dwOfs: (24 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (1usize).wrapping_mul(core::mem::size_of::<LONG>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTPOSITION as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_POV,
+        dwOfs: (32 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (0usize).wrapping_mul(core::mem::size_of::<DWORD>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_POV as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_POV,
+        dwOfs: (32 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (1usize).wrapping_mul(core::mem::size_of::<DWORD>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_POV as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_POV,
+        dwOfs: (32 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (2usize).wrapping_mul(core::mem::size_of::<DWORD>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_POV as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_POV,
+        dwOfs: (32 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (3usize).wrapping_mul(core::mem::size_of::<DWORD>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_POV as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 0 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 1 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 2 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 3 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 4 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 5 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 6 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 7 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 8 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 9 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 10 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 11 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 12 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 13 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 14 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 15 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 16 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 17 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 18 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 19 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 20 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 21 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 22 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 23 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 24 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 25 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 26 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 27 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 28 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 29 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 30 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 31 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 32 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 33 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 34 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 35 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 36 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 37 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 38 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 39 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 40 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 41 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 42 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 43 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 44 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 45 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 46 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 47 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 48 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 49 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 50 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 51 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 52 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 53 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 54 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 55 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 56 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 57 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 58 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 59 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 60 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 61 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 62 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 63 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 64 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 65 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 66 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 67 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 68 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 69 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 70 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 71 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 72 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 73 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 74 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 75 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 76 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 77 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 78 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 79 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 80 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 81 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 82 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 83 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 84 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 85 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 86 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 87 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 88 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 89 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 90 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 91 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 92 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 93 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 94 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 95 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 96 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 97 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 98 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 99 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 100 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 101 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 102 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 103 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 104 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 105 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 106 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 107 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 108 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 109 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 110 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 111 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 112 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 113 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 114 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 115 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 116 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 117 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 118 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 119 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 120 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 121 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 122 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 123 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 124 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 125 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 126 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: core::ptr::null::<GUID>(),
+        dwOfs: (48 as c_ulonglong as LONG + 127 as LONG) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_BUTTON as c_uint
+            | DIDFT_ANYINSTANCE as c_uint) as DWORD,
+        dwFlags: 0 as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_XAxis,
+        dwOfs: 176 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTVELOCITY as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_YAxis,
+        dwOfs: 180 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTVELOCITY as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_ZAxis,
+        dwOfs: 184 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTVELOCITY as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RxAxis,
+        dwOfs: 188 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTVELOCITY as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RyAxis,
+        dwOfs: 192 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTVELOCITY as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RzAxis,
+        dwOfs: 196 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTVELOCITY as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_Slider,
+        dwOfs: (24 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (0usize).wrapping_mul(core::mem::size_of::<LONG>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTVELOCITY as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_Slider,
+        dwOfs: (24 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (1usize).wrapping_mul(core::mem::size_of::<LONG>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTVELOCITY as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_XAxis,
+        dwOfs: 208 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTACCEL as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_YAxis,
+        dwOfs: 212 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTACCEL as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_ZAxis,
+        dwOfs: 216 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTACCEL as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RxAxis,
+        dwOfs: 220 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTACCEL as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RyAxis,
+        dwOfs: 224 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTACCEL as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RzAxis,
+        dwOfs: 228 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTACCEL as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_Slider,
+        dwOfs: (24 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (0usize).wrapping_mul(core::mem::size_of::<LONG>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTACCEL as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_Slider,
+        dwOfs: (24 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (1usize).wrapping_mul(core::mem::size_of::<LONG>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTACCEL as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_XAxis,
+        dwOfs: 240 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTFORCE as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_YAxis,
+        dwOfs: 244 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTFORCE as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_ZAxis,
+        dwOfs: 248 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTFORCE as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RxAxis,
+        dwOfs: 252 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTFORCE as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RyAxis,
+        dwOfs: 256 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTFORCE as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_RzAxis,
+        dwOfs: 260 as c_ulonglong as LONG as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTFORCE as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_Slider,
+        dwOfs: (24 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (0usize).wrapping_mul(core::mem::size_of::<LONG>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTFORCE as DWORD,
+    },
+    _DIOBJECTDATAFORMAT {
+        pguid: &raw const GUID_Slider,
+        dwOfs: (24 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                (1usize).wrapping_mul(core::mem::size_of::<LONG>() as usize),
+            ) as DWORD,
+        dwType: (DIDFT_OPTIONAL | DIDFT_AXIS as c_uint | DIDFT_ANYINSTANCE as c_uint)
+            as DWORD,
+        dwFlags: DIDOI_ASPECTFORCE as DWORD,
+    },
+];
+#[unsafe(no_mangle)]
+pub static mut SDL_c_dfDIJoystick2: DIDATAFORMAT = _DIDATAFORMAT {
+    dwSize: core::mem::size_of::<DIDATAFORMAT>() as DWORD,
+    dwObjSize: core::mem::size_of::<DIOBJECTDATAFORMAT>() as DWORD,
+    dwFlags: DIDF_ABSAXIS as DWORD,
+    dwDataSize: core::mem::size_of::<DIJOYSTATE2>() as DWORD,
+    dwNumObjs: (core::mem::size_of::<[DIOBJECTDATAFORMAT; 164]>() as usize)
+        .wrapping_div(core::mem::size_of::<DIOBJECTDATAFORMAT>() as usize) as DWORD,
+    rgodf: &raw mut dfDIJoystick2 as LPDIOBJECTDATAFORMAT,
+};
+unsafe extern "C" fn SetDIerror(*const c_char function, HRESULT code) -> bool {
+    return SDL_SetError_REAL(c"%s() DirectX error 0x%8.8lx".as_ptr(), function, code);
+}
+unsafe extern "C" fn SDL_IsXInputDevice(
+    u16 vendor_id,
+    u16 product_id,
+    *const c_char hidPath,
+) -> bool {
+    let mut r#type: SDL_GamepadType = SDL_GAMEPAD_TYPE_UNKNOWN;
+    if !SDL_XINPUT_Enabled() && !RAWINPUT_IsEnabled() {
+        return false;
+    }
+    if !SDL_strstr_REAL(hidPath, c"IG_".as_ptr()).is_null() {
+        return true;
+    }
+    r#type = SDL_GetGamepadTypeFromVIDPID(
+        vendor_id,
+        product_id,
+        core::ptr::null::<c_char>(),
+        false,
+    );
+    if r#type as c_uint == SDL_GAMEPAD_TYPE_XBOX360 as c_int as c_uint
+        || r#type as c_uint == SDL_GAMEPAD_TYPE_XBOXONE as c_int as c_uint
+        || vendor_id as c_int == USB_VENDOR_VALVE
+            && product_id as c_int == USB_PRODUCT_STEAM_VIRTUAL_GAMEPAD
+    {
+        return true;
+    }
+    return false;
+}
+unsafe extern "C" fn QueryDeviceName(
+    LPDIRECTINPUTDEVICE8 device,
+    u16 vendor_id,
+    u16 product_id,
+    mut *mut *mut c_char manufacturer_string,
+    mut *mut *mut c_char product_string,
+) -> bool {
+    let mut dipstr: DIPROPSTRING = DIPROPSTRING {
+        diph: DIPROPHEADER {
+            dwSize: 0,
+            dwHeaderSize: 0,
+            dwObj: 0,
+            dwHow: 0,
+        },
+        wsz: [0; 260],
+    };
+    if device.is_null() || manufacturer_string.is_null() || product_string.is_null() {
+        return false;
+    }
+    dipstr.diph.dwSize = core::mem::size_of::<DIPROPSTRING>() as DWORD;
+    dipstr.diph.dwHeaderSize = core::mem::size_of::<DIPROPHEADER>() as DWORD;
+    dipstr.diph.dwObj = 0 as DWORD;
+    dipstr.diph.dwHow = DIPH_DEVICE as DWORD;
+    if (*(*device).lpVtbl)
+        .GetProperty
+        .unwrap_or_else(|| abort_process())(
+        device as *mut IDirectInputDevice8W,
+        14i32 as *const GUID,
+        &raw mut dipstr.diph,
+    ) < 0 as HRESULT
+    {
+        return false;
+    }
+    *manufacturer_string = core::ptr::null_mut::<c_char>();
+    *product_string = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        &raw mut dipstr.wsz as *mut WCHAR as *const c_char,
+        SDL_wcslen_REAL(&raw mut dipstr.wsz as *mut WCHAR)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    return true;
+}
+unsafe extern "C" fn QueryDevicePath(
+    LPDIRECTINPUTDEVICE8 device,
+    mut *mut *mut c_char device_path,
+) -> bool {
+    let mut dippath: DIPROPGUIDANDPATH = DIPROPGUIDANDPATH {
+        diph: DIPROPHEADER {
+            dwSize: 0,
+            dwHeaderSize: 0,
+            dwObj: 0,
+            dwHow: 0,
+        },
+        guidClass: _GUID {
+            Data1: 0,
+            Data2: 0,
+            Data3: 0,
+            Data4: [0; 8],
+        },
+        wszPath: [0; 260],
+    };
+    if device.is_null() || device_path.is_null() {
+        return false;
+    }
+    dippath.diph.dwSize = core::mem::size_of::<DIPROPGUIDANDPATH>() as DWORD;
+    dippath.diph.dwHeaderSize = core::mem::size_of::<DIPROPHEADER>() as DWORD;
+    dippath.diph.dwObj = 0 as DWORD;
+    dippath.diph.dwHow = DIPH_DEVICE as DWORD;
+    if (*(*device).lpVtbl)
+        .GetProperty
+        .unwrap_or_else(|| abort_process())(
+        device as *mut IDirectInputDevice8W,
+        12i32 as *const GUID,
+        &raw mut dippath.diph,
+    ) < 0 as HRESULT
+    {
+        return false;
+    }
+    *device_path = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        &raw mut dippath.wszPath as *mut WCHAR as *const c_char,
+        SDL_wcslen_REAL(&raw mut dippath.wszPath as *mut WCHAR)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    SDL_strupr_REAL(*device_path);
+    return true;
+}
+unsafe extern "C" fn QueryDeviceInfo(
+    LPDIRECTINPUTDEVICE8 device,
+    mut *mut u16 vendor_id,
+    mut *mut u16 product_id,
+) -> bool {
+    let mut dipdw: DIPROPDWORD = DIPROPDWORD {
+        diph: DIPROPHEADER {
+            dwSize: 0,
+            dwHeaderSize: 0,
+            dwObj: 0,
+            dwHow: 0,
+        },
+        dwData: 0,
+    };
+    if device.is_null() || vendor_id.is_null() || product_id.is_null() {
+        return false;
+    }
+    dipdw.diph.dwSize = core::mem::size_of::<DIPROPDWORD>() as DWORD;
+    dipdw.diph.dwHeaderSize = core::mem::size_of::<DIPROPHEADER>() as DWORD;
+    dipdw.diph.dwObj = 0 as DWORD;
+    dipdw.diph.dwHow = DIPH_DEVICE as DWORD;
+    dipdw.dwData = 0 as DWORD;
+    if (*(*device).lpVtbl)
+        .GetProperty
+        .unwrap_or_else(|| abort_process())(
+        device as *mut IDirectInputDevice8W,
+        24i32 as *const GUID,
+        &raw mut dipdw.diph,
+    ) < 0 as HRESULT
+    {
+        return false;
+    }
+    *vendor_id = (dipdw.dwData as DWORD_PTR & 0xffff as DWORD_PTR) as WORD as u16;
+    *product_id = (dipdw.dwData as DWORD_PTR >> 16i32 & 0xffff as DWORD_PTR) as WORD
+        as u16;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn FreeRumbleEffectData(*mut DIEFFECT effect) {
+    if effect.is_null() {
+        return;
+    }
+    SDL_free_REAL((*effect).rgdwAxes as *mut c_void);
+    SDL_free_REAL((*effect).rglDirection as *mut c_void);
+    SDL_free_REAL((*effect).lpvTypeSpecificParams as *mut c_void);
+    SDL_free_REAL(effect as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CreateRumbleEffectData(i16 magnitude) -> *mut DIEFFECT {
+    let mut effect: *mut DIEFFECT = core::ptr::null_mut::<DIEFFECT>();
+    let mut periodic: *mut DIPERIODIC = core::ptr::null_mut::<DIPERIODIC>();
+    effect = SDL_calloc_REAL(1usize, core::mem::size_of::<DIEFFECT>() as usize)
+        as *mut DIEFFECT;
+    if effect.is_null() {
+        return core::ptr::null_mut::<DIEFFECT>();
+    }
+    (*effect).dwSize = core::mem::size_of::<DIEFFECT>() as DWORD;
+    (*effect).dwGain = 10000 as DWORD;
+    (*effect).dwFlags = DIEFF_OBJECTOFFSETS as DWORD;
+    (*effect).dwDuration = (SDL_MAX_RUMBLE_DURATION_MS * 1000i32) as DWORD;
+    (*effect).dwTriggerButton = DIEB_NOTRIGGER as DWORD;
+    (*effect).cAxes = 2 as DWORD;
+    (*effect).rgdwAxes = SDL_calloc_REAL(
+        (*effect).cAxes as usize,
+        core::mem::size_of::<DWORD>() as usize,
+    ) as *mut DWORD as LPDWORD;
+    if (*effect).rgdwAxes.is_null() {
+        FreeRumbleEffectData(effect);
+        return core::ptr::null_mut::<DIEFFECT>();
+    }
+    (*effect).rglDirection = SDL_calloc_REAL(
+        (*effect).cAxes as usize,
+        core::mem::size_of::<LONG>() as usize,
+    ) as *mut LONG as LPLONG;
+    if (*effect).rglDirection.is_null() {
+        FreeRumbleEffectData(effect);
+        return core::ptr::null_mut::<DIEFFECT>();
+    }
+    (*effect).dwFlags |= DIEFF_CARTESIAN as DWORD;
+    periodic = SDL_calloc_REAL(1usize, core::mem::size_of::<DIPERIODIC>() as usize)
+        as *mut DIPERIODIC;
+    if periodic.is_null() {
+        FreeRumbleEffectData(effect);
+        return core::ptr::null_mut::<DIEFFECT>();
+    }
+    (*periodic).dwMagnitude = (magnitude as c_int * 10000i32 / 0x7fffi32) as DWORD;
+    (*periodic).dwPeriod = 1000000 as DWORD;
+    (*effect).cbTypeSpecificParams = core::mem::size_of::<DIPERIODIC>() as DWORD;
+    (*effect).lpvTypeSpecificParams = periodic as LPVOID;
+    return effect;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DINPUT_JoystickInit() -> bool {
+    let mut result: HRESULT = 0;
+    let mut instance: HINSTANCE = core::ptr::null_mut::<HINSTANCE__>();
+    if !SDL_GetHintBoolean_REAL(SDL_HINT_JOYSTICK_DIRECTINPUT.as_ptr(), true) {
+        dinput = core::ptr::null_mut::<IDirectInput8W>();
+        return true;
+    }
+    result = WIN_CoInitialize();
+    if result < 0 as HRESULT {
+        return SetDIerror(c"CoInitialize".as_ptr(), result);
+    }
+    coinitialized = true;
+    result = CoCreateInstance(
+        &raw const CLSID_DirectInput8,
+        core::ptr::null_mut::<IUnknown>(),
+        CLSCTX_INPROC_SERVER as c_int as DWORD,
+        &raw const IID_IDirectInput8W,
+        &raw mut dinput as *mut LPVOID,
+    );
+    if result < 0 as HRESULT {
+        return SetDIerror(c"CoCreateInstance".as_ptr(), result);
+    }
+    instance = GetModuleHandleW(core::ptr::null::<WCHAR>()) as HINSTANCE;
+    if instance.is_null() {
+        (*(*dinput).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(dinput as *mut IDirectInput8W);
+        dinput = core::ptr::null_mut::<IDirectInput8W>();
+        return SDL_SetError_REAL(
+            c"GetModuleHandle() failed with error code %lu.".as_ptr(),
+            GetLastError(),
+        );
+    }
+    result = (*(*dinput).lpVtbl)
+        .Initialize
+        .unwrap_or_else(|| abort_process())(
+        dinput as *mut IDirectInput8W,
+        instance,
+        0x800 as DWORD,
+    );
+    if result < 0 as HRESULT {
+        (*(*dinput).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(dinput as *mut IDirectInput8W);
+        dinput = core::ptr::null_mut::<IDirectInput8W>();
+        return SetDIerror(c"IDirectInput::Initialize".as_ptr(), result);
+    }
+    if SDL_GetHintBoolean_REAL(c"SDL_JOYSTICK_CHECK_EZFRD64".as_ptr(), true) {
+        static mut directories: [*const c_char; 2] = [
+            c"C:/Windows/USB_Vibration".as_ptr(),
+            c"C:/Windows/USB Vibration".as_ptr(),
+        ];
+        let mut i: c_int = 0i32;
+        while (i as usize)
+            < (core::mem::size_of::<[*const c_char; 2]>() as usize)
+                .wrapping_div(core::mem::size_of::<*const c_char>() as usize)
+            && !has_broken_EZFRD64DLL
+        {
+            let mut count: c_int = 0i32;
+            let files: *mut *mut c_char = SDL_GlobDirectory_REAL(
+                directories[i as usize],
+                c"*/EZFRD64.DLL".as_ptr(),
+                SDL_GLOB_CASEINSENSITIVE as SDL_GlobFlags,
+                &raw mut count,
+            );
+            if count > 0i32 {
+                has_broken_EZFRD64DLL = true;
+            }
+            SDL_free_REAL(files as *mut c_void);
+            i += 1;
+        }
+        if has_broken_EZFRD64DLL {
+            SDL_LogWarn_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c"Broken EZFRD64.DLL detected, disabling DirectInput force feedback"
+                    .as_ptr(),
+            );
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn GetSteamVirtualGamepadSlot(
+    u16 vendor_id,
+    u16 product_id,
+    *const c_char device_path,
+) -> c_int {
+    let mut slot: c_int = -(1i32);
+    if vendor_id as c_int == USB_VENDOR_VALVE
+        && product_id as c_int == USB_PRODUCT_STEAM_VIRTUAL_GAMEPAD
+    {
+        SDL_sscanf_REAL(
+            device_path,
+            b"\\\\?\\HID#VID_28DE&PID_11FF&IG_0%d\0" as *const u8 as *const c_char,
+            &raw mut slot,
+        );
+    }
+    return slot;
+}
+unsafe extern "C" fn EnumJoystickDetectCallback(
+    LPCDIDEVICEINSTANCE pDeviceInstance,
+    LPVOID pContext,
+) -> BOOL {
+    let mut current_block: int;
+    let mut pNewJoystick: *mut JoyStick_DeviceData = core::ptr::null_mut::<
+        JoyStick_DeviceData,
+    >();
+    let mut pPrevJoystick: *mut JoyStick_DeviceData = core::ptr::null_mut::<
+        JoyStick_DeviceData,
+    >();
+    let mut vendor: u16 = 0u16;
+    let mut product: u16 = 0u16;
+    let version: u16 = 0u16;
+    let mut hidPath: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut manufacturer_string: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut product_string: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut device: LPDIRECTINPUTDEVICE8 = core::ptr::null_mut::<IDirectInputDevice8W>();
+    if !((*pDeviceInstance).dwDevType & 0x10000 as DWORD == 0) {
+        if (*(*dinput).lpVtbl)
+            .CreateDevice
+            .unwrap_or_else(|| abort_process())(
+            dinput as *mut IDirectInput8W,
+            &raw const (*pDeviceInstance).guidInstance,
+            &raw mut device,
+            core::ptr::null_mut::<IUnknown>(),
+        ) >= 0 as HRESULT
+        {
+            if QueryDevicePath(device, &raw mut hidPath) {
+                if QueryDeviceInfo(device, &raw mut vendor, &raw mut product) {
+                    if QueryDeviceName(
+                        device,
+                        vendor,
+                        product,
+                        &raw mut manufacturer_string,
+                        &raw mut product_string,
+                    ) {
+                        if !SDL_IsXInputDevice(vendor, product, hidPath) {
+                            if !SDL_ShouldIgnoreJoystick(
+                                vendor,
+                                product,
+                                version,
+                                product_string,
+                            ) {
+                                if !SDL_JoystickHandledByAnotherDriver(
+                                    &raw mut SDL_WINDOWS_JoystickDriver,
+                                    vendor,
+                                    product,
+                                    version,
+                                    product_string,
+                                ) {
+                                    pNewJoystick = *(pContext as *mut *mut JoyStick_DeviceData);
+                                    loop {
+                                        if pNewJoystick.is_null() {
+                                            current_block = 1;
+                                            break;
+                                        }
+                                        if SDL_strcmp_REAL(
+                                            &raw mut (*pNewJoystick).path as *mut c_char,
+                                            hidPath,
+                                        ) == 0i32
+                                        {
+                                            if pNewJoystick
+                                                == *(pContext as *mut *mut JoyStick_DeviceData)
+                                            {
+                                                let ref mut fresh0 = *(pContext
+                                                    as *mut *mut JoyStick_DeviceData);
+                                                *fresh0 = (*pNewJoystick).pNext as *mut JoyStick_DeviceData;
+                                            } else if !pPrevJoystick.is_null() {
+                                                (*pPrevJoystick).pNext = (*pNewJoystick).pNext;
+                                            }
+                                            memcpy(
+                                                &raw mut (*pNewJoystick).dxdevice as *mut c_void,
+                                                pDeviceInstance as *const c_void,
+                                                core::mem::size_of::<DIDEVICEINSTANCE>() as usize,
+                                            );
+                                            (*pNewJoystick).pNext = SYS_Joystick
+                                                as *mut JoyStick_DeviceData;
+                                            SYS_Joystick = pNewJoystick;
+                                            pNewJoystick = core::ptr::null_mut::<JoyStick_DeviceData>();
+                                            if 0i32 == 0 {
+                                                current_block = 2;
+                                                break;
+                                            }
+                                        }
+                                        pPrevJoystick = pNewJoystick;
+                                        pNewJoystick = (*pNewJoystick).pNext
+                                            as *mut JoyStick_DeviceData;
+                                    }
+                                    match current_block {
+                                        2 => {}
+                                        _ => {
+                                            pNewJoystick = SDL_calloc_REAL(
+                                                1usize,
+                                                core::mem::size_of::<JoyStick_DeviceData>() as usize,
+                                            ) as *mut JoyStick_DeviceData;
+                                            if !pNewJoystick.is_null() {
+                                                (*pNewJoystick).steam_virtual_gamepad_slot = GetSteamVirtualGamepadSlot(
+                                                    vendor,
+                                                    product,
+                                                    hidPath,
+                                                );
+                                                SDL_strlcpy_REAL(
+                                                    &raw mut (*pNewJoystick).path as *mut c_char,
+                                                    hidPath,
+                                                    (core::mem::size_of::<[c_char; 260]>() as usize)
+                                                        .wrapping_div(core::mem::size_of::<c_char>() as usize),
+                                                );
+                                                memcpy(
+                                                    &raw mut (*pNewJoystick).dxdevice as *mut c_void,
+                                                    pDeviceInstance as *const c_void,
+                                                    core::mem::size_of::<DIDEVICEINSTANCE>() as usize,
+                                                );
+                                                (*pNewJoystick).joystickname = SDL_CreateJoystickName(
+                                                    vendor,
+                                                    product,
+                                                    manufacturer_string,
+                                                    product_string,
+                                                );
+                                                if !(*pNewJoystick).joystickname.is_null() {
+                                                    if vendor as c_int != 0 && product as c_int != 0 {
+                                                        (*pNewJoystick).guid = SDL_CreateJoystickGUID(
+                                                            SDL_HARDWARE_BUS_USB as u16,
+                                                            vendor,
+                                                            product,
+                                                            version,
+                                                            manufacturer_string,
+                                                            product_string,
+                                                            0u8,
+                                                            0u8,
+                                                        );
+                                                    } else {
+                                                        (*pNewJoystick).guid = SDL_CreateJoystickGUID(
+                                                            SDL_HARDWARE_BUS_BLUETOOTH as u16,
+                                                            vendor,
+                                                            product,
+                                                            version,
+                                                            manufacturer_string,
+                                                            product_string,
+                                                            0u8,
+                                                            0u8,
+                                                        );
+                                                    }
+                                                    WINDOWS_AddJoystickDevice(pNewJoystick);
+                                                    pNewJoystick = core::ptr::null_mut::<JoyStick_DeviceData>();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !pNewJoystick.is_null() {
+        SDL_free_REAL((*pNewJoystick).joystickname as *mut c_void);
+        SDL_free_REAL(pNewJoystick as *mut c_void);
+    }
+    SDL_free_REAL(hidPath as *mut c_void);
+    SDL_free_REAL(manufacturer_string as *mut c_void);
+    SDL_free_REAL(product_string as *mut c_void);
+    if !device.is_null() {
+        (*(*device).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(device as *mut IDirectInputDevice8W);
+    }
+    return DIENUM_CONTINUE;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DINPUT_JoystickDetect(
+    *mut *mut JoyStick_DeviceData pContext,
+) {
+    if { dinput }.is_null() {
+        return;
+    }
+    (*(*dinput).lpVtbl)
+        .EnumDevices
+        .unwrap_or_else(|| abort_process())(
+        dinput as *mut IDirectInput8W,
+        4 as DWORD,
+        some(
+            EnumJoystickDetectCallback
+                as unsafe extern "C" fn(LPCDIDEVICEINSTANCE, LPVOID) -> BOOL,
+        ),
+        pContext as LPVOID,
+        0x1 as DWORD,
+    );
+}
+unsafe extern "C" fn EnumJoystickPresentCallback(
+    LPCDIDEVICEINSTANCE pDeviceInstance,
+    LPVOID pContext,
+) -> BOOL {
+    let mut pData: *mut Joystick_PresentData = pContext as *mut Joystick_PresentData;
+    let mut vendor: u16 = 0u16;
+    let mut product: u16 = 0u16;
+    let mut device: LPDIRECTINPUTDEVICE8 = core::ptr::null_mut::<IDirectInputDevice8W>();
+    let mut result: BOOL = DIENUM_CONTINUE;
+    if !((*pDeviceInstance).dwDevType & 0x10000 as DWORD == 0) {
+        if (*(*dinput).lpVtbl)
+            .CreateDevice
+            .unwrap_or_else(|| abort_process())(
+            dinput as *mut IDirectInput8W,
+            &raw const (*pDeviceInstance).guidInstance,
+            &raw mut device,
+            core::ptr::null_mut::<IUnknown>(),
+        ) >= 0 as HRESULT
+        {
+            if QueryDeviceInfo(device, &raw mut vendor, &raw mut product) {
+                if vendor as c_int == (*pData).vendor as c_int
+                    && product as c_int == (*pData).product as c_int
+                {
+                    (*pData).present = true;
+                    result = DIENUM_STOP as BOOL;
+                }
+            }
+        }
+    }
+    if !device.is_null() {
+        (*(*device).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(device as *mut IDirectInputDevice8W);
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DINPUT_JoystickPresent(
+    u16 vendor_id,
+    u16 product_id,
+    u16 version_number,
+) -> bool {
+    let mut data: Joystick_PresentData = Joystick_PresentData {
+        vendor: 0,
+        product: 0,
+        present: false,
+    };
+    if { dinput }.is_null() {
+        return false;
+    }
+    data.vendor = vendor_id;
+    data.product = product_id;
+    data.present = false;
+    (*(*dinput).lpVtbl)
+        .EnumDevices
+        .unwrap_or_else(|| abort_process())(
+        dinput as *mut IDirectInput8W,
+        4 as DWORD,
+        some(
+            EnumJoystickPresentCallback
+                as unsafe extern "C" fn(LPCDIDEVICEINSTANCE, LPVOID) -> BOOL,
+        ),
+        &raw mut data as LPVOID,
+        0x1 as DWORD,
+    );
+    return data.present;
+}
+unsafe extern "C" fn EnumDevObjectsCallback(
+    LPCDIDEVICEOBJECTINSTANCE pDeviceObject,
+    LPVOID pContext,
+) -> BOOL {
+    let mut joystick: *mut SDL_Joystick = pContext as *mut SDL_Joystick;
+    let mut result: HRESULT = 0;
+    let mut in_0: *mut input_t = (&raw mut (*(*joystick).hwdata).Inputs as *mut input_t)
+        .offset((*(*joystick).hwdata).NumInputs as isize) as *mut input_t;
+    if (*pDeviceObject).dwType & DIDFT_BUTTON as DWORD != 0 {
+        (*in_0).r#type = BUTTON;
+        (*in_0).num = (*joystick).nbuttons as u8;
+        (*in_0).ofs = (48 as c_ulonglong as LONG + (*in_0).num as LONG) as DWORD;
+        (*joystick).nbuttons += 1;
+    } else if (*pDeviceObject).dwType & DIDFT_POV as DWORD != 0 {
+        if (*joystick).nhats >= 4i32 {
+            return DIENUM_CONTINUE;
+        }
+        (*in_0).r#type = HAT;
+        (*in_0).num = (*joystick).nhats as u8;
+        (*in_0).ofs = (32 as c_ulonglong as LONG as usize)
+            .wrapping_add(
+                ((*in_0).num as usize)
+                    .wrapping_mul(core::mem::size_of::<DWORD>() as usize),
+            ) as DWORD;
+        (*joystick).nhats += 1;
+    } else if (*pDeviceObject).dwType & DIDFT_AXIS as DWORD != 0 {
+        let mut diprg: DIPROPRANGE = DIPROPRANGE {
+            diph: DIPROPHEADER {
+                dwSize: 0,
+                dwHeaderSize: 0,
+                dwObj: 0,
+                dwHow: 0,
+            },
+            lMin: 0,
+            lMax: 0,
+        };
+        let mut dilong: DIPROPDWORD = DIPROPDWORD {
+            diph: DIPROPHEADER {
+                dwSize: 0,
+                dwHeaderSize: 0,
+                dwObj: 0,
+                dwHow: 0,
+            },
+            dwData: 0,
+        };
+        (*in_0).r#type = AXIS;
+        (*in_0).num = (*joystick).naxes as u8;
+        if SDL_memcmp_REAL(
+            &raw const (*pDeviceObject).guidType as *const c_void,
+            &raw const GUID_XAxis as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32
+        {
+            (*in_0).ofs = DIJOFS_X as DWORD;
+        } else if SDL_memcmp_REAL(
+            &raw const (*pDeviceObject).guidType as *const c_void,
+            &raw const GUID_YAxis as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32
+        {
+            (*in_0).ofs = DIJOFS_Y as DWORD;
+        } else if SDL_memcmp_REAL(
+            &raw const (*pDeviceObject).guidType as *const c_void,
+            &raw const GUID_ZAxis as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32
+        {
+            (*in_0).ofs = DIJOFS_Z as DWORD;
+        } else if SDL_memcmp_REAL(
+            &raw const (*pDeviceObject).guidType as *const c_void,
+            &raw const GUID_RxAxis as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32
+        {
+            (*in_0).ofs = DIJOFS_RX as DWORD;
+        } else if SDL_memcmp_REAL(
+            &raw const (*pDeviceObject).guidType as *const c_void,
+            &raw const GUID_RyAxis as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32
+        {
+            (*in_0).ofs = DIJOFS_RY as DWORD;
+        } else if SDL_memcmp_REAL(
+            &raw const (*pDeviceObject).guidType as *const c_void,
+            &raw const GUID_RzAxis as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32
+        {
+            (*in_0).ofs = DIJOFS_RZ as DWORD;
+        } else if SDL_memcmp_REAL(
+            &raw const (*pDeviceObject).guidType as *const c_void,
+            &raw const GUID_Slider as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        ) == 0i32
+        {
+            (*in_0).ofs = (24 as c_ulonglong as LONG as usize)
+                .wrapping_add(
+                    ((*(*joystick).hwdata).NumSliders as usize)
+                        .wrapping_mul(core::mem::size_of::<LONG>() as usize),
+                ) as DWORD;
+            (*(*joystick).hwdata).NumSliders += 1;
+        } else {
+            return DIENUM_CONTINUE
+        }
+        diprg.diph.dwSize = core::mem::size_of::<DIPROPRANGE>() as DWORD;
+        diprg.diph.dwHeaderSize = core::mem::size_of::<DIPROPHEADER>() as DWORD;
+        diprg.diph.dwObj = (*pDeviceObject).dwType;
+        diprg.diph.dwHow = DIPH_BYID as DWORD;
+        diprg.lMin = SDL_JOYSTICK_AXIS_MIN as LONG;
+        diprg.lMax = SDL_JOYSTICK_AXIS_MAX as LONG;
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .SetProperty
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+            4i32 as *const GUID,
+            &raw mut diprg.diph as LPCDIPROPHEADER,
+        );
+        if result < 0 as HRESULT {
+            return DIENUM_CONTINUE;
+        }
+        dilong.diph.dwSize = core::mem::size_of::<DIPROPDWORD>() as DWORD;
+        dilong.diph.dwHeaderSize = core::mem::size_of::<DIPROPHEADER>() as DWORD;
+        dilong.diph.dwObj = (*pDeviceObject).dwType;
+        dilong.diph.dwHow = DIPH_BYID as DWORD;
+        dilong.dwData = 0 as DWORD;
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .SetProperty
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+            5i32 as *const GUID,
+            &raw mut dilong.diph as LPCDIPROPHEADER,
+        );
+        if result < 0 as HRESULT {
+            return DIENUM_CONTINUE;
+        }
+        (*joystick).naxes += 1;
+    } else {
+        return DIENUM_CONTINUE
+    }
+    (*(*joystick).hwdata).NumInputs += 1;
+    if (*(*joystick).hwdata).NumInputs == MAX_INPUTS {
+        return DIENUM_STOP;
+    }
+    return DIENUM_CONTINUE;
+}
+unsafe extern "C" fn SortDevFunc(*const c_void a, *const c_void b) -> c_int {
+    let inputA: *const input_t = a as *const input_t;
+    let inputB: *const input_t = b as *const input_t;
+    if (*inputA).ofs < (*inputB).ofs {
+        return -(1i32);
+    }
+    if (*inputA).ofs > (*inputB).ofs {
+        return 1i32;
+    }
+    return 0i32;
+}
+unsafe extern "C" fn SortDevObjects(mut *mut SDL_Joystick joystick) {
+    let mut inputs: *mut input_t = &raw mut (*(*joystick).hwdata).Inputs as *mut input_t;
+    let mut nButtons: u8 = 0u8;
+    let mut nHats: u8 = 0u8;
+    let mut nAxis: u8 = 0u8;
+    let mut n: c_int = 0;
+    SDL_qsort_REAL(
+        inputs as *mut c_void,
+        (*(*joystick).hwdata).NumInputs as usize,
+        core::mem::size_of::<input_t>() as usize,
+        some(SortDevFunc as unsafe extern "C" fn(*const c_void, *const c_void) -> c_int),
+    );
+    n = 0i32;
+    while n < (*(*joystick).hwdata).NumInputs {
+        match (*inputs.offset(n as isize)).r#type as c_uint {
+            0 => {
+                (*inputs.offset(n as isize)).num = nButtons;
+                nButtons = nButtons.wrapping_add(1);
+            }
+            2 => {
+                (*inputs.offset(n as isize)).num = nHats;
+                nHats = nHats.wrapping_add(1);
+            }
+            1 => {
+                (*inputs.offset(n as isize)).num = nAxis;
+                nAxis = nAxis.wrapping_add(1);
+            }
+            _ => {}
+        }
+        n += 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DINPUT_JoystickOpen(
+    mut *mut SDL_Joystick joystick,
+    mut *mut JoyStick_DeviceData joystickdevice,
+) -> bool {
+    let mut result: HRESULT = 0;
+    let mut dipdw: DIPROPDWORD = DIPROPDWORD {
+        diph: DIPROPHEADER {
+            dwSize: 0,
+            dwHeaderSize: 0,
+            dwObj: 0,
+            dwHow: 0,
+        },
+        dwData: 0,
+    };
+    (*(*joystick).hwdata).buffered = true;
+    (*(*joystick).hwdata).Capabilities.dwSize = core::mem::size_of::<DIDEVCAPS>()
+        as DWORD;
+    memset(
+        &raw mut dipdw as *mut c_void,
+        0i32,
+        core::mem::size_of::<DIPROPDWORD>() as usize,
+    );
+    dipdw.diph.dwSize = core::mem::size_of::<DIPROPDWORD>() as DWORD;
+    dipdw.diph.dwHeaderSize = core::mem::size_of::<DIPROPHEADER>() as DWORD;
+    result = (*(*dinput).lpVtbl)
+        .CreateDevice
+        .unwrap_or_else(|| abort_process())(
+        dinput as *mut IDirectInput8W,
+        &raw mut (*joystickdevice).dxdevice.guidInstance,
+        &raw mut (*(*joystick).hwdata).InputDevice,
+        core::ptr::null_mut::<IUnknown>(),
+    );
+    if result < 0 as HRESULT {
+        return SetDIerror(c"IDirectInput::CreateDevice".as_ptr(), result);
+    }
+    result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .SetCooperativeLevel
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        SDL_HelperWindow,
+        (0x1i32 | 0x8i32) as DWORD,
+    );
+    if result < 0 as HRESULT {
+        return SetDIerror(c"IDirectInputDevice8::SetCooperativeLevel".as_ptr(), result);
+    }
+    result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .SetDataFormat
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        &raw const SDL_c_dfDIJoystick2,
+    );
+    if result < 0 as HRESULT {
+        return SetDIerror(c"IDirectInputDevice8::SetDataFormat".as_ptr(), result);
+    }
+    if !has_broken_EZFRD64DLL {
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .GetCapabilities
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+            &raw mut (*(*joystick).hwdata).Capabilities,
+        );
+        if result < 0 as HRESULT {
+            return SetDIerror(c"IDirectInputDevice8::GetCapabilities".as_ptr(), result);
+        }
+    }
+    if (*(*joystick).hwdata).Capabilities.dwFlags & DIDC_FORCEFEEDBACK as DWORD != 0 {
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Acquire
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+        if result < 0 as HRESULT {
+            return SetDIerror(c"IDirectInputDevice8::Acquire".as_ptr(), result);
+        }
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .SendForceFeedbackCommand
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+            0x1 as DWORD,
+        );
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Unacquire
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+        if result < 0 as HRESULT {
+            return SetDIerror(c"IDirectInputDevice8::Unacquire".as_ptr(), result);
+        }
+        dipdw.diph.dwObj = 0 as DWORD;
+        dipdw.diph.dwHow = DIPH_DEVICE as DWORD;
+        dipdw.dwData = DIPROPAUTOCENTER_ON as DWORD;
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .SetProperty
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+            9i32 as *const GUID,
+            &raw mut dipdw.diph as LPCDIPROPHEADER,
+        );
+        SDL_SetBooleanProperty_REAL(
+            SDL_GetJoystickProperties_REAL(joystick),
+            SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN.as_ptr(),
+            true,
+        );
+    }
+    (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .EnumObjects
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        some(
+            EnumDevObjectsCallback
+                as unsafe extern "C" fn(LPCDIDEVICEOBJECTINSTANCE, LPVOID) -> BOOL,
+        ),
+        joystick as LPVOID,
+        (0xci32 | 0x3i32 | 0x10i32) as DWORD,
+    );
+    SortDevObjects(joystick);
+    dipdw.diph.dwObj = 0 as DWORD;
+    dipdw.diph.dwHow = DIPH_DEVICE as DWORD;
+    dipdw.dwData = INPUT_QSIZE as DWORD;
+    result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .SetProperty
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        1i32 as *const GUID,
+        &raw mut dipdw.diph as LPCDIPROPHEADER,
+    );
+    if result == DI_POLLEDDEVICE {
+        (*(*joystick).hwdata).buffered = false;
+    } else if result < 0 as HRESULT {
+        return SetDIerror(c"IDirectInputDevice8::SetProperty".as_ptr(), result)
+    }
+    (*(*joystick).hwdata).first_update = true;
+    result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .Poll
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+    );
+    if result == DIERR_INPUTLOST || result == DIERR_NOTACQUIRED {
+        (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Acquire
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+        (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Poll
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+    }
+    SDL_Delay_REAL(50u32);
+    return true;
+}
+unsafe extern "C" fn SDL_DINPUT_JoystickInitRumble(
+    mut *mut SDL_Joystick joystick,
+    i16 magnitude,
+) -> bool {
+    let mut result: HRESULT = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .SendForceFeedbackCommand
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        0x1 as DWORD,
+    );
+    if result == DIERR_INPUTLOST || result as c_ulong == DIERR_NOTEXCLUSIVEACQUIRED {
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Acquire
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+        if result >= 0 as HRESULT {
+            result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+                .SendForceFeedbackCommand
+                .unwrap_or_else(|| abort_process())(
+                (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+                0x1 as DWORD,
+            );
+        }
+    }
+    if result < 0 as HRESULT {
+        return SetDIerror(
+            c"IDirectInputDevice8::SendForceFeedbackCommand(DISFFC_RESET)".as_ptr(),
+            result,
+        );
+    }
+    result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .SendForceFeedbackCommand
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        0x10 as DWORD,
+    );
+    if result < 0 as HRESULT {
+        return SetDIerror(
+            c"IDirectInputDevice8::SendForceFeedbackCommand(DISFFC_SETACTUATORSON)"
+                .as_ptr(),
+            result,
+        );
+    }
+    (*(*joystick).hwdata).ffeffect = CreateRumbleEffectData(magnitude);
+    if (*(*joystick).hwdata).ffeffect.is_null() {
+        return false;
+    }
+    result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .CreateEffect
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        &raw const GUID_Sine,
+        (*(*joystick).hwdata).ffeffect as LPCDIEFFECT,
+        &raw mut (*(*joystick).hwdata).ffeffect_ref,
+        core::ptr::null_mut::<IUnknown>(),
+    );
+    if result < 0 as HRESULT {
+        return SetDIerror(c"IDirectInputDevice8::CreateEffect".as_ptr(), result);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DINPUT_JoystickRumble(
+    mut *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    let mut result: HRESULT = 0;
+    let magnitude: i16 = ((low_frequency_rumble as c_int / 2i32
+        + high_frequency_rumble as c_int / 2i32) / 2i32) as i16;
+    if (*(*joystick).hwdata).Capabilities.dwFlags & DIDC_FORCEFEEDBACK as DWORD == 0 {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    if (*(*joystick).hwdata).ff_initialized {
+        let mut periodic: *mut DIPERIODIC = (*(*(*joystick).hwdata).ffeffect)
+            .lpvTypeSpecificParams as *mut DIPERIODIC;
+        (*periodic).dwMagnitude = (magnitude as c_int * 10000i32 / 0x7fffi32) as DWORD;
+        result = (*(*(*(*joystick).hwdata).ffeffect_ref).lpVtbl)
+            .SetParameters
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).ffeffect_ref as *mut IDirectInputEffect,
+            (*(*joystick).hwdata).ffeffect as LPCDIEFFECT,
+            (0x1i32 | 0x100i32) as DWORD,
+        );
+        if result == DIERR_INPUTLOST {
+            result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+                .Acquire
+                .unwrap_or_else(|| abort_process())(
+                (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+            );
+            if result >= 0 as HRESULT {
+                result = (*(*(*(*joystick).hwdata).ffeffect_ref).lpVtbl)
+                    .SetParameters
+                    .unwrap_or_else(|| abort_process())(
+                    (*(*joystick).hwdata).ffeffect_ref as *mut IDirectInputEffect,
+                    (*(*joystick).hwdata).ffeffect as LPCDIEFFECT,
+                    (0x1i32 | 0x100i32) as DWORD,
+                );
+            }
+        }
+        if result < 0 as HRESULT {
+            return SetDIerror(c"IDirectInputDevice8::SetParameters".as_ptr(), result);
+        }
+    } else {
+        if !SDL_DINPUT_JoystickInitRumble(joystick, magnitude) {
+            return false;
+        }
+        (*(*joystick).hwdata).ff_initialized = true;
+    }
+    result = (*(*(*(*joystick).hwdata).ffeffect_ref).lpVtbl)
+        .Start
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).ffeffect_ref as *mut IDirectInputEffect,
+        1 as DWORD,
+        0 as DWORD,
+    );
+    if result == DIERR_INPUTLOST || result as c_ulong == DIERR_NOTEXCLUSIVEACQUIRED {
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Acquire
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+        if result >= 0 as HRESULT {
+            result = (*(*(*(*joystick).hwdata).ffeffect_ref).lpVtbl)
+                .Start
+                .unwrap_or_else(|| abort_process())(
+                (*(*joystick).hwdata).ffeffect_ref as *mut IDirectInputEffect,
+                1 as DWORD,
+                0 as DWORD,
+            );
+        }
+    }
+    if result < 0 as HRESULT {
+        return SetDIerror(c"IDirectInputDevice8::Start".as_ptr(), result);
+    }
+    return true;
+}
+unsafe extern "C" fn TranslatePOV(mut DWORD value) -> u8 {
+    let HAT_VALS: [u8; 8] = [
+        SDL_HAT_UP as u8,
+        (SDL_HAT_UP | SDL_HAT_RIGHT) as u8,
+        SDL_HAT_RIGHT as u8,
+        (SDL_HAT_DOWN | SDL_HAT_RIGHT) as u8,
+        SDL_HAT_DOWN as u8,
+        (SDL_HAT_DOWN | SDL_HAT_LEFT) as u8,
+        SDL_HAT_LEFT as u8,
+        (SDL_HAT_UP | SDL_HAT_LEFT) as u8,
+    ];
+    if (value as DWORD_PTR & 0xffff as DWORD_PTR) as WORD as c_int == 0xffffi32 {
+        return SDL_HAT_CENTERED as u8;
+    }
+    value = value.wrapping_add((4500i32 / 2i32) as DWORD);
+    value = value.wrapping_rem(36000 as DWORD);
+    value = value.wrapping_div(4500 as DWORD);
+    if value >= 8 as DWORD {
+        return SDL_HAT_CENTERED as u8;
+    }
+    return HAT_VALS[value as usize];
+}
+unsafe extern "C" fn UpdateDINPUTJoystickState_Polled(mut *mut SDL_Joystick joystick) {
+    let mut state: DIJOYSTATE2 = DIJOYSTATE2 {
+        lX: 0,
+        lY: 0,
+        lZ: 0,
+        lRx: 0,
+        lRy: 0,
+        lRz: 0,
+        rglSlider: [0; 2],
+        rgdwPOV: [0; 4],
+        rgbButtons: [0; 128],
+        lVX: 0,
+        lVY: 0,
+        lVZ: 0,
+        lVRx: 0,
+        lVRy: 0,
+        lVRz: 0,
+        rglVSlider: [0; 2],
+        lAX: 0,
+        lAY: 0,
+        lAZ: 0,
+        lARx: 0,
+        lARy: 0,
+        lARz: 0,
+        rglASlider: [0; 2],
+        lFX: 0,
+        lFY: 0,
+        lFZ: 0,
+        lFRx: 0,
+        lFRy: 0,
+        lFRz: 0,
+        rglFSlider: [0; 2],
+    };
+    let mut result: HRESULT = 0;
+    let mut i: c_int = 0;
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .GetDeviceState
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        core::mem::size_of::<DIJOYSTATE2>() as DWORD,
+        &raw mut state as LPVOID,
+    );
+    if result == DIERR_INPUTLOST || result == DIERR_NOTACQUIRED {
+        (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Acquire
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .GetDeviceState
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+            core::mem::size_of::<DIJOYSTATE2>() as DWORD,
+            &raw mut state as LPVOID,
+        );
+    }
+    if result != DI_OK {
+        return;
+    }
+    i = 0i32;
+    while i < (*(*joystick).hwdata).NumInputs {
+        let in_0: *const input_t = (&raw mut (*(*joystick).hwdata).Inputs
+            as *mut input_t)
+            .offset(i as isize) as *mut input_t;
+        match (*in_0).r#type as c_uint {
+            1 => {
+                match (*in_0).ofs {
+                    0 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            state.lX as i16,
+                        );
+                    }
+                    4 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            state.lY as i16,
+                        );
+                    }
+                    8 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            state.lZ as i16,
+                        );
+                    }
+                    12 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            state.lRx as i16,
+                        );
+                    }
+                    16 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            state.lRy as i16,
+                        );
+                    }
+                    20 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            state.lRz as i16,
+                        );
+                    }
+                    24 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            state.rglSlider[0i32 as usize] as i16,
+                        );
+                    }
+                    28 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            state.rglSlider[1i32 as usize] as i16,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            0 => {
+                SDL_SendJoystickButton(
+                    timestamp,
+                    joystick,
+                    (*in_0).num,
+                    state
+                        .rgbButtons[(*in_0).ofs.wrapping_sub(DIJOFS_BUTTON0 as DWORD)
+                        as usize] as c_int != 0i32,
+                );
+            }
+            2 => {
+                let pos: u8 = TranslatePOV(state.rgdwPOV[(*in_0).num as usize]);
+                SDL_SendJoystickHat(timestamp, joystick, (*in_0).num, pos);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+unsafe extern "C" fn UpdateDINPUTJoystickState_Buffered(
+    mut *mut SDL_Joystick joystick,
+) {
+    let mut i: c_int = 0;
+    let mut result: HRESULT = 0;
+    let mut numevents: DWORD = 0;
+    let mut evtbuf: [DIDEVICEOBJECTDATA; 128] = [DIDEVICEOBJECTDATA {
+        dwOfs: 0,
+        dwData: 0,
+        dwTimeStamp: 0,
+        dwSequence: 0,
+        uAppData: 0,
+    }; 128];
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    numevents = INPUT_QSIZE as DWORD;
+    result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .GetDeviceData
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        core::mem::size_of::<DIDEVICEOBJECTDATA>() as DWORD,
+        &raw mut evtbuf as LPDIDEVICEOBJECTDATA,
+        &raw mut numevents,
+        0 as DWORD,
+    );
+    if result == DIERR_INPUTLOST || result == DIERR_NOTACQUIRED {
+        (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Acquire
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+        result = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .GetDeviceData
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+            core::mem::size_of::<DIDEVICEOBJECTDATA>() as DWORD,
+            &raw mut evtbuf as LPDIDEVICEOBJECTDATA,
+            &raw mut numevents,
+            0 as DWORD,
+        );
+    }
+    if result < 0 as HRESULT {
+        return;
+    }
+    i = 0i32;
+    while i < numevents as c_int {
+        let mut j: c_int = 0i32;
+        while j < (*(*joystick).hwdata).NumInputs {
+            let in_0: *const input_t = (&raw mut (*(*joystick).hwdata).Inputs
+                as *mut input_t)
+                .offset(j as isize) as *mut input_t;
+            if !(evtbuf[i as usize].dwOfs != (*in_0).ofs) {
+                match (*in_0).r#type as c_uint {
+                    1 => {
+                        SDL_SendJoystickAxis(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            evtbuf[i as usize].dwData as i16,
+                        );
+                    }
+                    0 => {
+                        SDL_SendJoystickButton(
+                            timestamp,
+                            joystick,
+                            (*in_0).num,
+                            evtbuf[i as usize].dwData != 0 as DWORD,
+                        );
+                    }
+                    2 => {
+                        let pos: u8 = TranslatePOV(evtbuf[i as usize].dwData);
+                        SDL_SendJoystickHat(timestamp, joystick, (*in_0).num, pos);
+                    }
+                    _ => {}
+                }
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    if result == DI_BUFFEROVERFLOW {
+        UpdateDINPUTJoystickState_Polled(joystick);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DINPUT_JoystickUpdate(mut *mut SDL_Joystick joystick) {
+    let mut result: HRESULT = (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .Poll
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+    );
+    if result == DIERR_INPUTLOST || result == DIERR_NOTACQUIRED {
+        (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Acquire
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+        (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+            .Poll
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+        );
+    }
+    if (*(*joystick).hwdata).first_update {
+        UpdateDINPUTJoystickState_Polled(joystick);
+        (*(*joystick).hwdata).first_update = false;
+        return;
+    }
+    if (*(*joystick).hwdata).buffered {
+        UpdateDINPUTJoystickState_Buffered(joystick);
+    } else {
+        UpdateDINPUTJoystickState_Polled(joystick);
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DINPUT_JoystickClose(mut *mut SDL_Joystick joystick) {
+    if !(*(*joystick).hwdata).ffeffect_ref.is_null() {
+        (*(*(*(*joystick).hwdata).ffeffect_ref).lpVtbl)
+            .Unload
+            .unwrap_or_else(|| abort_process())(
+            (*(*joystick).hwdata).ffeffect_ref as *mut IDirectInputEffect,
+        );
+        (*(*joystick).hwdata).ffeffect_ref = core::ptr::null_mut::<IDirectInputEffect>();
+    }
+    if !(*(*joystick).hwdata).ffeffect.is_null() {
+        FreeRumbleEffectData((*(*joystick).hwdata).ffeffect);
+        (*(*joystick).hwdata).ffeffect = core::ptr::null_mut::<DIEFFECT>();
+    }
+    (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .Unacquire
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+    );
+    (*(*(*(*joystick).hwdata).InputDevice).lpVtbl)
+        .Release
+        .unwrap_or_else(|| abort_process())(
+        (*(*joystick).hwdata).InputDevice as *mut IDirectInputDevice8W,
+    );
+    (*(*joystick).hwdata).ff_initialized = false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DINPUT_JoystickQuit() {
+    if !{ dinput }.is_null() {
+        (*(*dinput).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(dinput as *mut IDirectInput8W);
+        dinput = core::ptr::null_mut::<IDirectInput8W>();
+    }
+    if coinitialized {
+        WIN_CoUninitialize();
+        coinitialized = false;
+    }
+}

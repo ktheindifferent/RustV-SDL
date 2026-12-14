@@ -1,0 +1,281 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/windows/SDL_syscond_cv.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
+    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_CreateCondition_generic() -> *mut SDL_Condition;
+    fn SDL_DestroyCondition_generic(*mut SDL_Condition cond);
+    fn SDL_SignalCondition_generic(*mut SDL_Condition cond);
+    fn SDL_BroadcastCondition_generic(*mut SDL_Condition cond);
+    fn SDL_WaitConditionTimeoutNS_generic(
+        *mut SDL_Condition cond,
+        *mut SDL_Mutex mutex,
+        i64 timeoutNS,
+    ) -> bool;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn GetCurrentThreadId() -> DWORD;
+    static mut SDL_mutex_impl_active: SDL_mutex_impl_t;
+}
+pub type pfnSDL_CreateCondition = option<unsafe extern "C" fn() -> *mut SDL_Condition>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_cond_impl_t {
+    pub pfnSDL_CreateCondition Create,
+    pub pfnSDL_DestroyCondition Destroy,
+    pub pfnSDL_SignalCondition Signal,
+    pub pfnSDL_BroadcastCondition Broadcast,
+    pub pfnSDL_WaitConditionTimeoutNS WaitTimeoutNS,
+}
+pub type pfnSDL_WaitConditionTimeoutNS = option<
+    unsafe extern "C" fn(*mut SDL_Condition, *mut SDL_Mutex, i64) -> bool,
+>;
+pub type pfnSDL_BroadcastCondition = option<unsafe extern "C" fn(*mut SDL_Condition)>;
+pub type pfnSDL_SignalCondition = option<unsafe extern "C" fn(*mut SDL_Condition)>;
+pub type pfnSDL_DestroyCondition = option<unsafe extern "C" fn(*mut SDL_Condition)>;
+pub type CONDITION_VARIABLE = RTL_CONDITION_VARIABLE;
+pub type RTL_CONDITION_VARIABLE = _RTL_CONDITION_VARIABLE;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _RTL_CONDITION_VARIABLE {
+    pub PVOID Ptr,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_cond_cv {
+    pub CONDITION_VARIABLE cond,
+}
+pub type pfnSleepConditionVariableCS = option<
+    unsafe extern "C" fn(PCONDITION_VARIABLE, PCRITICAL_SECTION, DWORD) -> BOOL,
+>;
+pub type PCRITICAL_SECTION = PRTL_CRITICAL_SECTION;
+pub type PCONDITION_VARIABLE = *mut RTL_CONDITION_VARIABLE;
+pub type pfnSleepConditionVariableSRW = option<
+    unsafe extern "C" fn(PCONDITION_VARIABLE, PSRWLOCK, DWORD, ULONG) -> BOOL,
+>;
+pub type pfnWakeAllConditionVariable = option<unsafe extern "C" fn(PCONDITION_VARIABLE)>;
+pub type pfnWakeConditionVariable = option<unsafe extern "C" fn(PCONDITION_VARIABLE)>;
+static mut SDL_cond_impl_active: SDL_cond_impl_t = SDL_cond_impl_t {
+    Create: none(),
+    Destroy: none(),
+    Signal: none(),
+    Broadcast: none(),
+    WaitTimeoutNS: none(),
+};
+static mut pWakeConditionVariable: pfnWakeConditionVariable = none();
+static mut pWakeAllConditionVariable: pfnWakeAllConditionVariable = none();
+static mut pSleepConditionVariableSRW: pfnSleepConditionVariableSRW = none();
+static mut pSleepConditionVariableCS: pfnSleepConditionVariableCS = none();
+unsafe extern "C" fn SDL_CreateCondition_cv() -> *mut SDL_Condition {
+    return SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_cond_cv>() as usize)
+        as *mut SDL_Condition;
+}
+unsafe extern "C" fn SDL_DestroyCondition_cv(*mut SDL_Condition cond) {
+    SDL_free_REAL(cond as *mut c_void);
+}
+unsafe extern "C" fn SDL_SignalCondition_cv(*mut SDL_Condition _cond) {
+    let mut cond: *mut SDL_cond_cv = _cond as *mut SDL_cond_cv;
+    pWakeConditionVariable.unwrap_or_else(|| abort_process())(&raw mut (*cond).cond);
+}
+unsafe extern "C" fn SDL_BroadcastCondition_cv(*mut SDL_Condition _cond) {
+    let mut cond: *mut SDL_cond_cv = _cond as *mut SDL_cond_cv;
+    pWakeAllConditionVariable
+        .unwrap_or_else(|| abort_process())(&raw mut (*cond).cond);
+}
+unsafe extern "C" fn SDL_WaitConditionTimeoutNS_cv(
+    *mut SDL_Condition _cond,
+    *mut SDL_Mutex _mutex,
+    i64 timeoutNS,
+) -> bool {
+    let mut cond: *mut SDL_cond_cv = _cond as *mut SDL_cond_cv;
+    let mut timeout: DWORD = 0;
+    let mut result: bool = false;
+    if timeoutNS < 0i64 {
+        timeout = INFINITE as DWORD;
+    } else {
+        timeout = (timeoutNS / SDL_NS_PER_MS as i64) as DWORD;
+    }
+    if SDL_mutex_impl_active.Type as c_uint == SDL_MUTEX_SRW as c_int as c_uint {
+        let mut mutex: *mut SDL_mutex_srw = _mutex as *mut SDL_mutex_srw;
+        if (*mutex).count != 1 as DWORD || (*mutex).owner != GetCurrentThreadId() {
+            return false;
+        }
+        (*mutex).count = 0 as DWORD;
+        (*mutex).owner = 0 as DWORD;
+        result = pSleepConditionVariableSRW
+            .unwrap_or_else(|| abort_process())(
+            &raw mut (*cond).cond,
+            &raw mut (*mutex).srw,
+            timeout,
+            0 as ULONG,
+        ) == TRUE;
+        (*mutex).count = 1 as DWORD;
+        (*mutex).owner = GetCurrentThreadId();
+    } else {
+        let mut mutex_0: *mut SDL_mutex_cs = _mutex as *mut SDL_mutex_cs;
+        result = pSleepConditionVariableCS
+            .unwrap_or_else(|| abort_process())(
+            &raw mut (*cond).cond,
+            &raw mut (*mutex_0).cs,
+            timeout,
+        ) == TRUE;
+    }
+    return result;
+}
+static mut SDL_cond_impl_cv: SDL_cond_impl_t = SDL_cond_impl_t {
+    Create: some(SDL_CreateCondition_cv as unsafe extern "C" fn() -> *mut SDL_Condition),
+    Destroy: some(SDL_DestroyCondition_cv as unsafe extern "C" fn(*mut SDL_Condition)),
+    Signal: some(SDL_SignalCondition_cv as unsafe extern "C" fn(*mut SDL_Condition)),
+    Broadcast: some(
+        SDL_BroadcastCondition_cv as unsafe extern "C" fn(*mut SDL_Condition),
+    ),
+    WaitTimeoutNS: some(
+        SDL_WaitConditionTimeoutNS_cv
+            as unsafe extern "C" fn(*mut SDL_Condition, *mut SDL_Mutex, i64) -> bool,
+    ),
+};
+static mut SDL_cond_impl_generic: SDL_cond_impl_t = SDL_cond_impl_t {
+    Create: some(
+        SDL_CreateCondition_generic as unsafe extern "C" fn() -> *mut SDL_Condition,
+    ),
+    Destroy: some(
+        SDL_DestroyCondition_generic as unsafe extern "C" fn(*mut SDL_Condition),
+    ),
+    Signal: some(
+        SDL_SignalCondition_generic as unsafe extern "C" fn(*mut SDL_Condition),
+    ),
+    Broadcast: some(
+        SDL_BroadcastCondition_generic as unsafe extern "C" fn(*mut SDL_Condition),
+    ),
+    WaitTimeoutNS: some(
+        SDL_WaitConditionTimeoutNS_generic
+            as unsafe extern "C" fn(*mut SDL_Condition, *mut SDL_Mutex, i64) -> bool,
+    ),
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateCondition_REAL() -> *mut SDL_Condition {
+    if is_none({ SDL_cond_impl_active.Create }) {
+        let mut r#impl: *const SDL_cond_impl_t = core::ptr::null::<SDL_cond_impl_t>();
+        if SDL_mutex_impl_active.Type as c_uint == SDL_MUTEX_INVALID as c_int as c_uint {
+            let mutex: *mut SDL_Mutex = SDL_CreateMutex_REAL();
+            if mutex.is_null() {
+                return core::ptr::null_mut::<SDL_Condition>();
+            }
+            SDL_DestroyMutex_REAL(mutex);
+        }
+        r#impl = &raw const SDL_cond_impl_generic;
+        let kernel32: HMODULE = GetModuleHandleW(
+            wide!("kernel32.dll") as LPCWSTR,
+        );
+        if !kernel32.is_null() {
+            pWakeConditionVariable = core::mem::transmute::<
+                FARPROC,
+                pfnWakeConditionVariable,
+            >(
+                GetProcAddress(
+                    kernel32,
+                    b"WakeConditionVariable\0" as *const u8 as LPCSTR,
+                ),
+            );
+            pWakeAllConditionVariable = core::mem::transmute::<
+                FARPROC,
+                pfnWakeAllConditionVariable,
+            >(
+                GetProcAddress(
+                    kernel32,
+                    b"WakeAllConditionVariable\0" as *const u8 as LPCSTR,
+                ),
+            );
+            pSleepConditionVariableSRW = core::mem::transmute::<
+                FARPROC,
+                pfnSleepConditionVariableSRW,
+            >(
+                GetProcAddress(
+                    kernel32,
+                    b"SleepConditionVariableSRW\0" as *const u8 as LPCSTR,
+                ),
+            );
+            pSleepConditionVariableCS = core::mem::transmute::<
+                FARPROC,
+                pfnSleepConditionVariableCS,
+            >(
+                GetProcAddress(
+                    kernel32,
+                    b"SleepConditionVariableCS\0" as *const u8 as LPCSTR,
+                ),
+            );
+            if is_some({ pWakeConditionVariable })
+                && is_some({ pWakeAllConditionVariable })
+                && is_some({ pSleepConditionVariableSRW })
+                && is_some({ pSleepConditionVariableCS })
+            {
+                r#impl = &raw const SDL_cond_impl_cv;
+            }
+        }
+        memcpy(
+            &raw mut SDL_cond_impl_active as *mut c_void,
+            r#impl as *const c_void,
+            core::mem::size_of::<SDL_cond_impl_t>() as usize,
+        );
+    }
+    return SDL_cond_impl_active.Create.unwrap_or_else(|| abort_process())();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyCondition_REAL(*mut SDL_Condition cond) {
+    if !cond.is_null() {
+        SDL_cond_impl_active.Destroy.unwrap_or_else(|| abort_process())(cond);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SignalCondition_REAL(*mut SDL_Condition cond) {
+    if cond.is_null() {
+        return;
+    }
+    SDL_cond_impl_active.Signal.unwrap_or_else(|| abort_process())(cond);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_BroadcastCondition_REAL(*mut SDL_Condition cond) {
+    if cond.is_null() {
+        return;
+    }
+    SDL_cond_impl_active.Broadcast.unwrap_or_else(|| abort_process())(cond);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitConditionTimeoutNS(
+    *mut SDL_Condition cond,
+    *mut SDL_Mutex mutex,
+    i64 timeoutNS,
+) -> bool {
+    if cond.is_null() || mutex.is_null() {
+        return true;
+    }
+    return SDL_cond_impl_active
+        .WaitTimeoutNS
+        .unwrap_or_else(|| abort_process())(cond, mutex, timeoutNS);
+}

@@ -1,0 +1,417 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/render/gpu/SDL_pipeline_gpu.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+#[repr(C)]
+pub struct SDL_GPUDevice {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_murmur3_32_REAL(*const c_void data, usize len, u32 seed) -> u32;
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_CreateGPUGraphicsPipeline_REAL(
+        *mut SDL_GPUDevice device,
+        *const SDL_GPUGraphicsPipelineCreateInfo createinfo,
+    ) -> *mut SDL_GPUGraphicsPipeline;
+    fn SDL_ReleaseGPUGraphicsPipeline_REAL(
+        *mut SDL_GPUDevice device,
+        *mut SDL_GPUGraphicsPipeline graphics_pipeline,
+    );
+    fn SDL_CreateHashTable(
+        c_int estimated_capacity,
+        bool threadsafe,
+        SDL_HashCallback hash,
+        SDL_HashKeyMatchCallback keymatch,
+        SDL_HashDestroyCallback destroy,
+        *mut c_void userdata,
+    ) -> *mut SDL_HashTable;
+    fn SDL_DestroyHashTable(*mut SDL_HashTable table);
+    fn SDL_InsertIntoHashTable(
+        *mut SDL_HashTable table,
+        *const c_void key,
+        *const c_void value,
+        bool replace,
+    ) -> bool;
+    fn SDL_FindInHashTable(
+        *const SDL_HashTable table,
+        *const c_void key,
+        *mut *const c_void value,
+    ) -> bool;
+    fn GPU_GetVertexShader(
+        *mut GPU_Shaders shaders,
+        GPU_VertexShaderID id,
+    ) -> *mut SDL_GPUShader;
+    fn GPU_GetFragmentShader(
+        *mut GPU_Shaders shaders,
+        GPU_FragmentShaderID id,
+    ) -> *mut SDL_GPUShader;
+    fn SDL_GetBlendModeSrcColorFactor(SDL_BlendMode blendMode) -> SDL_BlendFactor;
+    fn SDL_GetBlendModeDstColorFactor(SDL_BlendMode blendMode) -> SDL_BlendFactor;
+    fn SDL_GetBlendModeColorOperation(SDL_BlendMode blendMode) -> SDL_BlendOperation;
+    fn SDL_GetBlendModeSrcAlphaFactor(SDL_BlendMode blendMode) -> SDL_BlendFactor;
+    fn SDL_GetBlendModeDstAlphaFactor(SDL_BlendMode blendMode) -> SDL_BlendFactor;
+    fn SDL_GetBlendModeAlphaOperation(SDL_BlendMode blendMode) -> SDL_BlendOperation;
+}
+pub const SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4: SDL_GPUVertexElementFormat = 12;
+pub const SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2: SDL_GPUVertexElementFormat = 10;
+pub const SDL_GPU_VERTEXINPUTRATE_VERTEX: SDL_GPUVertexInputRate = 0;
+#[inline]
+unsafe extern "C" fn GPU_ConvertBlendFactor(
+    SDL_BlendFactor factor,
+) -> SDL_GPUBlendFactor {
+    match factor as c_uint {
+        1 => return SDL_GPU_BLENDFACTOR_ZERO,
+        2 => return SDL_GPU_BLENDFACTOR_ONE,
+        3 => return SDL_GPU_BLENDFACTOR_SRC_COLOR,
+        4 => return SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_COLOR,
+        5 => return SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+        6 => return SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+        7 => return SDL_GPU_BLENDFACTOR_DST_COLOR,
+        8 => return SDL_GPU_BLENDFACTOR_ONE_MINUS_DST_COLOR,
+        9 => return SDL_GPU_BLENDFACTOR_DST_ALPHA,
+        10 => return SDL_GPU_BLENDFACTOR_ONE_MINUS_DST_ALPHA,
+        _ => return SDL_GPU_BLENDFACTOR_INVALID_0,
+    };
+}
+#[inline]
+unsafe extern "C" fn GPU_ConvertBlendOperation(
+    SDL_BlendOperation operation,
+) -> SDL_GPUBlendOp {
+    match operation as c_uint {
+        1 => return SDL_GPU_BLENDOP_ADD,
+        2 => return SDL_GPU_BLENDOP_SUBTRACT,
+        3 => return SDL_GPU_BLENDOP_REVERSE_SUBTRACT,
+        4 => return SDL_GPU_BLENDOP_MIN,
+        5 => return SDL_GPU_BLENDOP_MAX,
+        _ => return SDL_GPU_BLENDOP_INVALID_0,
+    };
+}
+unsafe extern "C" fn HashPipelineCacheKey(
+    *mut c_void userdata,
+    *const c_void key,
+) -> u32 {
+    let params: *const GPU_PipelineParameters = key as *const GPU_PipelineParameters;
+    return SDL_murmur3_32_REAL(
+        params as *const c_void,
+        core::mem::size_of::<GPU_PipelineParameters>() as usize,
+        0u32,
+    );
+}
+unsafe extern "C" fn MatchPipelineCacheKey(
+    *mut c_void userdata,
+    *const c_void a,
+    *const c_void b,
+) -> bool {
+    return SDL_memcmp_REAL(a, b, core::mem::size_of::<GPU_PipelineParameters>() as usize)
+        == 0i32;
+}
+unsafe extern "C" fn DestroyPipelineCacheHashItem(
+    *mut c_void userdata,
+    *const c_void key,
+    *const c_void value,
+) {
+    let pipeline: *mut SDL_GPUGraphicsPipeline = value as *mut SDL_GPUGraphicsPipeline;
+    let device: *mut SDL_GPUDevice = userdata as *mut SDL_GPUDevice;
+    SDL_ReleaseGPUGraphicsPipeline_REAL(device, pipeline);
+    SDL_free_REAL(key as *mut GPU_PipelineParameters as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn GPU_InitPipelineCache(
+    mut *mut GPU_PipelineCache cache,
+    *mut SDL_GPUDevice device,
+) -> bool {
+    (*cache).table = SDL_CreateHashTable(
+        0i32,
+        false,
+        some(
+            HashPipelineCacheKey
+                as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32,
+        ),
+        some(
+            MatchPipelineCacheKey
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        some(
+            DestroyPipelineCacheHashItem
+                as unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void),
+        ),
+        device as *mut c_void,
+    );
+    return !(*cache).table.is_null();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn GPU_DestroyPipelineCache(*mut GPU_PipelineCache cache) {
+    SDL_DestroyHashTable((*cache).table);
+}
+unsafe extern "C" fn MakePipeline(
+    *mut SDL_GPUDevice device,
+    *mut GPU_Shaders shaders,
+    *const GPU_PipelineParameters params,
+) -> *mut SDL_GPUGraphicsPipeline {
+    let mut ad: SDL_GPUColorTargetDescription = SDL_GPUColorTargetDescription {
+        format: SDL_GPU_TEXTUREFORMAT_INVALID,
+        blend_state: SDL_GPUColorTargetBlendState {
+            src_color_blendfactor: SDL_GPU_BLENDFACTOR_INVALID,
+            dst_color_blendfactor: SDL_GPU_BLENDFACTOR_INVALID,
+            color_blend_op: SDL_GPU_BLENDOP_INVALID,
+            src_alpha_blendfactor: SDL_GPU_BLENDFACTOR_INVALID,
+            dst_alpha_blendfactor: SDL_GPU_BLENDFACTOR_INVALID,
+            alpha_blend_op: SDL_GPU_BLENDOP_INVALID,
+            color_write_mask: 0,
+            enable_blend: false,
+            enable_color_write_mask: false,
+            padding1: 0,
+            padding2: 0,
+        },
+    };
+    memset(
+        &raw mut ad as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_GPUColorTargetDescription>() as usize,
+    );
+    ad.format = (*params).attachment_format;
+    let blend: SDL_BlendMode = (*params).blend_mode;
+    ad.blend_state.enable_blend = blend != 0 as SDL_BlendMode;
+    ad.blend_state.color_write_mask = 0xf as SDL_GPUColorComponentFlags;
+    ad.blend_state.alpha_blend_op = GPU_ConvertBlendOperation(
+        SDL_GetBlendModeAlphaOperation(blend),
+    );
+    ad.blend_state.dst_alpha_blendfactor = GPU_ConvertBlendFactor(
+        SDL_GetBlendModeDstAlphaFactor(blend),
+    );
+    ad.blend_state.src_alpha_blendfactor = GPU_ConvertBlendFactor(
+        SDL_GetBlendModeSrcAlphaFactor(blend),
+    );
+    ad.blend_state.color_blend_op = GPU_ConvertBlendOperation(
+        SDL_GetBlendModeColorOperation(blend),
+    );
+    ad.blend_state.dst_color_blendfactor = GPU_ConvertBlendFactor(
+        SDL_GetBlendModeDstColorFactor(blend),
+    );
+    ad.blend_state.src_color_blendfactor = GPU_ConvertBlendFactor(
+        SDL_GetBlendModeSrcColorFactor(blend),
+    );
+    let mut pci: SDL_GPUGraphicsPipelineCreateInfo = SDL_GPUGraphicsPipelineCreateInfo {
+        vertex_shader: core::ptr::null_mut::<SDL_GPUShader>(),
+        fragment_shader: core::ptr::null_mut::<SDL_GPUShader>(),
+        vertex_input_state: SDL_GPUVertexInputState {
+            vertex_buffer_descriptions: core::ptr::null::<
+                SDL_GPUVertexBufferDescription,
+            >(),
+            num_vertex_buffers: 0,
+            vertex_attributes: core::ptr::null::<SDL_GPUVertexAttribute>(),
+            num_vertex_attributes: 0,
+        },
+        primitive_type: SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        rasterizer_state: SDL_GPURasterizerState {
+            fill_mode: SDL_GPU_FILLMODE_FILL,
+            cull_mode: SDL_GPU_CULLMODE_NONE,
+            front_face: SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
+            depth_bias_constant_factor: 0.,
+            depth_bias_clamp: 0.,
+            depth_bias_slope_factor: 0.,
+            enable_depth_bias: false,
+            enable_depth_clip: false,
+            padding1: 0,
+            padding2: 0,
+        },
+        multisample_state: SDL_GPUMultisampleState {
+            sample_count: SDL_GPU_SAMPLECOUNT_1,
+            sample_mask: 0,
+            enable_mask: false,
+            enable_alpha_to_coverage: false,
+            padding2: 0,
+            padding3: 0,
+        },
+        depth_stencil_state: SDL_GPUDepthStencilState {
+            compare_op: SDL_GPU_COMPAREOP_INVALID,
+            back_stencil_state: SDL_GPUStencilOpState {
+                fail_op: SDL_GPU_STENCILOP_INVALID,
+                pass_op: SDL_GPU_STENCILOP_INVALID,
+                depth_fail_op: SDL_GPU_STENCILOP_INVALID,
+                compare_op: SDL_GPU_COMPAREOP_INVALID,
+            },
+            front_stencil_state: SDL_GPUStencilOpState {
+                fail_op: SDL_GPU_STENCILOP_INVALID,
+                pass_op: SDL_GPU_STENCILOP_INVALID,
+                depth_fail_op: SDL_GPU_STENCILOP_INVALID,
+                compare_op: SDL_GPU_COMPAREOP_INVALID,
+            },
+            compare_mask: 0,
+            write_mask: 0,
+            enable_depth_test: false,
+            enable_depth_write: false,
+            enable_stencil_test: false,
+            padding1: 0,
+            padding2: 0,
+            padding3: 0,
+        },
+        target_info: SDL_GPUGraphicsPipelineTargetInfo {
+            color_target_descriptions: core::ptr::null::<
+                SDL_GPUColorTargetDescription,
+            >(),
+            num_color_targets: 0,
+            depth_stencil_format: SDL_GPU_TEXTUREFORMAT_INVALID,
+            has_depth_stencil_target: false,
+            padding1: 0,
+            padding2: 0,
+            padding3: 0,
+        },
+        props: 0,
+    };
+    memset(
+        &raw mut pci as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_GPUGraphicsPipelineCreateInfo>() as usize,
+    );
+    pci.target_info.has_depth_stencil_target = false;
+    pci.target_info.num_color_targets = 1u32;
+    pci.target_info.color_target_descriptions = &raw mut ad;
+    pci.vertex_shader = GPU_GetVertexShader(shaders, (*params).vert_shader);
+    pci.fragment_shader = GPU_GetFragmentShader(shaders, (*params).frag_shader);
+    pci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    pci.multisample_state.enable_mask = false;
+    pci.primitive_type = (*params).primitive_type;
+    pci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    pci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    pci.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    pci.rasterizer_state.enable_depth_clip = true;
+    let mut vertex_buffer_desc: SDL_GPUVertexBufferDescription = SDL_GPUVertexBufferDescription {
+        slot: 0,
+        pitch: 0,
+        input_rate: SDL_GPU_VERTEXINPUTRATE_VERTEX,
+        instance_step_rate: 0,
+    };
+    memset(
+        &raw mut vertex_buffer_desc as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_GPUVertexBufferDescription>() as usize,
+    );
+    let mut num_attribs: u32 = 0u32;
+    let mut attribs: [SDL_GPUVertexAttribute; 4] = [SDL_GPUVertexAttribute {
+        location: 0,
+        buffer_slot: 0,
+        format: SDL_GPU_VERTEXELEMENTFORMAT_INVALID,
+        offset: 0,
+    }; 4];
+    memset(
+        &raw mut attribs as *mut c_void,
+        0i32,
+        core::mem::size_of::<[SDL_GPUVertexAttribute; 4]>() as usize,
+    );
+    let mut have_attr_uv: bool = false;
+    match (*params).vert_shader as c_int {
+        2 => {
+            have_attr_uv = true;
+        }
+        _ => {}
+    }
+    attribs[num_attribs as usize].location = num_attribs;
+    attribs[num_attribs as usize].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    attribs[num_attribs as usize].offset = vertex_buffer_desc.pitch;
+    vertex_buffer_desc.pitch = (vertex_buffer_desc.pitch as c_ulonglong)
+        .wrapping_add(
+            (2usize).wrapping_mul(core::mem::size_of::<c_float>() as usize)
+                as c_ulonglong,
+        ) as u32;
+    num_attribs = num_attribs.wrapping_add(1);
+    attribs[num_attribs as usize].location = num_attribs;
+    attribs[num_attribs as usize].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4;
+    attribs[num_attribs as usize].offset = vertex_buffer_desc.pitch;
+    vertex_buffer_desc.pitch = (vertex_buffer_desc.pitch as c_ulonglong)
+        .wrapping_add(
+            (4usize).wrapping_mul(core::mem::size_of::<c_float>() as usize)
+                as c_ulonglong,
+        ) as u32;
+    num_attribs = num_attribs.wrapping_add(1);
+    if have_attr_uv {
+        attribs[num_attribs as usize].location = num_attribs;
+        attribs[num_attribs as usize].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+        attribs[num_attribs as usize].offset = vertex_buffer_desc.pitch;
+        vertex_buffer_desc.pitch = (vertex_buffer_desc.pitch as c_ulonglong)
+            .wrapping_add(
+                (2usize).wrapping_mul(core::mem::size_of::<c_float>() as usize)
+                    as c_ulonglong,
+            ) as u32;
+        num_attribs = num_attribs.wrapping_add(1);
+    }
+    pci.vertex_input_state.num_vertex_attributes = num_attribs;
+    pci.vertex_input_state.vertex_attributes = &raw mut attribs
+        as *mut SDL_GPUVertexAttribute;
+    pci.vertex_input_state.num_vertex_buffers = 1u32;
+    pci.vertex_input_state.vertex_buffer_descriptions = &raw mut vertex_buffer_desc;
+    return SDL_CreateGPUGraphicsPipeline_REAL(device, &raw mut pci);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn GPU_GetPipeline(
+    *mut GPU_PipelineCache cache,
+    *mut GPU_Shaders shaders,
+    *mut SDL_GPUDevice device,
+    *const GPU_PipelineParameters params,
+) -> *mut SDL_GPUGraphicsPipeline {
+    let mut pipeline: *mut SDL_GPUGraphicsPipeline = core::ptr::null_mut::<
+        SDL_GPUGraphicsPipeline,
+    >();
+    if !SDL_FindInHashTable(
+        (*cache).table,
+        params as *const c_void,
+        &raw mut pipeline as *mut *const c_void,
+    ) {
+        let mut inserted: bool = false;
+        let paramscpy: *mut GPU_PipelineParameters = SDL_malloc_REAL(
+            core::mem::size_of::<GPU_PipelineParameters>() as usize,
+        ) as *mut GPU_PipelineParameters;
+        if !paramscpy.is_null() {
+            memcpy(
+                paramscpy as *mut c_void,
+                params as *const c_void,
+                core::mem::size_of::<GPU_PipelineParameters>() as usize,
+            );
+            pipeline = MakePipeline(device, shaders, params);
+            if !pipeline.is_null() {
+                inserted = SDL_InsertIntoHashTable(
+                    (*cache).table,
+                    paramscpy as *const c_void,
+                    pipeline as *const c_void,
+                    false,
+                );
+            }
+        }
+        if !inserted {
+            SDL_free_REAL(paramscpy as *mut c_void);
+            if !pipeline.is_null() {
+                SDL_ReleaseGPUGraphicsPipeline_REAL(device, pipeline);
+                pipeline = core::ptr::null_mut::<SDL_GPUGraphicsPipeline>();
+            }
+        }
+    }
+    return pipeline;
+}

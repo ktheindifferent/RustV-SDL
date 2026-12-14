@@ -1,0 +1,233 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/windows/SDL_sysmutex.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn GetCurrentThreadId() -> DWORD;
+    fn EnterCriticalSection(LPCRITICAL_SECTION lpCriticalSection);
+    fn LeaveCriticalSection(LPCRITICAL_SECTION lpCriticalSection);
+    fn TryEnterCriticalSection(LPCRITICAL_SECTION lpCriticalSection) -> WINBOOL;
+    fn DeleteCriticalSection(LPCRITICAL_SECTION lpCriticalSection);
+    fn InitializeCriticalSectionAndSpinCount(
+        LPCRITICAL_SECTION lpCriticalSection,
+        DWORD dwSpinCount,
+    ) -> WINBOOL;
+}
+pub const SDL_MUTEX_CS: SDL_MutexType = 2;
+pub type LPCRITICAL_SECTION = PRTL_CRITICAL_SECTION;
+#[unsafe(no_mangle)]
+pub static mut SDL_mutex_impl_active: SDL_mutex_impl_t = SDL_mutex_impl_t {
+    Create: none(),
+    Destroy: none(),
+    Lock: none(),
+    TryLock: none(),
+    Unlock: none(),
+    Type: SDL_MUTEX_INVALID,
+};
+static mut pInitializeSRWLock: pfnInitializeSRWLock = none();
+static mut pReleaseSRWLockExclusive: pfnReleaseSRWLockExclusive = none();
+static mut pAcquireSRWLockExclusive: pfnAcquireSRWLockExclusive = none();
+static mut pTryAcquireSRWLockExclusive: pfnTryAcquireSRWLockExclusive = none();
+unsafe extern "C" fn SDL_CreateMutex_srw() -> *mut SDL_Mutex {
+    let mut mutex: *mut SDL_mutex_srw = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_mutex_srw>() as usize,
+    ) as *mut SDL_mutex_srw;
+    if !mutex.is_null() {
+        pInitializeSRWLock.unwrap_or_else(|| abort_process())(&raw mut (*mutex).srw);
+    }
+    return mutex as *mut SDL_Mutex;
+}
+unsafe extern "C" fn SDL_DestroyMutex_srw(*mut SDL_Mutex mutex) {
+    SDL_free_REAL(mutex as *mut c_void);
+}
+unsafe extern "C" fn SDL_LockMutex_srw(*mut SDL_Mutex _mutex) {
+    let mut mutex: *mut SDL_mutex_srw = _mutex as *mut SDL_mutex_srw;
+    let this_thread: DWORD = GetCurrentThreadId() as DWORD;
+    if (*mutex).owner == this_thread {
+        (*mutex).count = (*mutex).count.wrapping_add(1);
+    } else {
+        pAcquireSRWLockExclusive
+            .unwrap_or_else(|| abort_process())(&raw mut (*mutex).srw);
+        (*mutex).owner = this_thread;
+        (*mutex).count = 1 as DWORD;
+    };
+}
+unsafe extern "C" fn SDL_TryLockMutex_srw(*mut SDL_Mutex _mutex) -> bool {
+    let mut mutex: *mut SDL_mutex_srw = _mutex as *mut SDL_mutex_srw;
+    let this_thread: DWORD = GetCurrentThreadId() as DWORD;
+    let mut retval: bool = true;
+    if (*mutex).owner == this_thread {
+        (*mutex).count = (*mutex).count.wrapping_add(1);
+    } else if pTryAcquireSRWLockExclusive
+        .unwrap_or_else(|| abort_process())(&raw mut (*mutex).srw) as c_int != 0i32
+    {
+        (*mutex).owner = this_thread;
+        (*mutex).count = 1 as DWORD;
+    } else {
+        retval = false;
+    }
+    return retval;
+}
+unsafe extern "C" fn SDL_UnlockMutex_srw(*mut SDL_Mutex _mutex) {
+    let mut mutex: *mut SDL_mutex_srw = _mutex as *mut SDL_mutex_srw;
+    if (*mutex).owner == GetCurrentThreadId() {
+        (*mutex).count = (*mutex).count.wrapping_sub(1);
+        if (*mutex).count == 0 as DWORD {
+            (*mutex).owner = 0 as DWORD;
+            pReleaseSRWLockExclusive
+                .unwrap_or_else(|| abort_process())(&raw mut (*mutex).srw);
+        }
+    }
+}
+static mut SDL_mutex_impl_srw: SDL_mutex_impl_t = SDL_mutex_impl_t {
+    Create: some(SDL_CreateMutex_srw as unsafe extern "C" fn() -> *mut SDL_Mutex),
+    Destroy: some(SDL_DestroyMutex_srw as unsafe extern "C" fn(*mut SDL_Mutex)),
+    Lock: some(SDL_LockMutex_srw as unsafe extern "C" fn(*mut SDL_Mutex)),
+    TryLock: some(SDL_TryLockMutex_srw as unsafe extern "C" fn(*mut SDL_Mutex) -> bool),
+    Unlock: some(SDL_UnlockMutex_srw as unsafe extern "C" fn(*mut SDL_Mutex)),
+    Type: SDL_MUTEX_SRW,
+};
+unsafe extern "C" fn SDL_CreateMutex_cs() -> *mut SDL_Mutex {
+    let mut mutex: *mut SDL_mutex_cs = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_mutex_cs>() as usize,
+    ) as *mut SDL_mutex_cs;
+    if !mutex.is_null() {
+        InitializeCriticalSectionAndSpinCount(&raw mut (*mutex).cs, 2000 as DWORD);
+    }
+    return mutex as *mut SDL_Mutex;
+}
+unsafe extern "C" fn SDL_DestroyMutex_cs(*mut SDL_Mutex mutex_) {
+    let mut mutex: *mut SDL_mutex_cs = mutex_ as *mut SDL_mutex_cs;
+    DeleteCriticalSection(&raw mut (*mutex).cs);
+    SDL_free_REAL(mutex as *mut c_void);
+}
+unsafe extern "C" fn SDL_LockMutex_cs(*mut SDL_Mutex mutex_) {
+    let mut mutex: *mut SDL_mutex_cs = mutex_ as *mut SDL_mutex_cs;
+    EnterCriticalSection(&raw mut (*mutex).cs);
+}
+unsafe extern "C" fn SDL_TryLockMutex_cs(*mut SDL_Mutex mutex_) -> bool {
+    let mut mutex: *mut SDL_mutex_cs = mutex_ as *mut SDL_mutex_cs;
+    return TryEnterCriticalSection(&raw mut (*mutex).cs) == TRUE;
+}
+unsafe extern "C" fn SDL_UnlockMutex_cs(*mut SDL_Mutex mutex_) {
+    let mut mutex: *mut SDL_mutex_cs = mutex_ as *mut SDL_mutex_cs;
+    LeaveCriticalSection(&raw mut (*mutex).cs);
+}
+static mut SDL_mutex_impl_cs: SDL_mutex_impl_t = SDL_mutex_impl_t {
+    Create: some(SDL_CreateMutex_cs as unsafe extern "C" fn() -> *mut SDL_Mutex),
+    Destroy: some(SDL_DestroyMutex_cs as unsafe extern "C" fn(*mut SDL_Mutex)),
+    Lock: some(SDL_LockMutex_cs as unsafe extern "C" fn(*mut SDL_Mutex)),
+    TryLock: some(SDL_TryLockMutex_cs as unsafe extern "C" fn(*mut SDL_Mutex) -> bool),
+    Unlock: some(SDL_UnlockMutex_cs as unsafe extern "C" fn(*mut SDL_Mutex)),
+    Type: SDL_MUTEX_CS,
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex {
+    if is_none({ SDL_mutex_impl_active.Create }) {
+        let mut r#impl: *const SDL_mutex_impl_t = &raw const SDL_mutex_impl_cs;
+        let kernel32: HMODULE = GetModuleHandleW(
+            wide!("kernel32.dll") as LPCWSTR,
+        );
+        if !kernel32.is_null() {
+            pInitializeSRWLock = core::mem::transmute::<
+                FARPROC,
+                pfnInitializeSRWLock,
+            >(GetProcAddress(kernel32, b"InitializeSRWLock\0" as *const u8 as LPCSTR));
+            pReleaseSRWLockExclusive = core::mem::transmute::<
+                FARPROC,
+                pfnReleaseSRWLockExclusive,
+            >(
+                GetProcAddress(
+                    kernel32,
+                    b"ReleaseSRWLockExclusive\0" as *const u8 as LPCSTR,
+                ),
+            );
+            pAcquireSRWLockExclusive = core::mem::transmute::<
+                FARPROC,
+                pfnAcquireSRWLockExclusive,
+            >(
+                GetProcAddress(
+                    kernel32,
+                    b"AcquireSRWLockExclusive\0" as *const u8 as LPCSTR,
+                ),
+            );
+            pTryAcquireSRWLockExclusive = core::mem::transmute::<
+                FARPROC,
+                pfnTryAcquireSRWLockExclusive,
+            >(
+                GetProcAddress(
+                    kernel32,
+                    b"TryAcquireSRWLockExclusive\0" as *const u8 as LPCSTR,
+                ),
+            );
+            if is_some({ pInitializeSRWLock }) && is_some({ pReleaseSRWLockExclusive })
+                && is_some({ pAcquireSRWLockExclusive })
+                && is_some({ pTryAcquireSRWLockExclusive })
+            {
+                r#impl = &raw const SDL_mutex_impl_srw;
+            }
+        }
+        memcpy(
+            &raw mut SDL_mutex_impl_active as *mut c_void,
+            r#impl as *const c_void,
+            core::mem::size_of::<SDL_mutex_impl_t>() as usize,
+        );
+    }
+    return SDL_mutex_impl_active.Create.unwrap_or_else(|| abort_process())();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex) {
+    if !mutex.is_null() {
+        SDL_mutex_impl_active.Destroy.unwrap_or_else(|| abort_process())(mutex);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex) {
+    if !mutex.is_null() {
+        SDL_mutex_impl_active.Lock.unwrap_or_else(|| abort_process())(mutex);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TryLockMutex_REAL(*mut SDL_Mutex mutex) -> bool {
+    let mut result: bool = true;
+    if !mutex.is_null() {
+        result = SDL_mutex_impl_active
+            .TryLock
+            .unwrap_or_else(|| abort_process())(mutex);
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex) {
+    if !mutex.is_null() {
+        SDL_mutex_impl_active.Unlock.unwrap_or_else(|| abort_process())(mutex);
+    }
+}

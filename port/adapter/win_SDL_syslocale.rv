@@ -1,0 +1,179 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/locale/windows/SDL_syslocale.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn GetLocaleInfoA(
+        LCID Locale,
+        LCTYPE LCType,
+        LPSTR lpLCData,
+        c_int cchData,
+    ) -> c_int;
+}
+pub type pfnGetUserPreferredUILanguages = option<
+    unsafe extern "C" fn(DWORD, PULONG, *mut WCHAR, PULONG) -> BOOL,
+>;
+pub const LOCALE_SISO639LANGNAME: c_int = 0x59i32;
+pub const LOCALE_SISO3166CTRYNAME: c_int = 0x5ai32;
+pub const MUI_LANGUAGE_NAME: c_int = 0x8i32;
+static mut pGetUserPreferredUILanguages: pfnGetUserPreferredUILanguages = none();
+static mut kernel32: HMODULE = core::ptr::null::<HINSTANCE__>() as *mut HINSTANCE__;
+unsafe extern "C" fn SDL_SYS_GetPreferredLocales_winxp(
+    *mut c_char buf,
+    usize buflen,
+) -> bool {
+    let mut lang: [c_char; 16] = [0; 16];
+    let mut country: [c_char; 16] = [0; 16];
+    let langrc: c_int = GetLocaleInfoA(
+        LOCALE_USER_DEFAULT,
+        LOCALE_SISO639LANGNAME as LCTYPE,
+        &raw mut lang as LPSTR,
+        core::mem::size_of::<[c_char; 16]>() as c_int,
+    ) as c_int;
+    let ctryrc: c_int = GetLocaleInfoA(
+        LOCALE_USER_DEFAULT,
+        LOCALE_SISO3166CTRYNAME as LCTYPE,
+        &raw mut country as LPSTR,
+        core::mem::size_of::<[c_char; 16]>() as c_int,
+    ) as c_int;
+    if langrc == 0i32 {
+        return SDL_SetError_REAL(c"Couldn't obtain language info".as_ptr())
+    } else {
+        SDL_snprintf_REAL(
+            buf,
+            buflen,
+            c"%s%s%s".as_ptr(),
+            &raw mut lang as *mut c_char,
+            if ctryrc != 0 { c"_".as_ptr() } else { c"".as_ptr() },
+            if ctryrc != 0 {
+                &raw mut country as *mut c_char as *const c_char
+            } else {
+                c"".as_ptr()
+            },
+        );
+        return true;
+    };
+}
+unsafe extern "C" fn SDL_SYS_GetPreferredLocales_vista(
+    mut *mut c_char buf,
+    usize buflen,
+) -> bool {
+    let mut stack_1 = [0u128; 8];
+    let mut numlangs: ULONG = 0 as ULONG;
+    let mut wbuf: *mut WCHAR = core::ptr::null_mut::<WCHAR>();
+    let mut wbuflen: ULONG = 0 as ULONG;
+    let mut isstack: bool = false;
+    pGetUserPreferredUILanguages
+        .unwrap_or_else(|| abort_process())(
+        MUI_LANGUAGE_NAME as DWORD,
+        &raw mut numlangs,
+        core::ptr::null_mut::<WCHAR>(),
+        &raw mut wbuflen,
+    );
+    isstack = (core::mem::size_of::<WCHAR>() as usize).wrapping_mul(wbuflen as usize)
+        < SDL_MAX_SMALL_ALLOC_STACKSIZE as usize;
+    wbuf = (if isstack as c_int != 0 {
+        stack_1.as_mut_ptr().cast::<u8>() as *mut WCHAR
+    } else {
+        SDL_malloc_REAL(
+            (core::mem::size_of::<WCHAR>() as usize).wrapping_mul(wbuflen as usize),
+        ) as *mut WCHAR
+    });
+    if wbuf.is_null() {
+        return false;
+    }
+    if pGetUserPreferredUILanguages
+        .unwrap_or_else(|| abort_process())(
+        MUI_LANGUAGE_NAME as DWORD,
+        &raw mut numlangs,
+        wbuf,
+        &raw mut wbuflen,
+    ) == 0
+    {
+        SDL_SYS_GetPreferredLocales_winxp(buf, buflen);
+    } else {
+        let endidx: ULONG = (if buflen < wbuflen.wrapping_sub(1 as ULONG) as usize {
+            buflen
+        } else {
+            wbuflen.wrapping_sub(1 as ULONG) as usize
+        }) as ULONG;
+        let mut str_start: ULONG = 0 as ULONG;
+        let mut i: ULONG = 0 as ULONG;
+        while i < endidx {
+            let ch: c_char = *wbuf.offset(i as isize) as c_char;
+            if ch as c_int == '\0' as i32 {
+                *buf.offset(i as isize) = ',' as i32 as c_char;
+                str_start = i;
+            } else if ch as c_int == '-' as i32 {
+                *buf.offset(i as isize) = '_' as i32 as c_char;
+            } else {
+                *buf.offset(i as isize) = ch;
+            }
+            i = i.wrapping_add(1);
+        }
+        *buf.offset(str_start as isize) = '\0' as i32 as c_char;
+    }
+    if !isstack {
+        SDL_free_REAL(wbuf as *mut c_void);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetPreferredLocales(
+    *mut c_char buf,
+    usize buflen,
+) -> bool {
+    if { kernel32 }.is_null() {
+        kernel32 = GetModuleHandleW(
+            wide!("kernel32.dll") as LPCWSTR,
+        );
+        if !{ kernel32 }.is_null() {
+            pGetUserPreferredUILanguages = core::mem::transmute::<
+                FARPROC,
+                pfnGetUserPreferredUILanguages,
+            >(
+                GetProcAddress(
+                    kernel32,
+                    b"GetUserPreferredUILanguages\0" as *const u8 as LPCSTR,
+                ),
+            );
+        }
+    }
+    if is_none({ pGetUserPreferredUILanguages }) {
+        return SDL_SYS_GetPreferredLocales_winxp(buf, buflen)
+    } else {
+        return SDL_SYS_GetPreferredLocales_vista(buf, buflen)
+    };
+}

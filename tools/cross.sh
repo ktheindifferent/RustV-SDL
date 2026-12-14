@@ -72,9 +72,30 @@ case "$target" in
         fi
         cmake --build "$build" --target "$@" ;;
     windows)
-        "$@" "-DCMAKE_TOOLCHAIN_FILE=$root/port/cmake/Win64.cmake" -DSDL_SHARED=ON
+        # Use the native Windows HID driver. Host pkg-config may otherwise
+        # choose a Unix libusb that is unusable by a Windows binary.
+        "$@" "-DCMAKE_TOOLCHAIN_FILE=$root/port/cmake/Win64.cmake" \
+            -DSDL_HIDAPI_LIBUSB=OFF -DSDL_SHARED=ON
         cmake --build "$build" --target SDL3-static SDL3-shared ;;
     *)
         echo "Choose wasm or windows." >&2
         exit 2 ;;
 esac
+
+# A custom CMake configuration may use a subset of the port. The cross
+# presets promise a complete library, so reject unrecognized driver sets,
+# unported source files and duplicate members even for incremental builds.
+if test -z "$reference"; then
+    set -- sdl native software math
+    case "$target" in
+        wasm) archive=emar; set -- "$@" web_args web_runtime web_threads web_services ;;
+        windows) archive=x86_64-w64-mingw32-ar; set -- "$@" dynamic win_runtime ;;
+    esac
+    expected=$(printf 'rustv_%s.o\n' "$@" | LC_ALL=C sort)
+    members=$("$archive" t "$build/libSDL3.a")
+    if test "$(printf '%s\n' "$members" | LC_ALL=C sort)" != "$expected"; then
+        echo "Incomplete RustV-SDL $target archive. Check the SDL version and driver configuration in $build." >&2
+        exit 1
+    fi
+    echo "Verified all $# RustV objects in $build/libSDL3.a"
+fi

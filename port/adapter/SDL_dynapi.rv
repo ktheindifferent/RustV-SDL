@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/dynapi/SDL_dynapi.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/dynapi/SDL_dynapi.c (Linux x86-64 and Win64).
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -219,7 +219,10 @@ pub struct SDL_GPUComputePass {
     [u8; 0] _private,
 }
 pub type SDL_WindowsMessageHook = *mut c_void;
+#[cfg(not(target_os = "windows"))]
 pub type wchar_t = i32;
+#[cfg(target_os = "windows")]
+pub type wchar_t = u16;
 pub type SDL_Time = i64;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -3114,6 +3117,25 @@ type Entry = unsafe extern "C" fn(u32, *mut c_void, u32) -> i32;
 unsafe extern "C" {
     fn malloc(usize size) -> *mut c_void;
     fn free(*mut c_void ptr);
+}
+
+#[cfg(target_os = "windows")]
+#[path = "win_args.rs"]
+mod win_args;
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" {
+    fn GetEnvironmentVariableA(*const c_char name, *mut c_char buffer, u32 size) -> u32;
+    fn LoadLibraryA(*const c_char file) -> *mut c_void;
+    #[link_name = "GetProcAddress"]
+    fn dlsym(*mut c_void handle, *const c_char name) -> *mut c_void;
+    #[link_name = "FreeLibrary"]
+    fn dlclose(*mut c_void handle) -> c_int;
+    fn MessageBoxA(*mut c_void window, *const c_char msg, *const c_char caption, u32 style) -> c_int;
+}
+
+#[cfg(not(target_os = "windows"))]
+unsafe extern "C" {
     fn getenv(*const c_char name) -> *const c_char;
     fn dlopen(*const c_char file, c_int mode) -> *mut c_void;
     fn dlsym(*mut c_void handle, *const c_char name) -> *mut c_void;
@@ -3130,6 +3152,14 @@ unsafe fn api() -> &'static JumpTable {
 }
 #[cold]
 unsafe fn warn(&'static [u8] message) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut buffer = [0u8; 512];
+        let count = len(message).min(len(buffer) - 1);
+        core::ptr::copy_nonoverlapping(message.as_ptr(), buffer.as_mut_ptr(), count);
+        MessageBoxA(core::ptr::null_mut(), buffer.as_ptr().cast(), c"SDL Dynamic API Failure!".as_ptr(), 16);
+    }
+    #[cfg(not(target_os = "windows"))]
     write(2, message.as_ptr().cast(), len(message));
 }
 // Do not split the process environment in place. Keep the selected
@@ -3146,6 +3176,9 @@ unsafe fn provider(mut *const c_char cursor) -> option<Entry> {
         }
         core::ptr::copy_nonoverlapping(cursor, path, count);
         *path.add(count) = 0;
+        #[cfg(target_os = "windows")]
+        let handle = LoadLibraryA(path);
+        #[cfg(not(target_os = "windows"))]
         let handle = dlopen(path, 2);
         free(path.cast());
         if !handle.is_null() {
@@ -3180,6 +3213,20 @@ unsafe fn initialize() -> *mut JumpTable {
     let mut ready = ACTIVE.load(core::sync::atomic::Ordering::Acquire);
     if ready.is_null() {
         ready = (&raw const LOCAL).cast_mut();
+        // Read the process environment without going through SDL, before
+        // the application has installed its allocator.
+        #[cfg(target_os = "windows")]
+        let mut paths = [0i8; 512];
+        #[cfg(target_os = "windows")]
+        let candidates = {
+            let size = GetEnvironmentVariableA(c"SDL3_DYNAMIC_API".as_ptr(), paths.as_mut_ptr(), len(paths) as u32);
+            if size != 0 && size < len(paths) as u32 {
+                paths.as_ptr()
+            } else {
+                core::ptr::null()
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
         let candidates = getenv(c"SDL3_DYNAMIC_API".as_ptr());
         if !candidates.is_null() {
             if let some(load) = provider(candidates) {

@@ -1,0 +1,4961 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/windows/SDL_windowswindow.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct SDL_Renderer {
+    [u8; 0] _private,
+}
+use ::core::arch::asm;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_wcsdup_REAL(*const wchar_t wstr) -> *mut wchar_t;
+    fn SDL_wcscmp_REAL(*const wchar_t str1, *const wchar_t str2) -> c_int;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_strtok_r_REAL(
+        *mut c_char str,
+        *const c_char delim,
+        *mut *mut c_char saveptr,
+    ) -> *mut c_char;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_ReportAssertion_REAL(
+        *mut SDL_AssertData data,
+        *const c_char func,
+        *const c_char file,
+        c_int line,
+    ) -> SDL_AssertState;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_SetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_GetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_LoadFile_REAL(*const c_char file, *mut usize datasize) -> *mut c_void;
+    fn SDL_GetDisplayBounds_REAL(SDL_DisplayID displayID, *mut SDL_Rect rect) -> bool;
+    fn SDL_GetDisplayUsableBounds_REAL(
+        SDL_DisplayID displayID,
+        *mut SDL_Rect rect,
+    ) -> bool;
+    fn SDL_GetDisplayForPoint_REAL(*const SDL_Point point) -> SDL_DisplayID;
+    fn SDL_GetDisplayForWindow_REAL(*mut SDL_Window window) -> SDL_DisplayID;
+    fn SDL_GetWindowProperties_REAL(*mut SDL_Window window) -> SDL_PropertiesID;
+    fn SDL_GetKeyboardFocus_REAL() -> *mut SDL_Window;
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_Log_REAL(*const c_char fmt, ...);
+    fn SDL_LogTrace_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_URIToLocal(*const c_char src, *mut c_char dst) -> c_int;
+    fn GetLastError() -> DWORD;
+    fn GetModuleHandleExW(
+        DWORD dwFlags,
+        LPCWSTR lpModuleName,
+        *mut HMODULE phModule,
+    ) -> WINBOOL;
+    fn GetCurrentThreadId() -> DWORD;
+    fn GlobalSize(HGLOBAL hMem) -> SIZE_T;
+    fn GlobalLock(HGLOBAL hMem) -> LPVOID;
+    fn GlobalUnlock(HGLOBAL hMem) -> WINBOOL;
+    fn CreateDCW(
+        LPCWSTR pwszDriver,
+        LPCWSTR pwszDevice,
+        LPCWSTR pszPort,
+        *const DEVMODEW pdm,
+    ) -> HDC;
+    fn CreateRectRgn(c_int x1, c_int y1, c_int x2, c_int y2) -> HRGN;
+    fn DeleteDC(HDC hdc) -> WINBOOL;
+    fn DeleteObject(HGDIOBJ ho) -> WINBOOL;
+    fn DescribePixelFormat(
+        HDC hdc,
+        c_int iPixelFormat,
+        UINT nBytes,
+        LPPIXELFORMATDESCRIPTOR ppfd,
+    ) -> c_int;
+    fn GetPixelFormat(HDC hdc) -> c_int;
+    fn SetPixelFormat(
+        HDC hdc,
+        c_int format,
+        *const PIXELFORMATDESCRIPTOR ppfd,
+    ) -> WINBOOL;
+    fn GetICMProfileW(HDC hdc, LPDWORD pBufSize, LPWSTR pszFilename) -> WINBOOL;
+    fn SendMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    fn AttachThreadInput(
+        DWORD idAttach,
+        DWORD idAttachTo,
+        WINBOOL fAttach,
+    ) -> WINBOOL;
+    fn CreateWindowExW(
+        DWORD dwExStyle,
+        LPCWSTR lpClassName,
+        LPCWSTR lpWindowName,
+        DWORD dwStyle,
+        c_int X,
+        c_int Y,
+        c_int nWidth,
+        c_int nHeight,
+        HWND hWndParent,
+        HMENU hMenu,
+        HINSTANCE hInstance,
+        LPVOID lpParam,
+    ) -> HWND;
+    fn DestroyWindow(HWND hWnd) -> WINBOOL;
+    fn ShowWindow(HWND hWnd, c_int nCmdShow) -> WINBOOL;
+    fn SetLayeredWindowAttributes(
+        HWND hwnd,
+        COLORREF crKey,
+        BYTE bAlpha,
+        DWORD dwFlags,
+    ) -> WINBOOL;
+    fn FlashWindowEx(PFLASHWINFO pfwi) -> WINBOOL;
+    fn SetWindowPos(
+        HWND hWnd,
+        HWND hWndInsertAfter,
+        c_int X,
+        c_int Y,
+        c_int cx,
+        c_int cy,
+        UINT uFlags,
+    ) -> WINBOOL;
+    fn RegisterClipboardFormatW(LPCWSTR lpszFormat) -> UINT;
+    fn GetClipboardFormatNameA(
+        UINT format,
+        LPSTR lpszFormatName,
+        c_int cchMaxCount,
+    ) -> c_int;
+    fn SetFocus(HWND hWnd) -> HWND;
+    fn GetFocus() -> HWND;
+    fn GetKeyboardState(PBYTE lpKeyState) -> WINBOOL;
+    fn EnableWindow(HWND hWnd, WINBOOL bEnable) -> WINBOOL;
+    fn GetSystemMetrics(c_int nIndex) -> c_int;
+    fn GetMenu(HWND hWnd) -> HMENU;
+    fn SetActiveWindow(HWND hWnd) -> HWND;
+    fn GetForegroundWindow() -> HWND;
+    fn SetForegroundWindow(HWND hWnd) -> WINBOOL;
+    fn GetDC(HWND hWnd) -> HDC;
+    fn ReleaseDC(HWND hWnd, HDC hDC) -> c_int;
+    fn SetPropW(HWND hWnd, LPCWSTR lpString, HANDLE hData) -> WINBOOL;
+    fn RemovePropW(HWND hWnd, LPCWSTR lpString) -> HANDLE;
+    fn SetWindowTextW(HWND hWnd, LPCWSTR lpString) -> WINBOOL;
+    fn GetWindowTextW(HWND hWnd, LPWSTR lpString, c_int nMaxCount) -> c_int;
+    fn GetWindowTextLengthW(HWND hWnd) -> c_int;
+    fn GetClientRect(HWND hWnd, LPRECT lpRect) -> WINBOOL;
+    fn GetWindowRect(HWND hWnd, LPRECT lpRect) -> WINBOOL;
+    fn AdjustWindowRectEx(
+        LPRECT lpRect,
+        DWORD dwStyle,
+        WINBOOL bMenu,
+        DWORD dwExStyle,
+    ) -> WINBOOL;
+    fn ClipCursor(*const RECT lpRect) -> WINBOOL;
+    fn GetClipCursor(LPRECT lpRect) -> WINBOOL;
+    fn ClientToScreen(HWND hWnd, LPPOINT lpPoint) -> WINBOOL;
+    fn ScreenToClient(HWND hWnd, LPPOINT lpPoint) -> WINBOOL;
+    fn IntersectRect(
+        LPRECT lprcDst,
+        *const RECT lprcSrc1,
+        *const RECT lprcSrc2,
+    ) -> WINBOOL;
+    fn PtInRect(*const RECT lprc, POINT pt) -> WINBOOL;
+    fn GetWindowLongW(HWND hWnd, c_int nIndex) -> LONG;
+    fn SetWindowLongW(HWND hWnd, c_int nIndex, LONG dwNewLong) -> LONG;
+    fn GetWindowLongPtrW(HWND hWnd, c_int nIndex) -> LONG_PTR;
+    fn SetWindowLongPtrW(HWND hWnd, c_int nIndex, LONG_PTR dwNewLong) -> LONG_PTR;
+    fn SetParent(HWND hWndChild, HWND hWndNewParent) -> HWND;
+    fn GetWindowThreadProcessId(HWND hWnd, LPDWORD lpdwProcessId) -> DWORD;
+    fn SetWindowsHookExW(
+        c_int idHook,
+        HOOKPROC lpfn,
+        HINSTANCE hmod,
+        DWORD dwThreadId,
+    ) -> HHOOK;
+    fn UnhookWindowsHookEx(HHOOK hhk) -> WINBOOL;
+    fn DestroyIcon(HICON hIcon) -> WINBOOL;
+    fn CreateIconFromResource(
+        PBYTE presbits,
+        DWORD dwResSize,
+        WINBOOL fIcon,
+        DWORD dwVer,
+    ) -> HICON;
+    fn GetMonitorInfoW(HMONITOR hMonitor, LPMONITORINFO lpmi) -> WINBOOL;
+    fn WIN_SetErrorFromHRESULT(*const c_char prefix, HRESULT hr) -> bool;
+    fn WIN_SetError(*const c_char prefix) -> bool;
+    fn WIN_IsWindows11OrGreater() -> BOOL;
+    fn WIN_IsEqualIID(*const IID a, *const IID b) -> BOOL;
+    fn WIN_WindowRectValid(*const RECT rect) -> bool;
+    fn WIN_UpdateDarkModeForHWND(HWND hwnd);
+    fn SDL_GetStringInteger(*const c_char value, c_int default_value) -> c_int;
+    fn SDL_SendDropFile(
+        *mut SDL_Window window,
+        *const c_char source,
+        *const c_char file,
+    ) -> bool;
+    fn SDL_SendDropPosition(*mut SDL_Window window, c_float x, c_float y) -> bool;
+    fn SDL_SendDropText(*mut SDL_Window window, *const c_char text) -> bool;
+    fn SDL_SendDropComplete(*mut SDL_Window window) -> bool;
+    fn SDL_SetKeyboardFocus(*mut SDL_Window window) -> bool;
+    fn SDL_GetMouse() -> *mut SDL_Mouse;
+    fn SDL_SendWindowEvent(
+        *mut SDL_Window window,
+        SDL_EventType windowevent,
+        c_int data1,
+        c_int data2,
+    ) -> bool;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_GetDisplayDriverDataForWindow(
+        *mut SDL_Window window,
+    ) -> *mut SDL_DisplayData;
+    fn SDL_RelativeToGlobalForWindow(
+        *mut SDL_Window window,
+        c_int rel_x,
+        c_int rel_y,
+        *mut c_int abs_x,
+        *mut c_int abs_y,
+    );
+    fn SDL_ShouldFocusPopup(*mut SDL_Window window) -> bool;
+    fn SDL_ShouldRelinquishPopupFocus(
+        *mut SDL_Window window,
+        *mut *mut SDL_Window new_focus,
+    ) -> bool;
+    fn SDL_UpdateFullscreenMode(
+        *mut SDL_Window window,
+        SDL_FullscreenOp fullscreen,
+        bool commit,
+    ) -> bool;
+    fn SDL_ShouldAllowTopmost() -> bool;
+    static IID_IUnknown: GUID;
+    fn CoCreateInstance(
+        *const IID rclsid,
+        LPUNKNOWN pUnkOuter,
+        DWORD dwClsContext,
+        *const IID riid,
+        *mut LPVOID ppv,
+    ) -> HRESULT;
+    static IID_IDropTarget: GUID;
+    fn RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget) -> HRESULT;
+    fn RevokeDragDrop(HWND hwnd) -> HRESULT;
+    fn ReleaseStgMedium(LPSTGMEDIUM _);
+    static mut SDL_Appname: LPTSTR;
+    static mut SDL_Instance: HINSTANCE;
+    fn WIN_KeyboardHookProc(c_int nCode, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    fn WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    fn WIN_PumpEventsForHWND(*mut SDL_VideoDevice _this, HWND hwnd);
+    fn WIN_GL_UseEGL(*mut SDL_VideoDevice _this) -> bool;
+    fn WIN_GL_SetupWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window) -> bool;
+    fn WIN_StopTextInput(*mut SDL_VideoDevice _this, *mut SDL_Window window) -> bool;
+    fn WIN_GLES_SetupWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn WIN_IsPerMonitorV2DPIAware(*mut SDL_VideoDevice _this) -> bool;
+    fn DragQueryFileW(HDROP hDrop, UINT iFile, LPWSTR lpszFile, UINT cch) -> UINT;
+    fn DragAcceptFiles(HWND hWnd, WINBOOL fAccept);
+    static IID_ITaskbarList3: GUID;
+    static CLSID_TaskbarList: GUID;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Window {
+    pub SDL_WindowID id,
+    pub *mut c_char title,
+    pub *mut SDL_Surface icon,
+    pub c_int x,
+    pub c_int y,
+    pub c_int w,
+    pub c_int h,
+    pub c_int min_w,
+    pub c_int min_h,
+    pub c_int max_w,
+    pub c_int max_h,
+    pub c_float min_aspect,
+    pub c_float max_aspect,
+    pub c_int last_pixel_w,
+    pub c_int last_pixel_h,
+    pub SDL_WindowFlags flags,
+    pub SDL_WindowFlags pending_flags,
+    pub c_float display_scale,
+    pub bool external_graphics_context,
+    pub bool fullscreen_exclusive,
+    pub SDL_DisplayID last_fullscreen_exclusive_display,
+    pub SDL_DisplayID displayID,
+    pub SDL_DisplayID pending_displayID,
+    pub SDL_Rect windowed,
+    pub SDL_Rect floating,
+    pub SDL_Rect pending,
+    pub bool tiled,
+    pub bool undefined_x,
+    pub bool undefined_y,
+    pub SDL_DisplayMode requested_fullscreen_mode,
+    pub SDL_DisplayMode current_fullscreen_mode,
+    pub SDL_HDROutputProperties HDR,
+    pub c_float opacity,
+    pub *mut SDL_Surface surface,
+    pub bool surface_valid,
+    pub bool is_hiding,
+    pub bool restore_on_show,
+    pub bool last_position_pending,
+    pub bool last_size_pending,
+    pub bool update_fullscreen_on_display_changed,
+    pub bool constrain_popup,
+    pub bool is_destroying,
+    pub bool is_dropping,
+    pub c_int safe_inset_left,
+    pub c_int safe_inset_right,
+    pub c_int safe_inset_top,
+    pub c_int safe_inset_bottom,
+    pub SDL_Rect safe_rect,
+    pub SDL_PropertiesID text_input_props,
+    pub bool text_input_active,
+    pub SDL_Rect text_input_rect,
+    pub c_int text_input_cursor,
+    pub SDL_Rect mouse_rect,
+    pub SDL_HitTest hit_test,
+    pub *mut c_void hit_test_data,
+    pub SDL_ProgressState progress_state,
+    pub c_float progress_value,
+    pub SDL_PropertiesID props,
+    pub c_int num_renderers,
+    pub *mut *mut SDL_Renderer renderers,
+    pub *mut SDL_WindowData internal,
+    pub *mut SDL_Window keyboard_focus,
+    pub *mut SDL_Window prev,
+    pub *mut SDL_Window next,
+    pub *mut SDL_Window parent,
+    pub *mut SDL_Window first_child,
+    pub *mut SDL_Window prev_sibling,
+    pub *mut SDL_Window next_sibling,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_WindowData {
+    pub *mut SDL_Window window,
+    pub HWND hwnd,
+    pub HWND parent,
+    pub HDC hdc,
+    pub HDC mdc,
+    pub HINSTANCE hinstance,
+    pub HBITMAP hbm,
+    pub HICON hicon,
+    pub WNDPROC wndproc,
+    pub HHOOK keyboard_hook,
+    pub WPARAM mouse_button_flags,
+    pub LPARAM last_pointer_update,
+    pub WCHAR high_surrogate,
+    pub bool initializing,
+    pub bool expected_resize,
+    pub bool in_border_change,
+    pub bool in_title_click,
+    pub u8 focus_click_pending,
+    pub bool postpone_clipcursor,
+    pub bool clipcursor_queued,
+    pub bool windowed_mode_was_maximized,
+    pub bool in_window_deactivation,
+    pub bool force_ws_maximizebox,
+    pub bool disable_move_size_events,
+    pub bool showing_window,
+    pub c_int in_modal_loop,
+    pub c_int last_modal_width,
+    pub c_int last_modal_height,
+    pub RECT initial_size_rect,
+    pub RECT cursor_clipped_rect,
+    pub RECT cursor_ctrlock_rect,
+    pub bool mouse_tracked,
+    pub bool destroy_parent_with_window,
+    pub *mut WCHAR ICMFileName,
+    pub SDL_WindowEraseBackgroundMode hint_erase_background_mode,
+    pub bool taskbar_button_created,
+    pub *mut SDL_VideoData videodata,
+    pub EGLSurface egl_surface,
+    pub UINT copybits_flag,
+    pub *mut SDLDropTarget drop_target,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDLDropTarget {
+    pub *mut *mut c_void lpVtbl,
+    pub c_int refcount,
+    pub *mut SDL_Window window,
+    pub HWND hwnd,
+    pub UINT format_text,
+    pub UINT format_file,
+}
+pub const TBPF_PAUSED: TBPFLAG = 8;
+pub const TBPF_ERROR: TBPFLAG = 4;
+pub const TBPF_NORMAL: TBPFLAG = 2;
+pub const TBPF_INDETERMINATE: TBPFLAG = 1;
+pub const TBPF_NOPROGRESS: TBPFLAG = 0;
+pub const SDL_ERASEBACKGROUNDMODE_ALWAYS: SDL_WindowEraseBackgroundMode = 2;
+pub const SDL_ERASEBACKGROUNDMODE_INITIAL: SDL_WindowEraseBackgroundMode = 1;
+pub const SDL_ERASEBACKGROUNDMODE_NEVER: SDL_WindowEraseBackgroundMode = 0;
+pub const SDL_PROGRESS_STATE_NORMAL: SDL_ProgressState = 2;
+pub type SDL_HitTest = option<
+    unsafe extern "C" fn(
+        *mut SDL_Window,
+        *const SDL_Point,
+        *mut c_void,
+    ) -> SDL_HitTestResult,
+>;
+pub type SDL_MouseMotionTransformCallback = option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        int,
+        *mut SDL_Window,
+        SDL_MouseID,
+        *mut c_float,
+        *mut c_float,
+    ),
+>;
+pub const SDL_EVENT_WINDOW_ICCPROF_CHANGED: SDL_EventType = 530;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_MessageBoxData {
+    pub SDL_MessageBoxFlags flags,
+    pub *mut SDL_Window window,
+    pub *const c_char title,
+    pub *const c_char message,
+    pub c_int numbuttons,
+    pub *const SDL_MessageBoxButtonData buttons,
+    pub *const SDL_MessageBoxColorScheme colorScheme,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct HENHMETAFILE__ {
+    pub c_int unused,
+}
+pub type HENHMETAFILE = *mut HENHMETAFILE__;
+pub type HOOKPROC = option<unsafe extern "C" fn(c_int, WPARAM, LPARAM) -> LRESULT>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct FLASHWINFO {
+    pub UINT cbSize,
+    pub HWND hwnd,
+    pub DWORD dwFlags,
+    pub UINT uCount,
+    pub DWORD dwTimeout,
+}
+pub type PFLASHWINFO = *mut FLASHWINFO;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Mouse {
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Surface, c_int, c_int) -> *mut SDL_Cursor,
+    > CreateCursor,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_CursorFrameInfo,
+            c_int,
+            c_int,
+            c_int,
+        ) -> *mut SDL_Cursor,
+    > CreateAnimatedCursor,
+    pub option<
+        unsafe extern "C" fn(SDL_SystemCursor) -> *mut SDL_Cursor,
+    > CreateSystemCursor,
+    pub option<unsafe extern "C" fn(*mut SDL_Cursor) -> bool> ShowCursor,
+    pub option<unsafe extern "C" fn(*mut SDL_Cursor) -> bool> MoveCursor,
+    pub option<unsafe extern "C" fn(*mut SDL_Cursor)> FreeCursor,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Window, c_float, c_float) -> bool,
+    > WarpMouse,
+    pub option<unsafe extern "C" fn(c_float, c_float) -> bool> WarpMouseGlobal,
+    pub option<unsafe extern "C" fn(bool) -> bool> SetRelativeMouseMode,
+    pub option<unsafe extern "C" fn(*mut SDL_Window) -> bool> CaptureMouse,
+    pub option<
+        unsafe extern "C" fn(*mut c_float, *mut c_float) -> SDL_MouseButtonFlags,
+    > GetGlobalMouseState,
+    pub SDL_MouseMotionTransformCallback ApplySystemScale,
+    pub *mut c_void system_scale_data,
+    pub SDL_MouseMotionTransformCallback InputTransform,
+    pub *mut c_void input_transform_data,
+    pub u8 integer_mode_flags,
+    pub c_float integer_mode_residual_motion_x,
+    pub c_float integer_mode_residual_motion_y,
+    pub *mut SDL_Window focus,
+    pub c_float x,
+    pub c_float y,
+    pub c_float x_accu,
+    pub c_float y_accu,
+    pub c_float last_x,
+    pub c_float last_y,
+    pub c_float residual_scroll_x,
+    pub c_float residual_scroll_y,
+    pub c_double click_motion_x,
+    pub c_double click_motion_y,
+    pub bool has_position,
+    pub bool relative_mode,
+    pub bool relative_mode_warp_motion,
+    pub bool relative_mode_hide_cursor,
+    pub bool relative_mode_center,
+    pub bool warp_emulation_hint,
+    pub bool warp_emulation_active,
+    pub bool warp_emulation_prohibited,
+    pub int last_center_warp_time_ns,
+    pub bool enable_normal_speed_scale,
+    pub c_float normal_speed_scale,
+    pub bool enable_relative_speed_scale,
+    pub c_float relative_speed_scale,
+    pub bool enable_relative_system_scale,
+    pub u32 double_click_time,
+    pub c_int double_click_radius,
+    pub bool touch_mouse_events,
+    pub bool mouse_touch_events,
+    pub bool pen_mouse_events,
+    pub bool pen_touch_events,
+    pub bool was_touch_mouse_events,
+    pub bool added_mouse_touch_device,
+    pub bool added_pen_touch_device,
+    pub bool auto_capture,
+    pub bool capture_desired,
+    pub *mut SDL_Window capture_window,
+    pub c_int num_sources,
+    pub *mut SDL_MouseInputSource sources,
+    pub *mut SDL_Cursor cursors,
+    pub *mut SDL_Cursor def_cursor,
+    pub *mut SDL_Cursor cur_cursor,
+    pub bool cursor_visible,
+    pub *mut c_void internal,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_VideoDisplay {
+    pub SDL_DisplayID id,
+    pub *mut c_char name,
+    pub c_int max_fullscreen_modes,
+    pub c_int num_fullscreen_modes,
+    pub *mut SDL_DisplayMode fullscreen_modes,
+    pub SDL_DisplayMode desktop_mode,
+    pub *const SDL_DisplayMode current_mode,
+    pub SDL_DisplayOrientation natural_orientation,
+    pub SDL_DisplayOrientation current_orientation,
+    pub c_float content_scale,
+    pub SDL_HDROutputProperties HDR,
+    pub bool fullscreen_active,
+    pub *mut SDL_Window fullscreen_window,
+    pub *mut SDL_VideoDevice device,
+    pub SDL_PropertiesID props,
+    pub *mut SDL_DisplayData internal,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_VideoDevice {
+    pub *const c_char name,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> VideoInit,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> VideoQuit,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> ResetTouch,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> RefreshDisplays,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_Rect,
+        ) -> bool,
+    > GetDisplayBounds,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_Rect,
+        ) -> bool,
+    > GetDisplayUsableBounds,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_VideoDisplay) -> bool,
+    > GetDisplayModes,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_VideoDisplay,
+            *mut SDL_DisplayMode,
+        ) -> bool,
+    > SetDisplayMode,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_PropertiesID,
+        ) -> bool,
+    > CreateSDLWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowTitle,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Surface,
+        ) -> bool,
+    > SetWindowIcon,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SetWindowPosition,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowMinimumSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowMaximumSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SetWindowAspectRatio,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+        ) -> bool,
+    > GetWindowBordersSize,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> c_float,
+    > GetWindowContentScale,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut c_int,
+            *mut c_int,
+        ),
+    > GetWindowSizeInPixels,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, c_float) -> bool,
+    > SetWindowOpacity,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Window,
+        ) -> bool,
+    > SetWindowParent,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowModal,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> ShowWindow,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> HideWindow,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)> RaiseWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > MaximizeWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > MinimizeWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > RestoreWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowBordered,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowResizable,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    > SetWindowAlwaysOnTop,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_VideoDisplay,
+            SDL_FullscreenOp,
+        ) -> SDL_FullscreenResult,
+    > SetWindowFullscreen,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut usize,
+        ) -> *mut c_void,
+    > GetWindowICCProfile,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_DisplayID,
+    > GetDisplayForWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SetWindowMouseRect,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowMouseGrab,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowKeyboardGrab,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > DestroyWindow,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_PixelFormat,
+            *mut *mut c_void,
+            *mut c_int,
+        ) -> bool,
+    > CreateWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, c_int) -> bool,
+    > SetWindowFramebufferVSync,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, *mut c_int) -> bool,
+    > GetWindowFramebufferVSync,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *const SDL_Rect,
+            c_int,
+        ) -> bool,
+    > UpdateWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > DestroyWindowFramebuffer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > OnWindowEnter,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            *mut SDL_Surface,
+        ) -> bool,
+    > UpdateWindowShape,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_FlashOperation,
+        ) -> bool,
+    > FlashWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > ApplyWindowProgress,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowFocusable,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    > SetWindowFillDocument,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > SyncWindow,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_WindowFlags,
+        ) -> bool,
+    > ReconfigureWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > GL_LoadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> SDL_FunctionPointer,
+    > GL_GetProcAddress,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> GL_UnloadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_GLContext,
+    > GL_CreateContext,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_GLContext,
+        ) -> bool,
+    > GL_MakeCurrent,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_EGLSurface,
+    > GL_GetEGLSurface,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool,
+    > GL_SetSwapInterval,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool,
+    > GL_GetSwapInterval,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > GL_SwapWindow,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool,
+    > GL_DestroyContext,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int, *mut c_int, *mut c_int),
+    > GL_DefaultProfileConfig,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > Vulkan_LoadLibrary,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> Vulkan_UnloadLibrary,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut u32) -> *const *const c_char,
+    > Vulkan_GetInstanceExtensions,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            VkInstance,
+            *const VkAllocationCallbacks,
+            *mut VkSurfaceKHR,
+        ) -> bool,
+    > Vulkan_CreateSurface,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            VkInstance,
+            VkSurfaceKHR,
+            *const VkAllocationCallbacks,
+        ),
+    > Vulkan_DestroySurface,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            VkInstance,
+            VkPhysicalDevice,
+            u32,
+        ) -> bool,
+    > Vulkan_GetPresentationSupport,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_MetalView,
+    > Metal_CreateView,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_MetalView),
+    > Metal_DestroyView,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_MetalView) -> *mut c_void,
+    > Metal_GetLayer,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, i64) -> c_int,
+    > WaitEventTimeout,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > SendWakeupEvent,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> PumpEvents,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> SuspendScreenSaver,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *mut SDL_Window,
+            SDL_PropertiesID,
+        ) -> bool,
+    > StartTextInput,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > StopTextInput,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > UpdateTextInputArea,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    > ClearComposition,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    > HasScreenKeyboardSupport,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, SDL_PropertiesID),
+    > ShowScreenKeyboard,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    > HideScreenKeyboard,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, SDL_PropertiesID),
+    > SetTextInputProperties,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *mut usize) -> *const *const c_char,
+    > GetTextMimeTypes,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> SetClipboardData,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *const c_char,
+            *mut usize,
+        ) -> *mut c_void,
+    > GetClipboardData,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > HasClipboardData,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > SetClipboardText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char,
+    > GetClipboardText,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool> HasClipboardText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    > SetPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char,
+    > GetPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    > HasPrimarySelectionText,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_VideoDevice,
+            *const SDL_MessageBoxData,
+            *mut c_int,
+        ) -> bool,
+    > ShowMessageBox,
+    pub option<unsafe extern "C" fn(*mut SDL_Window, bool) -> bool> SetWindowHitTest,
+    pub option<unsafe extern "C" fn(*mut SDL_Window, bool)> AcceptDragAndDrop,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Window, c_int, c_int),
+    > ShowWindowSystemMenu,
+    pub SDL_ThreadID thread,
+    pub bool checked_texture_framebuffer,
+    pub bool is_dummy,
+    pub bool suspend_screensaver,
+    pub *mut c_void wakeup_window,
+    pub c_int num_displays,
+    pub *mut *mut SDL_VideoDisplay displays,
+    pub SDL_Rect desktop_bounds,
+    pub *mut SDL_Window windows,
+    pub *mut SDL_Window grabbed_window,
+    pub u32 clipboard_sequence,
+    pub SDL_ClipboardDataCallback clipboard_callback,
+    pub SDL_ClipboardCleanupCallback clipboard_cleanup,
+    pub *mut c_void clipboard_userdata,
+    pub *mut *mut c_char clipboard_mime_types,
+    pub usize num_clipboard_mime_types,
+    pub *mut c_char primary_selection_text,
+    pub bool setting_display_mode,
+    pub u32 device_caps,
+    pub SDL_SystemTheme system_theme,
+    pub bool screen_keyboard_shown,
+    pub bool is_quitting,
+    pub SDL_VideoDevice_GlConfig gl_config,
+    pub SDL_EGLAttribArrayCallback egl_platformattrib_callback,
+    pub SDL_EGLIntArrayCallback egl_surfaceattrib_callback,
+    pub SDL_EGLIntArrayCallback egl_contextattrib_callback,
+    pub *mut c_void egl_attrib_callback_userdata,
+    pub *mut SDL_Window current_glwin,
+    pub SDL_GLContext current_glctx,
+    pub SDL_TLSID current_glwin_tls,
+    pub SDL_TLSID current_glctx_tls,
+    pub bool gl_allow_no_surface,
+    pub SDL_VideoDevice_VulkanConfig vulkan_config,
+    pub *mut SDL_VideoData internal,
+    pub *mut SDL_GLDriverData gl_data,
+    pub *mut SDL_EGL_VideoData egl_data,
+    pub *mut SDL_PrivateGLESData gles_data,
+    pub option<unsafe extern "C" fn(*mut SDL_VideoDevice)> free,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IEnumString {
+    pub *mut IEnumStringVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IEnumStringVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IEnumString, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IEnumString) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IEnumString) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IEnumString,
+            ULONG,
+            *mut LPOLESTR,
+            *mut ULONG,
+        ) -> HRESULT,
+    > Next,
+    pub option<unsafe extern "C" fn(*mut IEnumString, ULONG) -> HRESULT> Skip,
+    pub option<unsafe extern "C" fn(*mut IEnumString) -> HRESULT> Reset,
+    pub option<
+        unsafe extern "C" fn(*mut IEnumString, *mut *mut IEnumString) -> HRESULT,
+    > Clone_0,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IBindCtx {
+    pub *mut IBindCtxVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IBindCtxVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IBindCtx) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IBindCtx) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, *mut IUnknown) -> HRESULT,
+    > RegisterObjectBound,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, *mut IUnknown) -> HRESULT,
+    > RevokeObjectBound,
+    pub option<unsafe extern "C" fn(*mut IBindCtx) -> HRESULT> ReleaseBoundObjects,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, *mut BIND_OPTS) -> HRESULT,
+    > SetBindOptions,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, *mut BIND_OPTS) -> HRESULT,
+    > GetBindOptions,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, *mut *mut IRunningObjectTable) -> HRESULT,
+    > GetRunningObjectTable,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, LPOLESTR, *mut IUnknown) -> HRESULT,
+    > RegisterObjectParam,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, LPOLESTR, *mut *mut IUnknown) -> HRESULT,
+    > GetObjectParam,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, *mut *mut IEnumString) -> HRESULT,
+    > EnumObjectParam,
+    pub option<
+        unsafe extern "C" fn(*mut IBindCtx, LPOLESTR) -> HRESULT,
+    > RevokeObjectParam,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IRunningObjectTable {
+    pub *mut IRunningObjectTableVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IRunningObjectTableVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IRunningObjectTable,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IRunningObjectTable) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IRunningObjectTable) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IRunningObjectTable,
+            DWORD,
+            *mut IUnknown,
+            *mut IMoniker,
+            *mut DWORD,
+        ) -> HRESULT,
+    > Register,
+    pub option<unsafe extern "C" fn(*mut IRunningObjectTable, DWORD) -> HRESULT> Revoke,
+    pub option<
+        unsafe extern "C" fn(*mut IRunningObjectTable, *mut IMoniker) -> HRESULT,
+    > IsRunning,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IRunningObjectTable,
+            *mut IMoniker,
+            *mut *mut IUnknown,
+        ) -> HRESULT,
+    > GetObjectW,
+    pub option<
+        unsafe extern "C" fn(*mut IRunningObjectTable, DWORD, *mut FILETIME) -> HRESULT,
+    > NoteChangeTime,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IRunningObjectTable,
+            *mut IMoniker,
+            *mut FILETIME,
+        ) -> HRESULT,
+    > GetTimeOfLastChange,
+    pub option<
+        unsafe extern "C" fn(*mut IRunningObjectTable, *mut *mut IEnumMoniker) -> HRESULT,
+    > EnumRunning,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IEnumMoniker {
+    pub *mut IEnumMonikerVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IEnumMonikerVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IEnumMoniker, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IEnumMoniker) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IEnumMoniker) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IEnumMoniker,
+            ULONG,
+            *mut *mut IMoniker,
+            *mut ULONG,
+        ) -> HRESULT,
+    > Next,
+    pub option<unsafe extern "C" fn(*mut IEnumMoniker, ULONG) -> HRESULT> Skip,
+    pub option<unsafe extern "C" fn(*mut IEnumMoniker) -> HRESULT> Reset,
+    pub option<
+        unsafe extern "C" fn(*mut IEnumMoniker, *mut *mut IEnumMoniker) -> HRESULT,
+    > Clone_0,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMoniker {
+    pub *mut IMonikerVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IMonikerVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IMoniker, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IMoniker) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IMoniker) -> ULONG> Release,
+    pub option<unsafe extern "C" fn(*mut IMoniker, *mut CLSID) -> HRESULT> GetClassID,
+    pub option<unsafe extern "C" fn(*mut IMoniker) -> HRESULT> IsDirty,
+    pub option<unsafe extern "C" fn(*mut IMoniker, *mut IStream) -> HRESULT> Load,
+    pub option<
+        unsafe extern "C" fn(*mut IMoniker, *mut IStream, WINBOOL) -> HRESULT,
+    > Save,
+    pub option<
+        unsafe extern "C" fn(*mut IMoniker, *mut ULARGE_INTEGER) -> HRESULT,
+    > GetSizeMax,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMoniker,
+            *mut IBindCtx,
+            *mut IMoniker,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > BindToObject,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMoniker,
+            *mut IBindCtx,
+            *mut IMoniker,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > BindToStorage,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMoniker,
+            *mut IBindCtx,
+            DWORD,
+            *mut *mut IMoniker,
+            *mut *mut IMoniker,
+        ) -> HRESULT,
+    > Reduce,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMoniker,
+            *mut IMoniker,
+            WINBOOL,
+            *mut *mut IMoniker,
+        ) -> HRESULT,
+    > ComposeWith,
+    pub option<
+        unsafe extern "C" fn(*mut IMoniker, WINBOOL, *mut *mut IEnumMoniker) -> HRESULT,
+    > Enum,
+    pub option<unsafe extern "C" fn(*mut IMoniker, *mut IMoniker) -> HRESULT> IsEqual,
+    pub option<unsafe extern "C" fn(*mut IMoniker, *mut DWORD) -> HRESULT> Hash,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMoniker,
+            *mut IBindCtx,
+            *mut IMoniker,
+            *mut IMoniker,
+        ) -> HRESULT,
+    > IsRunning,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMoniker,
+            *mut IBindCtx,
+            *mut IMoniker,
+            *mut FILETIME,
+        ) -> HRESULT,
+    > GetTimeOfLastChange,
+    pub option<
+        unsafe extern "C" fn(*mut IMoniker, *mut *mut IMoniker) -> HRESULT,
+    > Inverse,
+    pub option<
+        unsafe extern "C" fn(*mut IMoniker, *mut IMoniker, *mut *mut IMoniker) -> HRESULT,
+    > CommonPrefixWith,
+    pub option<
+        unsafe extern "C" fn(*mut IMoniker, *mut IMoniker, *mut *mut IMoniker) -> HRESULT,
+    > RelativePathTo,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMoniker,
+            *mut IBindCtx,
+            *mut IMoniker,
+            *mut LPOLESTR,
+        ) -> HRESULT,
+    > GetDisplayName,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMoniker,
+            *mut IBindCtx,
+            *mut IMoniker,
+            LPOLESTR,
+            *mut ULONG,
+            *mut *mut IMoniker,
+        ) -> HRESULT,
+    > ParseDisplayName,
+    pub option<
+        unsafe extern "C" fn(*mut IMoniker, *mut DWORD) -> HRESULT,
+    > IsSystemMoniker,
+}
+pub type BIND_OPTS = tagBIND_OPTS;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagBIND_OPTS {
+    pub DWORD cbStruct,
+    pub DWORD grfFlags,
+    pub DWORD grfMode,
+    pub DWORD dwTickCountDeadline,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IEnumFORMATETC {
+    pub *mut IEnumFORMATETCVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IEnumFORMATETCVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IEnumFORMATETC,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IEnumFORMATETC) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IEnumFORMATETC) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IEnumFORMATETC,
+            ULONG,
+            *mut FORMATETC,
+            *mut ULONG,
+        ) -> HRESULT,
+    > Next,
+    pub option<unsafe extern "C" fn(*mut IEnumFORMATETC, ULONG) -> HRESULT> Skip,
+    pub option<unsafe extern "C" fn(*mut IEnumFORMATETC) -> HRESULT> Reset,
+    pub option<
+        unsafe extern "C" fn(*mut IEnumFORMATETC, *mut *mut IEnumFORMATETC) -> HRESULT,
+    > Clone_0,
+}
+pub type FORMATETC = tagFORMATETC;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagFORMATETC {
+    pub CLIPFORMAT cfFormat,
+    pub *mut DVTARGETDEVICE ptd,
+    pub DWORD dwAspect,
+    pub LONG lindex,
+    pub DWORD tymed,
+}
+pub type DVTARGETDEVICE = tagDVTARGETDEVICE;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagDVTARGETDEVICE {
+    pub DWORD tdSize,
+    pub WORD tdDriverNameOffset,
+    pub WORD tdDeviceNameOffset,
+    pub WORD tdPortNameOffset,
+    pub WORD tdExtDevmodeOffset,
+    pub [BYTE; 1] tdData,
+}
+pub type CLIPFORMAT = WORD;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IEnumSTATDATA {
+    pub *mut IEnumSTATDATAVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IEnumSTATDATAVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IEnumSTATDATA, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IEnumSTATDATA) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IEnumSTATDATA) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IEnumSTATDATA,
+            ULONG,
+            *mut STATDATA,
+            *mut ULONG,
+        ) -> HRESULT,
+    > Next,
+    pub option<unsafe extern "C" fn(*mut IEnumSTATDATA, ULONG) -> HRESULT> Skip,
+    pub option<unsafe extern "C" fn(*mut IEnumSTATDATA) -> HRESULT> Reset,
+    pub option<
+        unsafe extern "C" fn(*mut IEnumSTATDATA, *mut *mut IEnumSTATDATA) -> HRESULT,
+    > Clone_0,
+}
+pub type STATDATA = tagSTATDATA;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagSTATDATA {
+    pub FORMATETC formatetc,
+    pub DWORD advf,
+    pub *mut IAdviseSink pAdvSink,
+    pub DWORD dwConnection,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IAdviseSink {
+    pub *mut IAdviseSinkVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IAdviseSinkVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IAdviseSink, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IAdviseSink) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IAdviseSink) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IAdviseSink, *mut FORMATETC, *mut STGMEDIUM),
+    > OnDataChange,
+    pub option<unsafe extern "C" fn(*mut IAdviseSink, DWORD, LONG)> OnViewChange,
+    pub option<unsafe extern "C" fn(*mut IAdviseSink, *mut IMoniker)> OnRename,
+    pub option<unsafe extern "C" fn(*mut IAdviseSink)> OnSave,
+    pub option<unsafe extern "C" fn(*mut IAdviseSink)> OnClose,
+}
+pub type STGMEDIUM = uSTGMEDIUM;
+pub type uSTGMEDIUM = tagSTGMEDIUM;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagSTGMEDIUM {
+    pub DWORD tymed,
+    pub tagSTGMEDIUM_C2rustUnnamed c2rust_unnamed,
+    pub *mut IUnknown pUnkForRelease,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union tagSTGMEDIUM_C2rustUnnamed {
+    pub hBitmap: HBITMAP,
+    pub hMetaFilePict: HMETAFILEPICT,
+    pub hEnhMetaFile: HENHMETAFILE,
+    pub hGlobal: HGLOBAL,
+    pub lpszFileName: LPOLESTR,
+    pub pstm: *mut IStream,
+    pub pstg: *mut IStorage,
+}
+pub type HMETAFILEPICT = *mut c_void;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDataObject {
+    pub *mut IDataObjectVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IDataObjectVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IDataObject, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IDataObject) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IDataObject) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IDataObject, *mut FORMATETC, *mut STGMEDIUM) -> HRESULT,
+    > GetData,
+    pub option<
+        unsafe extern "C" fn(*mut IDataObject, *mut FORMATETC, *mut STGMEDIUM) -> HRESULT,
+    > GetDataHere,
+    pub option<
+        unsafe extern "C" fn(*mut IDataObject, *mut FORMATETC) -> HRESULT,
+    > QueryGetData,
+    pub option<
+        unsafe extern "C" fn(*mut IDataObject, *mut FORMATETC, *mut FORMATETC) -> HRESULT,
+    > GetCanonicalFormatEtc,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDataObject,
+            *mut FORMATETC,
+            *mut STGMEDIUM,
+            WINBOOL,
+        ) -> HRESULT,
+    > SetData,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDataObject,
+            DWORD,
+            *mut *mut IEnumFORMATETC,
+        ) -> HRESULT,
+    > EnumFormatEtc,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDataObject,
+            *mut FORMATETC,
+            DWORD,
+            *mut IAdviseSink,
+            *mut DWORD,
+        ) -> HRESULT,
+    > DAdvise,
+    pub option<unsafe extern "C" fn(*mut IDataObject, DWORD) -> HRESULT> DUnadvise,
+    pub option<
+        unsafe extern "C" fn(*mut IDataObject, *mut *mut IEnumSTATDATA) -> HRESULT,
+    > EnumDAdvise,
+}
+pub type tagDVASPECT = c_uint;
+pub const DVASPECT_CONTENT: tagDVASPECT = 1;
+pub type tagTYMED = c_uint;
+pub const TYMED_HGLOBAL: tagTYMED = 1;
+pub type LPSTGMEDIUM = *mut STGMEDIUM;
+pub type tagDATADIR = c_uint;
+pub const DATADIR_GET: tagDATADIR = 1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDropTarget {
+    pub *mut IDropTargetVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IDropTargetVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IDropTarget, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IDropTarget) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IDropTarget) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDropTarget,
+            *mut IDataObject,
+            DWORD,
+            POINTL,
+            *mut DWORD,
+        ) -> HRESULT,
+    > DragEnter,
+    pub option<
+        unsafe extern "C" fn(*mut IDropTarget, DWORD, POINTL, *mut DWORD) -> HRESULT,
+    > DragOver,
+    pub option<unsafe extern "C" fn(*mut IDropTarget) -> HRESULT> DragLeave,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDropTarget,
+            *mut IDataObject,
+            DWORD,
+            POINTL,
+            *mut DWORD,
+        ) -> HRESULT,
+    > Drop_0,
+}
+pub type LPDROPTARGET = *mut IDropTarget;
+pub const SDL_WINDOWRECT_PENDING: SDL_WindowRect = 3;
+pub const SDL_WINDOWRECT_FLOATING: SDL_WindowRect = 2;
+pub const SDL_WINDOWRECT_WINDOWED: SDL_WindowRect = 1;
+pub type DWM_WINDOW_CORNER_PREFERENCE = c_uint;
+pub const DWMWCP_DONOTROUND: DWM_WINDOW_CORNER_PREFERENCE = 1;
+pub const DWMWCP_DEFAULT: DWM_WINDOW_CORNER_PREFERENCE = 0;
+pub const SDL_FUNCTION: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"WIN_AdjustWindowRectWithStyle\0")
+};
+pub const SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"SDL.window.create.win32.hwnd\0")
+};
+pub const SDL_PROP_WINDOW_CREATE_WIN32_PIXEL_FORMAT_HWND_POINTER: [c_char; 42] = unsafe {
+    core::mem::transmute::<
+        [u8; 42],
+        [c_char; 42],
+    >(*b"SDL.window.create.win32.pixel_format_hwnd\0")
+};
+pub const SDL_PROP_WINDOW_WIN32_HDC_POINTER: [c_char; 21] = unsafe {
+    core::mem::transmute::<[u8; 21], [c_char; 21]>(*b"SDL.window.win32.hdc\0")
+};
+pub const SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER: [c_char; 26] = unsafe {
+    core::mem::transmute::<[u8; 26], [c_char; 26]>(*b"SDL.window.win32.instance\0")
+};
+pub const SDL_HINT_FORCE_RAISEWINDOW: [c_char; 22] = unsafe {
+    core::mem::transmute::<[u8; 22], [c_char; 22]>(*b"SDL_FORCE_RAISEWINDOW\0")
+};
+pub const SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"SDL_WINDOW_ACTIVATE_WHEN_RAISED\0")
+};
+pub const SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN: [c_char; 31] = unsafe {
+    core::mem::transmute::<[u8; 31], [c_char; 31]>(*b"SDL_WINDOW_ACTIVATE_WHEN_SHOWN\0")
+};
+pub const SDL_HINT_WINDOWS_ERASE_BACKGROUND_MODE: [c_char; 34] = unsafe {
+    core::mem::transmute::<
+        [u8; 34],
+        [c_char; 34],
+    >(*b"SDL_WINDOWS_ERASE_BACKGROUND_MODE\0")
+};
+pub const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: c_int = 0x2i32;
+pub const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: c_int = 0x4i32;
+pub const SW_HIDE: c_int = 0i32;
+pub const SW_SHOW: c_int = 5i32;
+pub const SW_MINIMIZE: c_int = 6i32;
+pub const SW_SHOWMINNOACTIVE: c_int = 7i32;
+pub const SW_RESTORE: c_int = 9i32;
+pub const WH_KEYBOARD_LL: c_int = 13i32;
+pub const GWLP_WNDPROC: c_int = -(4i32);
+pub const GWLP_HINSTANCE: c_int = -(6i32);
+pub const GWLP_HWNDPARENT: c_int = -(8i32);
+pub const WM_SETICON: c_int = 0x80i32;
+pub const ICON_SMALL: c_int = 0i32;
+pub const ICON_BIG: c_int = 1i32;
+pub const WS_CHILDWINDOW: c_long = 0x40000000i32;
+pub const WS_EX_LAYERED: c_int = 0x80000i32;
+pub const CF_HDROP: c_int = 15i32;
+pub const LWA_ALPHA: c_int = 0x2i32;
+pub const FLASHW_STOP: c_int = 0i32;
+pub const FLASHW_TRAY: c_int = 0x2i32;
+pub const FLASHW_TIMERNOFG: c_int = 0xci32;
+pub const SWP_NOMOVE: c_int = 0x2i32;
+pub const SWP_FRAMECHANGED: c_int = 0x20i32;
+pub const SWP_NOOWNERZORDER: c_int = 0x200i32;
+pub const HWND_TOP: HWND = core::ptr::null_mut::<HWND__>();
+pub const HWND_TOPMOST: HWND = -(1i32) as HWND;
+pub const HWND_NOTOPMOST: HWND = -(2i32) as HWND;
+pub const TWF_FINETOUCH: c_int = 0x1i32;
+pub const TWF_WANTPALM: c_int = 0x2i32;
+pub const DROPEFFECT_COPY: c_int = 1i32;
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: c_int = 33i32;
+pub const DWMWA_BORDER_COLOR: c_int = 34i32;
+pub const DWMWA_COLOR_DEFAULT: c_uint = 0xffffffffu32;
+pub const DWMWA_COLOR_NONE: c_uint = 0xfffffffeu32;
+pub const DWM_BB_ENABLE: c_int = 0x1i32;
+pub const DWM_BB_BLURREGION: c_int = 0x2i32;
+pub const WM_POPUPSYSTEMMENU: c_int = 0x313i32;
+pub const STYLE_BASIC: c_long = 0x4000000i32 | 0x2000000i32;
+pub const STYLE_FULLSCREEN: c_ulong = 0x80000000u32 | 0x20000u32;
+pub const STYLE_BORDERLESS: c_ulong = 0x80000000u32 | 0x20000u32;
+pub const STYLE_BORDERLESS_WINDOWED: c_ulong = 0x80000000u32 | 0xc00000u32 | 0x80000u32
+    | 0x20000u32;
+pub const STYLE_NORMAL: c_long = 0i32 | 0xc00000i32 | 0x80000i32 | 0x20000i32;
+pub const STYLE_RESIZABLE: c_long = 0x40000i32 | 0x10000i32;
+pub const STYLE_MASK: c_ulong = STYLE_FULLSCREEN | STYLE_BORDERLESS
+    | STYLE_NORMAL as c_ulong | STYLE_RESIZABLE as c_ulong;
+unsafe extern "C" fn GetWindowStyle(*mut SDL_Window window) -> DWORD {
+    let mut style: DWORD = 0 as DWORD;
+    if (*window).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+        != 0 as SDL_WindowFlags
+    {
+        style |= 0x80000000u32;
+    } else if (*window).flags & 0x1 as SDL_WindowFlags != 0 {
+        style |= STYLE_FULLSCREEN;
+    } else {
+        if (*window).flags & 0x10 as SDL_WindowFlags != 0 {
+            if SDL_GetHintBoolean_REAL(c"SDL_BORDERLESS_WINDOWED_STYLE".as_ptr(), true) {
+                style |= STYLE_BORDERLESS_WINDOWED;
+            } else {
+                style |= STYLE_BORDERLESS;
+            }
+        } else {
+            style |= STYLE_NORMAL as DWORD;
+        }
+        if (*window).flags & 0x20 as SDL_WindowFlags != 0 {
+            if (*window).flags & 0x10 as SDL_WindowFlags == 0
+                || SDL_GetHintBoolean_REAL(
+                    c"SDL_BORDERLESS_RESIZABLE_STYLE".as_ptr(),
+                    true,
+                ) as c_int != 0
+            {
+                style |= STYLE_RESIZABLE as DWORD;
+            }
+        }
+        if !(*window).internal.is_null()
+            && (*(*window).internal).force_ws_maximizebox as c_int != 0
+        {
+            style |= 0x10000 as DWORD;
+        }
+        if (*window).flags & 0x40 as SDL_WindowFlags != 0 {
+            style |= 0x20000000 as DWORD;
+        }
+    }
+    return style;
+}
+unsafe extern "C" fn GetWindowStyleEx(*mut SDL_Window window) -> DWORD {
+    let mut style: DWORD = 0 as DWORD;
+    if (*window).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+        != 0 as SDL_WindowFlags || (*window).flags & 0x20000 as SDL_WindowFlags != 0
+    {
+        style |= 0x80 as DWORD;
+    }
+    if (*window).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+        != 0 as SDL_WindowFlags || (*window).flags & 0x80000000 as SDL_WindowFlags != 0
+    {
+        style |= 0x8000000 as DWORD;
+    }
+    return style;
+}
+unsafe extern "C" fn GetTaskbarList(*mut SDL_Window window) -> *mut ITaskbarList3 {
+    let mut data: *const SDL_WindowData = (*window).internal;
+    if (*(*data).videodata).taskbar_list.is_null() {
+        let mut ret: HRESULT = CoCreateInstance(
+            &raw const CLSID_TaskbarList,
+            core::ptr::null_mut::<IUnknown>(),
+            (CLSCTX_INPROC_SERVER as c_int | CLSCTX_INPROC_HANDLER as c_int
+                | CLSCTX_LOCAL_SERVER as c_int | CLSCTX_REMOTE_SERVER as c_int) as DWORD,
+            &raw const IID_ITaskbarList3,
+            &raw mut (*(*data).videodata).taskbar_list as *mut LPVOID,
+        );
+        if ret < 0 as HRESULT {
+            WIN_SetErrorFromHRESULT(c"Unable to create taskbar list".as_ptr(), ret);
+            return core::ptr::null_mut::<ITaskbarList3>();
+        }
+        let taskbarlist: *mut ITaskbarList3 = (*(*data).videodata).taskbar_list
+            as *mut ITaskbarList3;
+        ret = (*(*taskbarlist).lpVtbl)
+            .HrInit
+            .unwrap_or_else(|| abort_process())(taskbarlist);
+        if ret < 0 as HRESULT {
+            (*(*taskbarlist).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())(taskbarlist);
+            (*(*data).videodata).taskbar_list = core::ptr::null_mut::<ITaskbarList3>();
+            WIN_SetErrorFromHRESULT(c"Unable to initialize taskbar list".as_ptr(), ret);
+            return core::ptr::null_mut::<ITaskbarList3>();
+        }
+    }
+    return (*(*data).videodata).taskbar_list as *mut ITaskbarList3;
+}
+unsafe extern "C" fn WIN_AdjustWindowRectWithStyle(
+    *mut SDL_Window window,
+    DWORD style,
+    DWORD styleEx,
+    BOOL menu,
+    mut *mut c_int x,
+    mut *mut c_int y,
+    mut *mut c_int width,
+    mut *mut c_int height,
+    SDL_WindowRect rect_type,
+) -> bool {
+    let videodata: *mut SDL_VideoData = if !SDL_GetVideoDevice().is_null() {
+        (*SDL_GetVideoDevice()).internal
+    } else {
+        core::ptr::null_mut::<SDL_VideoData>()
+    };
+    let mut rect: RECT = tagRECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    match rect_type as c_uint {
+        0 => {
+            SDL_RelativeToGlobalForWindow(window, (*window).x, (*window).y, x, y);
+            *width = (*window).w;
+            *height = (*window).h;
+        }
+        1 => {
+            SDL_RelativeToGlobalForWindow(
+                window,
+                (*window).windowed.x,
+                (*window).windowed.y,
+                x,
+                y,
+            );
+            *width = (*window).windowed.w;
+            *height = (*window).windowed.h;
+        }
+        2 => {
+            SDL_RelativeToGlobalForWindow(
+                window,
+                (*window).floating.x,
+                (*window).floating.y,
+                x,
+                y,
+            );
+            *width = (*window).floating.w;
+            *height = (*window).floating.h;
+        }
+        3 => {
+            SDL_RelativeToGlobalForWindow(
+                window,
+                (*window).pending.x,
+                (*window).pending.y,
+                x,
+                y,
+            );
+            *width = (*window).pending.w;
+            *height = (*window).pending.h;
+        }
+        _ => {
+            while 0i32 == 0 {
+                static mut sdl_assert_data: SDL_AssertData = SDL_AssertData {
+                    always_ignore: false,
+                    trigger_count: 0u32,
+                    condition: c"0".as_ptr(),
+                    filename: core::ptr::null::<c_char>(),
+                    linenum: 0i32,
+                    function: core::ptr::null::<c_char>(),
+                    next: core::ptr::null::<SDL_AssertData>(),
+                };
+                let sdl_assert_state: SDL_AssertState = SDL_ReportAssertion_REAL(
+                    &raw mut sdl_assert_data,
+                    SDL_FUNCTION.as_ptr(),
+                    c"SDL_windowswindow.c".as_ptr(),
+                    201i32,
+                ) as SDL_AssertState;
+                if sdl_assert_state as c_uint == SDL_ASSERTION_RETRY as c_int as c_uint {
+                    continue;
+                }
+                if sdl_assert_state as c_uint == SDL_ASSERTION_BREAK as c_int as c_uint {
+                    __debugbreak();
+                }
+                break;
+            }
+            *width = 0i32;
+            *height = 0i32;
+        }
+    }
+    rect.left = 0 as LONG;
+    rect.top = 0 as LONG;
+    rect.right = *width as LONG;
+    rect.bottom = *height as LONG;
+    if (*window).flags & 0x10 as SDL_WindowFlags == 0
+        && !((*window).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+            != 0 as SDL_WindowFlags)
+    {
+        if WIN_IsPerMonitorV2DPIAware(SDL_GetVideoDevice()) {
+            if !videodata.is_null() {
+                let mut frame_dpi: UINT = 0;
+                let data: *mut SDL_WindowData = (*window).internal;
+                frame_dpi = if !data.is_null() && is_some((*videodata).GetDpiForWindow)
+                {
+                    (*videodata)
+                        .GetDpiForWindow
+                        .unwrap_or_else(|| abort_process())((*data).hwnd)
+                } else {
+                    USER_DEFAULT_SCREEN_DPI as UINT
+                };
+                if (*videodata)
+                    .AdjustWindowRectExForDpi
+                    .unwrap_or_else(|| abort_process())(
+                    &raw mut rect,
+                    style,
+                    menu,
+                    styleEx,
+                    frame_dpi,
+                ) == 0i32
+                {
+                    return WIN_SetError(c"AdjustWindowRectExForDpi()".as_ptr());
+                }
+            }
+        } else if AdjustWindowRectEx(&raw mut rect, style, menu as WINBOOL, styleEx)
+            == 0i32
+        {
+            return WIN_SetError(c"AdjustWindowRectEx()".as_ptr())
+        }
+    }
+    *x = (*x as LONG + rect.left) as c_int;
+    *y = (*y as LONG + rect.top) as c_int;
+    *width = (rect.right - rect.left) as c_int;
+    *height = (rect.bottom - rect.top) as c_int;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_AdjustWindowRect(
+    *mut SDL_Window window,
+    *mut c_int x,
+    *mut c_int y,
+    *mut c_int width,
+    *mut c_int height,
+    SDL_WindowRect rect_type,
+) -> bool {
+    let data: *mut SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    let mut style: DWORD = 0;
+    let mut styleEx: DWORD = 0;
+    let mut menu: BOOL = 0;
+    style = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
+    styleEx = GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD;
+    menu = (if style & WS_CHILDWINDOW as DWORD != 0 {
+        FALSE
+    } else {
+        (GetMenu(hwnd) != NULL as HMENU) as c_int
+    }) as BOOL;
+    return WIN_AdjustWindowRectWithStyle(
+        window,
+        style,
+        styleEx,
+        menu,
+        x,
+        y,
+        width,
+        height,
+        rect_type,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_AdjustWindowRectForHWND(
+    HWND hwnd,
+    LPRECT lpRect,
+    mut UINT frame_dpi,
+) -> bool {
+    let videodevice: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let videodata: *mut SDL_VideoData = if !videodevice.is_null() {
+        (*videodevice).internal
+    } else {
+        core::ptr::null_mut::<SDL_VideoData>()
+    };
+    let mut style: DWORD = 0;
+    let mut styleEx: DWORD = 0;
+    let mut menu: BOOL = 0;
+    style = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
+    styleEx = GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD;
+    menu = (if style & WS_CHILDWINDOW as DWORD != 0 {
+        FALSE
+    } else {
+        (GetMenu(hwnd) != NULL as HMENU) as c_int
+    }) as BOOL;
+    if WIN_IsPerMonitorV2DPIAware(videodevice) {
+        if frame_dpi == 0 {
+            frame_dpi = if is_some((*videodata).GetDpiForWindow) {
+                (*videodata).GetDpiForWindow.unwrap_or_else(|| abort_process())(hwnd)
+            } else {
+                USER_DEFAULT_SCREEN_DPI as UINT
+            };
+        }
+        if (*videodata)
+            .AdjustWindowRectExForDpi
+            .unwrap_or_else(|| abort_process())(
+            lpRect,
+            style,
+            menu,
+            styleEx,
+            frame_dpi,
+        ) == 0
+        {
+            return WIN_SetError(c"AdjustWindowRectExForDpi()".as_ptr());
+        }
+    } else if AdjustWindowRectEx(lpRect, style, menu as WINBOOL, styleEx) == 0 {
+        return WIN_SetError(c"AdjustWindowRectEx()".as_ptr())
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowPositionInternal(
+    *mut SDL_Window window,
+    UINT flags,
+    SDL_WindowRect rect_type,
+) -> bool {
+    let mut child_window: *mut SDL_Window = core::ptr::null_mut::<SDL_Window>();
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    let mut top: HWND = core::ptr::null_mut::<HWND__>();
+    let mut x: c_int = 0;
+    let mut y: c_int = 0;
+    let mut w: c_int = 0;
+    let mut h: c_int = 0;
+    let mut result: bool = true;
+    if SDL_ShouldAllowTopmost() as c_int != 0
+        && (*window).flags & 0x10000 as SDL_WindowFlags != 0
+    {
+        top = HWND_TOPMOST;
+    } else {
+        top = HWND_NOTOPMOST;
+    }
+    WIN_AdjustWindowRect(
+        window,
+        &raw mut x,
+        &raw mut y,
+        &raw mut w,
+        &raw mut h,
+        rect_type,
+    );
+    (*data).expected_resize = true;
+    if SetWindowPos(hwnd, top, x, y, w, h, flags) == 0i32 {
+        result = WIN_SetError(c"SetWindowPos()".as_ptr());
+    }
+    (*data).expected_resize = false;
+    child_window = (*window).first_child;
+    while !child_window.is_null() {
+        if !(*child_window).internal.is_null() {
+            if !WIN_SetWindowPositionInternal(
+                child_window,
+                flags,
+                SDL_WINDOWRECT_CURRENT,
+            ) {
+                result = false;
+            }
+        }
+        child_window = (*child_window).next_sibling;
+    }
+    return result;
+}
+unsafe extern "C" fn GetEraseBackgroundModeHint() -> SDL_WindowEraseBackgroundMode {
+    let hint: *const c_char = SDL_GetHint_REAL(
+        SDL_HINT_WINDOWS_ERASE_BACKGROUND_MODE.as_ptr(),
+    );
+    if hint.is_null() {
+        return SDL_ERASEBACKGROUNDMODE_INITIAL;
+    }
+    if !SDL_strstr_REAL(hint, c"never".as_ptr()).is_null() {
+        return SDL_ERASEBACKGROUNDMODE_NEVER;
+    }
+    if !SDL_strstr_REAL(hint, c"initial".as_ptr()).is_null() {
+        return SDL_ERASEBACKGROUNDMODE_INITIAL;
+    }
+    if !SDL_strstr_REAL(hint, c"always".as_ptr()).is_null() {
+        return SDL_ERASEBACKGROUNDMODE_ALWAYS;
+    }
+    let mode: c_int = SDL_GetStringInteger(hint, 1i32);
+    if mode < 0i32 || mode > 2i32 {
+        SDL_Log_REAL(
+            c"GetEraseBackgroundModeHint: invalid value for SDL_HINT_WINDOWS_ERASE_BACKGROUND_MODE. Fallback to default"
+                .as_ptr(),
+        );
+        return SDL_ERASEBACKGROUNDMODE_INITIAL;
+    }
+    return mode as SDL_WindowEraseBackgroundMode;
+}
+unsafe extern "C" fn SetupWindowData(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+    mut HWND hwnd,
+    mut HWND parent,
+) -> bool {
+    let mut stack_1 = [0u128; 8];
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    let mut data: *mut SDL_WindowData = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_WindowData>() as usize,
+    ) as *mut SDL_WindowData;
+    if data.is_null() {
+        return false;
+    }
+    (*data).window = window;
+    (*data).hwnd = hwnd;
+    (*data).parent = parent;
+    (*data).hdc = GetDC(hwnd);
+    (*data).hinstance = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE) as HINSTANCE;
+    (*data).mouse_button_flags = -(1i32) as WPARAM;
+    (*data).last_pointer_update = -(1i32) as LPARAM;
+    (*data).videodata = videodata as *mut SDL_VideoData;
+    (*data).initializing = true;
+    (*data).hint_erase_background_mode = GetEraseBackgroundModeHint();
+    let remote_desktop_adjustment: LONG = (if GetSystemMetrics(SM_REMOTESESSION) != 0 {
+        2i32
+    } else {
+        0i32
+    }) as LONG;
+    (*data).cursor_ctrlock_rect.left = 0 as LONG - remote_desktop_adjustment;
+    (*data).cursor_ctrlock_rect.top = 0 as LONG;
+    (*data).cursor_ctrlock_rect.right = 1 as LONG + remote_desktop_adjustment;
+    (*data).cursor_ctrlock_rect.bottom = 1 as LONG;
+    if SDL_GetHintBoolean_REAL(c"SDL_WINDOW_RETAIN_CONTENT".as_ptr(), false) {
+        (*data).copybits_flag = 0 as UINT;
+    } else {
+        (*data).copybits_flag = SWP_NOCOPYBITS as UINT;
+    }
+    if SetPropW(
+        hwnd,
+        wide!("SDL_WindowData") as LPCWSTR,
+        data as HANDLE,
+    ) == 0
+    {
+        ReleaseDC(hwnd, (*data).hdc);
+        SDL_free_REAL(data as *mut c_void);
+        return WIN_SetError(c"SetProp() failed".as_ptr());
+    }
+    (*window).internal = data;
+    if (*window).flags & 0x800 as SDL_WindowFlags != 0 {
+        (*data).wndproc = core::mem::transmute::<
+            isize,
+            WNDPROC,
+        >(GetWindowLongPtrW(hwnd, GWLP_WNDPROC) as isize);
+        if (*data).wndproc.map(|f| f as *const ()) != some(WIN_WindowProc as *const ()) {
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_WNDPROC,
+                core::mem::transmute::<
+                    option<unsafe extern "C" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT>,
+                    LONG_PTR,
+                >(
+                    some(
+                        WIN_WindowProc
+                            as unsafe extern "C" fn(
+                                HWND,
+                                UINT,
+                                WPARAM,
+                                LPARAM,
+                            ) -> LRESULT,
+                    ),
+                ),
+            );
+        }
+    }
+    let style: DWORD = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
+    if style & 0x10000000 as DWORD != 0 {
+        (*window).flags = ((*window).flags as c_ulonglong & !(0x8 as c_ulonglong))
+            as SDL_WindowFlags;
+    } else {
+        (*window).flags = ((*window).flags as c_ulonglong | 0x8 as c_ulonglong)
+            as SDL_WindowFlags;
+    }
+    if style as c_ulong & 0x80000000u32 != 0 {
+        (*window).flags = ((*window).flags as c_ulonglong | 0x10 as c_ulonglong)
+            as SDL_WindowFlags;
+    } else {
+        (*window).flags = ((*window).flags as c_ulonglong & !(0x10 as c_ulonglong))
+            as SDL_WindowFlags;
+    }
+    if style & 0x40000 as DWORD != 0 {
+        (*window).flags = ((*window).flags as c_ulonglong | 0x20 as c_ulonglong)
+            as SDL_WindowFlags;
+    } else if style as c_ulong & 0x80000000u32 == 0 {
+        (*window).flags = ((*window).flags as c_ulonglong & !(0x20 as c_ulonglong))
+            as SDL_WindowFlags;
+    }
+    if style & 0x1000000 as DWORD != 0 {
+        (*window).flags = ((*window).flags as c_ulonglong | 0x80 as c_ulonglong)
+            as SDL_WindowFlags;
+    } else {
+        (*window).flags = ((*window).flags as c_ulonglong & !(0x80 as c_ulonglong))
+            as SDL_WindowFlags;
+    }
+    if style & 0x20000000 as DWORD != 0 {
+        (*window).flags = ((*window).flags as c_ulonglong | 0x40 as c_ulonglong)
+            as SDL_WindowFlags;
+    } else {
+        (*window).flags = ((*window).flags as c_ulonglong & !(0x40 as c_ulonglong))
+            as SDL_WindowFlags;
+    }
+    if (*window).flags & 0x40 as SDL_WindowFlags == 0 {
+        let mut rect: RECT = tagRECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetClientRect(hwnd, &raw mut rect) != 0
+            && WIN_WindowRectValid(&raw mut rect) as c_int != 0
+        {
+            let mut w: c_int = rect.right as c_int;
+            let mut h: c_int = rect.bottom as c_int;
+            if (*window).flags & 0x800 as SDL_WindowFlags != 0 {
+                (*window).w = w;
+                (*window).windowed.w = (*window).w;
+                (*window).floating.w = (*window).windowed.w;
+                (*window).h = h;
+                (*window).windowed.h = (*window).h;
+                (*window).floating.h = (*window).windowed.h;
+            } else if (*window).windowed.w != 0 && (*window).windowed.w != w
+                || (*window).windowed.h != 0 && (*window).windowed.h != h
+            {
+                let mut x: c_int = 0;
+                let mut y: c_int = 0;
+                WIN_AdjustWindowRect(
+                    window,
+                    &raw mut x,
+                    &raw mut y,
+                    &raw mut w,
+                    &raw mut h,
+                    SDL_WINDOWRECT_FLOATING,
+                );
+                (*data).expected_resize = true;
+                SetWindowPos(
+                    hwnd,
+                    core::ptr::null_mut::<HWND__>(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    (*data).copybits_flag | SWP_NOZORDER as UINT
+                        | SWP_NOOWNERZORDER as UINT | SWP_NOACTIVATE as UINT,
+                );
+                (*data).expected_resize = false;
+            } else {
+                (*window).w = w;
+                (*window).h = h;
+            }
+        }
+    }
+    if (*window).flags & 0x40 as SDL_WindowFlags == 0 {
+        let mut point: POINT = tagPOINT { x: 0, y: 0 };
+        point.x = 0 as LONG;
+        point.y = 0 as LONG;
+        if ClientToScreen(hwnd, &raw mut point) != 0 {
+            if (*window).flags & 0x800 as SDL_WindowFlags != 0 {
+                (*window).windowed.x = point.x as c_int;
+                (*window).floating.x = (*window).windowed.x;
+                (*window).windowed.y = point.y as c_int;
+                (*window).floating.y = (*window).windowed.y;
+            }
+            (*window).x = point.x as c_int;
+            (*window).y = point.y as c_int;
+        }
+    }
+    WIN_UpdateWindowICCProfile(window, false);
+    if GetFocus() == hwnd {
+        (*window).flags = ((*window).flags as c_ulonglong | 0x200 as c_ulonglong)
+            as SDL_WindowFlags;
+        SDL_SetKeyboardFocus(window);
+        WIN_UpdateClipCursor(window);
+    }
+    if (*window).flags & 0x10000 as SDL_WindowFlags != 0 {
+        WIN_SetWindowAlwaysOnTop(_this, window, true);
+    } else {
+        WIN_SetWindowAlwaysOnTop(_this, window, false);
+    }
+    if is_some((*videodata).RegisterTouchWindow) {
+        (*videodata)
+            .RegisterTouchWindow
+            .unwrap_or_else(|| abort_process())(
+            hwnd,
+            (TWF_FINETOUCH | TWF_WANTPALM) as ULONG,
+        );
+    }
+    if !(*data).parent.is_null() && (*window).parent.is_null() {
+        (*data).destroy_parent_with_window = true;
+    }
+    (*data).initializing = false;
+    if (*window).flags & 0x800 as SDL_WindowFlags != 0 {
+        let mut title: LPTSTR = core::ptr::null_mut::<WCHAR>();
+        let mut titleLen: c_int = 0;
+        let mut isstack: bool = false;
+        titleLen = GetWindowTextLengthW(hwnd);
+        isstack = (core::mem::size_of::<TCHAR>() as usize)
+            .wrapping_mul((titleLen + 1i32) as usize)
+            < SDL_MAX_SMALL_ALLOC_STACKSIZE as usize;
+        title = (if isstack as c_int != 0 {
+            stack_1.as_mut_ptr().cast::<u8>() as *mut TCHAR
+        } else {
+            SDL_malloc_REAL(
+                (core::mem::size_of::<TCHAR>() as usize)
+                    .wrapping_mul((titleLen + 1i32) as usize),
+            ) as *mut TCHAR
+        }) as LPTSTR;
+        if !title.is_null() {
+            titleLen = GetWindowTextW(hwnd, title as LPWSTR, titleLen + 1i32);
+        } else {
+            titleLen = 0i32;
+        }
+        if titleLen > 0i32 {
+            (*window).title = SDL_iconv_string_REAL(
+                c"UTF-8".as_ptr(),
+                c"UTF-16LE".as_ptr(),
+                title as *const c_char,
+                SDL_wcslen_REAL(title as *const wchar_t)
+                    .wrapping_add(1usize)
+                    .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+            );
+        }
+        if !title.is_null() {
+            if !isstack {
+                SDL_free_REAL(title as *mut c_void);
+            }
+        }
+    }
+    let props: SDL_PropertiesID = SDL_GetWindowProperties_REAL(window);
+    SDL_SetPointerProperty_REAL(
+        props,
+        SDL_PROP_WINDOW_WIN32_HWND_POINTER.as_ptr(),
+        (*data).hwnd as *mut c_void,
+    );
+    SDL_SetPointerProperty_REAL(
+        props,
+        SDL_PROP_WINDOW_WIN32_HDC_POINTER.as_ptr(),
+        (*data).hdc as *mut c_void,
+    );
+    SDL_SetPointerProperty_REAL(
+        props,
+        SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER.as_ptr(),
+        (*data).hinstance as *mut c_void,
+    );
+    return true;
+}
+unsafe extern "C" fn CleanupWindowData(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+) {
+    let data: *mut SDL_WindowData = (*window).internal;
+    if !data.is_null() {
+        if !(*data).drop_target.is_null() {
+            WIN_AcceptDragAndDrop(window, false);
+        }
+        SDL_free_REAL((*data).ICMFileName as *mut c_void);
+        if !(*data).keyboard_hook.is_null() {
+            UnhookWindowsHookEx((*data).keyboard_hook);
+        }
+        if !(*data).hicon.is_null() {
+            DestroyIcon((*data).hicon);
+        }
+        ReleaseDC((*data).hwnd, (*data).hdc);
+        RemovePropW(
+            (*data).hwnd,
+            wide!("SDL_WindowData") as LPCWSTR,
+        );
+        if (*window).flags & 0x800 as SDL_WindowFlags == 0 {
+            DestroyWindow((*data).hwnd);
+            if (*data).destroy_parent_with_window as c_int != 0
+                && !(*data).parent.is_null()
+            {
+                DestroyWindow((*data).parent);
+            }
+        } else if is_some((*data).wndproc) {
+            SetWindowLongPtrW(
+                (*data).hwnd,
+                GWLP_WNDPROC,
+                core::mem::transmute::<WNDPROC, LONG_PTR>((*data).wndproc),
+            );
+        }
+        SDL_free_REAL(data as *mut c_void);
+    }
+    (*window).internal = core::ptr::null_mut::<SDL_WindowData>();
+}
+unsafe extern "C" fn WIN_ConstrainPopup(
+    mut *mut SDL_Window window,
+    bool output_to_pending,
+) {
+    if (*window).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+        != 0 as SDL_WindowFlags
+    {
+        let mut w: *mut SDL_Window = core::ptr::null_mut::<SDL_Window>();
+        let mut displayID: SDL_DisplayID = 0;
+        let mut rect: SDL_Rect = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+        let mut abs_x: c_int = if (*window).last_position_pending as c_int != 0 {
+            (*window).pending.x
+        } else {
+            (*window).floating.x
+        };
+        let mut abs_y: c_int = if (*window).last_position_pending as c_int != 0 {
+            (*window).pending.y
+        } else {
+            (*window).floating.y
+        };
+        let width: c_int = if (*window).last_size_pending as c_int != 0 {
+            (*window).pending.w
+        } else {
+            (*window).floating.w
+        };
+        let height: c_int = if (*window).last_size_pending as c_int != 0 {
+            (*window).pending.h
+        } else {
+            (*window).floating.h
+        };
+        let mut offset_x: c_int = 0i32;
+        let mut offset_y: c_int = 0i32;
+        if (*window).constrain_popup {
+            w = (*window).parent;
+            while (*w).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+                != 0 as SDL_WindowFlags
+            {
+                offset_x += (*w).x;
+                offset_y += (*w).y;
+                w = (*w).parent;
+            }
+            offset_x += (*w).x;
+            offset_y += (*w).y;
+            abs_x += offset_x;
+            abs_y += offset_y;
+            displayID = SDL_GetDisplayForWindow_REAL(w);
+            SDL_GetDisplayBounds_REAL(displayID, &raw mut rect);
+            if abs_x + width > rect.x + rect.w {
+                abs_x -= abs_x + width - (rect.x + rect.w);
+            }
+            if abs_y + height > rect.y + rect.h {
+                abs_y -= abs_y + height - (rect.y + rect.h);
+            }
+            abs_x = if abs_x > rect.x { abs_x } else { rect.x };
+            abs_y = if abs_y > rect.y { abs_y } else { rect.y };
+        }
+        if output_to_pending {
+            (*window).pending.x = abs_x - offset_x;
+            (*window).pending.y = abs_y - offset_y;
+            (*window).pending.w = width;
+            (*window).pending.h = height;
+        } else {
+            (*window).floating.x = abs_x - offset_x;
+            (*window).floating.y = abs_y - offset_y;
+            (*window).floating.w = width;
+            (*window).floating.h = height;
+        }
+    }
+}
+unsafe extern "C" fn WIN_SetKeyboardFocus(
+    *mut SDL_Window window,
+    bool set_active_focus,
+) {
+    let mut toplevel: *mut SDL_Window = window;
+    while (*toplevel).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+        != 0 as SDL_WindowFlags
+    {
+        toplevel = (*toplevel).parent;
+    }
+    (*toplevel).keyboard_focus = window;
+    if set_active_focus as c_int != 0 && !(*window).is_hiding && !(*window).is_destroying
+    {
+        SDL_SetKeyboardFocus(window);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_CreateWindow(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+    SDL_PropertiesID create_props,
+) -> bool {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let mut hwnd: HWND = SDL_GetPointerProperty_REAL(
+        create_props,
+        SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER.as_ptr(),
+        SDL_GetPointerProperty_REAL(
+            create_props,
+            c"sdl2-compat.external_window".as_ptr(),
+            NULL,
+        ),
+    ) as HWND;
+    let mut parent: HWND = core::ptr::null_mut::<HWND__>();
+    if !hwnd.is_null() {
+        (*window).flags = ((*window).flags as c_ulonglong | 0x800 as c_ulonglong)
+            as SDL_WindowFlags;
+        if !SetupWindowData(_this, window, hwnd, parent) {
+            return false;
+        }
+    } else {
+        let mut style: DWORD = STYLE_BASIC as DWORD;
+        let mut styleEx: DWORD = 0 as DWORD;
+        let mut x: c_int = 0;
+        let mut y: c_int = 0;
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        if (*window).flags & 0x20000 as SDL_WindowFlags != 0 {
+            parent = CreateWindowExW(
+                0i32 as DWORD,
+                SDL_Appname as LPCWSTR,
+                wide!("")
+                    as LPCWSTR,
+                (0x4000000i32 | 0x2000000i32) as DWORD,
+                0i32,
+                0i32,
+                32i32,
+                32i32,
+                core::ptr::null_mut::<HWND__>(),
+                core::ptr::null_mut::<HMENU__>(),
+                SDL_Instance,
+                core::ptr::null_mut::<c_void>(),
+            );
+        } else if !(*window).parent.is_null() {
+            parent = (*(*(*window).parent).internal).hwnd;
+        }
+        style |= GetWindowStyle(window);
+        styleEx |= GetWindowStyleEx(window);
+        WIN_ConstrainPopup(window, false);
+        WIN_AdjustWindowRectWithStyle(
+            window,
+            style,
+            styleEx,
+            FALSE,
+            &raw mut x,
+            &raw mut y,
+            &raw mut w,
+            &raw mut h,
+            SDL_WINDOWRECT_FLOATING,
+        );
+        hwnd = CreateWindowExW(
+            styleEx,
+            SDL_Appname as LPCWSTR,
+            wide!("")
+                as LPCWSTR,
+            style,
+            x,
+            y,
+            w,
+            h,
+            parent,
+            core::ptr::null_mut::<HMENU__>(),
+            SDL_Instance,
+            NULL,
+        );
+        if hwnd.is_null() {
+            return WIN_SetError(c"Couldn't create window".as_ptr());
+        }
+        WIN_UpdateDarkModeForHWND(hwnd);
+        WIN_PumpEventsForHWND(_this, hwnd);
+        if !SetupWindowData(_this, window, hwnd, parent) {
+            DestroyWindow(hwnd);
+            if !parent.is_null() {
+                DestroyWindow(parent);
+            }
+            return false;
+        }
+        WIN_StopTextInput(_this, window);
+        SetWindowPos(
+            hwnd,
+            core::ptr::null_mut::<HWND__>(),
+            0i32,
+            0i32,
+            0i32,
+            0i32,
+            (SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER
+                | SWP_NOOWNERZORDER | SWP_NOACTIVATE) as UINT,
+        );
+        if (*window).flags & 0x40 as SDL_WindowFlags != 0 {
+            (*window).flags = ((*window).flags as c_ulonglong & !(0x8 as c_ulonglong))
+                as SDL_WindowFlags;
+            ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        }
+    }
+    if (*window).flags & 0x40000000 as SDL_WindowFlags != 0 {
+        if is_some((*videodata).DwmEnableBlurBehindWindow) {
+            let rgn: HRGN = CreateRectRgn(-(1i32), -(1i32), 0i32, 0i32);
+            let mut bb: DWM_BLURBEHIND = DWM_BLURBEHIND {
+                flags: 0,
+                enable: 0,
+                blur_region: core::ptr::null_mut::<HRGN__>(),
+                transition_on_maxed: 0,
+            };
+            bb.flags = (DWM_BB_ENABLE | DWM_BB_BLURREGION) as DWORD;
+            bb.enable = TRUE as BOOL;
+            bb.blur_region = rgn;
+            bb.transition_on_maxed = FALSE as BOOL;
+            (*videodata)
+                .DwmEnableBlurBehindWindow
+                .unwrap_or_else(|| abort_process())(hwnd, &raw mut bb);
+            DeleteObject(rgn as HGDIOBJ);
+        }
+    }
+    let share_hwnd: HWND = SDL_GetPointerProperty_REAL(
+        create_props,
+        SDL_PROP_WINDOW_CREATE_WIN32_PIXEL_FORMAT_HWND_POINTER.as_ptr(),
+        NULL,
+    ) as HWND;
+    if !share_hwnd.is_null() {
+        let hdc: HDC = GetDC(share_hwnd);
+        let pixel_format: c_int = GetPixelFormat(hdc);
+        let mut pfd: PIXELFORMATDESCRIPTOR = tagPIXELFORMATDESCRIPTOR {
+            nSize: 0,
+            nVersion: 0,
+            dwFlags: 0,
+            iPixelType: 0,
+            cColorBits: 0,
+            cRedBits: 0,
+            cRedShift: 0,
+            cGreenBits: 0,
+            cGreenShift: 0,
+            cBlueBits: 0,
+            cBlueShift: 0,
+            cAlphaBits: 0,
+            cAlphaShift: 0,
+            cAccumBits: 0,
+            cAccumRedBits: 0,
+            cAccumGreenBits: 0,
+            cAccumBlueBits: 0,
+            cAccumAlphaBits: 0,
+            cDepthBits: 0,
+            cStencilBits: 0,
+            cAuxBuffers: 0,
+            iLayerType: 0,
+            bReserved: 0,
+            dwLayerMask: 0,
+            dwVisibleMask: 0,
+            dwDamageMask: 0,
+        };
+        memset(
+            &raw mut pfd as *mut c_void,
+            0i32,
+            core::mem::size_of::<PIXELFORMATDESCRIPTOR>() as usize,
+        );
+        DescribePixelFormat(
+            hdc,
+            pixel_format,
+            core::mem::size_of::<PIXELFORMATDESCRIPTOR>() as UINT,
+            &raw mut pfd,
+        );
+        ReleaseDC(share_hwnd, hdc);
+        if SetPixelFormat((*(*window).internal).hdc, pixel_format, &raw mut pfd) == 0 {
+            WIN_DestroyWindow(_this, window);
+            return WIN_SetError(c"SetPixelFormat()".as_ptr());
+        }
+    } else {
+        if (*window).flags & 0x2 as SDL_WindowFlags == 0 {
+            return true;
+        }
+        if ((*_this).gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES
+            || SDL_GetHintBoolean_REAL(SDL_HINT_VIDEO_FORCE_EGL.as_ptr(), false) as c_int
+                != 0)
+            && ((*_this).gl_data.is_null() || WIN_GL_UseEGL(_this) as c_int != 0)
+        {
+            if !WIN_GLES_SetupWindow(_this, window) {
+                WIN_DestroyWindow(_this, window);
+                return false;
+            }
+            return true;
+        }
+        if !WIN_GL_SetupWindow(_this, window) {
+            WIN_DestroyWindow(_this, window);
+            return false;
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowTitle(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let hwnd: HWND = (*(*window).internal).hwnd;
+    let title: LPTSTR = SDL_iconv_string_REAL(
+        c"UTF-16LE".as_ptr(),
+        c"UTF-8".as_ptr(),
+        (*window).title as *const c_char,
+        SDL_strlen_REAL((*window).title).wrapping_add(1usize),
+    ) as LPTSTR;
+    SetWindowTextW(hwnd, title as LPCWSTR);
+    SDL_free_REAL(title as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowIcon(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    *mut SDL_Surface icon,
+) -> bool {
+    let mut stack_2 = [0u128; 8];
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    let mut hicon: HICON = core::ptr::null_mut::<HICON__>();
+    let mut icon_bmp: *mut BYTE = core::ptr::null_mut::<BYTE>();
+    let mut icon_len: c_int = 0;
+    let mut mask_len: c_int = 0;
+    let mut row_len: c_int = 0;
+    let mut y: c_int = 0;
+    let mut bmi: *mut BITMAPINFOHEADER = core::ptr::null_mut::<BITMAPINFOHEADER>();
+    let mut dst: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut isstack: bool = false;
+    let result: bool = true;
+    mask_len = (*icon).h * ((*icon).w + 7i32) / 8i32;
+    icon_len = (core::mem::size_of::<BITMAPINFOHEADER>() as usize)
+        .wrapping_add(
+            (((*icon).h * (*icon).w) as usize)
+                .wrapping_mul(core::mem::size_of::<u32>() as usize),
+        )
+        .wrapping_add(mask_len as usize) as c_int;
+    isstack = (core::mem::size_of::<BYTE>() as usize).wrapping_mul(icon_len as usize)
+        < SDL_MAX_SMALL_ALLOC_STACKSIZE as usize;
+    icon_bmp = (if isstack as c_int != 0 {
+        stack_2.as_mut_ptr().cast::<u8>() as *mut BYTE
+    } else {
+        SDL_malloc_REAL(
+            (core::mem::size_of::<BYTE>() as usize).wrapping_mul(icon_len as usize),
+        ) as *mut BYTE
+    });
+    if icon_bmp.is_null() {
+        return false;
+    }
+    bmi = icon_bmp as *mut BITMAPINFOHEADER;
+    (*bmi).biSize = core::mem::size_of::<BITMAPINFOHEADER>() as DWORD;
+    (*bmi).biWidth = (*icon).w as LONG;
+    (*bmi).biHeight = ((*icon).h * 2i32) as LONG;
+    (*bmi).biPlanes = 1 as WORD;
+    (*bmi).biBitCount = 32 as WORD;
+    (*bmi).biCompression = 0 as DWORD;
+    (*bmi).biSizeImage = (((*icon).h * (*icon).w) as usize)
+        .wrapping_mul(core::mem::size_of::<u32>() as usize) as DWORD;
+    (*bmi).biXPelsPerMeter = 0 as LONG;
+    (*bmi).biYPelsPerMeter = 0 as LONG;
+    (*bmi).biClrUsed = 0 as DWORD;
+    (*bmi).biClrImportant = 0 as DWORD;
+    dst = icon_bmp.offset(core::mem::size_of::<BITMAPINFOHEADER>() as isize) as *mut BYTE
+        as *mut u8;
+    row_len = ((*icon).w as usize).wrapping_mul(core::mem::size_of::<u32>() as usize)
+        as c_int;
+    y = (*icon).h;
+    loop {
+        let fresh0 = y;
+        y = y - 1;
+        if !(fresh0 != 0) {
+            break;
+        }
+        let src: *mut u8 = ((*icon).pixels as *mut u8)
+            .offset((y * (*icon).pitch) as isize);
+        memcpy(dst as *mut c_void, src as *const c_void, row_len as usize);
+        dst = dst.offset(row_len as isize);
+    }
+    memset(
+        icon_bmp.offset(icon_len as isize).offset(-(mask_len as isize)) as *mut c_void,
+        0xffi32,
+        mask_len as usize,
+    );
+    hicon = CreateIconFromResource(
+        icon_bmp as PBYTE,
+        icon_len as DWORD,
+        TRUE,
+        0x30000 as DWORD,
+    );
+    if !isstack {
+        SDL_free_REAL(icon_bmp as *mut c_void);
+    }
+    if hicon.is_null() {
+        return SDL_SetError_REAL(
+            c"SetWindowIcon() failed, error %08X".as_ptr(),
+            GetLastError() as c_uint,
+        );
+    }
+    if !(*data).hicon.is_null() {
+        DestroyIcon((*data).hicon);
+    }
+    (*data).hicon = hicon;
+    SendMessageW(hwnd, WM_SETICON as UINT, ICON_SMALL as WPARAM, hicon as LPARAM);
+    SendMessageW(hwnd, WM_SETICON as UINT, ICON_BIG as WPARAM, hicon as LPARAM);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowPosition(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    if (*window).flags & 0x1 as SDL_WindowFlags == 0 {
+        if (*window).flags & (0x80 as SDL_WindowFlags | 0x40 as SDL_WindowFlags) == 0 {
+            WIN_ConstrainPopup(window, true);
+            return WIN_SetWindowPositionInternal(
+                window,
+                (*(*window).internal).copybits_flag | SWP_NOZORDER as UINT
+                    | SWP_NOOWNERZORDER as UINT | SWP_NOSIZE as UINT
+                    | SWP_NOACTIVATE as UINT,
+                SDL_WINDOWRECT_PENDING,
+            );
+        }
+    } else {
+        return SDL_UpdateFullscreenMode(window, SDL_FULLSCREEN_OP_ENTER, true)
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowSize(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+) {
+    if (*window).flags & (0x1 as SDL_WindowFlags | 0x80 as SDL_WindowFlags) == 0 {
+        WIN_SetWindowPositionInternal(
+            window,
+            (*(*window).internal).copybits_flag | SWP_NOMOVE as UINT
+                | SWP_NOZORDER as UINT | SWP_NOOWNERZORDER as UINT
+                | SWP_NOACTIVATE as UINT,
+            SDL_WINDOWRECT_PENDING,
+        );
+    } else {
+        (*window).last_size_pending = false;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_GetWindowBordersSize(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    mut *mut c_int top,
+    mut *mut c_int left,
+    mut *mut c_int bottom,
+    mut *mut c_int right,
+) -> bool {
+    let hwnd: HWND = (*(*window).internal).hwnd;
+    let mut rcClient: RECT = tagRECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut rcWindow: RECT = tagRECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut ptDiff: POINT = tagPOINT { x: 0, y: 0 };
+    if GetClientRect(hwnd, &raw mut rcClient) == 0 {
+        return SDL_SetError_REAL(
+            c"GetClientRect() failed, error %08X".as_ptr(),
+            GetLastError() as c_uint,
+        );
+    }
+    if GetWindowRect(hwnd, &raw mut rcWindow) == 0 {
+        return SDL_SetError_REAL(
+            c"GetWindowRect() failed, error %08X".as_ptr(),
+            GetLastError() as c_uint,
+        );
+    }
+    ptDiff.y = rcWindow.top;
+    ptDiff.x = rcWindow.left;
+    if ScreenToClient(hwnd, &raw mut ptDiff) == 0 {
+        return SDL_SetError_REAL(
+            c"ScreenToClient() failed, error %08X".as_ptr(),
+            GetLastError() as c_uint,
+        );
+    }
+    rcWindow.top = ptDiff.y;
+    rcWindow.left = ptDiff.x;
+    ptDiff.y = rcWindow.bottom;
+    ptDiff.x = rcWindow.right;
+    if ScreenToClient(hwnd, &raw mut ptDiff) == 0 {
+        return SDL_SetError_REAL(
+            c"ScreenToClient() failed, error %08X".as_ptr(),
+            GetLastError() as c_uint,
+        );
+    }
+    rcWindow.bottom = ptDiff.y;
+    rcWindow.right = ptDiff.x;
+    *top = (rcClient.top - rcWindow.top) as c_int;
+    *left = (rcClient.left - rcWindow.left) as c_int;
+    *bottom = (rcWindow.bottom - rcClient.bottom) as c_int;
+    *right = (rcWindow.right - rcClient.right) as c_int;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_GetWindowSizeInPixels(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    mut *mut c_int w,
+    mut *mut c_int h,
+) {
+    let data: *const SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    let mut rect: RECT = tagRECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if GetClientRect(hwnd, &raw mut rect) != 0
+        && WIN_WindowRectValid(&raw mut rect) as c_int != 0
+    {
+        *w = rect.right as c_int;
+        *h = rect.bottom as c_int;
+    } else if (*window).last_pixel_w != 0 && (*window).last_pixel_h != 0 {
+        *w = (*window).last_pixel_w;
+        *h = (*window).last_pixel_h;
+    } else {
+        *w = (*window).floating.w;
+        *h = (*window).floating.h;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_ShowWindow(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    let mut style: DWORD = 0;
+    let mut bActivate: bool = SDL_GetHintBoolean_REAL(
+        SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN.as_ptr(),
+        true,
+    );
+    if (*window).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+        != 0 as SDL_WindowFlags
+    {
+        WIN_SetWindowPosition(_this, window);
+    }
+    if (*window).pending_flags & 0x1 as SDL_WindowFlags != 0 {
+        if (*window).flags & 0x10 as SDL_WindowFlags == 0 {
+            (*window).flags = ((*window).flags as c_ulonglong | 0x10 as c_ulonglong)
+                as SDL_WindowFlags;
+            style = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
+            style &= !STYLE_MASK;
+            style |= GetWindowStyle(window);
+            SetWindowLongW(hwnd, GWL_STYLE, style as LONG);
+            (*window).flags = ((*window).flags as c_ulonglong & !(0x10 as c_ulonglong))
+                as SDL_WindowFlags;
+        }
+    }
+    style = GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD;
+    if style & 0x8000000 as DWORD != 0 {
+        bActivate = false;
+    }
+    (*data).showing_window = true;
+    if bActivate {
+        ShowWindow(hwnd, SW_SHOW);
+    } else {
+        SetWindowPos(
+            hwnd,
+            core::ptr::null_mut::<HWND__>(),
+            0i32,
+            0i32,
+            0i32,
+            0i32,
+            (*(*window).internal).copybits_flag | SWP_SHOWWINDOW as UINT
+                | SWP_NOACTIVATE as UINT | SWP_NOMOVE as UINT | SWP_NOSIZE as UINT
+                | SWP_NOZORDER as UINT | SWP_NOOWNERZORDER as UINT,
+        );
+    }
+    (*data).showing_window = false;
+    if (*window).flags & 0x80000 as SDL_WindowFlags != 0
+        && (*window).flags & 0x80000000 as SDL_WindowFlags == 0
+        && bActivate as c_int != 0
+    {
+        WIN_SetKeyboardFocus(window, true);
+    }
+    if (*window).flags & 0x1000 as SDL_WindowFlags != 0 {
+        WIN_SetWindowModal(_this, window, true);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_HideWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let hwnd: HWND = (*(*window).internal).hwnd;
+    if (*window).flags & 0x1000 as SDL_WindowFlags != 0 {
+        WIN_SetWindowModal(_this, window, false);
+    }
+    ShowWindow(hwnd, SW_HIDE);
+    if (*window).flags & 0x80000 as SDL_WindowFlags != 0
+        && (*window).flags & 0x80000000 as SDL_WindowFlags == 0
+    {
+        let mut new_focus: *mut SDL_Window = core::ptr::null_mut::<SDL_Window>();
+        let set_focus: bool = SDL_ShouldRelinquishPopupFocus(window, &raw mut new_focus)
+            as bool;
+        WIN_SetKeyboardFocus(new_focus, set_focus);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_RaiseWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let bForce: bool = SDL_GetHintBoolean_REAL(
+        SDL_HINT_FORCE_RAISEWINDOW.as_ptr(),
+        false,
+    );
+    let bActivate: bool = SDL_GetHintBoolean_REAL(
+        SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED.as_ptr(),
+        true,
+    );
+    let mut hCurWnd: HWND = core::ptr::null_mut::<HWND__>();
+    let mut dwMyID: DWORD = 0 as DWORD;
+    let mut dwCurID: DWORD = 0 as DWORD;
+    let data: *mut SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    if bForce {
+        hCurWnd = GetForegroundWindow();
+        dwMyID = GetCurrentThreadId();
+        dwCurID = GetWindowThreadProcessId(hCurWnd, core::ptr::null_mut::<DWORD>());
+        ShowWindow(hwnd, SW_RESTORE);
+        AttachThreadInput(dwCurID, dwMyID, TRUE);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0i32,
+            0i32,
+            0i32,
+            0i32,
+            (SWP_NOSIZE | SWP_NOMOVE) as UINT,
+        );
+        if !SDL_ShouldAllowTopmost() || (*window).flags & 0x10000 as SDL_WindowFlags == 0
+        {
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0i32,
+                0i32,
+                0i32,
+                0i32,
+                (SWP_NOSIZE | SWP_NOMOVE) as UINT,
+            );
+        }
+    }
+    if bActivate {
+        SetForegroundWindow(hwnd);
+        if (*window).flags & 0x80000 as SDL_WindowFlags != 0
+            && (*window).flags & 0x80000000 as SDL_WindowFlags == 0
+        {
+            WIN_SetKeyboardFocus(
+                window,
+                (*window).parent == SDL_GetKeyboardFocus_REAL(),
+            );
+        }
+    } else {
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0i32,
+            0i32,
+            0i32,
+            0i32,
+            (*data).copybits_flag | SWP_NOMOVE as UINT | SWP_NOSIZE as UINT
+                | SWP_NOOWNERZORDER as UINT | SWP_NOACTIVATE as UINT,
+        );
+    }
+    if bForce {
+        AttachThreadInput(dwCurID, dwMyID, FALSE);
+        SetFocus(hwnd);
+        SetActiveWindow(hwnd);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_MaximizeWindow(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    if (*window).flags & 0x1 as SDL_WindowFlags == 0 {
+        let hwnd: HWND = (*data).hwnd;
+        (*data).expected_resize = true;
+        ShowWindow(hwnd, SW_MAXIMIZE);
+        (*data).expected_resize = false;
+        if (*window).max_w != 0 || (*window).max_h != 0 {
+            let mut fx: c_int = 0;
+            let mut fy: c_int = 0;
+            let mut fw: c_int = 0;
+            let mut fh: c_int = 0;
+            (*window).windowed.w = if (*window).max_w != 0 {
+                if (*window).w < (*window).max_w { (*window).w } else { (*window).max_w }
+            } else {
+                (*window).windowed.w
+            };
+            (*window).windowed.h = if (*window).max_h != 0 {
+                if (*window).h < (*window).max_h { (*window).h } else { (*window).max_h }
+            } else {
+                (*window).windowed.h
+            };
+            WIN_AdjustWindowRect(
+                window,
+                &raw mut fx,
+                &raw mut fy,
+                &raw mut fw,
+                &raw mut fh,
+                SDL_WINDOWRECT_WINDOWED,
+            );
+            (*data).expected_resize = true;
+            SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                fx,
+                fy,
+                fw,
+                fh,
+                (*data).copybits_flag | SWP_NOMOVE as UINT | SWP_NOOWNERZORDER as UINT
+                    | SWP_NOACTIVATE as UINT,
+            );
+            (*data).expected_resize = false;
+        }
+    } else {
+        (*data).windowed_mode_was_maximized = true;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_MinimizeWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let hwnd: HWND = (*(*window).internal).hwnd;
+    ShowWindow(hwnd, SW_MINIMIZE);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowBordered(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    bool bordered,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    let mut style: DWORD = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
+    style &= !STYLE_MASK;
+    style |= GetWindowStyle(window);
+    (*data).in_border_change = true;
+    SetWindowLongW(hwnd, GWL_STYLE, style as LONG);
+    WIN_SetWindowPositionInternal(
+        window,
+        (*data).copybits_flag | SWP_FRAMECHANGED as UINT | SWP_NOZORDER as UINT
+            | SWP_NOOWNERZORDER as UINT | SWP_NOACTIVATE as UINT,
+        SDL_WINDOWRECT_CURRENT,
+    );
+    (*data).in_border_change = false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowResizable(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    bool resizable,
+) {
+    let data: *mut SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    let mut style: DWORD = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
+    style &= !STYLE_MASK;
+    style |= GetWindowStyle(window);
+    SetWindowLongW(hwnd, GWL_STYLE, style as LONG);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowAlwaysOnTop(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    bool on_top,
+) {
+    WIN_SetWindowPositionInternal(
+        window,
+        (SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) as UINT,
+        SDL_WINDOWRECT_CURRENT,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_RestoreWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    if (*window).flags & 0x1 as SDL_WindowFlags == 0 {
+        if !(*data).showing_window
+            || (*window).flags & (0x80 as SDL_WindowFlags | 0x40 as SDL_WindowFlags) != 0
+        {
+            let hwnd: HWND = (*data).hwnd;
+            (*data).expected_resize = true;
+            ShowWindow(hwnd, SW_RESTORE);
+            (*data).expected_resize = false;
+        }
+    } else {
+        (*data).windowed_mode_was_maximized = false;
+    };
+}
+unsafe extern "C" fn WIN_UpdateCornerRoundingForHWND(
+    *mut SDL_VideoDevice _this,
+    HWND hwnd,
+    mut DWM_WINDOW_CORNER_PREFERENCE cornerPref,
+) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    if is_some((*videodata).DwmSetWindowAttribute) && WIN_IsWindows11OrGreater() != 0 {
+        (*videodata)
+            .DwmSetWindowAttribute
+            .unwrap_or_else(|| abort_process())(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as DWORD,
+            &raw mut cornerPref as LPCVOID,
+            core::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as DWORD,
+        );
+    }
+}
+unsafe extern "C" fn WIN_UpdateBorderColorForHWND(
+    *mut SDL_VideoDevice _this,
+    HWND hwnd,
+    mut COLORREF colorRef,
+) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    if is_some((*videodata).DwmSetWindowAttribute) && WIN_IsWindows11OrGreater() != 0 {
+        (*videodata)
+            .DwmSetWindowAttribute
+            .unwrap_or_else(|| abort_process())(
+            hwnd,
+            DWMWA_BORDER_COLOR as DWORD,
+            &raw mut colorRef as LPCVOID,
+            core::mem::size_of::<COLORREF>() as DWORD,
+        );
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowFullscreen(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    *mut SDL_VideoDisplay display,
+    SDL_FullscreenOp fullscreen,
+) -> SDL_FullscreenResult {
+    let displaydata: *mut SDL_DisplayData = (*display).internal;
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let hwnd: HWND = if !data.is_null() {
+        (*data).hwnd
+    } else {
+        core::ptr::null_mut::<HWND__>()
+    };
+    let mut minfo: MONITORINFO = tagMONITORINFO {
+        cbSize: 0,
+        rcMonitor: tagRECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        rcWork: tagRECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        dwFlags: 0,
+    };
+    let mut style: DWORD = 0;
+    let mut styleEx: DWORD = 0;
+    let mut top: HWND = core::ptr::null_mut::<HWND__>();
+    let mut x: c_int = 0;
+    let mut y: c_int = 0;
+    let mut w: c_int = 0;
+    let mut h: c_int = 0;
+    let mut enterMaximized: bool = false;
+    if (*window).flags & 0x1 as SDL_WindowFlags == 0 && fullscreen as int == 0 {
+        return SDL_FULLSCREEN_SUCCEEDED;
+    }
+    if SDL_ShouldAllowTopmost() as c_int != 0
+        && (*window).flags & 0x10000 as SDL_WindowFlags != 0
+    {
+        top = HWND_TOPMOST;
+    } else {
+        top = HWND_NOTOPMOST;
+    }
+    memset(
+        &raw mut minfo as *mut c_void,
+        0i32,
+        core::mem::size_of::<MONITORINFO>() as usize,
+    );
+    minfo.cbSize = core::mem::size_of::<MONITORINFO>() as DWORD;
+    if GetMonitorInfoW((*displaydata).MonitorHandle, &raw mut minfo) == 0 {
+        SDL_SetError_REAL(c"GetMonitorInfo failed".as_ptr());
+        return SDL_FULLSCREEN_FAILED;
+    }
+    SDL_SendWindowEvent(
+        window,
+        (if fullscreen as c_uint != 0 {
+            SDL_EVENT_WINDOW_ENTER_FULLSCREEN as c_int
+        } else {
+            SDL_EVENT_WINDOW_LEAVE_FULLSCREEN as c_int
+        }) as SDL_EventType,
+        0i32,
+        0i32,
+    );
+    style = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
+    style &= !STYLE_MASK;
+    style |= GetWindowStyle(window);
+    styleEx = GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD;
+    if fullscreen as int != 0 {
+        x = minfo.rcMonitor.left as c_int;
+        y = minfo.rcMonitor.top as c_int;
+        w = (minfo.rcMonitor.right - minfo.rcMonitor.left) as c_int;
+        h = (minfo.rcMonitor.bottom - minfo.rcMonitor.top) as c_int;
+        if style & 0x1000000 as DWORD != 0 {
+            (*data).windowed_mode_was_maximized = true;
+            style &= !(0x1000000i32) as DWORD;
+        }
+        WIN_UpdateCornerRoundingForHWND(_this, hwnd, DWMWCP_DONOTROUND);
+        WIN_UpdateBorderColorForHWND(_this, hwnd, DWMWA_COLOR_NONE as COLORREF);
+    } else {
+        let mut menu: BOOL = 0;
+        WIN_UpdateCornerRoundingForHWND(_this, hwnd, DWMWCP_DEFAULT);
+        WIN_UpdateBorderColorForHWND(_this, hwnd, DWMWA_COLOR_DEFAULT as COLORREF);
+        if (*data).windowed_mode_was_maximized as c_int != 0
+            && !(*data).in_window_deactivation
+        {
+            enterMaximized = true;
+            (*data).disable_move_size_events = true;
+        }
+        menu = (if style & WS_CHILDWINDOW as DWORD != 0 {
+            FALSE
+        } else {
+            (GetMenu(hwnd) != NULL as HMENU) as c_int
+        }) as BOOL;
+        WIN_AdjustWindowRectWithStyle(
+            window,
+            style,
+            styleEx,
+            menu,
+            &raw mut x,
+            &raw mut y,
+            &raw mut w,
+            &raw mut h,
+            SDL_WINDOWRECT_FLOATING,
+        );
+        (*data).windowed_mode_was_maximized = false;
+        if enterMaximized {
+            let windowed_point: SDL_Point = SDL_Point {
+                x: (*window).windowed.x,
+                y: (*window).windowed.y,
+            };
+            let floating_point: SDL_Point = SDL_Point {
+                x: (*window).floating.x,
+                y: (*window).floating.y,
+            };
+            let floating_display: SDL_DisplayID = SDL_GetDisplayForPoint_REAL(
+                &raw const floating_point,
+            ) as SDL_DisplayID;
+            let windowed_display: SDL_DisplayID = SDL_GetDisplayForPoint_REAL(
+                &raw const windowed_point,
+            ) as SDL_DisplayID;
+            if floating_display != windowed_display {
+                let mut bounds: SDL_Rect = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+                memset(
+                    &raw mut bounds as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<SDL_Rect>() as usize,
+                );
+                SDL_GetDisplayUsableBounds_REAL(windowed_display, &raw mut bounds);
+                if w < bounds.w {
+                    x = bounds.x + (bounds.w - w) / 2i32;
+                } else {
+                    x = bounds.x;
+                }
+                if h < bounds.h {
+                    y = bounds.y + (bounds.h - h) / 2i32;
+                } else {
+                    y = bounds.y;
+                }
+            }
+        }
+    }
+    SetWindowLongW(hwnd, GWL_STYLE, style as LONG);
+    (*data).expected_resize = true;
+    SetWindowPos(hwnd, top, x, y, w, h, (*data).copybits_flag | SWP_NOACTIVATE as UINT);
+    (*data).expected_resize = false;
+    (*data).disable_move_size_events = false;
+    if enterMaximized {
+        WIN_MaximizeWindow(_this, window);
+    }
+    if fullscreen as int == 0 && !data.is_null() && !(*data).hicon.is_null() {
+        SendMessageW(hwnd, WM_SETICON as UINT, ICON_SMALL as WPARAM, 0 as LPARAM);
+        SendMessageW(
+            hwnd,
+            WM_SETICON as UINT,
+            ICON_SMALL as WPARAM,
+            (*data).hicon as LPARAM,
+        );
+    }
+    return SDL_FULLSCREEN_SUCCEEDED;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_UpdateWindowICCProfile(
+    *mut SDL_Window window,
+    bool send_event,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let mut displaydata: *mut SDL_DisplayData = SDL_GetDisplayDriverDataForWindow(
+        window,
+    );
+    if !displaydata.is_null() {
+        let hdc: HDC = CreateDCW(
+            &raw mut (*displaydata).DeviceName as *mut WCHAR as LPCWSTR,
+            core::ptr::null::<WCHAR>(),
+            core::ptr::null::<WCHAR>(),
+            core::ptr::null::<DEVMODEW>(),
+        );
+        if !hdc.is_null() {
+            let mut fileName: [WCHAR; 260] = [0; 260];
+            let mut fileNameSize: DWORD = (core::mem::size_of::<[WCHAR; 260]>() as usize)
+                .wrapping_div(core::mem::size_of::<WCHAR>() as usize) as DWORD;
+            if GetICMProfileW(hdc, &raw mut fileNameSize, &raw mut fileName as LPWSTR)
+                != 0
+            {
+                if (*data).ICMFileName.is_null()
+                    || SDL_wcscmp_REAL(
+                        (*data).ICMFileName,
+                        &raw mut fileName as *mut WCHAR,
+                    ) != 0i32
+                {
+                    SDL_free_REAL((*data).ICMFileName as *mut c_void);
+                    (*data).ICMFileName = SDL_wcsdup_REAL(
+                        &raw mut fileName as *mut WCHAR,
+                    ) as *mut WCHAR;
+                    if send_event {
+                        SDL_SendWindowEvent(
+                            window,
+                            SDL_EVENT_WINDOW_ICCPROF_CHANGED,
+                            0i32,
+                            0i32,
+                        );
+                    }
+                }
+            }
+            DeleteDC(hdc);
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_GetWindowICCProfile(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    *mut usize size,
+) -> *mut c_void {
+    let data: *mut SDL_WindowData = (*window).internal;
+    let mut filename_utf8: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut iccProfileData: *mut c_void = NULL;
+    filename_utf8 = SDL_iconv_string_REAL(
+        c"UTF-8".as_ptr(),
+        c"UTF-16LE".as_ptr(),
+        (*data).ICMFileName as *const c_char,
+        SDL_wcslen_REAL((*data).ICMFileName)
+            .wrapping_add(1usize)
+            .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+    );
+    if !filename_utf8.is_null() {
+        iccProfileData = SDL_LoadFile_REAL(filename_utf8, size);
+        if iccProfileData.is_null() {
+            SDL_SetError_REAL(c"Could not open ICC profile".as_ptr());
+        }
+        SDL_free_REAL(filename_utf8 as *mut c_void);
+    }
+    return iccProfileData;
+}
+unsafe extern "C" fn WIN_GrabKeyboard(*mut SDL_Window window) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let mut module: HMODULE = core::ptr::null_mut::<HINSTANCE__>();
+    if !(*data).keyboard_hook.is_null() {
+        return;
+    }
+    if GetModuleHandleExW(
+        (GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT
+            | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) as DWORD,
+        core::mem::transmute::<
+            option<unsafe extern "C" fn(c_int, WPARAM, LPARAM) -> LRESULT>,
+            LPTSTR,
+        >(
+            some(
+                WIN_KeyboardHookProc
+                    as unsafe extern "C" fn(c_int, WPARAM, LPARAM) -> LRESULT,
+            ),
+        ) as LPCWSTR,
+        &raw mut module,
+    ) == 0
+    {
+        return;
+    }
+    if GetKeyboardState(&raw mut (*(*data).videodata).pre_hook_key_state as PBYTE) == 0 {
+        return;
+    }
+    (*data).keyboard_hook = SetWindowsHookExW(
+        WH_KEYBOARD_LL,
+        some(
+            WIN_KeyboardHookProc
+                as unsafe extern "C" fn(c_int, WPARAM, LPARAM) -> LRESULT,
+        ),
+        module as HINSTANCE,
+        0 as DWORD,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_UngrabKeyboard(*mut SDL_Window window) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    if !(*data).keyboard_hook.is_null() {
+        UnhookWindowsHookEx((*data).keyboard_hook);
+        (*data).keyboard_hook = core::ptr::null_mut::<HHOOK__>();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowMouseRect(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    WIN_UpdateClipCursor(window);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowMouseGrab(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    bool grabbed,
+) -> bool {
+    WIN_UpdateClipCursor(window);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowKeyboardGrab(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    bool grabbed,
+) -> bool {
+    if grabbed {
+        WIN_GrabKeyboard(window);
+    } else {
+        WIN_UngrabKeyboard(window);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_DestroyWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    CleanupWindowData(_this, window);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_OnWindowEnter(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let data: *mut SDL_WindowData = (*window).internal;
+    if data.is_null() || (*data).hwnd.is_null() {
+        return;
+    }
+    if (*window).flags & 0x10000 as SDL_WindowFlags != 0 {
+        WIN_SetWindowPositionInternal(
+            window,
+            (*data).copybits_flag | SWP_NOSIZE as UINT | SWP_NOACTIVATE as UINT,
+            SDL_WINDOWRECT_CURRENT,
+        );
+    }
+}
+unsafe extern "C" fn GetClientScreenRect(HWND hwnd, *mut RECT rect) -> BOOL {
+    return (GetClientRect(hwnd, rect as LPRECT) != 0
+        && ClientToScreen(hwnd, rect as LPPOINT) != 0
+        && ClientToScreen(hwnd, (rect as LPPOINT).offset(1i32 as isize)) != 0) as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_UnclipCursorForWindow(*mut SDL_Window window) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let mut rect: RECT = tagRECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if GetClipCursor(&raw mut rect) != 0
+        && SDL_memcmp_REAL(
+            &raw mut rect as *const c_void,
+            &raw mut (*data).cursor_clipped_rect as *const c_void,
+            core::mem::size_of::<RECT>() as usize,
+        ) == 0i32
+    {
+        ClipCursor(core::ptr::null::<RECT>());
+        memset(
+            &raw mut (*data).cursor_clipped_rect as *mut c_void,
+            0i32,
+            core::mem::size_of::<RECT>() as usize,
+        );
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_UpdateClipCursor(*mut SDL_Window window) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    if (*data).in_title_click as c_int != 0 || (*data).focus_click_pending as c_int != 0
+        || (*data).postpone_clipcursor as c_int != 0
+    {
+        return;
+    }
+    let mouse_rect: SDL_Rect = (*window).mouse_rect;
+    let win_mouse_rect: bool = mouse_rect.w > 0i32 && mouse_rect.h > 0i32;
+    let win_have_focus: bool = (*window).flags & 0x200 as SDL_WindowFlags != 0;
+    let win_is_grabbed: bool = (*window).flags & 0x100 as SDL_WindowFlags != 0;
+    let win_in_relmode: bool = (*window).flags & 0x8000 as SDL_WindowFlags != 0;
+    let cursor_confine: bool = win_in_relmode as c_int != 0
+        || win_is_grabbed as c_int != 0 || win_mouse_rect as c_int != 0;
+    if !win_have_focus || !cursor_confine {
+        let videodevice: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+        let mut current: RECT = tagRECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetClipCursor(&raw mut current) == 0 {
+            return;
+        }
+        if !videodevice.is_null()
+            && (current.left != (*videodevice).desktop_bounds.x as LONG
+                || current.top != (*videodevice).desktop_bounds.y as LONG)
+        {
+            let mut first: POINT = tagPOINT { x: 0, y: 0 };
+            let mut second: POINT = tagPOINT { x: 0, y: 0 };
+            first.x = current.left;
+            first.y = current.top;
+            second.x = current.right - 1 as LONG;
+            second.y = current.bottom - 1 as LONG;
+            if PtInRect(&raw mut (*data).cursor_clipped_rect, first) == 0
+                || PtInRect(&raw mut (*data).cursor_clipped_rect, second) == 0
+            {
+                return;
+            }
+        }
+        ClipCursor(core::ptr::null::<RECT>());
+        memset(
+            &raw mut (*data).cursor_clipped_rect as *mut c_void,
+            0i32,
+            core::mem::size_of::<RECT>() as usize,
+        );
+        return;
+    }
+    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+    let lock_to_ctr: bool = (*mouse).relative_mode as c_int != 0
+        && (*mouse).relative_mode_center as c_int != 0;
+    let mut client: RECT = tagRECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if GetClientScreenRect((*data).hwnd, &raw mut client) == 0 {
+        return;
+    }
+    let mut target: RECT = client;
+    if lock_to_ctr {
+        let cx: LONG = (client.left + client.right) / 2 as LONG;
+        let cy: LONG = (client.top + client.bottom) / 2 as LONG;
+        target = (*data).cursor_ctrlock_rect;
+        target.left += cx;
+        target.right += cx;
+        target.top += cy;
+        target.bottom += cy;
+    } else if win_mouse_rect {
+        let mut custom: RECT = tagRECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let mut overlap: RECT = tagRECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        custom.left = client.left + mouse_rect.x as LONG;
+        custom.top = client.top + mouse_rect.y as LONG;
+        custom.right = client.left + mouse_rect.x as LONG + mouse_rect.w as LONG;
+        custom.bottom = client.top + mouse_rect.y as LONG + mouse_rect.h as LONG;
+        if IntersectRect(&raw mut overlap, &raw mut client, &raw mut custom) != 0 {
+            target = overlap;
+        } else if !win_is_grabbed {
+            WIN_UnclipCursorForWindow(window);
+            return;
+        }
+    }
+    if GetClipCursor(&raw mut client) != 0
+        && 0i32
+            != SDL_memcmp_REAL(
+                &raw mut target as *const c_void,
+                &raw mut client as *const c_void,
+                core::mem::size_of::<RECT>() as usize,
+            ) && ClipCursor(&raw mut target) != 0
+    {
+        (*data).cursor_clipped_rect = target;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowHitTest(
+    *mut SDL_Window window,
+    bool enabled,
+) -> bool {
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowOpacity(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    c_float opacity,
+) -> bool {
+    let data: *const SDL_WindowData = (*window).internal;
+    let hwnd: HWND = (*data).hwnd;
+    let style: LONG = GetWindowLongW(hwnd, GWL_EXSTYLE) as LONG;
+    if opacity == 1.0f32 {
+        if style & WS_EX_LAYERED as LONG != 0 {
+            if SetWindowLongW(hwnd, GWL_EXSTYLE, style & !WS_EX_LAYERED as LONG)
+                == 0 as LONG
+            {
+                return WIN_SetError(c"SetWindowLong()".as_ptr());
+            }
+        }
+    } else {
+        let alpha: BYTE = (opacity * 255.0f32) as c_int as BYTE;
+        if style & WS_EX_LAYERED as LONG == 0 {
+            if SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as LONG)
+                == 0 as LONG
+            {
+                return WIN_SetError(c"SetWindowLong()".as_ptr());
+            }
+        }
+        if SetLayeredWindowAttributes(hwnd, 0 as COLORREF, alpha, LWA_ALPHA as DWORD)
+            == 0i32
+        {
+            return WIN_SetError(c"SetLayeredWindowAttributes()".as_ptr());
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn SDLGetClipboardFormatName(
+    UINT cf,
+    *mut c_char text,
+    c_int len,
+) -> *const c_char {
+    match cf {
+        1 => return c"CF_TEXT".as_ptr(),
+        2 => return c"CF_BITMAP".as_ptr(),
+        3 => return c"CF_METAFILEPICT".as_ptr(),
+        4 => return c"CF_SYLK".as_ptr(),
+        5 => return c"CF_DIF".as_ptr(),
+        6 => return c"CF_TIFF".as_ptr(),
+        7 => return c"CF_OEMTEXT".as_ptr(),
+        8 => return c"CF_DIB".as_ptr(),
+        9 => return c"CF_PALETTE".as_ptr(),
+        10 => return c"CF_PENDATA".as_ptr(),
+        11 => return c"CF_RIFF".as_ptr(),
+        12 => return c"CF_WAVE".as_ptr(),
+        13 => return c"CF_UNICODETEXT".as_ptr(),
+        14 => return c"CF_ENHMETAFILE".as_ptr(),
+        15 => return c"CF_HDROP".as_ptr(),
+        16 => return c"CF_LOCALE".as_ptr(),
+        17 => return c"CF_DIBV5".as_ptr(),
+        128 => return c"CF_OWNERDISPLAY".as_ptr(),
+        129 => return c"CF_DSPTEXT".as_ptr(),
+        130 => return c"CF_DSPBITMAP".as_ptr(),
+        131 => return c"CF_DSPMETAFILEPICT".as_ptr(),
+        142 => return c"CF_DSPENHMETAFILE".as_ptr(),
+        _ => {
+            if GetClipboardFormatNameA(cf, text as LPSTR, len) != 0 {
+                return text
+            } else {
+                return core::ptr::null::<c_char>()
+            }
+        }
+    };
+}
+unsafe extern "C" fn SDLDropTarget_AddRef(mut *mut SDLDropTarget target) -> ULONG {
+    (*target).refcount += 1;
+    return (*target).refcount as ULONG;
+}
+unsafe extern "C" fn SDLDropTarget_Release(mut *mut SDLDropTarget target) -> ULONG {
+    (*target).refcount -= 1;
+    if (*target).refcount == 0i32 {
+        SDL_free_REAL(target as *mut c_void);
+        return 0 as ULONG;
+    }
+    return (*target).refcount as ULONG;
+}
+unsafe extern "C" fn SDLDropTarget_QueryInterface(
+    *mut SDLDropTarget target,
+    *const IID riid,
+    mut *mut PVOID ppv,
+) -> HRESULT {
+    if ppv.is_null() {
+        return E_INVALIDARG;
+    }
+    *ppv = NULL as PVOID;
+    if WIN_IsEqualIID(riid, &raw const IID_IUnknown) != 0
+        || WIN_IsEqualIID(riid, &raw const IID_IDropTarget) != 0
+    {
+        *ppv = target as *mut c_void as PVOID;
+    }
+    if !(*ppv).is_null() {
+        SDLDropTarget_AddRef(target);
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+unsafe extern "C" fn SDLDropTarget_DragEnter(
+    *mut SDLDropTarget target,
+    *mut IDataObject pDataObject,
+    DWORD grfKeyState,
+    POINTL pt,
+    mut *mut DWORD pdwEffect,
+) -> HRESULT {
+    SDL_LogTrace_REAL(
+        SDL_LOG_CATEGORY_INPUT as c_int,
+        c". In DragEnter at %ld, %ld".as_ptr(),
+        pt.x,
+        pt.y,
+    );
+    *pdwEffect = DROPEFFECT_COPY as DWORD;
+    let mut pnt: POINT = tagPOINT { x: pt.x, y: pt.y };
+    if ScreenToClient((*target).hwnd, &raw mut pnt) != 0 {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In DragEnter at %ld, %ld => window %u at %ld, %ld".as_ptr(),
+            pt.x,
+            pt.y,
+            (*(*target).window).id,
+            pnt.x,
+            pnt.y,
+        );
+        SDL_SendDropPosition((*target).window, pnt.x as c_float, pnt.y as c_float);
+    } else {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In DragEnter at %ld, %ld => nil, nil".as_ptr(),
+            pt.x,
+            pt.y,
+        );
+    }
+    return S_OK;
+}
+unsafe extern "C" fn SDLDropTarget_DragOver(
+    *mut SDLDropTarget target,
+    DWORD grfKeyState,
+    POINTL pt,
+    mut *mut DWORD pdwEffect,
+) -> HRESULT {
+    SDL_LogTrace_REAL(
+        SDL_LOG_CATEGORY_INPUT as c_int,
+        c". In DragOver at %ld, %ld".as_ptr(),
+        pt.x,
+        pt.y,
+    );
+    *pdwEffect = DROPEFFECT_COPY as DWORD;
+    let mut pnt: POINT = tagPOINT { x: pt.x, y: pt.y };
+    if ScreenToClient((*target).hwnd, &raw mut pnt) != 0 {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In DragOver at %ld, %ld => window %u at %ld, %ld".as_ptr(),
+            pt.x,
+            pt.y,
+            (*(*target).window).id,
+            pnt.x,
+            pnt.y,
+        );
+        SDL_SendDropPosition((*target).window, pnt.x as c_float, pnt.y as c_float);
+    } else {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In DragOver at %ld, %ld => nil, nil".as_ptr(),
+            pt.x,
+            pt.y,
+        );
+    }
+    return S_OK;
+}
+unsafe extern "C" fn SDLDropTarget_DragLeave(*mut SDLDropTarget target) -> HRESULT {
+    SDL_LogTrace_REAL(SDL_LOG_CATEGORY_INPUT as c_int, c". In DragLeave".as_ptr());
+    SDL_SendDropComplete((*target).window);
+    return S_OK;
+}
+unsafe extern "C" fn SDLDropTarget_Drop(
+    *mut SDLDropTarget target,
+    *mut IDataObject pDataObject,
+    DWORD grfKeyState,
+    POINTL pt,
+    mut *mut DWORD pdwEffect,
+) -> HRESULT {
+    *pdwEffect = DROPEFFECT_COPY as DWORD;
+    let mut pnt: POINT = tagPOINT { x: pt.x, y: pt.y };
+    if ScreenToClient((*target).hwnd, &raw mut pnt) != 0 {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop at %ld, %ld => window %u at %ld, %ld".as_ptr(),
+            pt.x,
+            pt.y,
+            (*(*target).window).id,
+            pnt.x,
+            pnt.y,
+        );
+        SDL_SendDropPosition((*target).window, pnt.x as c_float, pnt.y as c_float);
+    } else {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop at %ld, %ld => nil, nil".as_ptr(),
+            pt.x,
+            pt.y,
+        );
+    }
+    let mut pEnumFormatEtc: *mut IEnumFORMATETC = core::ptr::null_mut::<
+        IEnumFORMATETC,
+    >();
+    let mut hres: HRESULT = (*(*pDataObject).lpVtbl)
+        .EnumFormatEtc
+        .unwrap_or_else(|| abort_process())(
+        pDataObject,
+        DATADIR_GET as c_int as DWORD,
+        &raw mut pEnumFormatEtc,
+    );
+    SDL_LogTrace_REAL(
+        SDL_LOG_CATEGORY_INPUT as c_int,
+        c". In Drop for EnumFormatEtc, HRESULT is %08lx".as_ptr(),
+        hres,
+    );
+    if hres == S_OK {
+        let mut fetc: FORMATETC = tagFORMATETC {
+            cfFormat: 0,
+            ptd: core::ptr::null_mut::<DVTARGETDEVICE>(),
+            dwAspect: 0,
+            lindex: 0,
+            tymed: 0,
+        };
+        while (*(*pEnumFormatEtc).lpVtbl)
+            .Next
+            .unwrap_or_else(|| abort_process())(
+            pEnumFormatEtc,
+            1 as ULONG,
+            &raw mut fetc,
+            core::ptr::null_mut::<ULONG>(),
+        ) == S_OK
+        {
+            let mut name: [c_char; 257] = [
+                0i32 as c_char,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ];
+            let cfnm: *const c_char = SDLGetClipboardFormatName(
+                fetc.cfFormat as UINT,
+                &raw mut name as *mut c_char,
+                256i32,
+            );
+            if !cfnm.is_null() {
+                SDL_LogTrace_REAL(
+                    SDL_LOG_CATEGORY_INPUT as c_int,
+                    c". In Drop, Supported format is %08x, '%s'".as_ptr(),
+                    fetc.cfFormat as c_int,
+                    cfnm,
+                );
+            } else {
+                SDL_LogTrace_REAL(
+                    SDL_LOG_CATEGORY_INPUT as c_int,
+                    c". In Drop, Supported format is %08x, Predefined".as_ptr(),
+                    fetc.cfFormat as c_int,
+                );
+            }
+        }
+    }
+    let mut fetc_0: FORMATETC = tagFORMATETC {
+        cfFormat: 0,
+        ptd: core::ptr::null_mut::<DVTARGETDEVICE>(),
+        dwAspect: 0,
+        lindex: 0,
+        tymed: 0,
+    };
+    fetc_0.cfFormat = (*target).format_file as CLIPFORMAT;
+    fetc_0.ptd = core::ptr::null_mut::<DVTARGETDEVICE>();
+    fetc_0.dwAspect = DVASPECT_CONTENT as c_int as DWORD;
+    fetc_0.lindex = -(1i32) as LONG;
+    fetc_0.tymed = TYMED_HGLOBAL as c_int as DWORD;
+    let format_mime: *const c_char = c"text/uri-list".as_ptr();
+    if (*(*pDataObject).lpVtbl)
+        .QueryGetData
+        .unwrap_or_else(|| abort_process())(pDataObject, &raw mut fetc_0)
+        >= 0 as HRESULT
+    {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop File for QueryGetData, format %08x '%s', success".as_ptr(),
+            fetc_0.cfFormat as c_int,
+            format_mime,
+        );
+        let mut med: STGMEDIUM = tagSTGMEDIUM {
+            tymed: 0,
+            c2rust_unnamed: tagSTGMEDIUM_C2rustUnnamed {
+                hBitmap: core::ptr::null_mut::<HBITMAP__>(),
+            },
+            pUnkForRelease: core::ptr::null_mut::<IUnknown>(),
+        };
+        let hres_0: HRESULT = (*(*pDataObject).lpVtbl)
+            .GetData
+            .unwrap_or_else(|| abort_process())(
+            pDataObject,
+            &raw mut fetc_0,
+            &raw mut med,
+        );
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop File for      GetData, format %08x '%s', HRESULT is %08lx"
+                .as_ptr(),
+            fetc_0.cfFormat as c_int,
+            format_mime,
+            hres_0,
+        );
+        if hres_0 >= 0 as HRESULT {
+            let bsize: usize = GlobalSize(med.c2rust_unnamed.hGlobal) as usize;
+            let buffer: *const c_void = GlobalLock(med.c2rust_unnamed.hGlobal);
+            SDL_LogTrace_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c". In Drop File for   GlobalLock, format %08x '%s', memory (%lu) %p"
+                    .as_ptr(),
+                fetc_0.cfFormat as c_int,
+                format_mime,
+                bsize as c_ulong,
+                buffer,
+            );
+            if !buffer.is_null() {
+                let text: *mut c_char = SDL_malloc_REAL(
+                    bsize.wrapping_add(core::mem::size_of::<u32>() as usize),
+                ) as *mut c_char;
+                memcpy(text as *mut u8 as *mut c_void, buffer, bsize);
+                memset(
+                    (text as *mut u8).offset(bsize as isize) as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<u32>() as usize,
+                );
+                let mut saveptr: *mut c_char = core::ptr::null_mut::<c_char>();
+                let mut token: *mut c_char = SDL_strtok_r_REAL(
+                    text,
+                    b"\r\n\0" as *const u8 as *const c_char,
+                    &raw mut saveptr,
+                );
+                while !token.is_null() {
+                    if SDL_URIToLocal(token, token) >= 0i32 {
+                        SDL_LogTrace_REAL(
+                            SDL_LOG_CATEGORY_INPUT as c_int,
+                            c". In Drop File, file (%lu of %lu) '%s'".as_ptr(),
+                            SDL_strlen_REAL(token) as c_ulong,
+                            bsize as c_ulong,
+                            token,
+                        );
+                        SDL_SendDropFile(
+                            (*target).window,
+                            core::ptr::null::<c_char>(),
+                            token,
+                        );
+                    }
+                    token = SDL_strtok_r_REAL(
+                        core::ptr::null_mut::<c_char>(),
+                        b"\r\n\0" as *const u8 as *const c_char,
+                        &raw mut saveptr,
+                    );
+                }
+                SDL_free_REAL(text as *mut c_void);
+            }
+            GlobalUnlock(med.c2rust_unnamed.hGlobal);
+            ReleaseStgMedium(&raw mut med);
+            SDL_SendDropComplete((*target).window);
+            return S_OK;
+        }
+    }
+    let mut fetc_1: FORMATETC = tagFORMATETC {
+        cfFormat: 0,
+        ptd: core::ptr::null_mut::<DVTARGETDEVICE>(),
+        dwAspect: 0,
+        lindex: 0,
+        tymed: 0,
+    };
+    fetc_1.cfFormat = (*target).format_text as CLIPFORMAT;
+    fetc_1.ptd = core::ptr::null_mut::<DVTARGETDEVICE>();
+    fetc_1.dwAspect = DVASPECT_CONTENT as c_int as DWORD;
+    fetc_1.lindex = -(1i32) as LONG;
+    fetc_1.tymed = TYMED_HGLOBAL as c_int as DWORD;
+    let format_mime_0: *const c_char = c"text/plain;charset=utf-8".as_ptr();
+    if (*(*pDataObject).lpVtbl)
+        .QueryGetData
+        .unwrap_or_else(|| abort_process())(pDataObject, &raw mut fetc_1)
+        >= 0 as HRESULT
+    {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop Text for QueryGetData, format %08x '%s', success".as_ptr(),
+            fetc_1.cfFormat as c_int,
+            format_mime_0,
+        );
+        let mut med_0: STGMEDIUM = tagSTGMEDIUM {
+            tymed: 0,
+            c2rust_unnamed: tagSTGMEDIUM_C2rustUnnamed {
+                hBitmap: core::ptr::null_mut::<HBITMAP__>(),
+            },
+            pUnkForRelease: core::ptr::null_mut::<IUnknown>(),
+        };
+        let hres_1: HRESULT = (*(*pDataObject).lpVtbl)
+            .GetData
+            .unwrap_or_else(|| abort_process())(
+            pDataObject,
+            &raw mut fetc_1,
+            &raw mut med_0,
+        );
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop Text for      GetData, format %08x '%s', HRESULT is %08lx"
+                .as_ptr(),
+            fetc_1.cfFormat as c_int,
+            format_mime_0,
+            hres_1,
+        );
+        if hres_1 >= 0 as HRESULT {
+            let bsize_0: usize = GlobalSize(med_0.c2rust_unnamed.hGlobal) as usize;
+            let buffer_0: *const c_void = GlobalLock(med_0.c2rust_unnamed.hGlobal);
+            SDL_LogTrace_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c". In Drop Text for   GlobalLock, format %08x '%s', memory (%lu) %p"
+                    .as_ptr(),
+                fetc_1.cfFormat as c_int,
+                format_mime_0,
+                bsize_0 as c_ulong,
+                buffer_0,
+            );
+            if !buffer_0.is_null() {
+                let text_0: *mut c_char = SDL_malloc_REAL(
+                    bsize_0.wrapping_add(core::mem::size_of::<u32>() as usize),
+                ) as *mut c_char;
+                memcpy(text_0 as *mut u8 as *mut c_void, buffer_0, bsize_0);
+                memset(
+                    (text_0 as *mut u8).offset(bsize_0 as isize) as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<u32>() as usize,
+                );
+                let mut saveptr_0: *mut c_char = core::ptr::null_mut::<c_char>();
+                let mut token_0: *mut c_char = SDL_strtok_r_REAL(
+                    text_0,
+                    b"\r\n\0" as *const u8 as *const c_char,
+                    &raw mut saveptr_0,
+                );
+                while !token_0.is_null() {
+                    SDL_LogTrace_REAL(
+                        SDL_LOG_CATEGORY_INPUT as c_int,
+                        c". In Drop Text, text (%lu of %lu) '%s'".as_ptr(),
+                        SDL_strlen_REAL(token_0) as c_ulong,
+                        bsize_0 as c_ulong,
+                        token_0,
+                    );
+                    SDL_SendDropText((*target).window, token_0);
+                    token_0 = SDL_strtok_r_REAL(
+                        core::ptr::null_mut::<c_char>(),
+                        b"\r\n\0" as *const u8 as *const c_char,
+                        &raw mut saveptr_0,
+                    );
+                }
+                SDL_free_REAL(text_0 as *mut c_void);
+            }
+            GlobalUnlock(med_0.c2rust_unnamed.hGlobal);
+            ReleaseStgMedium(&raw mut med_0);
+            SDL_SendDropComplete((*target).window);
+            return S_OK;
+        }
+    }
+    let mut fetc_2: FORMATETC = tagFORMATETC {
+        cfFormat: 0,
+        ptd: core::ptr::null_mut::<DVTARGETDEVICE>(),
+        dwAspect: 0,
+        lindex: 0,
+        tymed: 0,
+    };
+    fetc_2.cfFormat = CF_UNICODETEXT as CLIPFORMAT;
+    fetc_2.ptd = core::ptr::null_mut::<DVTARGETDEVICE>();
+    fetc_2.dwAspect = DVASPECT_CONTENT as c_int as DWORD;
+    fetc_2.lindex = -(1i32) as LONG;
+    fetc_2.tymed = TYMED_HGLOBAL as c_int as DWORD;
+    let format_mime_1: *const c_char = c"CF_UNICODETEXT".as_ptr();
+    if (*(*pDataObject).lpVtbl)
+        .QueryGetData
+        .unwrap_or_else(|| abort_process())(pDataObject, &raw mut fetc_2)
+        >= 0 as HRESULT
+    {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop Text for QueryGetData, format %08x '%s', success".as_ptr(),
+            fetc_2.cfFormat as c_int,
+            format_mime_1,
+        );
+        let mut med_1: STGMEDIUM = tagSTGMEDIUM {
+            tymed: 0,
+            c2rust_unnamed: tagSTGMEDIUM_C2rustUnnamed {
+                hBitmap: core::ptr::null_mut::<HBITMAP__>(),
+            },
+            pUnkForRelease: core::ptr::null_mut::<IUnknown>(),
+        };
+        let hres_2: HRESULT = (*(*pDataObject).lpVtbl)
+            .GetData
+            .unwrap_or_else(|| abort_process())(
+            pDataObject,
+            &raw mut fetc_2,
+            &raw mut med_1,
+        );
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop Text for      GetData, format %08x '%s', HRESULT is %08lx"
+                .as_ptr(),
+            fetc_2.cfFormat as c_int,
+            format_mime_1,
+            hres_2,
+        );
+        if hres_2 >= 0 as HRESULT {
+            let bsize_1: usize = GlobalSize(med_1.c2rust_unnamed.hGlobal) as usize;
+            let mut buffer_1: *const c_void = GlobalLock(med_1.c2rust_unnamed.hGlobal);
+            SDL_LogTrace_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c". In Drop Text for   GlobalLock, format %08x '%s', memory (%lu) %p"
+                    .as_ptr(),
+                fetc_2.cfFormat as c_int,
+                format_mime_1,
+                bsize_1 as c_ulong,
+                buffer_1,
+            );
+            if !buffer_1.is_null() {
+                buffer_1 = SDL_iconv_string_REAL(
+                    c"UTF-8".as_ptr(),
+                    c"UTF-16LE".as_ptr(),
+                    buffer_1 as *const wchar_t as *const c_char,
+                    SDL_wcslen_REAL(buffer_1 as *const wchar_t)
+                        .wrapping_add(1usize)
+                        .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+                ) as *const c_void;
+                if !buffer_1.is_null() {
+                    let lbuffer: usize = SDL_strlen_REAL(buffer_1 as *const c_char)
+                        as usize;
+                    SDL_LogTrace_REAL(
+                        SDL_LOG_CATEGORY_INPUT as c_int,
+                        c". In Drop Text for StringToUTF8, format %08x '%s', memory (%lu) %p"
+                            .as_ptr(),
+                        fetc_2.cfFormat as c_int,
+                        format_mime_1,
+                        lbuffer as c_ulong,
+                        buffer_1,
+                    );
+                    let text_1: *mut c_char = SDL_malloc_REAL(
+                        lbuffer.wrapping_add(core::mem::size_of::<u32>() as usize),
+                    ) as *mut c_char;
+                    memcpy(text_1 as *mut u8 as *mut c_void, buffer_1, lbuffer);
+                    memset(
+                        (text_1 as *mut u8).offset(lbuffer as isize) as *mut c_void,
+                        0i32,
+                        core::mem::size_of::<u32>() as usize,
+                    );
+                    let mut saveptr_1: *mut c_char = core::ptr::null_mut::<c_char>();
+                    let mut token_1: *mut c_char = SDL_strtok_r_REAL(
+                        text_1,
+                        b"\r\n\0" as *const u8 as *const c_char,
+                        &raw mut saveptr_1,
+                    );
+                    while !token_1.is_null() {
+                        SDL_LogTrace_REAL(
+                            SDL_LOG_CATEGORY_INPUT as c_int,
+                            c". In Drop Text, text (%lu of %lu) '%s'".as_ptr(),
+                            SDL_strlen_REAL(token_1) as c_ulong,
+                            lbuffer as c_ulong,
+                            token_1,
+                        );
+                        SDL_SendDropText((*target).window, token_1);
+                        token_1 = SDL_strtok_r_REAL(
+                            core::ptr::null_mut::<c_char>(),
+                            b"\r\n\0" as *const u8 as *const c_char,
+                            &raw mut saveptr_1,
+                        );
+                    }
+                    SDL_free_REAL(text_1 as *mut c_void);
+                    SDL_free_REAL(buffer_1 as *mut c_void);
+                }
+            }
+            GlobalUnlock(med_1.c2rust_unnamed.hGlobal);
+            ReleaseStgMedium(&raw mut med_1);
+            SDL_SendDropComplete((*target).window);
+            return S_OK;
+        }
+    }
+    let mut fetc_3: FORMATETC = tagFORMATETC {
+        cfFormat: 0,
+        ptd: core::ptr::null_mut::<DVTARGETDEVICE>(),
+        dwAspect: 0,
+        lindex: 0,
+        tymed: 0,
+    };
+    fetc_3.cfFormat = CF_TEXT as CLIPFORMAT;
+    fetc_3.ptd = core::ptr::null_mut::<DVTARGETDEVICE>();
+    fetc_3.dwAspect = DVASPECT_CONTENT as c_int as DWORD;
+    fetc_3.lindex = -(1i32) as LONG;
+    fetc_3.tymed = TYMED_HGLOBAL as c_int as DWORD;
+    let format_mime_2: *const c_char = c"CF_TEXT".as_ptr();
+    if (*(*pDataObject).lpVtbl)
+        .QueryGetData
+        .unwrap_or_else(|| abort_process())(pDataObject, &raw mut fetc_3)
+        >= 0 as HRESULT
+    {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop Text for QueryGetData, format %08x '%s', success".as_ptr(),
+            fetc_3.cfFormat as c_int,
+            format_mime_2,
+        );
+        let mut med_2: STGMEDIUM = tagSTGMEDIUM {
+            tymed: 0,
+            c2rust_unnamed: tagSTGMEDIUM_C2rustUnnamed {
+                hBitmap: core::ptr::null_mut::<HBITMAP__>(),
+            },
+            pUnkForRelease: core::ptr::null_mut::<IUnknown>(),
+        };
+        let hres_3: HRESULT = (*(*pDataObject).lpVtbl)
+            .GetData
+            .unwrap_or_else(|| abort_process())(
+            pDataObject,
+            &raw mut fetc_3,
+            &raw mut med_2,
+        );
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop Text for      GetData, format %08x '%s', HRESULT is %08lx"
+                .as_ptr(),
+            fetc_3.cfFormat as c_int,
+            format_mime_2,
+            hres_3,
+        );
+        if hres_3 >= 0 as HRESULT {
+            let bsize_2: usize = GlobalSize(med_2.c2rust_unnamed.hGlobal) as usize;
+            let buffer_2: *const c_void = GlobalLock(med_2.c2rust_unnamed.hGlobal);
+            SDL_LogTrace_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c". In Drop Text for   GlobalLock, format %08x '%s', memory (%lu) %p"
+                    .as_ptr(),
+                fetc_3.cfFormat as c_int,
+                format_mime_2,
+                bsize_2 as c_ulong,
+                buffer_2,
+            );
+            if !buffer_2.is_null() {
+                let text_2: *mut c_char = SDL_malloc_REAL(
+                    bsize_2.wrapping_add(core::mem::size_of::<u32>() as usize),
+                ) as *mut c_char;
+                memcpy(text_2 as *mut u8 as *mut c_void, buffer_2, bsize_2);
+                memset(
+                    (text_2 as *mut u8).offset(bsize_2 as isize) as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<u32>() as usize,
+                );
+                let mut saveptr_2: *mut c_char = core::ptr::null_mut::<c_char>();
+                let mut token_2: *mut c_char = SDL_strtok_r_REAL(
+                    text_2,
+                    b"\r\n\0" as *const u8 as *const c_char,
+                    &raw mut saveptr_2,
+                );
+                while !token_2.is_null() {
+                    SDL_LogTrace_REAL(
+                        SDL_LOG_CATEGORY_INPUT as c_int,
+                        c". In Drop Text, text (%lu of %lu) '%s'".as_ptr(),
+                        SDL_strlen_REAL(token_2) as c_ulong,
+                        bsize_2 as c_ulong,
+                        token_2,
+                    );
+                    SDL_SendDropText((*target).window, token_2);
+                    token_2 = SDL_strtok_r_REAL(
+                        core::ptr::null_mut::<c_char>(),
+                        b"\r\n\0" as *const u8 as *const c_char,
+                        &raw mut saveptr_2,
+                    );
+                }
+                SDL_free_REAL(text_2 as *mut c_void);
+            }
+            GlobalUnlock(med_2.c2rust_unnamed.hGlobal);
+            ReleaseStgMedium(&raw mut med_2);
+            SDL_SendDropComplete((*target).window);
+            return S_OK;
+        }
+    }
+    let mut fetc_4: FORMATETC = tagFORMATETC {
+        cfFormat: 0,
+        ptd: core::ptr::null_mut::<DVTARGETDEVICE>(),
+        dwAspect: 0,
+        lindex: 0,
+        tymed: 0,
+    };
+    fetc_4.cfFormat = CF_HDROP as CLIPFORMAT;
+    fetc_4.ptd = core::ptr::null_mut::<DVTARGETDEVICE>();
+    fetc_4.dwAspect = DVASPECT_CONTENT as c_int as DWORD;
+    fetc_4.lindex = -(1i32) as LONG;
+    fetc_4.tymed = TYMED_HGLOBAL as c_int as DWORD;
+    let format_mime_3: *const c_char = c"CF_HDROP".as_ptr();
+    if (*(*pDataObject).lpVtbl)
+        .QueryGetData
+        .unwrap_or_else(|| abort_process())(pDataObject, &raw mut fetc_4)
+        >= 0 as HRESULT
+    {
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop File for QueryGetData, format %08x '%s', success".as_ptr(),
+            fetc_4.cfFormat as c_int,
+            format_mime_3,
+        );
+        let mut med_3: STGMEDIUM = tagSTGMEDIUM {
+            tymed: 0,
+            c2rust_unnamed: tagSTGMEDIUM_C2rustUnnamed {
+                hBitmap: core::ptr::null_mut::<HBITMAP__>(),
+            },
+            pUnkForRelease: core::ptr::null_mut::<IUnknown>(),
+        };
+        let hres_4: HRESULT = (*(*pDataObject).lpVtbl)
+            .GetData
+            .unwrap_or_else(|| abort_process())(
+            pDataObject,
+            &raw mut fetc_4,
+            &raw mut med_3,
+        );
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Drop File for      GetData, format %08x '%s', HRESULT is %08lx"
+                .as_ptr(),
+            fetc_4.cfFormat as c_int,
+            format_mime_3,
+            hres_4,
+        );
+        if hres_4 >= 0 as HRESULT {
+            let bsize_3: usize = GlobalSize(med_3.c2rust_unnamed.hGlobal) as usize;
+            let drop_0: HDROP = GlobalLock(med_3.c2rust_unnamed.hGlobal) as HDROP;
+            SDL_LogTrace_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c". In Drop File for   GlobalLock, format %08x '%s', memory (%lu) %p"
+                    .as_ptr(),
+                fetc_4.cfFormat as c_int,
+                format_mime_3,
+                bsize_3 as c_ulong,
+                drop_0,
+            );
+            let count: UINT = DragQueryFileW(
+                drop_0,
+                0xffffffff as UINT,
+                core::ptr::null_mut::<WCHAR>(),
+                0 as UINT,
+            );
+            let mut i: UINT = 0 as UINT;
+            while i < count {
+                let size: UINT = DragQueryFileW(
+                        drop_0,
+                        i,
+                        core::ptr::null_mut::<WCHAR>(),
+                        0 as UINT,
+                    )
+                    .wrapping_add(1 as UINT);
+                let buffer_3: LPTSTR = SDL_malloc_REAL(
+                    (size as usize).wrapping_mul(core::mem::size_of::<TCHAR>() as usize),
+                ) as LPTSTR;
+                if !buffer_3.is_null() {
+                    if DragQueryFileW(drop_0, i, buffer_3 as LPWSTR, size) != 0 {
+                        let file: *mut c_char = SDL_iconv_string_REAL(
+                            c"UTF-8".as_ptr(),
+                            c"UTF-16LE".as_ptr(),
+                            buffer_3 as *const c_char,
+                            SDL_wcslen_REAL(buffer_3 as *const wchar_t)
+                                .wrapping_add(1usize)
+                                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+                        );
+                        SDL_LogTrace_REAL(
+                            SDL_LOG_CATEGORY_INPUT as c_int,
+                            c". In Drop File, file (%lu of %lu) '%s'".as_ptr(),
+                            SDL_strlen_REAL(file) as c_ulong,
+                            bsize_3 as c_ulong,
+                            file,
+                        );
+                        SDL_SendDropFile(
+                            (*target).window,
+                            core::ptr::null::<c_char>(),
+                            file,
+                        );
+                        SDL_free_REAL(file as *mut c_void);
+                    }
+                    SDL_free_REAL(buffer_3 as *mut c_void);
+                }
+                i = i.wrapping_add(1);
+            }
+            GlobalUnlock(med_3.c2rust_unnamed.hGlobal);
+            ReleaseStgMedium(&raw mut med_3);
+            SDL_SendDropComplete((*target).window);
+            return S_OK;
+        }
+    }
+    SDL_SendDropComplete((*target).window);
+    return S_OK;
+}
+static mut vtDropTarget: [*mut c_void; 7] = unsafe {
+    [
+        core::mem::transmute::<
+            option<
+                unsafe extern "C" fn(
+                    *mut SDLDropTarget,
+                    *const IID,
+                    *mut PVOID,
+                ) -> HRESULT,
+            >,
+            *mut c_void,
+        >(
+            some(
+                SDLDropTarget_QueryInterface
+                    as unsafe extern "C" fn(
+                        *mut SDLDropTarget,
+                        *const IID,
+                        *mut PVOID,
+                    ) -> HRESULT,
+            ),
+        ),
+        core::mem::transmute::<
+            option<unsafe extern "C" fn(*mut SDLDropTarget) -> ULONG>,
+            *mut c_void,
+        >(
+            some(
+                SDLDropTarget_AddRef as unsafe extern "C" fn(*mut SDLDropTarget) -> ULONG,
+            ),
+        ),
+        core::mem::transmute::<
+            option<unsafe extern "C" fn(*mut SDLDropTarget) -> ULONG>,
+            *mut c_void,
+        >(
+            some(
+                SDLDropTarget_Release
+                    as unsafe extern "C" fn(*mut SDLDropTarget) -> ULONG,
+            ),
+        ),
+        core::mem::transmute::<
+            option<
+                unsafe extern "C" fn(
+                    *mut SDLDropTarget,
+                    *mut IDataObject,
+                    DWORD,
+                    POINTL,
+                    *mut DWORD,
+                ) -> HRESULT,
+            >,
+            *mut c_void,
+        >(
+            some(
+                SDLDropTarget_DragEnter
+                    as unsafe extern "C" fn(
+                        *mut SDLDropTarget,
+                        *mut IDataObject,
+                        DWORD,
+                        POINTL,
+                        *mut DWORD,
+                    ) -> HRESULT,
+            ),
+        ),
+        core::mem::transmute::<
+            option<
+                unsafe extern "C" fn(
+                    *mut SDLDropTarget,
+                    DWORD,
+                    POINTL,
+                    *mut DWORD,
+                ) -> HRESULT,
+            >,
+            *mut c_void,
+        >(
+            some(
+                SDLDropTarget_DragOver
+                    as unsafe extern "C" fn(
+                        *mut SDLDropTarget,
+                        DWORD,
+                        POINTL,
+                        *mut DWORD,
+                    ) -> HRESULT,
+            ),
+        ),
+        core::mem::transmute::<
+            option<unsafe extern "C" fn(*mut SDLDropTarget) -> HRESULT>,
+            *mut c_void,
+        >(
+            some(
+                SDLDropTarget_DragLeave
+                    as unsafe extern "C" fn(*mut SDLDropTarget) -> HRESULT,
+            ),
+        ),
+        core::mem::transmute::<
+            option<
+                unsafe extern "C" fn(
+                    *mut SDLDropTarget,
+                    *mut IDataObject,
+                    DWORD,
+                    POINTL,
+                    *mut DWORD,
+                ) -> HRESULT,
+            >,
+            *mut c_void,
+        >(
+            some(
+                SDLDropTarget_Drop
+                    as unsafe extern "C" fn(
+                        *mut SDLDropTarget,
+                        *mut IDataObject,
+                        DWORD,
+                        POINTL,
+                        *mut DWORD,
+                    ) -> HRESULT,
+            ),
+        ),
+    ]
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_AcceptDragAndDrop(
+    mut *mut SDL_Window window,
+    bool accept,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    if (*(*data).videodata).oleinitialized {
+        if accept as c_int != 0 && (*data).drop_target.is_null() {
+            let mut drop_target: *mut SDLDropTarget = SDL_calloc_REAL(
+                1usize,
+                core::mem::size_of::<SDLDropTarget>() as usize,
+            ) as *mut SDLDropTarget;
+            if !drop_target.is_null() {
+                (*drop_target).lpVtbl = &raw mut vtDropTarget as *mut *mut c_void;
+                (*drop_target).window = window;
+                (*drop_target).hwnd = (*data).hwnd;
+                (*drop_target).format_file = RegisterClipboardFormatW(
+                    wide!("text/uri-list") as LPCWSTR,
+                );
+                (*drop_target).format_text = RegisterClipboardFormatW(
+                    wide!("text/plain;charset=utf-8") as LPCWSTR,
+                );
+                (*data).drop_target = drop_target;
+                SDLDropTarget_AddRef(drop_target);
+                RegisterDragDrop((*data).hwnd, drop_target as LPDROPTARGET);
+                SDL_LogTrace_REAL(
+                    SDL_LOG_CATEGORY_INPUT as c_int,
+                    c". In Accept Drag and Drop, window %u, enabled Full OLE IDropTarget"
+                        .as_ptr(),
+                    (*window).id,
+                );
+            }
+        } else if !accept && !(*data).drop_target.is_null() {
+            RevokeDragDrop((*data).hwnd);
+            SDLDropTarget_Release((*data).drop_target);
+            (*data).drop_target = core::ptr::null_mut::<SDLDropTarget>();
+            SDL_LogTrace_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c". In Accept Drag and Drop, window %u, disabled Full OLE IDropTarget"
+                    .as_ptr(),
+                (*window).id,
+            );
+        }
+    } else {
+        DragAcceptFiles((*data).hwnd, if accept as c_int != 0 { TRUE } else { FALSE });
+        SDL_LogTrace_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c". In Accept Drag and Drop, window %u, %s Fallback WM_DROPFILES".as_ptr(),
+            (*window).id,
+            if accept as c_int != 0 { c"enabled".as_ptr() } else { c"disabled".as_ptr() },
+        );
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_FlashWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    SDL_FlashOperation operation,
+) -> bool {
+    let mut desc: FLASHWINFO = FLASHWINFO {
+        cbSize: 0,
+        hwnd: core::ptr::null_mut::<HWND__>(),
+        dwFlags: 0,
+        uCount: 0,
+        dwTimeout: 0,
+    };
+    memset(
+        &raw mut desc as *mut c_void,
+        0i32,
+        core::mem::size_of::<FLASHWINFO>() as usize,
+    );
+    desc.cbSize = core::mem::size_of::<FLASHWINFO>() as UINT;
+    desc.hwnd = (*(*window).internal).hwnd;
+    match operation as c_uint {
+        0 => {
+            desc.dwFlags = FLASHW_STOP as DWORD;
+        }
+        1 => {
+            desc.dwFlags = FLASHW_TRAY as DWORD;
+            desc.uCount = 1 as UINT;
+        }
+        2 => {
+            desc.dwFlags = (FLASHW_TRAY | FLASHW_TIMERNOFG) as DWORD;
+        }
+        _ => {
+            return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        }
+    }
+    FlashWindowEx(&raw mut desc);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_ApplyWindowProgress(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let data: *mut SDL_WindowData = (*window).internal;
+    if !(*data).taskbar_button_created {
+        return true;
+    }
+    if (*window).progress_state as c_int == SDL_PROGRESS_STATE_NONE as c_int
+        && (*(*data).videodata).taskbar_list.is_null()
+    {
+        return true;
+    }
+    let taskbar_list: *mut ITaskbarList3 = GetTaskbarList(window);
+    if taskbar_list.is_null() {
+        return false;
+    }
+    let mut tbpFlags: TBPFLAG = TBPF_NOPROGRESS;
+    match (*window).progress_state as c_int {
+        0 => {
+            tbpFlags = TBPF_NOPROGRESS;
+        }
+        1 => {
+            tbpFlags = TBPF_INDETERMINATE;
+        }
+        2 => {
+            tbpFlags = TBPF_NORMAL;
+        }
+        3 => {
+            tbpFlags = TBPF_PAUSED;
+        }
+        4 => {
+            tbpFlags = TBPF_ERROR;
+        }
+        _ => {
+            return SDL_SetError_REAL(c"Parameter 'state' is not supported".as_ptr());
+        }
+    }
+    let mut ret: HRESULT = (*(*taskbar_list).lpVtbl)
+        .SetProgressState
+        .unwrap_or_else(|| abort_process())(taskbar_list, (*data).hwnd, tbpFlags);
+    if ret < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(
+            c"ITaskbarList3::SetProgressState()".as_ptr(),
+            ret,
+        );
+    }
+    if (*window).progress_state as c_int >= SDL_PROGRESS_STATE_NORMAL as c_int {
+        ret = (*(*taskbar_list).lpVtbl)
+            .SetProgressValue
+            .unwrap_or_else(|| abort_process())(
+            taskbar_list,
+            (*data).hwnd,
+            ((*window).progress_value * 10000.0f32) as ULONGLONG,
+            10000 as ULONGLONG,
+        );
+        if ret < 0 as HRESULT {
+            return WIN_SetErrorFromHRESULT(
+                c"ITaskbarList3::SetProgressValue()".as_ptr(),
+                ret,
+            );
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_ShowWindowSystemMenu(
+    *mut SDL_Window window,
+    mut c_int x,
+    mut c_int y,
+) {
+    let data: *const SDL_WindowData = (*window).internal;
+    let mut pt: POINT = tagPOINT { x: 0, y: 0 };
+    pt.x = x as LONG;
+    pt.y = y as LONG;
+    ClientToScreen((*data).hwnd, &raw mut pt);
+    SendMessageW(
+        (*data).hwnd,
+        WM_POPUPSYSTEMMENU as UINT,
+        0 as WPARAM,
+        ((pt.x as DWORD_PTR & 0xffff as DWORD_PTR) as WORD as DWORD
+            | ((pt.y as DWORD_PTR & 0xffff as DWORD_PTR) as WORD as DWORD) << 16i32)
+            as LONG as DWORD as LPARAM,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowFocusable(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    bool focusable,
+) -> bool {
+    if !((*window).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+        != 0 as SDL_WindowFlags)
+    {
+        let data: *mut SDL_WindowData = (*window).internal;
+        let hwnd: HWND = (*data).hwnd;
+        let style: LONG = GetWindowLongW(hwnd, GWL_EXSTYLE) as LONG;
+        if focusable {
+            if style as c_long & 0x8000000i32 != 0 {
+                if SetWindowLongW(hwnd, GWL_EXSTYLE, style & !(0x8000000 as LONG))
+                    == 0 as LONG
+                {
+                    return WIN_SetError(c"SetWindowLong()".as_ptr());
+                }
+            }
+        } else if style as c_long & 0x8000000i32 == 0 {
+            if SetWindowLongW(hwnd, GWL_EXSTYLE, style | 0x8000000 as LONG) == 0 as LONG
+            {
+                return WIN_SetError(c"SetWindowLong()".as_ptr());
+            }
+        }
+    } else if (*window).flags & 0x80000 as SDL_WindowFlags != 0 {
+        if (*window).flags & 0x8 as SDL_WindowFlags == 0 {
+            if !focusable && (*window).flags & 0x200 as SDL_WindowFlags != 0 {
+                let mut new_focus: *mut SDL_Window = core::ptr::null_mut::<SDL_Window>();
+                let set_focus: bool = SDL_ShouldRelinquishPopupFocus(
+                    window,
+                    &raw mut new_focus,
+                ) as bool;
+                WIN_SetKeyboardFocus(new_focus, set_focus);
+            } else if focusable {
+                if SDL_ShouldFocusPopup(window) {
+                    WIN_SetKeyboardFocus(window, true);
+                }
+            }
+        }
+        return true;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowParent(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    *mut SDL_Window parent,
+) -> bool {
+    let child_data: *mut SDL_WindowData = (*window).internal;
+    let parent_hwnd: LONG_PTR = (if !parent.is_null() {
+        (*(*parent).internal).hwnd
+    } else {
+        core::ptr::null_mut::<HWND__>()
+    }) as LONG_PTR;
+    let style: DWORD = GetWindowLongW((*child_data).hwnd, GWL_STYLE) as DWORD;
+    if style & 0x40000000 as DWORD == 0 {
+        SetWindowLongPtrW((*child_data).hwnd, GWLP_HWNDPARENT, parent_hwnd);
+    } else {
+        SetParent((*child_data).hwnd, parent_hwnd as HWND);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WIN_SetWindowModal(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    bool modal,
+) -> bool {
+    let parent_hwnd: HWND = (*(*(*window).parent).internal).hwnd;
+    if modal {
+        EnableWindow(parent_hwnd, FALSE);
+    } else if (*window).flags & 0x8 as SDL_WindowFlags == 0 {
+        EnableWindow(parent_hwnd, TRUE);
+    }
+    return true;
+}
+#[inline(always)]
+unsafe extern "C" fn __debugbreak() {
+    asm!("int3", options(nostack));
+}

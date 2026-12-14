@@ -1,0 +1,113 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/SDL_error.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_vsnprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        *mut c_void ap,
+    ) -> c_int;
+    fn SDL_GetErrBuf(bool create) -> *mut SDL_error;
+}
+pub const SDL_ErrorCodeOutOfMemory: SDL_ErrorCode = 2;
+pub const SDL_ErrorCodeGeneric: SDL_ErrorCode = 1;
+unsafe extern "C" {
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetErrorV_REAL(
+    *const c_char fmt,
+    *mut c_void ap,
+) -> bool {
+    if !fmt.is_null() {
+        let mut result: c_int = 0;
+        let mut error: *mut SDL_error = SDL_GetErrBuf(true);
+        let current: c_int = if (*error).current != 0 { 0i32 } else { 1i32 };
+        let mut errinfo: *mut SDL_ErrorInfo = (&raw mut (*error).info
+            as *mut SDL_ErrorInfo)
+            .offset(current as isize) as *mut SDL_ErrorInfo;
+        (*error).current = current;
+        (*errinfo).error = SDL_ErrorCodeGeneric;
+        let mut ap2: *mut c_void;
+        ap2 = ap;
+        result = SDL_vsnprintf_REAL((*errinfo).str_0, (*errinfo).len, fmt, ap2);
+        if result >= 0i32 && result as usize >= (*errinfo).len
+            && is_some((*error).realloc_func)
+        {
+            let mut len: usize = (result as usize).wrapping_add(1usize);
+            let str: *mut c_char = (*error)
+                .realloc_func
+                .unwrap_or_else(|| abort_process())(
+                (*errinfo).str_0 as *mut c_void,
+                len,
+            ) as *mut c_char;
+            if !str.is_null() {
+                (*errinfo).str_0 = str;
+                (*errinfo).len = len;
+                ap2 = ap;
+                SDL_vsnprintf_REAL((*errinfo).str_0, (*errinfo).len, fmt, ap2);
+            }
+        }
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetError_REAL() -> *const c_char {
+    let error: *const SDL_error = SDL_GetErrBuf(false);
+    if error.is_null() {
+        return c"".as_ptr();
+    }
+    let errinfo: *const SDL_ErrorInfo = (&raw const (*error).info
+        as *const SDL_ErrorInfo)
+        .offset((*error).current as isize) as *const SDL_ErrorInfo;
+    match (*errinfo).error as c_uint {
+        1 => return (*errinfo).str_0,
+        2 => return c"Out of memory".as_ptr(),
+        _ => return c"".as_ptr(),
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ClearError_REAL() -> bool {
+    let mut error: *mut SDL_error = SDL_GetErrBuf(false);
+    if !error.is_null() {
+        let mut errinfo: *mut SDL_ErrorInfo = (&raw mut (*error).info
+            as *mut SDL_ErrorInfo)
+            .offset((*error).current as isize) as *mut SDL_ErrorInfo;
+        (*errinfo).error = SDL_ErrorCodeNone;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_OutOfMemory_REAL() -> bool {
+    let mut error: *mut SDL_error = SDL_GetErrBuf(true);
+    if !error.is_null() {
+        let mut errinfo: *mut SDL_ErrorInfo = (&raw mut (*error).info
+            as *mut SDL_ErrorInfo)
+            .offset((*error).current as isize) as *mut SDL_ErrorInfo;
+        (*errinfo).error = SDL_ErrorCodeOutOfMemory;
+    }
+    return false;
+}

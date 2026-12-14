@@ -1,0 +1,399 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/windows/SDL_syssem.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn CloseHandle(HANDLE hObject) -> WINBOOL;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn ReleaseSemaphore(
+        HANDLE hSemaphore,
+        LONG lReleaseCount,
+        LPLONG lpPreviousCount,
+    ) -> WINBOOL;
+    fn WaitForSingleObjectEx(
+        HANDLE hHandle,
+        DWORD dwMilliseconds,
+        WINBOOL bAlertable,
+    ) -> DWORD;
+    fn CreateSemaphoreW(
+        LPSECURITY_ATTRIBUTES lpSemaphoreAttributes,
+        LONG lInitialCount,
+        LONG lMaximumCount,
+        LPCWSTR lpName,
+    ) -> HANDLE;
+}
+pub type pfnSDL_CreateSemaphore = option<
+    unsafe extern "C" fn(u32) -> *mut SDL_Semaphore,
+>;
+pub type SDL_sem_impl_t = SDL_semaphore_impl_t;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_semaphore_impl_t {
+    pub pfnSDL_CreateSemaphore Create,
+    pub pfnSDL_DestroySemaphore Destroy,
+    pub pfnSDL_WaitSemaphoreTimeoutNS WaitTimeoutNS,
+    pub pfnSDL_GetSemaphoreValue Value,
+    pub pfnSDL_SignalSemaphore Signal,
+}
+pub type pfnSDL_SignalSemaphore = option<unsafe extern "C" fn(*mut SDL_Semaphore)>;
+pub type pfnSDL_GetSemaphoreValue = option<
+    unsafe extern "C" fn(*mut SDL_Semaphore) -> u32,
+>;
+pub type pfnSDL_WaitSemaphoreTimeoutNS = option<
+    unsafe extern "C" fn(*mut SDL_Semaphore, i64) -> bool,
+>;
+pub type pfnSDL_DestroySemaphore = option<unsafe extern "C" fn(*mut SDL_Semaphore)>;
+pub type SDL_sem_kern = SDL_semaphore_kern;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_semaphore_kern {
+    pub HANDLE id,
+    pub LONG count,
+}
+pub type SDL_sem_atom = SDL_semaphore_atom;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_semaphore_atom {
+    pub LONG count,
+}
+pub type pfnWakeByAddressSingle = option<unsafe extern "C" fn(PVOID)>;
+pub type pfnWaitOnAddress = option<
+    unsafe extern "C" fn(*mut c_void, PVOID, SIZE_T, DWORD) -> BOOL,
+>;
+// The same counter is shared by the kernel and WaitOnAddress paths.
+// Keep both the interlocked updates and snapshots of the count atomic.
+use core::sync::atomic::{AtomicI32, Ordering::SeqCst};
+
+unsafe fn compare_exchange(*mut i32 ptr, i32 next, i32 expected) -> i32 {
+    AtomicI32::from_ptr(ptr).compare_exchange(expected, next, SeqCst, SeqCst)
+        .unwrap_or_else(|observed| observed)
+}
+
+unsafe fn increment(*mut i32 ptr) {
+    AtomicI32::from_ptr(ptr).fetch_add(1, SeqCst);
+}
+
+unsafe fn decrement(*mut i32 ptr) {
+    AtomicI32::from_ptr(ptr).fetch_sub(1, SeqCst);
+}
+
+pub const SDL_HINT_WINDOWS_FORCE_SEMAPHORE_KERNEL: [c_char; 35] = unsafe {
+    core::mem::transmute::<
+        [u8; 35],
+        [c_char; 35],
+    >(*b"SDL_WINDOWS_FORCE_SEMAPHORE_KERNEL\0")
+};
+pub const WAIT_OBJECT_0: DWORD = 0;
+static mut SDL_sem_impl_active: SDL_sem_impl_t = SDL_semaphore_impl_t {
+    Create: none(),
+    Destroy: none(),
+    WaitTimeoutNS: none(),
+    Value: none(),
+    Signal: none(),
+};
+static mut pWaitOnAddress: pfnWaitOnAddress = none();
+static mut pWakeByAddressSingle: pfnWakeByAddressSingle = none();
+unsafe extern "C" fn SDL_CreateSemaphore_atom(u32 initial_value) -> *mut SDL_Semaphore {
+    let mut sem: *mut SDL_sem_atom = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_sem_atom>() as usize,
+    ) as *mut SDL_sem_atom;
+    if !sem.is_null() {
+        (*sem).count = initial_value as LONG;
+    }
+    return sem as *mut SDL_Semaphore;
+}
+unsafe extern "C" fn SDL_DestroySemaphore_atom(*mut SDL_Semaphore sem) {
+    SDL_free_REAL(sem as *mut c_void);
+}
+unsafe extern "C" fn SDL_WaitSemaphoreTimeoutNS_atom(
+    *mut SDL_Semaphore _sem,
+    i64 timeoutNS,
+) -> bool {
+    let mut sem: *mut SDL_sem_atom = _sem as *mut SDL_sem_atom;
+    let mut count: LONG = 0;
+    let mut now: int = 0;
+    let mut deadline: int = 0;
+    let mut timeout_eff: DWORD = 0;
+    if sem.is_null() {
+        return true;
+    }
+    if timeoutNS == 0i64 {
+        count = AtomicI32::from_ptr(&raw mut (*sem).count).load(SeqCst);
+        if count == 0 as LONG {
+            return false;
+        }
+        if compare_exchange(
+            &raw mut (*sem).count as *mut c_long,
+            count as c_long - 1i32,
+            count as c_long,
+        ) == count
+        {
+            return true;
+        }
+        return false;
+    }
+    if timeoutNS < 0i64 {
+        loop {
+            count = AtomicI32::from_ptr(&raw mut (*sem).count).load(SeqCst);
+            while count == 0 as LONG {
+                if pWaitOnAddress
+                    .unwrap_or_else(|| abort_process())(
+                    &raw mut (*sem).count as *mut c_void,
+                    &raw mut count as PVOID,
+                    core::mem::size_of::<LONG>() as SIZE_T,
+                    INFINITE as DWORD,
+                ) == 0
+                {
+                    return false;
+                }
+                count = AtomicI32::from_ptr(&raw mut (*sem).count).load(SeqCst);
+            }
+            if compare_exchange(
+                &raw mut (*sem).count as *mut c_long,
+                count as c_long - 1i32,
+                count as c_long,
+            ) == count
+            {
+                return true;
+            }
+        }
+    }
+    now = SDL_GetTicksNS_REAL();
+    deadline = now.wrapping_add(timeoutNS as int);
+    loop {
+        count = AtomicI32::from_ptr(&raw mut (*sem).count).load(SeqCst);
+        while count == 0 as LONG {
+            now = SDL_GetTicksNS_REAL();
+            if deadline > now {
+                timeout_eff = deadline
+                    .wrapping_sub(now)
+                    .wrapping_div(SDL_NS_PER_MS as int) as DWORD;
+            } else {
+                return false
+            }
+            if pWaitOnAddress
+                .unwrap_or_else(|| abort_process())(
+                &raw mut (*sem).count as *mut c_void,
+                &raw mut count as PVOID,
+                core::mem::size_of::<LONG>() as SIZE_T,
+                timeout_eff,
+            ) == 0
+            {
+                return false;
+            }
+            count = AtomicI32::from_ptr(&raw mut (*sem).count).load(SeqCst);
+        }
+        if compare_exchange(
+            &raw mut (*sem).count as *mut c_long,
+            count as c_long - 1i32,
+            count as c_long,
+        ) == count
+        {
+            return true;
+        }
+    };
+}
+unsafe extern "C" fn SDL_GetSemaphoreValue_atom(*mut SDL_Semaphore _sem) -> u32 {
+    let sem: *mut SDL_sem_atom = _sem as *mut SDL_sem_atom;
+    if sem.is_null() {
+        return 0u32;
+    }
+    return AtomicI32::from_ptr(&raw mut (*sem).count).load(SeqCst) as u32;
+}
+unsafe extern "C" fn SDL_SignalSemaphore_atom(*mut SDL_Semaphore _sem) {
+    let mut sem: *mut SDL_sem_atom = _sem as *mut SDL_sem_atom;
+    if sem.is_null() {
+        return;
+    }
+    increment(&raw mut (*sem).count as *mut c_long);
+    pWakeByAddressSingle
+        .unwrap_or_else(|| abort_process())(&raw mut (*sem).count as PVOID);
+}
+static mut SDL_sem_impl_atom: SDL_sem_impl_t = SDL_semaphore_impl_t {
+    Create: some(
+        SDL_CreateSemaphore_atom as unsafe extern "C" fn(u32) -> *mut SDL_Semaphore,
+    ),
+    Destroy: some(SDL_DestroySemaphore_atom as unsafe extern "C" fn(*mut SDL_Semaphore)),
+    WaitTimeoutNS: some(
+        SDL_WaitSemaphoreTimeoutNS_atom
+            as unsafe extern "C" fn(*mut SDL_Semaphore, i64) -> bool,
+    ),
+    Value: some(
+        SDL_GetSemaphoreValue_atom as unsafe extern "C" fn(*mut SDL_Semaphore) -> u32,
+    ),
+    Signal: some(SDL_SignalSemaphore_atom as unsafe extern "C" fn(*mut SDL_Semaphore)),
+};
+unsafe extern "C" fn SDL_CreateSemaphore_kern(u32 initial_value) -> *mut SDL_Semaphore {
+    let mut sem: *mut SDL_sem_kern = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_sem_kern>() as usize,
+    ) as *mut SDL_sem_kern;
+    if !sem.is_null() {
+        (*sem).id = CreateSemaphoreW(
+            core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+            initial_value as LONG,
+            (32i32 * 1024i32) as LONG,
+            core::ptr::null::<WCHAR>(),
+        );
+        (*sem).count = initial_value as LONG;
+        if (*sem).id.is_null() {
+            SDL_SetError_REAL(c"Couldn't create semaphore".as_ptr());
+            SDL_free_REAL(sem as *mut c_void);
+            sem = core::ptr::null_mut::<SDL_sem_kern>();
+        }
+    }
+    return sem as *mut SDL_Semaphore;
+}
+unsafe extern "C" fn SDL_DestroySemaphore_kern(*mut SDL_Semaphore _sem) {
+    let mut sem: *mut SDL_sem_kern = _sem as *mut SDL_sem_kern;
+    if !sem.is_null() {
+        if !(*sem).id.is_null() {
+            CloseHandle((*sem).id);
+            (*sem).id = core::ptr::null_mut::<c_void>();
+        }
+        SDL_free_REAL(sem as *mut c_void);
+    }
+}
+unsafe extern "C" fn SDL_WaitSemaphoreTimeoutNS_kern(
+    *mut SDL_Semaphore _sem,
+    i64 timeoutNS,
+) -> bool {
+    let mut sem: *mut SDL_sem_kern = _sem as *mut SDL_sem_kern;
+    let mut dwMilliseconds: DWORD = 0;
+    if sem.is_null() {
+        return true;
+    }
+    if timeoutNS < 0i64 {
+        dwMilliseconds = INFINITE as DWORD;
+    } else {
+        dwMilliseconds = (timeoutNS / SDL_NS_PER_MS as i64) as DWORD;
+    }
+    match WaitForSingleObjectEx((*sem).id, dwMilliseconds, FALSE) {
+        WAIT_OBJECT_0 => {
+            decrement(&raw mut (*sem).count as *mut c_long);
+            return true;
+        }
+        _ => return false,
+    };
+}
+unsafe extern "C" fn SDL_GetSemaphoreValue_kern(*mut SDL_Semaphore _sem) -> u32 {
+    let sem: *mut SDL_sem_kern = _sem as *mut SDL_sem_kern;
+    if sem.is_null() {
+        return 0u32;
+    }
+    return AtomicI32::from_ptr(&raw mut (*sem).count).load(SeqCst) as u32;
+}
+unsafe extern "C" fn SDL_SignalSemaphore_kern(*mut SDL_Semaphore _sem) {
+    let mut sem: *mut SDL_sem_kern = _sem as *mut SDL_sem_kern;
+    if sem.is_null() {
+        return;
+    }
+    increment(&raw mut (*sem).count as *mut c_long);
+    if ReleaseSemaphore((*sem).id, 1 as LONG, core::ptr::null_mut::<c_long>()) == FALSE {
+        decrement(&raw mut (*sem).count as *mut c_long);
+    }
+}
+static mut SDL_sem_impl_kern: SDL_sem_impl_t = SDL_semaphore_impl_t {
+    Create: some(
+        SDL_CreateSemaphore_kern as unsafe extern "C" fn(u32) -> *mut SDL_Semaphore,
+    ),
+    Destroy: some(SDL_DestroySemaphore_kern as unsafe extern "C" fn(*mut SDL_Semaphore)),
+    WaitTimeoutNS: some(
+        SDL_WaitSemaphoreTimeoutNS_kern
+            as unsafe extern "C" fn(*mut SDL_Semaphore, i64) -> bool,
+    ),
+    Value: some(
+        SDL_GetSemaphoreValue_kern as unsafe extern "C" fn(*mut SDL_Semaphore) -> u32,
+    ),
+    Signal: some(SDL_SignalSemaphore_kern as unsafe extern "C" fn(*mut SDL_Semaphore)),
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateSemaphore_REAL(
+    u32 initial_value,
+) -> *mut SDL_Semaphore {
+    if is_none({ SDL_sem_impl_active.Create }) {
+        let mut r#impl: *const SDL_sem_impl_t = &raw const SDL_sem_impl_kern;
+        if !SDL_GetHintBoolean_REAL(
+            SDL_HINT_WINDOWS_FORCE_SEMAPHORE_KERNEL.as_ptr(),
+            false,
+        ) {
+            let synch120: HMODULE = GetModuleHandleW(
+                wide!("api-ms-win-core-synch-l1-2-0.dll") as LPCWSTR,
+            );
+            if !synch120.is_null() {
+                pWaitOnAddress = core::mem::transmute::<
+                    FARPROC,
+                    pfnWaitOnAddress,
+                >(GetProcAddress(synch120, b"WaitOnAddress\0" as *const u8 as LPCSTR));
+                pWakeByAddressSingle = core::mem::transmute::<
+                    FARPROC,
+                    pfnWakeByAddressSingle,
+                >(
+                    GetProcAddress(
+                        synch120,
+                        b"WakeByAddressSingle\0" as *const u8 as LPCSTR,
+                    ),
+                );
+                if is_some({ pWaitOnAddress }) && is_some({ pWakeByAddressSingle }) {
+                    r#impl = &raw const SDL_sem_impl_atom;
+                }
+            }
+        }
+        memcpy(
+            &raw mut SDL_sem_impl_active as *mut c_void,
+            r#impl as *const c_void,
+            core::mem::size_of::<SDL_sem_impl_t>() as usize,
+        );
+    }
+    return SDL_sem_impl_active
+        .Create
+        .unwrap_or_else(|| abort_process())(initial_value);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroySemaphore_REAL(*mut SDL_Semaphore sem) {
+    SDL_sem_impl_active.Destroy.unwrap_or_else(|| abort_process())(sem);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitSemaphoreTimeoutNS(
+    *mut SDL_Semaphore sem,
+    i64 timeoutNS,
+) -> bool {
+    return SDL_sem_impl_active
+        .WaitTimeoutNS
+        .unwrap_or_else(|| abort_process())(sem, timeoutNS);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetSemaphoreValue_REAL(*mut SDL_Semaphore sem) -> u32 {
+    return SDL_sem_impl_active.Value.unwrap_or_else(|| abort_process())(sem);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SignalSemaphore_REAL(*mut SDL_Semaphore sem) {
+    SDL_sem_impl_active.Signal.unwrap_or_else(|| abort_process())(sem);
+}

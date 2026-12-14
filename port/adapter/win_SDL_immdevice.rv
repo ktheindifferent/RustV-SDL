@@ -1,0 +1,1256 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/windows/SDL_immdevice.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct SDL_PrivateAudioData {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_wcsdup_REAL(*const wchar_t wstr) -> *mut wchar_t;
+    fn SDL_wcscmp_REAL(*const wchar_t str1, *const wchar_t str2) -> c_int;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_AddAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetTicks_REAL() -> int;
+    fn SDL_Delay_REAL(u32 ms);
+    fn WIN_SetErrorFromHRESULT(*const c_char prefix, HRESULT hr) -> bool;
+    fn WIN_CoInitialize() -> HRESULT;
+    fn WIN_CoUninitialize();
+    fn WIN_IsWindowsVistaOrGreater() -> BOOL;
+    fn WIN_IsEqualIID(*const IID a, *const IID b) -> BOOL;
+    fn SDL_WaveFormatExToSDLFormat(*mut WAVEFORMATEX waveformat) -> SDL_AudioFormat;
+    static IID_IUnknown: GUID;
+    fn CoCreateInstance(
+        *const IID rclsid,
+        LPUNKNOWN pUnkOuter,
+        DWORD dwClsContext,
+        *const IID riid,
+        *mut LPVOID ppv,
+    ) -> HRESULT;
+    fn CLSIDFromString(LPCOLESTR lpsz, LPCLSID pclsid) -> HRESULT;
+    fn PropVariantClear(*mut PROPVARIANT pvar) -> HRESULT;
+    fn CoTaskMemFree(LPVOID pv);
+    fn SDL_AddAudioDevice(
+        bool recording,
+        *const c_char name,
+        *const SDL_AudioSpec spec,
+        *mut c_void handle,
+    ) -> *mut SDL_AudioDevice;
+    fn SDL_AudioDeviceDisconnected(*mut SDL_AudioDevice device);
+    fn SDL_DefaultAudioDeviceChanged(*mut SDL_AudioDevice new_default_device);
+    fn SDL_FindPhysicalAudioDeviceByCallback(
+        option<
+            unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void) -> bool,
+        > callback,
+        *mut c_void userdata,
+    ) -> *mut SDL_AudioDevice;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioStream {
+    pub *mut SDL_Mutex lock,
+    pub SDL_PropertiesID props,
+    pub SDL_AudioStreamCallback get_callback,
+    pub *mut c_void get_callback_userdata,
+    pub SDL_AudioStreamCallback put_callback,
+    pub *mut c_void put_callback_userdata,
+    pub SDL_AudioSpec src_spec,
+    pub SDL_AudioSpec dst_spec,
+    pub *mut c_int src_chmap,
+    pub *mut c_int dst_chmap,
+    pub c_float freq_ratio,
+    pub c_float gain,
+    pub *mut SDL_AudioQueue queue,
+    pub SDL_AudioSpec input_spec,
+    pub *mut c_int input_chmap,
+    pub [c_int; 8] input_chmap_storage,
+    pub i64 resample_offset,
+    pub *mut u8 work_buffer,
+    pub usize work_buffer_allocation,
+    pub bool simplified,
+    pub *mut SDL_LogicalAudioDevice bound_device,
+    pub *mut SDL_AudioStream next_binding,
+    pub *mut SDL_AudioStream prev_binding,
+    pub *mut SDL_AudioStream prev,
+    pub *mut SDL_AudioStream next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_LogicalAudioDevice {
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut SDL_AudioDevice physical_device,
+    pub SDL_AtomicInt paused,
+    pub c_float gain,
+    pub *mut SDL_AudioStream bound_streams,
+    pub bool opened_as_default,
+    pub bool simplified,
+    pub SDL_AudioPostmixCallback postmix,
+    pub *mut c_void postmix_userdata,
+    pub *mut SDL_LogicalAudioDevice next,
+    pub *mut SDL_LogicalAudioDevice prev,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDevice {
+    pub *mut SDL_Mutex lock,
+    pub *mut SDL_Condition close_cond,
+    pub SDL_AtomicInt refcount,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub *mut c_char name,
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut c_void handle,
+    pub SDL_AudioSpec spec,
+    pub c_int buffer_size,
+    pub *mut c_int chmap,
+    pub SDL_AudioSpec default_spec,
+    pub c_int sample_frames,
+    pub c_int silence_value,
+    pub SDL_AtomicInt shutdown,
+    pub SDL_AtomicInt zombie,
+    pub bool recording,
+    pub bool simple_copy,
+    pub *mut u8 work_buffer,
+    pub *mut u8 mix_buffer,
+    pub *mut c_float postmix_buffer,
+    pub c_int work_buffer_size,
+    pub *mut SDL_Thread thread,
+    pub bool currently_opened,
+    pub *mut SDL_PrivateAudioData hidden,
+    pub *mut SDL_LogicalAudioDevice logical_devices,
+}
+pub type SDL_AudioStreamCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut SDL_AudioStream, c_int, c_int),
+>;
+pub type LPCLSID = *mut CLSID;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMMNotificationClient {
+    pub *mut IMMNotificationClientVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMMNotificationClientVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMNotificationClient,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IMMNotificationClient) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IMMNotificationClient) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IMMNotificationClient, LPCWSTR, DWORD) -> HRESULT,
+    > OnDeviceStateChanged,
+    pub option<
+        unsafe extern "C" fn(*mut IMMNotificationClient, LPCWSTR) -> HRESULT,
+    > OnDeviceAdded,
+    pub option<
+        unsafe extern "C" fn(*mut IMMNotificationClient, LPCWSTR) -> HRESULT,
+    > OnDeviceRemoved,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMNotificationClient,
+            EDataFlow,
+            ERole,
+            LPCWSTR,
+        ) -> HRESULT,
+    > OnDefaultDeviceChanged,
+    pub option<
+        unsafe extern "C" fn(*mut IMMNotificationClient, LPCWSTR, PROPERTYKEY) -> HRESULT,
+    > OnPropertyValueChanged,
+}
+pub type ERole = _ERole;
+pub type _ERole = c_uint;
+pub const eConsole: _ERole = 0;
+pub type EDataFlow = _EDataFlow;
+pub type _EDataFlow = c_uint;
+pub const eCapture: _EDataFlow = 1;
+pub const eRender: _EDataFlow = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMMDeviceCollection {
+    pub *mut IMMDeviceCollectionVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMMDeviceCollectionVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMDeviceCollection,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IMMDeviceCollection) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IMMDeviceCollection) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IMMDeviceCollection, *mut UINT) -> HRESULT,
+    > GetCount,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMDeviceCollection,
+            UINT,
+            *mut *mut IMMDevice,
+        ) -> HRESULT,
+    > Item,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMMEndpoint {
+    pub *mut IMMEndpointVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMMEndpointVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IMMEndpoint, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IMMEndpoint) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IMMEndpoint) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IMMEndpoint, *mut EDataFlow) -> HRESULT,
+    > GetDataFlow,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMMDeviceEnumerator {
+    pub *mut IMMDeviceEnumeratorVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMMDeviceEnumeratorVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMDeviceEnumerator,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IMMDeviceEnumerator) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IMMDeviceEnumerator) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMDeviceEnumerator,
+            EDataFlow,
+            DWORD,
+            *mut *mut IMMDeviceCollection,
+        ) -> HRESULT,
+    > EnumAudioEndpoints,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMDeviceEnumerator,
+            EDataFlow,
+            ERole,
+            *mut *mut IMMDevice,
+        ) -> HRESULT,
+    > GetDefaultAudioEndpoint,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMDeviceEnumerator,
+            LPCWSTR,
+            *mut *mut IMMDevice,
+        ) -> HRESULT,
+    > GetDevice,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMDeviceEnumerator,
+            *mut IMMNotificationClient,
+        ) -> HRESULT,
+    > RegisterEndpointNotificationCallback,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IMMDeviceEnumerator,
+            *mut IMMNotificationClient,
+        ) -> HRESULT,
+    > UnregisterEndpointNotificationCallback,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_IMMDevice_callbacks {
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> audio_device_disconnected,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> default_audio_device_changed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDLMMNotificationClient {
+    pub *const IMMNotificationClientVtbl lpVtbl,
+    pub SDL_AtomicInt refcount,
+    pub SDL_AudioFormat force_format,
+    pub bool supports_recording_playback_devices,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_IMMDevice_HandleData {
+    pub LPWSTR immdevice_id,
+    pub GUID directsound_guid,
+}
+pub const FACILITY_WIN32: c_int = 7i32;
+pub const DEVICE_STATE_ACTIVE: c_int = 0x1i32;
+static mut SDL_IMMDevice_role: ERole = eConsole;
+static mut enumerator: *mut IMMDeviceEnumerator = core::ptr::null::<
+    IMMDeviceEnumerator,
+>() as *mut IMMDeviceEnumerator;
+static mut immcallbacks: SDL_IMMDevice_callbacks = SDL_IMMDevice_callbacks {
+    audio_device_disconnected: none(),
+    default_audio_device_changed: none(),
+};
+static mut SDL_CLSID_MMDeviceEnumerator: CLSID = _GUID {
+    Data1: 0xbcde0395u32,
+    Data2: 0xe52fu16,
+    Data3: 0x467cu16,
+    Data4: [
+        0x8ei32 as c_uchar,
+        0x3di32 as c_uchar,
+        0xc4i32 as c_uchar,
+        0x57i32 as c_uchar,
+        0x92i32 as c_uchar,
+        0x91i32 as c_uchar,
+        0x69i32 as c_uchar,
+        0x2ei32 as c_uchar,
+    ],
+};
+static mut SDL_IID_IMMDeviceEnumerator: IID = _GUID {
+    Data1: 0xa95664d2u32,
+    Data2: 0x9614u16,
+    Data3: 0x4f35u16,
+    Data4: [
+        0xa7i32 as c_uchar,
+        0x46i32 as c_uchar,
+        0xdei32 as c_uchar,
+        0x8di32 as c_uchar,
+        0xb6i32 as c_uchar,
+        0x36i32 as c_uchar,
+        0x17i32 as c_uchar,
+        0xe6i32 as c_uchar,
+    ],
+};
+static mut SDL_IID_IMMNotificationClient: IID = _GUID {
+    Data1: 0x7991eec9u32,
+    Data2: 0x7e89u16,
+    Data3: 0x4d85u16,
+    Data4: [
+        0x83i32 as c_uchar,
+        0x90i32 as c_uchar,
+        0x6ci32 as c_uchar,
+        0x70i32 as c_uchar,
+        0x3ci32 as c_uchar,
+        0xeci32 as c_uchar,
+        0x60i32 as c_uchar,
+        0xc0i32 as c_uchar,
+    ],
+};
+static mut SDL_IID_IMMEndpoint: IID = _GUID {
+    Data1: 0x1be09788u32,
+    Data2: 0x6894u16,
+    Data3: 0x4089u16,
+    Data4: [
+        0x85i32 as c_uchar,
+        0x86i32 as c_uchar,
+        0x9ai32 as c_uchar,
+        0x2ai32 as c_uchar,
+        0x6ci32 as c_uchar,
+        0x26i32 as c_uchar,
+        0x5ai32 as c_uchar,
+        0xc5i32 as c_uchar,
+    ],
+};
+static mut SDL_PKEY_Device_FriendlyName: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0xa45c254eu32,
+        Data2: 0xdf1cu16,
+        Data3: 0x4efdu16,
+        Data4: [
+            0x80i32 as c_uchar,
+            0x20i32 as c_uchar,
+            0x67i32 as c_uchar,
+            0xd1i32 as c_uchar,
+            0x46i32 as c_uchar,
+            0xa8i32 as c_uchar,
+            0x50i32 as c_uchar,
+            0xe0i32 as c_uchar,
+        ],
+    },
+    pid: 14 as DWORD,
+};
+static mut SDL_PKEY_AudioEngine_DeviceFormat: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0xf19f064du32,
+        Data2: 0x82cu16,
+        Data3: 0x4e27u16,
+        Data4: [
+            0xbci32 as c_uchar,
+            0x73i32 as c_uchar,
+            0x68i32 as c_uchar,
+            0x82i32 as c_uchar,
+            0xa1i32 as c_uchar,
+            0xbbi32 as c_uchar,
+            0x8ei32 as c_uchar,
+            0x4ci32 as c_uchar,
+        ],
+    },
+    pid: 0 as DWORD,
+};
+static mut SDL_PKEY_AudioEndpoint_GUID: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0x1da5d803u32,
+        Data2: 0xd492u16,
+        Data3: 0x4eddu16,
+        Data4: [
+            0x8ci32 as c_uchar,
+            0x23i32 as c_uchar,
+            0xe0i32 as c_uchar,
+            0xc0i32 as c_uchar,
+            0xffi32 as c_uchar,
+            0xeei32 as c_uchar,
+            0x7fi32 as c_uchar,
+            0xei32 as c_uchar,
+        ],
+    },
+    pid: 4 as DWORD,
+};
+unsafe extern "C" fn FindByDevIDCallback(
+    *mut SDL_AudioDevice device,
+    *mut c_void userdata,
+) -> bool {
+    let devid: LPCWSTR = userdata as LPCWSTR;
+    if !devid.is_null() && !device.is_null() && !(*device).handle.is_null() {
+        let handle: *const SDL_IMMDevice_HandleData = (*device).handle
+            as *const SDL_IMMDevice_HandleData;
+        if !(*handle).immdevice_id.is_null()
+            && SDL_wcscmp_REAL(
+                (*handle).immdevice_id as *const wchar_t,
+                devid as *const wchar_t,
+            ) == 0i32
+        {
+            return true;
+        }
+    }
+    return false;
+}
+unsafe extern "C" fn SDL_IMMDevice_FindByDevID(LPCWSTR devid) -> *mut SDL_AudioDevice {
+    return SDL_FindPhysicalAudioDeviceByCallback(
+        some(
+            FindByDevIDCallback
+                as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void) -> bool,
+        ),
+        devid as *mut c_void,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IMMDevice_GetDirectSoundGUID(
+    mut *mut SDL_AudioDevice device,
+) -> LPGUID {
+    return if !device.is_null() && !(*device).handle.is_null() {
+        &raw mut (*((*device).handle as *mut SDL_IMMDevice_HandleData)).directsound_guid
+    } else {
+        core::ptr::null_mut::<GUID>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IMMDevice_GetDevID(
+    *mut SDL_AudioDevice device,
+) -> LPCWSTR {
+    return (if !device.is_null() && !(*device).handle.is_null() {
+        (*((*device).handle as *const SDL_IMMDevice_HandleData)).immdevice_id
+    } else {
+        core::ptr::null_mut::<WCHAR>()
+    }) as LPCWSTR;
+}
+unsafe extern "C" fn GetMMDeviceInfo(
+    *mut IMMDevice device,
+    mut *mut *mut c_char utf8dev,
+    *mut WAVEFORMATEXTENSIBLE fmt,
+    *mut GUID guid,
+) {
+    let mut props: *mut IPropertyStore = core::ptr::null_mut::<IPropertyStore>();
+    *utf8dev = core::ptr::null_mut::<c_char>();
+    memset(
+        fmt as *mut c_void,
+        0i32,
+        core::mem::size_of::<WAVEFORMATEXTENSIBLE>() as usize,
+    );
+    if (*(*device).lpVtbl)
+        .OpenPropertyStore
+        .unwrap_or_else(|| abort_process())(device, 0 as DWORD, &raw mut props)
+        >= 0 as HRESULT
+    {
+        let mut var: PROPVARIANT = tagPROPVARIANT {
+            c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed {
+                c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed {
+                    vt: 0,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed {
+                        cVal: 0,
+                    },
+                },
+            },
+        };
+        memset(
+            &raw mut var as *mut c_void,
+            0i32,
+            core::mem::size_of::<PROPVARIANT>() as usize,
+        );
+        if (*(*props).lpVtbl)
+            .GetValue
+            .unwrap_or_else(|| abort_process())(
+            props,
+            &raw const SDL_PKEY_Device_FriendlyName,
+            &raw mut var,
+        ) >= 0 as HRESULT
+        {
+            *utf8dev = SDL_iconv_string_REAL(
+                c"UTF-8".as_ptr(),
+                c"UTF-16LE".as_ptr(),
+                var.c2rust_unnamed.c2rust_unnamed.c2rust_unnamed.pwszVal
+                    as *const c_char,
+                SDL_wcslen_REAL(
+                        var.c2rust_unnamed.c2rust_unnamed.c2rust_unnamed.pwszVal
+                            as *const wchar_t,
+                    )
+                    .wrapping_add(1usize)
+                    .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+            );
+        }
+        PropVariantClear(&raw mut var);
+        if (*(*props).lpVtbl)
+            .GetValue
+            .unwrap_or_else(|| abort_process())(
+            props,
+            &raw const SDL_PKEY_AudioEngine_DeviceFormat,
+            &raw mut var,
+        ) >= 0 as HRESULT
+        {
+            memcpy(
+                fmt as *mut c_void,
+                var.c2rust_unnamed.c2rust_unnamed.c2rust_unnamed.blob.pBlobData
+                    as *const c_void,
+                if (var.c2rust_unnamed.c2rust_unnamed.c2rust_unnamed.blob.cbSize
+                    as usize) < core::mem::size_of::<WAVEFORMATEXTENSIBLE>() as usize
+                {
+                    var.c2rust_unnamed.c2rust_unnamed.c2rust_unnamed.blob.cbSize as usize
+                } else {
+                    core::mem::size_of::<WAVEFORMATEXTENSIBLE>() as usize
+                },
+            );
+        }
+        PropVariantClear(&raw mut var);
+        if (*(*props).lpVtbl)
+            .GetValue
+            .unwrap_or_else(|| abort_process())(
+            props,
+            &raw const SDL_PKEY_AudioEndpoint_GUID,
+            &raw mut var,
+        ) >= 0 as HRESULT
+        {
+            CLSIDFromString(
+                var.c2rust_unnamed.c2rust_unnamed.c2rust_unnamed.pwszVal as LPCOLESTR,
+                guid as LPCLSID,
+            );
+        }
+        PropVariantClear(&raw mut var);
+        (*(*props).lpVtbl).Release.unwrap_or_else(|| abort_process())(props);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IMMDevice_FreeDeviceHandle(
+    mut *mut SDL_AudioDevice device,
+) {
+    if !device.is_null() && !(*device).handle.is_null() {
+        let mut handle: *mut SDL_IMMDevice_HandleData = (*device).handle
+            as *mut SDL_IMMDevice_HandleData;
+        SDL_free_REAL((*handle).immdevice_id as *mut c_void);
+        SDL_free_REAL(handle as *mut c_void);
+        (*device).handle = NULL;
+    }
+}
+unsafe extern "C" fn SDL_IMMDevice_Add(
+    bool recording,
+    *const c_char devname,
+    *mut WAVEFORMATEXTENSIBLE fmt,
+    LPCWSTR devid,
+    *mut GUID dsoundguid,
+    SDL_AudioFormat force_format,
+    bool supports_recording_playback_devices,
+) -> *mut SDL_AudioDevice {
+    if devname.is_null() {
+        return core::ptr::null_mut::<SDL_AudioDevice>();
+    }
+    let mut device: *mut SDL_AudioDevice = SDL_IMMDevice_FindByDevID(devid);
+    if !device.is_null() {
+        if SDL_GetAtomicInt_REAL(&raw mut (*device).zombie) != 0 {
+            let mut handle: *mut SDL_IMMDevice_HandleData = (*device).handle
+                as *mut SDL_IMMDevice_HandleData;
+            SDL_free_REAL((*handle).immdevice_id as *mut c_void);
+            (*handle).immdevice_id = core::ptr::null_mut::<WCHAR>();
+            device = core::ptr::null_mut::<SDL_AudioDevice>();
+        }
+    }
+    if device.is_null() {
+        let mut handle_0: *mut SDL_IMMDevice_HandleData = SDL_calloc_REAL(
+            1usize,
+            core::mem::size_of::<SDL_IMMDevice_HandleData>() as usize,
+        ) as *mut SDL_IMMDevice_HandleData;
+        if handle_0.is_null() {
+            return core::ptr::null_mut::<SDL_AudioDevice>();
+        }
+        (*handle_0).immdevice_id = SDL_wcsdup_REAL(devid as *const wchar_t) as LPWSTR;
+        if (*handle_0).immdevice_id.is_null() {
+            SDL_free_REAL(handle_0 as *mut c_void);
+            return core::ptr::null_mut::<SDL_AudioDevice>();
+        }
+        memcpy(
+            &raw mut (*handle_0).directsound_guid as *mut c_void,
+            dsoundguid as *const c_void,
+            core::mem::size_of::<GUID>() as usize,
+        );
+        let mut spec: SDL_AudioSpec = SDL_AudioSpec {
+            format: SDL_AUDIO_UNKNOWN,
+            channels: 0,
+            freq: 0,
+        };
+        memset(
+            &raw mut spec as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_AudioSpec>() as usize,
+        );
+        spec.channels = (*fmt).Format.nChannels as u8 as c_int;
+        spec.freq = (*fmt).Format.nSamplesPerSec as c_int;
+        spec.format = (if force_format as c_uint != SDL_AUDIO_UNKNOWN as c_int as c_uint
+        {
+            force_format as c_uint
+        } else {
+            SDL_WaveFormatExToSDLFormat(fmt as *mut WAVEFORMATEX) as c_uint
+        }) as SDL_AudioFormat;
+        device = SDL_AddAudioDevice(
+            recording,
+            devname,
+            &raw mut spec,
+            handle_0 as *mut c_void,
+        );
+        if !recording && supports_recording_playback_devices as c_int != 0 {
+            let mut recording_handle: *mut SDL_IMMDevice_HandleData = SDL_malloc_REAL(
+                core::mem::size_of::<SDL_IMMDevice_HandleData>() as usize,
+            ) as *mut SDL_IMMDevice_HandleData;
+            if recording_handle.is_null() {
+                return core::ptr::null_mut::<SDL_AudioDevice>();
+            }
+            (*recording_handle).immdevice_id = SDL_wcsdup_REAL(devid as *const wchar_t)
+                as LPWSTR;
+            if (*recording_handle).immdevice_id.is_null() {
+                SDL_free_REAL(recording_handle as *mut c_void);
+                return core::ptr::null_mut::<SDL_AudioDevice>();
+            }
+            memcpy(
+                &raw mut (*recording_handle).directsound_guid as *mut c_void,
+                dsoundguid as *const c_void,
+                core::mem::size_of::<GUID>() as usize,
+            );
+            if SDL_AddAudioDevice(
+                    true,
+                    devname,
+                    &raw mut spec,
+                    recording_handle as *mut c_void,
+                )
+                .is_null()
+            {
+                SDL_free_REAL((*recording_handle).immdevice_id as *mut c_void);
+                SDL_free_REAL(recording_handle as *mut c_void);
+            }
+        }
+        if device.is_null() {
+            SDL_free_REAL((*handle_0).immdevice_id as *mut c_void);
+            SDL_free_REAL(handle_0 as *mut c_void);
+        }
+    }
+    return device;
+}
+unsafe extern "C" fn SDLMMNotificationClient_QueryInterface(
+    *mut IMMNotificationClient client,
+    *const IID iid,
+    mut *mut *mut c_void ppv,
+) -> HRESULT {
+    if WIN_IsEqualIID(iid, &raw const IID_IUnknown) != 0
+        || WIN_IsEqualIID(iid, &raw const SDL_IID_IMMNotificationClient) != 0
+    {
+        *ppv = client as *mut c_void;
+        (*(*client).lpVtbl).AddRef.unwrap_or_else(|| abort_process())(client);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+unsafe extern "C" fn SDLMMNotificationClient_AddRef(
+    *mut IMMNotificationClient iclient,
+) -> ULONG {
+    let mut client: *mut SDLMMNotificationClient = iclient
+        as *mut SDLMMNotificationClient;
+    return (SDL_AddAtomicInt_REAL(&raw mut (*client).refcount, 1i32) + 1i32) as ULONG;
+}
+unsafe extern "C" fn SDLMMNotificationClient_Release(
+    *mut IMMNotificationClient iclient,
+) -> ULONG {
+    let mut client: *mut SDLMMNotificationClient = iclient
+        as *mut SDLMMNotificationClient;
+    let rc: ULONG = (SDL_AddAtomicInt_REAL(&raw mut (*client).refcount, -(1i32)) == 1i32)
+        as c_int as ULONG;
+    if rc == 0 as ULONG {
+        SDL_SetAtomicInt_REAL(&raw mut (*client).refcount, 0i32);
+        return 0 as ULONG;
+    }
+    return rc.wrapping_sub(1 as ULONG);
+}
+unsafe extern "C" fn SDLMMNotificationClient_OnDefaultDeviceChanged(
+    *mut IMMNotificationClient iclient,
+    EDataFlow flow,
+    ERole role,
+    LPCWSTR pwstrDeviceId,
+) -> HRESULT {
+    if role as c_uint == SDL_IMMDevice_role as c_uint {
+        immcallbacks
+            .default_audio_device_changed
+            .unwrap_or_else(|| abort_process())(
+            SDL_IMMDevice_FindByDevID(pwstrDeviceId) as *mut SDL_AudioDevice,
+        );
+    }
+    return S_OK;
+}
+unsafe extern "C" fn SDLMMNotificationClient_OnDeviceAdded(
+    *mut IMMNotificationClient iclient,
+    LPCWSTR pwstrDeviceId,
+) -> HRESULT {
+    return S_OK;
+}
+unsafe extern "C" fn SDLMMNotificationClient_OnDeviceRemoved(
+    *mut IMMNotificationClient iclient,
+    LPCWSTR pwstrDeviceId,
+) -> HRESULT {
+    return S_OK;
+}
+unsafe extern "C" fn SDLMMNotificationClient_OnDeviceStateChanged(
+    *mut IMMNotificationClient iclient,
+    LPCWSTR pwstrDeviceId,
+    DWORD dwNewState,
+) -> HRESULT {
+    let client: *mut SDLMMNotificationClient = iclient as *mut SDLMMNotificationClient;
+    let mut device: *mut IMMDevice = core::ptr::null_mut::<IMMDevice>();
+    if (*(*enumerator).lpVtbl)
+        .GetDevice
+        .unwrap_or_else(|| abort_process())(
+        enumerator,
+        pwstrDeviceId,
+        &raw mut device,
+    ) >= 0 as HRESULT
+    {
+        let mut endpoint: *mut IMMEndpoint = core::ptr::null_mut::<IMMEndpoint>();
+        if (*(*device).lpVtbl)
+            .QueryInterface
+            .unwrap_or_else(|| abort_process())(
+            device,
+            &raw const SDL_IID_IMMEndpoint,
+            &raw mut endpoint as *mut *mut c_void,
+        ) >= 0 as HRESULT
+        {
+            let mut flow: EDataFlow = eRender;
+            if (*(*endpoint).lpVtbl)
+                .GetDataFlow
+                .unwrap_or_else(|| abort_process())(endpoint, &raw mut flow)
+                >= 0 as HRESULT
+            {
+                let recording: bool = flow as c_uint == eCapture as c_int as c_uint;
+                if dwNewState == DEVICE_STATE_ACTIVE as DWORD {
+                    let mut utf8dev: *mut c_char = core::ptr::null_mut::<c_char>();
+                    let mut fmt: WAVEFORMATEXTENSIBLE = WAVEFORMATEXTENSIBLE {
+                        Format: tWAVEFORMATEX {
+                            wFormatTag: 0,
+                            nChannels: 0,
+                            nSamplesPerSec: 0,
+                            nAvgBytesPerSec: 0,
+                            nBlockAlign: 0,
+                            wBitsPerSample: 0,
+                            cbSize: 0,
+                        },
+                        Samples: WAVEFORMATEXTENSIBLE_Samples {
+                            wValidBitsPerSample: 0,
+                        },
+                        dwChannelMask: 0,
+                        SubFormat: _GUID {
+                            Data1: 0,
+                            Data2: 0,
+                            Data3: 0,
+                            Data4: [0; 8],
+                        },
+                    };
+                    let mut dsoundguid: GUID = _GUID {
+                        Data1: 0,
+                        Data2: 0,
+                        Data3: 0,
+                        Data4: [0; 8],
+                    };
+                    GetMMDeviceInfo(
+                        device,
+                        &raw mut utf8dev,
+                        &raw mut fmt,
+                        &raw mut dsoundguid,
+                    );
+                    if !utf8dev.is_null() {
+                        SDL_IMMDevice_Add(
+                            recording,
+                            utf8dev,
+                            &raw mut fmt,
+                            pwstrDeviceId,
+                            &raw mut dsoundguid,
+                            (*client).force_format,
+                            (*client).supports_recording_playback_devices,
+                        );
+                        SDL_free_REAL(utf8dev as *mut c_void);
+                    }
+                } else {
+                    immcallbacks
+                        .audio_device_disconnected
+                        .unwrap_or_else(|| abort_process())(
+                        SDL_IMMDevice_FindByDevID(pwstrDeviceId) as *mut SDL_AudioDevice,
+                    );
+                }
+            }
+            (*(*endpoint).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())(endpoint);
+        }
+        (*(*device).lpVtbl).Release.unwrap_or_else(|| abort_process())(device);
+    }
+    return S_OK;
+}
+unsafe extern "C" fn SDLMMNotificationClient_OnPropertyValueChanged(
+    *mut IMMNotificationClient client,
+    LPCWSTR pwstrDeviceId,
+    PROPERTYKEY key,
+) -> HRESULT {
+    return S_OK;
+}
+static mut notification_client_vtbl: IMMNotificationClientVtbl = unsafe {
+    IMMNotificationClientVtbl {
+        QueryInterface: some(
+            SDLMMNotificationClient_QueryInterface
+                as unsafe extern "C" fn(
+                    *mut IMMNotificationClient,
+                    *const IID,
+                    *mut *mut c_void,
+                ) -> HRESULT,
+        ),
+        AddRef: some(
+            SDLMMNotificationClient_AddRef
+                as unsafe extern "C" fn(*mut IMMNotificationClient) -> ULONG,
+        ),
+        Release: some(
+            SDLMMNotificationClient_Release
+                as unsafe extern "C" fn(*mut IMMNotificationClient) -> ULONG,
+        ),
+        OnDeviceStateChanged: some(
+            SDLMMNotificationClient_OnDeviceStateChanged
+                as unsafe extern "C" fn(
+                    *mut IMMNotificationClient,
+                    LPCWSTR,
+                    DWORD,
+                ) -> HRESULT,
+        ),
+        OnDeviceAdded: some(
+            SDLMMNotificationClient_OnDeviceAdded
+                as unsafe extern "C" fn(*mut IMMNotificationClient, LPCWSTR) -> HRESULT,
+        ),
+        OnDeviceRemoved: some(
+            SDLMMNotificationClient_OnDeviceRemoved
+                as unsafe extern "C" fn(*mut IMMNotificationClient, LPCWSTR) -> HRESULT,
+        ),
+        OnDefaultDeviceChanged: some(
+            SDLMMNotificationClient_OnDefaultDeviceChanged
+                as unsafe extern "C" fn(
+                    *mut IMMNotificationClient,
+                    EDataFlow,
+                    ERole,
+                    LPCWSTR,
+                ) -> HRESULT,
+        ),
+        OnPropertyValueChanged: some(
+            SDLMMNotificationClient_OnPropertyValueChanged
+                as unsafe extern "C" fn(
+                    *mut IMMNotificationClient,
+                    LPCWSTR,
+                    PROPERTYKEY,
+                ) -> HRESULT,
+        ),
+    }
+};
+static mut notification_client: SDLMMNotificationClient = unsafe {
+    SDLMMNotificationClient {
+        lpVtbl: &raw const notification_client_vtbl,
+        refcount: SDL_AtomicInt { value: 1i32 },
+        force_format: SDL_AUDIO_UNKNOWN,
+        supports_recording_playback_devices: false,
+    }
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IMMDevice_Init(
+    *const SDL_IMMDevice_callbacks callbacks,
+) -> bool {
+    let mut ret: HRESULT = 0;
+    if WIN_IsWindowsVistaOrGreater() == 0 {
+        return SDL_SetError_REAL(
+            c"IMMDevice support requires Windows Vista or later".as_ptr(),
+        );
+    }
+    if WIN_CoInitialize() < 0 as HRESULT {
+        return SDL_SetError_REAL(c"IMMDevice: CoInitialize() failed".as_ptr());
+    }
+    ret = CoCreateInstance(
+        &raw const SDL_CLSID_MMDeviceEnumerator,
+        core::ptr::null_mut::<IUnknown>(),
+        CLSCTX_INPROC_SERVER as c_int as DWORD,
+        &raw const SDL_IID_IMMDeviceEnumerator,
+        &raw mut enumerator as *mut LPVOID,
+    );
+    if ret < 0 as HRESULT {
+        WIN_CoUninitialize();
+        return WIN_SetErrorFromHRESULT(
+            c"IMMDevice CoCreateInstance(MMDeviceEnumerator)".as_ptr(),
+            ret,
+        );
+    }
+    if !callbacks.is_null() {
+        memcpy(
+            &raw mut immcallbacks as *mut c_void,
+            callbacks as *const c_void,
+            core::mem::size_of::<SDL_IMMDevice_callbacks>() as usize,
+        );
+    } else {
+        memset(
+            &raw mut immcallbacks as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_IMMDevice_callbacks>() as usize,
+        );
+    }
+    if is_none({ immcallbacks.audio_device_disconnected }) {
+        immcallbacks.audio_device_disconnected = some(
+            SDL_AudioDeviceDisconnected as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    }
+    if is_none({ immcallbacks.default_audio_device_changed }) {
+        immcallbacks.default_audio_device_changed = some(
+            SDL_DefaultAudioDeviceChanged as unsafe extern "C" fn(*mut SDL_AudioDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IMMDevice_Quit() {
+    if !{ enumerator }.is_null() {
+        (*(*enumerator).lpVtbl)
+            .UnregisterEndpointNotificationCallback
+            .unwrap_or_else(|| abort_process())(
+            enumerator,
+            &raw mut notification_client as *mut IMMNotificationClient,
+        );
+        (*(*enumerator).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(enumerator);
+        enumerator = core::ptr::null_mut::<IMMDeviceEnumerator>();
+    }
+    memset(
+        &raw mut immcallbacks as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_IMMDevice_callbacks>() as usize,
+    );
+    WIN_CoUninitialize();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IMMDevice_Get(
+    *mut SDL_AudioDevice device,
+    *mut *mut IMMDevice immdevice,
+    bool recording,
+) -> bool {
+    let timeout: int = (SDL_GetTicks_REAL() as int).wrapping_add(8000u64);
+    let devid: LPCWSTR = SDL_IMMDevice_GetDevID(device);
+    let mut ret: HRESULT = 0;
+    loop {
+        ret = (*(*enumerator).lpVtbl)
+            .GetDevice
+            .unwrap_or_else(|| abort_process())(enumerator, devid, immdevice);
+        if !(ret
+            == (if 1168i32 <= 0 as HRESULT {
+                1168i32
+            } else {
+                ((1168i32 & 0xffffi32 | (FACILITY_WIN32 << 16i32) as c_long) as c_ulong
+                    | 0x80000000u32) as HRESULT
+            }))
+        {
+            break;
+        }
+        let now: int = SDL_GetTicks_REAL() as int;
+        if !(timeout > now) {
+            break;
+        }
+        let ticksleft: int = timeout.wrapping_sub(now);
+        SDL_Delay_REAL((if ticksleft < 300u64 { ticksleft } else { 300u64 }) as u32);
+    }
+    if !(ret >= 0 as HRESULT) {
+        return WIN_SetErrorFromHRESULT(
+            c"WASAPI can't find requested audio endpoint".as_ptr(),
+            ret,
+        );
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IMMDevice_GetIsCapture(*mut IMMDevice device) -> bool {
+    let mut iscapture: bool = false;
+    let mut endpoint: *mut IMMEndpoint = core::ptr::null_mut::<IMMEndpoint>();
+    if (*(*device).lpVtbl)
+        .QueryInterface
+        .unwrap_or_else(|| abort_process())(
+        device,
+        &raw const SDL_IID_IMMEndpoint,
+        &raw mut endpoint as *mut *mut c_void,
+    ) >= 0 as HRESULT
+    {
+        let mut flow: EDataFlow = eRender;
+        if (*(*endpoint).lpVtbl)
+            .GetDataFlow
+            .unwrap_or_else(|| abort_process())(endpoint, &raw mut flow)
+            >= 0 as HRESULT
+        {
+            iscapture = flow as c_uint == eCapture as c_int as c_uint;
+        }
+    }
+    (*(*endpoint).lpVtbl).Release.unwrap_or_else(|| abort_process())(endpoint);
+    return iscapture;
+}
+unsafe extern "C" fn EnumerateEndpointsForFlow(
+    bool recording,
+    mut *mut *mut SDL_AudioDevice default_device,
+    SDL_AudioFormat force_format,
+    bool supports_recording_playback_devices,
+) {
+    let mut collection: *mut IMMDeviceCollection = core::ptr::null_mut::<
+        IMMDeviceCollection,
+    >();
+    if (*(*enumerator).lpVtbl)
+        .EnumAudioEndpoints
+        .unwrap_or_else(|| abort_process())(
+        enumerator,
+        (if recording as c_int != 0 { eCapture as c_int } else { eRender as c_int })
+            as EDataFlow,
+        0x1 as DWORD,
+        &raw mut collection,
+    ) < 0 as HRESULT
+    {
+        return;
+    }
+    let mut total: UINT = 0 as UINT;
+    if (*(*collection).lpVtbl)
+        .GetCount
+        .unwrap_or_else(|| abort_process())(collection, &raw mut total)
+        < 0 as HRESULT
+    {
+        (*(*collection).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(collection);
+        return;
+    }
+    let mut default_devid: LPWSTR = core::ptr::null_mut::<WCHAR>();
+    if !default_device.is_null() {
+        let mut default_immdevice: *mut IMMDevice = core::ptr::null_mut::<IMMDevice>();
+        let dataflow: EDataFlow = (if recording as c_int != 0 {
+            eCapture as c_int
+        } else {
+            eRender as c_int
+        }) as EDataFlow;
+        if (*(*enumerator).lpVtbl)
+            .GetDefaultAudioEndpoint
+            .unwrap_or_else(|| abort_process())(
+            enumerator,
+            dataflow,
+            SDL_IMMDevice_role,
+            &raw mut default_immdevice,
+        ) >= 0 as HRESULT
+        {
+            let mut devid: LPWSTR = core::ptr::null_mut::<WCHAR>();
+            if (*(*default_immdevice).lpVtbl)
+                .GetId
+                .unwrap_or_else(|| abort_process())(
+                default_immdevice,
+                &raw mut devid,
+            ) >= 0 as HRESULT
+            {
+                default_devid = SDL_wcsdup_REAL(devid as *const wchar_t) as LPWSTR;
+                CoTaskMemFree(devid as LPVOID);
+            }
+            (*(*default_immdevice).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())(default_immdevice);
+        }
+    }
+    let mut i: UINT = 0 as UINT;
+    while i < total {
+        let mut immdevice: *mut IMMDevice = core::ptr::null_mut::<IMMDevice>();
+        if (*(*collection).lpVtbl)
+            .Item
+            .unwrap_or_else(|| abort_process())(collection, i, &raw mut immdevice)
+            >= 0 as HRESULT
+        {
+            let mut devid_0: LPWSTR = core::ptr::null_mut::<WCHAR>();
+            if (*(*immdevice).lpVtbl)
+                .GetId
+                .unwrap_or_else(|| abort_process())(immdevice, &raw mut devid_0)
+                >= 0 as HRESULT
+            {
+                let mut devname: *mut c_char = core::ptr::null_mut::<c_char>();
+                let mut fmt: WAVEFORMATEXTENSIBLE = WAVEFORMATEXTENSIBLE {
+                    Format: tWAVEFORMATEX {
+                        wFormatTag: 0,
+                        nChannels: 0,
+                        nSamplesPerSec: 0,
+                        nAvgBytesPerSec: 0,
+                        nBlockAlign: 0,
+                        wBitsPerSample: 0,
+                        cbSize: 0,
+                    },
+                    Samples: WAVEFORMATEXTENSIBLE_Samples {
+                        wValidBitsPerSample: 0,
+                    },
+                    dwChannelMask: 0,
+                    SubFormat: _GUID {
+                        Data1: 0,
+                        Data2: 0,
+                        Data3: 0,
+                        Data4: [0; 8],
+                    },
+                };
+                let mut dsoundguid: GUID = _GUID {
+                    Data1: 0,
+                    Data2: 0,
+                    Data3: 0,
+                    Data4: [0; 8],
+                };
+                memset(
+                    &raw mut fmt as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<WAVEFORMATEXTENSIBLE>() as usize,
+                );
+                memset(
+                    &raw mut dsoundguid as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<GUID>() as usize,
+                );
+                GetMMDeviceInfo(
+                    immdevice,
+                    &raw mut devname,
+                    &raw mut fmt,
+                    &raw mut dsoundguid,
+                );
+                if !devname.is_null() {
+                    let sdldevice: *mut SDL_AudioDevice = SDL_IMMDevice_Add(
+                        recording,
+                        devname,
+                        &raw mut fmt,
+                        devid_0 as LPCWSTR,
+                        &raw mut dsoundguid,
+                        force_format,
+                        supports_recording_playback_devices,
+                    );
+                    if !default_device.is_null() && !default_devid.is_null()
+                        && SDL_wcscmp_REAL(
+                            default_devid as *const wchar_t,
+                            devid_0 as *const wchar_t,
+                        ) == 0i32
+                    {
+                        *default_device = sdldevice;
+                    }
+                    SDL_free_REAL(devname as *mut c_void);
+                }
+                CoTaskMemFree(devid_0 as LPVOID);
+            }
+            (*(*immdevice).lpVtbl)
+                .Release
+                .unwrap_or_else(|| abort_process())(immdevice);
+        }
+        i = i.wrapping_add(1);
+    }
+    SDL_free_REAL(default_devid as *mut c_void);
+    (*(*collection).lpVtbl).Release.unwrap_or_else(|| abort_process())(collection);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IMMDevice_EnumerateEndpoints(
+    *mut *mut SDL_AudioDevice default_playback,
+    *mut *mut SDL_AudioDevice default_recording,
+    mut SDL_AudioFormat force_format,
+    mut bool supports_recording_playback_devices,
+) {
+    EnumerateEndpointsForFlow(
+        false,
+        default_playback,
+        force_format,
+        supports_recording_playback_devices,
+    );
+    EnumerateEndpointsForFlow(
+        true,
+        default_recording,
+        force_format,
+        supports_recording_playback_devices,
+    );
+    notification_client.force_format = force_format;
+    notification_client.supports_recording_playback_devices = supports_recording_playback_devices;
+    (*(*enumerator).lpVtbl)
+        .RegisterEndpointNotificationCallback
+        .unwrap_or_else(|| abort_process())(
+        enumerator,
+        &raw mut notification_client as *mut IMMNotificationClient,
+    );
+}

@@ -1,0 +1,410 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/windows/SDL_systhread.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn AddVectoredExceptionHandler(
+        ULONG First,
+        PVECTORED_EXCEPTION_HANDLER Handler,
+    ) -> PVOID;
+    fn RemoveVectoredExceptionHandler(PVOID Handle) -> ULONG;
+    fn RaiseException(
+        DWORD dwExceptionCode,
+        DWORD dwExceptionFlags,
+        DWORD nNumberOfArguments,
+        *const ULONG_PTR lpArguments,
+    );
+    fn CloseHandle(HANDLE hObject) -> WINBOOL;
+    fn GetProcAddress(HMODULE hModule, LPCSTR lpProcName) -> FARPROC;
+    fn GetModuleHandleW(LPCWSTR lpModuleName) -> HMODULE;
+    fn GetCurrentThread() -> HANDLE;
+    fn GetCurrentThreadId() -> DWORD;
+    fn CreateThread(
+        LPSECURITY_ATTRIBUTES lpThreadAttributes,
+        SIZE_T dwStackSize,
+        LPTHREAD_START_ROUTINE lpStartAddress,
+        LPVOID lpParameter,
+        DWORD dwCreationFlags,
+        LPDWORD lpThreadId,
+    ) -> HANDLE;
+    fn SetThreadPriority(HANDLE hThread, c_int nPriority) -> WINBOOL;
+    fn WaitForSingleObjectEx(
+        HANDLE hHandle,
+        DWORD dwMilliseconds,
+        WINBOOL bAlertable,
+    ) -> DWORD;
+    fn WIN_SetError(*const c_char prefix) -> bool;
+    fn SDL_RunThread(*mut SDL_Thread thread);
+}
+pub const SDL_THREAD_PRIORITY_LOW: SDL_ThreadPriority = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _EXCEPTION_POINTERS {
+    pub PEXCEPTION_RECORD ExceptionRecord,
+    pub PCONTEXT ContextRecord,
+}
+pub type PCONTEXT = *mut _CONTEXT;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _CONTEXT {
+    pub DWORD64 P1Home,
+    pub DWORD64 P2Home,
+    pub DWORD64 P3Home,
+    pub DWORD64 P4Home,
+    pub DWORD64 P5Home,
+    pub DWORD64 P6Home,
+    pub DWORD ContextFlags,
+    pub DWORD MxCsr,
+    pub WORD SegCs,
+    pub WORD SegDs,
+    pub WORD SegEs,
+    pub WORD SegFs,
+    pub WORD SegGs,
+    pub WORD SegSs,
+    pub DWORD EFlags,
+    pub DWORD64 Dr0,
+    pub DWORD64 Dr1,
+    pub DWORD64 Dr2,
+    pub DWORD64 Dr3,
+    pub DWORD64 Dr6,
+    pub DWORD64 Dr7,
+    pub DWORD64 Rax,
+    pub DWORD64 Rcx,
+    pub DWORD64 Rdx,
+    pub DWORD64 Rbx,
+    pub DWORD64 Rsp,
+    pub DWORD64 Rbp,
+    pub DWORD64 Rsi,
+    pub DWORD64 Rdi,
+    pub DWORD64 R8,
+    pub DWORD64 R9,
+    pub DWORD64 R10,
+    pub DWORD64 R11,
+    pub DWORD64 R12,
+    pub DWORD64 R13,
+    pub DWORD64 R14,
+    pub DWORD64 R15,
+    pub DWORD64 Rip,
+    pub _CONTEXT_C2rustUnnamed c2rust_unnamed,
+    pub [M128A; 26] VectorRegister,
+    pub DWORD64 VectorControl,
+    pub DWORD64 DebugControl,
+    pub DWORD64 LastBranchToRip,
+    pub DWORD64 LastBranchFromRip,
+    pub DWORD64 LastExceptionToRip,
+    pub DWORD64 LastExceptionFromRip,
+}
+pub type DWORD64 = c_ulonglong;
+pub type M128A = _M128A;
+#[derive(Copy, Clone)]
+#[repr(C, align(16))]
+pub struct _M128A(pub _M128A_Inner);
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _M128A_Inner {
+    pub ULONGLONG Low,
+    pub LONGLONG High,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union _CONTEXT_C2rustUnnamed {
+    pub FltSave: XMM_SAVE_AREA32,
+    pub FloatSave: XMM_SAVE_AREA32,
+    pub c2rust_unnamed: _CONTEXT_C2rustUnnamed_C2rustUnnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _CONTEXT_C2rustUnnamed_C2rustUnnamed {
+    pub [M128A; 2] Header,
+    pub [M128A; 8] Legacy,
+    pub M128A Xmm0,
+    pub M128A Xmm1,
+    pub M128A Xmm2,
+    pub M128A Xmm3,
+    pub M128A Xmm4,
+    pub M128A Xmm5,
+    pub M128A Xmm6,
+    pub M128A Xmm7,
+    pub M128A Xmm8,
+    pub M128A Xmm9,
+    pub M128A Xmm10,
+    pub M128A Xmm11,
+    pub M128A Xmm12,
+    pub M128A Xmm13,
+    pub M128A Xmm14,
+    pub M128A Xmm15,
+}
+pub type XMM_SAVE_AREA32 = _XMM_SAVE_AREA32;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XMM_SAVE_AREA32 {
+    pub WORD ControlWord,
+    pub WORD StatusWord,
+    pub BYTE TagWord,
+    pub BYTE Reserved1,
+    pub WORD ErrorOpcode,
+    pub DWORD ErrorOffset,
+    pub WORD ErrorSelector,
+    pub WORD Reserved2,
+    pub DWORD DataOffset,
+    pub WORD DataSelector,
+    pub WORD Reserved3,
+    pub DWORD MxCsr,
+    pub DWORD MxCsr_Mask,
+    pub [M128A; 8] FloatRegisters,
+    pub [M128A; 16] XmmRegisters,
+    pub [BYTE; 96] Reserved4,
+}
+pub type PEXCEPTION_RECORD = *mut EXCEPTION_RECORD;
+pub type EXCEPTION_RECORD = _EXCEPTION_RECORD;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _EXCEPTION_RECORD {
+    pub DWORD ExceptionCode,
+    pub DWORD ExceptionFlags,
+    pub *mut _EXCEPTION_RECORD ExceptionRecord,
+    pub PVOID ExceptionAddress,
+    pub DWORD NumberParameters,
+    pub [ULONG_PTR; 15] ExceptionInformation,
+}
+pub type EXCEPTION_POINTERS = _EXCEPTION_POINTERS;
+pub type PVECTORED_EXCEPTION_HANDLER = option<
+    unsafe extern "C" fn(*mut _EXCEPTION_POINTERS) -> LONG,
+>;
+pub type SDL_EndThreadExCallback = option<unsafe extern "C" fn(c_uint)>;
+pub type SDL_BeginThreadExCallback = option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        c_uint,
+        option<unsafe extern "C" fn(*mut c_void) -> c_uint>,
+        *mut c_void,
+        c_uint,
+        *mut c_uint,
+    ) -> usize,
+>;
+pub type THREADNAME_INFO = tagTHREADNAME_INFO;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagTHREADNAME_INFO {
+    pub DWORD dwType,
+    pub LPCSTR szName,
+    pub DWORD dwThreadID,
+    pub DWORD dwFlags,
+}
+pub type pfnSetThreadDescription = option<
+    unsafe extern "C" fn(HANDLE, PCWSTR) -> HRESULT,
+>;
+pub const EXCEPTION_CONTINUE_SEARCH: c_int = 0i32;
+pub const EXCEPTION_CONTINUE_EXECUTION: c_int = -(1i32);
+pub const THREAD_BASE_PRIORITY_MAX: c_int = 2i32;
+pub const THREAD_BASE_PRIORITY_MIN: c_int = -(2i32);
+pub const STACK_SIZE_PARAM_IS_A_RESERVATION: c_int = 0x10000i32;
+pub const THREAD_PRIORITY_LOWEST: c_int = THREAD_BASE_PRIORITY_MIN;
+pub const THREAD_PRIORITY_NORMAL: c_int = 0i32;
+pub const THREAD_PRIORITY_HIGHEST: c_int = THREAD_BASE_PRIORITY_MAX;
+pub const SDL_DEBUGGER_NAME_EXCEPTION_CODE: c_int = 0x406d1388i32;
+unsafe extern "C" fn RunThread(*mut c_void data) -> DWORD {
+    let thread: *mut SDL_Thread = data as *mut SDL_Thread;
+    let pfnEndThread: SDL_EndThreadExCallback = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_EndThreadExCallback,
+    >((*thread).endfunc);
+    SDL_RunThread(thread);
+    if is_some(pfnEndThread) {
+        pfnEndThread.unwrap_or_else(|| abort_process())(0u32);
+    }
+    return 0 as DWORD;
+}
+unsafe extern "C" fn RunThreadViaCreateThread(LPVOID data) -> DWORD {
+    return RunThread(data as *mut c_void);
+}
+unsafe extern "C" fn RunThreadViaBeginThreadEx(*mut c_void data) -> c_uint {
+    return RunThread(data) as c_uint;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_CreateThread(
+    mut *mut SDL_Thread thread,
+    SDL_FunctionPointer vpfnBeginThread,
+    SDL_FunctionPointer vpfnEndThread,
+) -> bool {
+    let pfnBeginThread: SDL_BeginThreadExCallback = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_BeginThreadExCallback,
+    >(vpfnBeginThread);
+    let flags: DWORD = (if (*thread).stacksize != 0 {
+        STACK_SIZE_PARAM_IS_A_RESERVATION
+    } else {
+        0i32
+    }) as DWORD;
+    (*thread).endfunc = vpfnEndThread;
+    if is_some(pfnBeginThread) {
+        let mut threadid: c_uint = 0u32;
+        (*thread).handle = pfnBeginThread
+            .unwrap_or_else(|| abort_process())(
+            NULL,
+            (*thread).stacksize as c_uint,
+            some(
+                RunThreadViaBeginThreadEx as unsafe extern "C" fn(*mut c_void) -> c_uint,
+            ),
+            thread as *mut c_void,
+            flags as c_uint,
+            &raw mut threadid,
+        ) as SYS_ThreadHandle;
+        (*thread).threadid = threadid as SDL_ThreadID;
+    } else {
+        let mut threadid_0: DWORD = 0 as DWORD;
+        (*thread).handle = CreateThread(
+            core::ptr::null_mut::<_SECURITY_ATTRIBUTES>(),
+            (*thread).stacksize as SIZE_T,
+            some(RunThreadViaCreateThread as unsafe extern "C" fn(LPVOID) -> DWORD),
+            thread as LPVOID,
+            flags,
+            &raw mut threadid_0,
+        ) as SYS_ThreadHandle;
+        (*thread).threadid = threadid_0 as SDL_ThreadID;
+    }
+    if (*thread).handle.is_null() {
+        return SDL_SetError_REAL(c"Not enough resources to create thread".as_ptr());
+    }
+    return true;
+}
+unsafe extern "C" fn EmptyVectoredExceptionHandler(
+    *mut EXCEPTION_POINTERS info,
+) -> LONG {
+    if !info.is_null() && !(*info).ExceptionRecord.is_null()
+        && (*(*info).ExceptionRecord).ExceptionCode
+            == SDL_DEBUGGER_NAME_EXCEPTION_CODE as DWORD
+    {
+        return EXCEPTION_CONTINUE_EXECUTION as LONG
+    } else {
+        return EXCEPTION_CONTINUE_SEARCH as LONG
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_SetupThread(*const c_char name) {
+    if !name.is_null() {
+        let mut exceptionHandlerHandle: PVOID = core::ptr::null_mut::<c_void>();
+        // Thread naming only happens once per thread. Resolve on this
+        // thread so simultaneous first calls never race on a cached handle.
+        let mut description: pfnSetThreadDescription = none();
+        for library in [wide!("kernel32.dll"), wide!("KernelBase.dll")] {
+            let handle = GetModuleHandleW(library);
+            if !handle.is_null() {
+                description = core::mem::transmute::<FARPROC, pfnSetThreadDescription>(
+                    GetProcAddress(handle, c"SetThreadDescription".as_ptr()),
+                );
+                if is_some(description) {
+                    break;
+                }
+            }
+        }
+        if let some(set_description) = description {
+            let strw: *mut WCHAR = SDL_iconv_string_REAL(
+                c"UTF-16LE".as_ptr(),
+                c"UTF-8".as_ptr(),
+                name,
+                SDL_strlen_REAL(name).wrapping_add(1usize),
+            ) as *mut WCHAR;
+            if !strw.is_null() {
+                set_description(GetCurrentThread(), strw as PCWSTR);
+                SDL_free_REAL(strw as *mut c_void);
+            }
+        }
+        exceptionHandlerHandle = AddVectoredExceptionHandler(
+            1 as ULONG,
+            some(
+                EmptyVectoredExceptionHandler
+                    as unsafe extern "C" fn(*mut EXCEPTION_POINTERS) -> LONG,
+            ),
+        );
+        if !exceptionHandlerHandle.is_null() {
+            let mut inf: THREADNAME_INFO = tagTHREADNAME_INFO {
+                dwType: 0,
+                szName: core::ptr::null::<CHAR>(),
+                dwThreadID: 0,
+                dwFlags: 0,
+            };
+            memset(
+                &raw mut inf as *mut c_void,
+                0i32,
+                core::mem::size_of::<THREADNAME_INFO>() as usize,
+            );
+            inf.dwType = 0x1000 as DWORD;
+            inf.szName = name as LPCSTR;
+            inf.dwThreadID = -(1i32) as DWORD;
+            inf.dwFlags = 0 as DWORD;
+            RaiseException(
+                SDL_DEBUGGER_NAME_EXCEPTION_CODE as DWORD,
+                0 as DWORD,
+                (core::mem::size_of::<THREADNAME_INFO>() as usize)
+                    .wrapping_div(core::mem::size_of::<ULONG_PTR>() as usize) as DWORD,
+                &raw mut inf as *const ULONG_PTR,
+            );
+            RemoveVectoredExceptionHandler(exceptionHandlerHandle);
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetCurrentThreadID_REAL() -> SDL_ThreadID {
+    return GetCurrentThreadId() as SDL_ThreadID;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_SetThreadPriority(
+    SDL_ThreadPriority priority,
+) -> bool {
+    let mut value: c_int = 0;
+    if priority as c_uint == SDL_THREAD_PRIORITY_LOW as c_int as c_uint {
+        value = THREAD_PRIORITY_LOWEST;
+    } else if priority as c_uint == SDL_THREAD_PRIORITY_HIGH as c_int as c_uint {
+        value = THREAD_PRIORITY_HIGHEST;
+    } else if priority as c_uint == SDL_THREAD_PRIORITY_TIME_CRITICAL as c_int as c_uint
+    {
+        value = THREAD_PRIORITY_TIME_CRITICAL;
+    } else {
+        value = THREAD_PRIORITY_NORMAL;
+    }
+    if SetThreadPriority(GetCurrentThread(), value) == 0 {
+        return WIN_SetError(c"SetThreadPriority()".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_WaitThread(*mut SDL_Thread thread) {
+    WaitForSingleObjectEx((*thread).handle as HANDLE, INFINITE as DWORD, FALSE);
+    CloseHandle((*thread).handle as HANDLE);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_DetachThread(*mut SDL_Thread thread) {
+    CloseHandle((*thread).handle as HANDLE);
+}

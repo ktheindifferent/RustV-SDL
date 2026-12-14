@@ -88,7 +88,7 @@ x86_64-w64-mingw32-gcc -I upstream/include tests/gpu.c \
 
 Use `--runner /absolute/path/to/wine-wrapper` with the Windows checker for
 a custom prefix or a virtual display. On either target, `--no-run` limits
-the checks to the archive and any binding. The execution checks compare
+the checks to the archive, any binding and Windows DLL exports. The execution checks compare
 728,024 math results bit for bit, including both signed zeros, infinities,
 subnormal values and the selected NaN payload.
 
@@ -143,10 +143,36 @@ two device sets and run the checks above after changing the toolchain.
 
 ### Desktop library
 
-The Win64 build still uses upstream drivers for Windows input, windows,
-audio and GPU support. The [Linux driver groups](linux.md) have their own
-ABI checks and selection rules. The tests compare against SDL 3.4.14 built
-with the same configuration for the same target.
+The Win64 engine build has six RustV archive members. The four common
+objects above are joined by [the Win64 runtime](../port/adapter/win_runtime.rv)
+and [dynamic dispatch](../port/adapter/SDL_dynapi.rv). The DLL uses the same
+objects, the upstream version resource and a module definition generated
+from the pinned SDL dispatch table. The [cross test](../tests/cross.py)
+compares all 1,271 exported names and ordinals to the original DLL. It checks
+all 1,270 dispatch slots and each of the 10,161 valid table prefixes, tests
+concurrent startup and loads the original DLL as an external SDL provider.
+
+The [Windows configuration](../port/cmake/Windows.cmake) selects Win32,
+DirectInput, Raw Input, Windows Gaming Input, XInput, DirectSound and WASAPI.
+It includes the software, Direct3D, OpenGL, GLES, Vulkan and GPU renderers.
+The engine configuration disables the optional camera, sensor, power, HID,
+haptics, dialog and tray features. There is no dependency on a GameInput
+SDK. The [Win64 variadic entries](../port/adapter/win_args.rv) use the
+caller's register home slots and pass the resulting argument list to SDL's
+V functions. Check these with the included integer, floating point,
+wide string, logging and rendered text probes.
+
+These modules started as translations of SDL 3.4.14 with Clang and C2Rust.
+They now build directly from RustV. SDL and platform libraries keep their
+existing binary interfaces. Compile-time checks cover key Windows, surface,
+event, GPU, audio, thread and input layouts. Tests run under Wine can exercise
+Vulkan via a software driver. Physical controllers, audio endpoints and
+native Direct3D drivers require separate testing on Windows.
+
+The [archive check](../tools/cross.sh) rejects a mixed or stale archive in
+either cross preset. In a custom CMake build, unrecognized configurations
+retain the matching subset of RustV-SDL and upstream drivers. The
+[Linux driver groups](linux.md) have their own ABI checks and selection rules.
 
 The [build helper](../tools/cross.sh) selects the engine's joystick-enabled
 device set. `SDL3_SOURCE_DIR` can point to another clean SDL 3.4.14 source
