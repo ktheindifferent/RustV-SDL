@@ -1,5 +1,5 @@
-# Android arm64 uses direct API calls and an NDK JNI activity.
-if(NOT rustv_library_target STREQUAL "aarch64-linux-android")
+# 64-bit Android uses direct API calls and an NDK JNI activity.
+if(NOT rustv_library_target MATCHES "^(aarch64|x86_64)-linux-android$")
     return()
 endif()
 include("${rustv_port}/cmake/Config.cmake")
@@ -46,4 +46,4 @@ foreach(library SDL3-static SDL3-shared)
         set_property(TARGET ${library} PROPERTY LINKER_LANGUAGE CXX)
     endif()
 endforeach()
-message(STATUS "RustV-SDL: using the complete Android arm64 runtime")
+message(STATUS "RustV-SDL: using the complete Android ${CMAKE_ANDROID_ARCH_ABI} runtime")

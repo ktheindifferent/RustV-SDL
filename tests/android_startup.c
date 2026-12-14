@@ -1,5 +1,5 @@
 /* Test SDL's real JNI registration and activity startup without a Java VM.
-   This file belongs to the headless arm64 probes only. SPDX-License-Identifier: Zlib */
+   This file belongs to the headless Android probes only. SPDX-License-Identifier: Zlib */
 #undef NDEBUG
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>

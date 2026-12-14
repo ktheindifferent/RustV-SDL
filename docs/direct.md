@@ -37,6 +37,7 @@ selects its own target packs.
 | [`linux-arm64`](linux-arm64.md) | `aarch64-unknown-linux-gnu` | ARM64 glibc, cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
 | `windows` | `x86_64-pc-windows-gnu` | MinGW-w64 GCC and binutils | `SDL3.dll`, `libSDL3.dll.a` and optional `SDL3.lib` |
 | `android` | `aarch64-linux-android` | NDK r27, `ANDROID_NDK_HOME` | `libSDL3.so` for arm64-v8a, API 21 |
+| `android-x86_64` | `x86_64-linux-android` | NDK r27, `ANDROID_NDK_HOME` | `libSDL3.so` for x86_64, API 21 |
 | `wasm` | `wasm32-unknown-emscripten` | active Emscripten SDK and Python 3 | static library only |
 
 For example, after setting `ANDROID_NDK_HOME`, build the smaller Android
@@ -58,7 +59,8 @@ recreates the archive to prevent disabled devices from surviving the switch.
 The direct profiles fix the SDL version, driver configuration and platform
 ABI. Linux x86-64 can use the stable System V entry points or native
 variadic functions. Linux ARM64 shares its AAPCS64 variadic entry points
-with Android. Both architectures build the full API in RustV. For custom SDL
+with Android arm64. Linux and Android x86-64 share the System V register
+save area and stack cursor. Both architectures build the full API in RustV. For custom SDL
 options and compile-time header comparisons see the [Linux](linux.md)
 and [cross-build](cross.md) guides.
 
@@ -117,8 +119,9 @@ Use `RUSTV_SDL_VARIADIC=SYSV` if you need to select the stable System V
 entry points on Linux x86-64. With `--target aarch64-unknown-linux-gnu` the
 helper selects [Linux ARM64](linux-arm64.md) and its AAPCS64 entry points.
 
-On Android, `tools/cargo.sh rustc --target aarch64-linux-android --lib
---crate-type cdylib` links a dynamic SDL. Package the build directory's
+On Android, choose `--target aarch64-linux-android` or
+`--target x86_64-linux-android` with `tools/cargo.sh rustc --lib --crate-type
+cdylib`. Each target links a dynamic SDL. Package the build directory's
 `libSDL3.so` and the binding's matching Java template with the application.
 Use the [Android instructions](cross.md) for the NDK and Cargo environment.
 
@@ -154,6 +157,17 @@ compiler to build clients. Keep these test inputs separate from the RustV
 library. Use the full profile and follow the [reference configuration](linux.md).
 For Linux, pass the original build directory and the direct build directory
 to `python3 tests/native_abi.py --direct`.
+
+To check the x86-64 CPU detection code under different virtual CPUs, use
+QEMU user mode. This optional comparison was tested with QEMU 10. It
+runs the same static SDL client against both libraries for ten CPU
+configurations, including a Haswell guest with XSAVE disabled. The latter
+must report no AVX, AVX2 or AVX-512F support.
+
+```sh
+python3 tests/native_abi.py --direct build/reference build/direct \
+  --cpu-runner qemu-x86_64
+```
 
 For a cross target, use `tools/cross.sh` to build the unmodified library
 and its test support. For example, for Android with `qemu-aarch64` on PATH

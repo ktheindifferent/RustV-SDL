@@ -222,6 +222,35 @@ def compare_dynamic(reference, port, direct=False):
         print("Matched 1,270 dispatch slots and 10,161 prefixes, concurrent startup and provider selection")
 
 
+def compare_cpu_models(reference, port, runner):
+    """Vary the actual CPUID and XCR0 results before applying SDL's hint mask."""
+    models = ("qemu64", "Opteron_G1", "Nehalem", "Westmere", "SandyBridge",
+              "Haswell", "Haswell,-xsave", "EPYC", "Skylake-Server", "max")
+    env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
+    for name in ("SDL_DYNAMIC_API", "SDL_CPU_FEATURE_MASK", "QEMU_CPU"):
+        env.pop(name, None)
+    with TemporaryDirectory() as temp:
+        probes = [compile_probe(path, Path(temp) / name, "desktop.c")
+                  for name, path in (("original", reference), ("port", port))]
+        for model in models:
+            rows = []
+            for probe in probes:
+                result = subprocess.run([runner, "-cpu", model, probe, "--cpu"], env=env,
+                                        capture_output=True, timeout=30)
+                if result.returncode:
+                    raise RuntimeError(f"{model} failed for {probe.name}: "
+                                       + result.stderr.decode(errors="replace")[-800:])
+                rows.append(result.stdout.split())
+            if rows[0] != rows[1] or len(rows[0]) != 7 or rows[0][0] != b"CPU":
+                raise AssertionError(f"CPU mismatch for {model}: {rows!r}")
+            capabilities = rows[0][-1]
+            if len(capabilities) != 14 or set(capabilities) - set(b"01"):
+                raise AssertionError(f"Invalid feature bits for {model}: {capabilities!r}")
+            if model == "Haswell,-xsave" and capabilities[7:10] != b"000":
+                raise AssertionError("AVX-family features reported without OS save support")
+    print(f"Matched CPU features and SIMD alignment across {len(models)} emulated x86-64 models")
+
+
 def compare_desktop(reference, port):
     with TemporaryDirectory() as temp:
         def capture(path):
@@ -316,6 +345,8 @@ def main():
                         help="require the native variadic implementations")
     parser.add_argument("--direct", action="store_true",
                         help="require exactly the 36 RustV objects and no header probes")
+    parser.add_argument("--cpu-runner", metavar="QEMU_X86_64",
+                        help="add CPUID and OS register-state comparisons using qemu-x86_64")
     args = parser.parse_args()
     os.environ.pop("SDL3_DYNAMIC_API", None)
     check_link(args.reference, args.port, args.require_rustv, args.direct)
@@ -324,6 +355,8 @@ def main():
     compare_variadic(args.reference, args.port)
     compare_dynamic(args.reference, args.port, args.direct)
     compare_desktop(args.reference, args.port)
+    if args.cpu_runner:
+        compare_cpu_models(args.reference, args.port, args.cpu_runner)
     compare_hash_tables(args.reference, args.port)
     compare_fallback_math(args.reference, args.port)
     compare([c.CDLL(str((path / "libSDL3.so").resolve())) for path in (args.reference, args.port)])

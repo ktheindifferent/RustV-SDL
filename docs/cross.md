@@ -122,11 +122,16 @@ compares input fields in the fixture descriptors and 512 generated reports,
 then tests packed bit reads and short inputs. Both runners accept
 `--runner /path/to/wine-wrapper`. No physical controller is required.
 
-## Android arm64
+## Android arm64 and x86-64
 
-Use the Linux x86-64 Android NDK and install the `aarch64-linux-android`
-target for your Rust backend. The Android preset builds for `arm64-v8a` at
-API level 21 with release assertions. It produces both `libSDL3.a` and
+Use the Linux x86-64 Android NDK and install the matching Rust target.
+
+| Preset | Android ABI | Rust target | Headless runner on Linux x86-64 |
+| --- | --- | --- | --- |
+| `android` | `arm64-v8a` | `aarch64-linux-android` | `qemu-aarch64` |
+| `android-x86_64` | `x86_64` | `x86_64-linux-android` | native static Bionic executable |
+
+Both presets use API 21 with release assertions. Each produces `libSDL3.a` and
 `libSDL3.so`. Both presets support flexible memory page sizes with NDK 27
 or newer. The ELF checks verify each load segment's alignment and its file
 offset relative to the virtual address for 16 KiB pages. Use the same
@@ -157,10 +162,21 @@ python3 tests/android.py build/android-devices
 python3 tests/android.py build/android-devices-original --reference
 ```
 
+For x86-64, use separate directories for each ABI, profile and provider.
+With `ANDROID_NDK_HOME` and the RustV toolchain set as above, run
+
+```sh
+tools/cross.sh android-x86_64 build/x64 --all-devices
+tools/cross.sh android-x86_64 build/x64-original --all-devices --reference
+python3 tests/cross.py android-x86_64 build/x64-original/libSDL3.a build/x64/libSDL3.a
+python3 tests/android.py build/x64
+python3 tests/android.py build/x64-original --reference
+```
+
 The [Android checker](../tests/android.py) compares ELF symbols and versions,
 shared dependencies and driver entries. It uses the NDK's static Bionic
-runtime and `qemu-aarch64` for the executable checks. Use `--runner PATH`
-for a different runner. The headless activity records all 67 JNI methods and
+runtime. It checks the ELF machine before selecting a compiler or runner.
+Use `--runner PATH` for an alternative launcher. The headless activity records all 67 JNI methods and
 41 static callback lookups. It supplies an empty assets directory, local app
 storage and dummy display and audio drivers. Attempts to use actual hardware
 in these tests trap. The [device probe](../tests/android_hid.c) exercises
@@ -169,7 +185,13 @@ asynchronous replies, permissions, disconnects and activity restarts.
 The [power check](../tests/android_power.c) covers four battery states
 including the unknown time remaining on an unplugged device. General
 automation simulates USB power. Both libraries ran the same 376 cases
-with 362 passes and 14 skips using the NDK and runner above.
+with 362 passes and 14 skips on arm64 under QEMU. On x86-64 both had
+370 passes and six skips. The [file probe](../tests/android_files.c)
+checks Bionic's architecture-specific `stat` layout, an 8 GiB + 19 byte
+sparse file, nanosecond timestamps, directory detection and large seeks.
+The [formatting probe](../tests/variadic.c) exhausts register arguments,
+forces buffer growth and checks callbacks. The [CPU and PNG probe](../tests/desktop.c)
+compares processor features, alignment and twelve encoded images.
 
 For a Cargo app using `sdl3-sys` with `build-from-source`, point the target
 linker at the NDK. Run the wrapper from the application directory.
@@ -186,15 +208,22 @@ export RANLIB_aarch64_linux_android="$bin/llvm-ranlib"
   --target aarch64-linux-android --crate-type cdylib
 ```
 
+For x86-64, change the target triple to `x86_64-linux-android`, the Cargo
+linker variable to `CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER`, and the C and
+archive tool variable suffixes to `x86_64_linux_android`. Use the NDK's
+`x86_64-linux-android21-clang` compiler. The companion Android toolchain
+under `port/cmake/x86_64` selects the matching ABI for CMake.
+
 Applications using Lantern's Android builder can set `RUSTV_SDL_DIR` to this
-checkout. SDLActivity loads `libSDL3.so` and the application library separately.
+checkout. Set `LANTERN_ANDROID_ABI=x86_64` to select x86-64 with a builder
+that supports both targets. SDLActivity loads `libSDL3.so` and the application library separately.
 Use the `sdl3-sys` output directory from the current Cargo build. Its
 `lib/libSDL3.so` must match `build/libSDL3.so`. The archive is available
 alongside the shared library for the checks above.
 
 ## Port coverage
 
-All three presets use the [portable kernels](../port/src), [native ABI](../port/adapter/abi.rv),
+All four presets use the [portable kernels](../port/src), [native ABI](../port/adapter/abi.rv),
 [software adapters](../port/adapter/software.rv) and [fallback math](../port/adapter/math.rv).
 Their archive members are `rustv_sdl.o`, `rustv_native.o`,
 `rustv_software.o` and `rustv_math.o`. The 18 software adapters call the
@@ -205,7 +234,7 @@ and a C `long` is 32 bits.
 
 ### Android library
 
-The [runtime](../port/adapter/android_runtime.rv) and [AAPCS64 entry points](../port/adapter/android_args.rv)
+The [runtime](../port/adapter/android_runtime.rv) and [variadic entry points](../port/adapter/android_args.rv)
 complete the six-object archive. They replace 213 original members in the
 engine build and 246 with all devices. The runtime includes the JNI activity,
 OpenGL ES, Vulkan, OpenSL ES and AAudio paths. The Android shared library
@@ -215,9 +244,10 @@ system libraries and the Java activity from SDL 3.4.14.
 The [HID driver](../port/adapter/android_devices.rv) owns the JNI manager
 reference and tracks the active registration. It keeps the newest sixteen
 reports per device, reserves space for a Bluetooth report ID on short reads,
-and wakes readers when a device or its activity is removed. Android's math
+and wakes readers when a device or its activity is removed. The arm64 math
 implementation uses fused operations at the same expression boundaries as
-NDK Clang. The static archive keeps the private range-reduction helpers
+NDK Clang. The x86-64 port preserves separate rounding. Both match the NDK
+for inputs with two distinct NaN payloads. The static archive keeps the private range-reduction helpers
 internal because Bionic uses the same C symbols with a different ABI.
 
 The [Android manifest](../port/cmake/AndroidSources.cmake) checks the

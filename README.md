@@ -16,7 +16,7 @@ cmake --build build/direct
 cmake --install build/direct --prefix "$PWD/build/local"
 ```
 
-Choose [`linux-arm64`](docs/linux-arm64.md), `windows`, `android` or `wasm` with a matching cross toolchain.
+Choose [`linux-arm64`](docs/linux-arm64.md), `windows`, `android`, `android-x86_64` or `wasm` with a matching cross toolchain.
 The [guide](docs/direct.md) also shows how to select the smaller engine
 profile and link the static build directly into an existing Cargo application.
 
@@ -39,7 +39,7 @@ Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers.
 
 For a native-only SDL implementation, configure with `-DRUSTV_SDL_VARIADIC=ON` and add `--require-rustv` to the [native ABI test](tests/native_abi.py) or [Cargo binding check](tests/binding.py). By default CMake probes the compiler's variadic support, then the [System V implementation](port/adapter/sysv_args.rv) for stable backends. `SYSV` forces that implementation. `OFF` selects C variadic entry points for compatibility testing. The strict check rejects both leftover SDL implementations and code in the header-check objects. This check covers SDL itself. The application still calls platform libraries such as glibc.
 
-For Android arm64, Emscripten and MinGW-w64, use the [cross-build guide](docs/cross.md).
+For Android arm64 and x86-64, Emscripten and MinGW-w64, use the [cross-build guide](docs/cross.md).
 The Android and Win64 presets use six RustV objects for the entire SDL3
 library and the single-threaded browser configurations use eight. Use
 `--all-devices` to include the optional SDL device drivers. The build helper

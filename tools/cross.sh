@@ -5,7 +5,7 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 source_dir="${SDL3_SOURCE_DIR:-$root/upstream}"
 usage() {
-    echo "usage: $0 wasm|windows|android BUILD_DIR [--reference] [--all-devices]" >&2
+    echo "usage: $0 wasm|windows|android|android-x86_64 BUILD_DIR [--reference] [--all-devices]" >&2
     exit 2
 }
 test "$#" -ge 2 || usage
@@ -64,7 +64,14 @@ if test -z "$reference"; then
     fi
 fi
 case "$target" in
-    android)
+    android|android-x86_64)
+        abi=arm64-v8a
+        if test "$target" = android-x86_64; then abi=x86_64; fi
+        if test -f "$build/CMakeCache.txt" &&
+           ! grep -q "^ANDROID_ABI:[^=]*=$abi\$" "$build/CMakeCache.txt"; then
+            echo "Use a separate build directory for each Android ABI." >&2
+            exit 1
+        fi
         ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
         if ! test -f "$ndk/build/cmake/android.toolchain.cmake"; then
             echo "Set ANDROID_NDK_HOME to the Android NDK." >&2
@@ -77,7 +84,7 @@ case "$target" in
             exit 1
         fi
         "$@" "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 -DSDL_SHARED=ON \
+            -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-21 -DSDL_SHARED=ON \
             -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
             "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384,-z,common-page-size=16384"
         set -- SDL3-static SDL3-shared
@@ -103,7 +110,7 @@ case "$target" in
         fi
         cmake --build "$build" --target "$@" ;;
     *)
-        echo "Choose wasm, windows or android." >&2
+        echo "Choose wasm, windows, android or android-x86_64." >&2
         exit 2 ;;
 esac
 
@@ -113,7 +120,7 @@ esac
 if test -z "$reference"; then
     set -- sdl native software math
     case "$target" in
-        android) set -- "$@" android_args android_runtime ;;
+        android|android-x86_64) set -- "$@" android_args android_runtime ;;
         wasm) archive=emar; set -- "$@" web_args web_runtime web_threads web_services ;;
         windows) archive=x86_64-w64-mingw32-ar; set -- "$@" dynamic win_runtime ;;
     esac

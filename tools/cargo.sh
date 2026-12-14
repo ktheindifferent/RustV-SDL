@@ -56,6 +56,7 @@ case ${RUSTV_SDL_DIRECT:-0} in
             x86_64-unknown-linux-gnu) target=linux ;;
             aarch64-unknown-linux-gnu) target=linux-arm64 ;;
             aarch64-linux-android) target=android ;;
+            x86_64-linux-android) target=android-x86_64 ;;
             wasm32-unknown-emscripten) target=wasm ;;
             *) echo "No direct Cargo binding for $triple." >&2; exit 2 ;;
         esac
@@ -78,8 +79,10 @@ esac
 
 export CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_gnu="$root/port/cmake/Cargo.cmake"
 export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$root/port/cmake/EmCargo.cmake"
+export CMAKE_TOOLCHAIN_FILE_x86_64_linux_android="$root/port/cmake/android.toolchain.cmake"
 export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$root/port/cmake/android.toolchain.cmake"
 exec env "CMAKE_TOOLCHAIN_FILE_x86_64-unknown-linux-gnu=$CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_gnu" \
     "CMAKE_TOOLCHAIN_FILE_wasm32-unknown-emscripten=$CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten" \
+    "CMAKE_TOOLCHAIN_FILE_x86_64-linux-android=$CMAKE_TOOLCHAIN_FILE_x86_64_linux_android" \
     "CMAKE_TOOLCHAIN_FILE_aarch64-linux-android=$CMAKE_TOOLCHAIN_FILE_aarch64_linux_android" \
     cargo "$@"

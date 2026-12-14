@@ -1,0 +1,109 @@
+use rust native;
+// Shared RustV port of SDL 3.4.14 src/cpuinfo/SDL_cpuinfo.c for 64-bit targets.
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+
+pub const CPU_HAS_ALTIVEC: u32 = 1 << 0;
+pub const CPU_HAS_MMX: u32 = 1 << 1;
+pub const CPU_HAS_SSE: u32 = 1 << 2;
+pub const CPU_HAS_SSE2: u32 = 1 << 3;
+pub const CPU_HAS_SSE3: u32 = 1 << 4;
+pub const CPU_HAS_SSE41: u32 = 1 << 5;
+pub const CPU_HAS_SSE42: u32 = 1 << 6;
+pub const CPU_HAS_AVX: u32 = 1 << 7;
+pub const CPU_HAS_AVX2: u32 = 1 << 8;
+pub const CPU_HAS_NEON: u32 = 1 << 9;
+pub const CPU_HAS_AVX512F: u32 = 1 << 10;
+pub const CPU_HAS_ARM_SIMD: u32 = 1 << 11;
+pub const CPU_HAS_LSX: u32 = 1 << 12;
+pub const CPU_HAS_LASX: u32 = 1 << 13;
+
+// CPUID reports the cache line size in units of eight bytes on Intel,
+// in bytes on AMD. Unknown vendors use the platform fallback.
+#[cfg(target_arch = "x86_64")]
+pub fn cache_from_cpuid() -> Option<i32> {
+    use core::arch::x86_64::__cpuid_count;
+    let id = unsafe { __cpuid_count(0, 0) };
+    let mut vendor = [0u8; 12];
+    vendor[0..4].copy_from_slice(&id.ebx.to_le_bytes());
+    vendor[4..8].copy_from_slice(&id.edx.to_le_bytes());
+    vendor[8..12].copy_from_slice(&id.ecx.to_le_bytes());
+    match &vendor {
+        b"GenuineIntel" | b"CentaurHauls" | b"  Shanghai  " => {
+            let line = unsafe { __cpuid_count(1, 0) }.ebx;
+            Some(((line >> 8) & 0xff) as i32 * 8)
+        }
+        b"AuthenticAMD" | b"HygonGenuine" => {
+            let line = unsafe { __cpuid_count(0x8000_0005, 0) }.ecx;
+            Some((line & 0xff) as i32)
+        }
+        _ => None,
+    }
+}
+
+// The feature hint masks reported capabilities but cannot lower the
+// alignment of SIMD allocations. Keep both values before applying it.
+#[cfg(target_arch = "aarch64")]
+pub fn capabilities() -> (u32, u32) {
+    (CPU_HAS_ARM_SIMD | CPU_HAS_NEON, 16)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn capabilities() -> (u32, u32) {
+    use core::arch::x86_64::{__cpuid_count, _xgetbv};
+    let max_leaf = unsafe { __cpuid_count(0, 0) }.eax;
+    if max_leaf < 1 {
+        return (0, 8);
+    }
+    let base = unsafe { __cpuid_count(1, 0) };
+    // OSXSAVE must be set before reading XCR0. A VM can expose AVX
+    // instructions without allowing the guest to save the registers.
+    let state = if base.ecx & (1 << 27) != 0 {
+        unsafe { _xgetbv(0) }
+    } else {
+        0
+    };
+    let extended = if max_leaf >= 7 { unsafe { __cpuid_count(7, 0) }.ebx } else { 0 };
+    let ymm = state & 0x06 == 0x06;
+    let zmm = state & 0xe6 == 0xe6;
+    let mut mask = 0;
+    if base.edx & (1 << 23) != 0 { mask |= CPU_HAS_MMX; }
+    if base.edx & (1 << 25) != 0 { mask |= CPU_HAS_SSE; }
+    if base.edx & (1 << 26) != 0 { mask |= CPU_HAS_SSE2; }
+    if base.ecx & 1 != 0 { mask |= CPU_HAS_SSE3; }
+    if base.ecx & (1 << 19) != 0 { mask |= CPU_HAS_SSE41; }
+    if base.ecx & (1 << 20) != 0 { mask |= CPU_HAS_SSE42; }
+    if ymm && base.ecx & (1 << 28) != 0 { mask |= CPU_HAS_AVX; }
+    if ymm && extended & (1 << 5) != 0 { mask |= CPU_HAS_AVX2; }
+    if zmm && extended & (1 << 16) != 0 { mask |= CPU_HAS_AVX512F; }
+
+    let alignment = if mask & CPU_HAS_AVX512F != 0 {
+        64
+    } else if mask & (CPU_HAS_AVX | CPU_HAS_AVX2) != 0 {
+        32
+    } else if mask & (CPU_HAS_SSE | CPU_HAS_SSE2 | CPU_HAS_SSE3 | CPU_HAS_SSE41 | CPU_HAS_SSE42) != 0 {
+        16
+    } else {
+        8
+    };
+    (mask, alignment)
+}

@@ -1,19 +1,24 @@
 use rust native;
-// Android arm64 variadic entry points. SPDX-License-Identifier: Zlib
+// 64-bit Android variadic entry points. SPDX-License-Identifier: Zlib
 // SDL 3.4.14 calls the V functions directly on Android.
 #![no_std]
 #![allow(non_snake_case, unsafe_op_in_unsafe_fn)]
 
-#[cfg(not(all(target_arch = "aarch64", target_os = "android")))]
-compile_error!("This calling convention requires Android arm64.");
+#[cfg(not(all(any(target_arch = "aarch64", target_arch = "x86_64"), target_os = "android")))]
+compile_error!("This calling convention requires Android arm64 or x86-64.");
 
 use core::ffi::{c_char, c_int, c_uint, c_void};
 
 type Format = *const c_char;
 
 #[macro_use]
-mod aapcs64;
-use aapcs64::Arguments;
+#[cfg_attr(target_arch = "aarch64", path = "aapcs64.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "sysv_args.rs")]
+mod abi;
+#[cfg(target_arch = "aarch64")]
+type Arguments = abi::Arguments;
+#[cfg(target_arch = "x86_64")]
+type Arguments = *mut abi::Arguments;
 
 unsafe extern "C" {
     fn abort() -> !;
@@ -34,15 +39,17 @@ fn sdl_panic(&core::panic::PanicInfo<'_> _) -> ! {
     unsafe { abort() }
 }
 
-entry!(SDL_SetError, 1, 0, SDL_SetErrorV);
-entry!(SDL_sscanf, 2, 0, SDL_vsscanf);
-entry!(SDL_snprintf, 3, 0, SDL_vsnprintf);
-entry!(SDL_swprintf, 3, 0, SDL_vswprintf);
-entry!(SDL_asprintf, 2, 0, SDL_vasprintf);
-entry!(SDL_IOprintf, 2, 0, SDL_IOvprintf);
-entry!(SDL_LogMessage, 3, 0, SDL_LogMessageV);
-entry!(SDL_Log, 1, 0, info);
-entry!(SDL_RenderDebugTextFormat, 2, 2, draw);
+variadic_api! {
+    SDL_SetError(fmt: Format) -> bool => SDL_SetErrorV;
+    SDL_sscanf(input: Format, fmt: Format) -> c_int => SDL_vsscanf;
+    SDL_snprintf(dst: *mut c_char, size: usize, fmt: Format) -> c_int => SDL_vsnprintf;
+    SDL_swprintf(dst: *mut i32, size: usize, fmt: *const i32) -> c_int => SDL_vswprintf;
+    SDL_asprintf(dst: *mut *mut c_char, fmt: Format) -> c_int => SDL_vasprintf;
+    SDL_IOprintf(io: *mut c_void, fmt: Format) -> usize => SDL_IOvprintf;
+    SDL_LogMessage(category: c_int, priority: c_uint, fmt: Format) -> () => SDL_LogMessageV;
+    SDL_Log(fmt: Format) -> () => info;
+    SDL_RenderDebugTextFormat(renderer: *mut c_void, x: f32, y: f32, fmt: Format) -> bool => draw;
+}
 
 unsafe extern "C" fn info(Format format, Arguments args) {
     SDL_LogMessageV(0, 4, format, args);
@@ -53,7 +60,7 @@ macro_rules! log_level {
         unsafe extern "C" fn $target(category: c_int, format: Format, args: Arguments) {
             SDL_LogMessageV(category, $priority, format, args);
         }
-        entry!($name, 2, 0, $target);
+        variadic_api! { $name(category: c_int, fmt: Format) -> () => $target; }
     };
 }
 log_level!(SDL_LogTrace, trace, 1);
@@ -66,9 +73,12 @@ log_level!(SDL_LogCritical, critical, 7);
 
 unsafe extern "C" fn draw(*mut c_void renderer, f32 x, f32 y, Format format, Arguments args) -> bool {
     if SDL_strcmp(format, c"%s".as_ptr()) == 0 {
-        // The renderer and format use x0 and x1. The first extra pointer
-        // is in x2, even though two named floats were passed in s0 and s1.
-        let slot = args.general_top.offset(args.general_offset as isize);
+        #[cfg(target_arch = "aarch64")]
+        let mut args = args;
+        #[cfg(target_arch = "aarch64")]
+        let slot = abi::next_slot(&mut args);
+        #[cfg(target_arch = "x86_64")]
+        let slot = abi::next_slot(args);
         return SDL_RenderDebugText(renderer, x, y, slot.cast::<Format>().read());
     }
     let mut string = core::ptr::null_mut::<c_char>();
