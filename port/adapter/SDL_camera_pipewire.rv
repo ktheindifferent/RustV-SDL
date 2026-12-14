@@ -1900,6 +1900,30 @@ static mut stream_events: pw_stream_events = unsafe {
         trigger_done: none(),
     }
 };
+// MJPEG advertises the compressed subtype without a raw pixel format.
+// The object order is part of SDL's negotiated PipeWire format.
+#[cfg_attr(rv_probe, unsafe(export_name = "RustV_TestVideoBuild"))]
+unsafe extern "C" fn camera_format(
+    *mut spa_pod_builder builder, bool mjpeg, u32 format, u32 width, u32 height,
+    u32 numerator, u32 denominator,
+) -> *const spa_pod {
+    let mut frame: spa_pod_frame = core::mem::zeroed();
+    spa_pod_builder_push_object(builder, &raw mut frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+    spa_pod_builder_prop(builder, SPA_FORMAT_mediaType, 0);
+    spa_pod_builder_id(builder, SPA_MEDIA_TYPE_video);
+    spa_pod_builder_prop(builder, SPA_FORMAT_mediaSubtype, 0);
+    spa_pod_builder_id(builder, if mjpeg { SPA_MEDIA_SUBTYPE_mjpg } else { SPA_MEDIA_SUBTYPE_raw });
+    if !mjpeg {
+        spa_pod_builder_prop(builder, SPA_FORMAT_VIDEO_format, 0);
+        spa_pod_builder_id(builder, format);
+    }
+    spa_pod_builder_prop(builder, SPA_FORMAT_VIDEO_size, 0);
+    spa_pod_builder_rectangle(builder, width, height);
+    spa_pod_builder_prop(builder, SPA_FORMAT_VIDEO_framerate, 0);
+    spa_pod_builder_fraction(builder, numerator, denominator);
+    spa_pod_builder_pop(builder, &raw mut frame).cast()
+}
+
 unsafe extern "C" fn PIPEWIRECAMERA_OpenDevice(
     mut *mut SDL_Camera device,
     *const SDL_CameraSpec spec,
@@ -1966,96 +1990,13 @@ unsafe extern "C" fn PIPEWIRECAMERA_OpenDevice(
         &raw const stream_events,
         device as *mut c_void,
     );
-    if (*spec).format as c_uint == SDL_PIXELFORMAT_MJPG as c_int as c_uint {
-        let fresh2 = n_params;
-        n_params = n_params + 1;
-        params[fresh2 as usize] = ({
-            let _b: *mut spa_pod_builder = &raw mut b;
-            let mut _f: spa_pod_frame = spa_pod_frame {
-                pod: spa_pod { size: 0, r#type: 0 },
-                parent: core::ptr::null_mut::<spa_pod_frame>(),
-                offset: 0,
-                flags: 0,
-            };
-            spa_pod_builder_push_object(
-                _b,
-                &raw mut _f,
-                SPA_TYPE_OBJECT_Format as c_int as u32,
-                SPA_PARAM_EnumFormat as c_int as u32,
-            );
-            let mut fresh0: spa_rectangle = spa_rectangle {
-                width: (*spec).width as u32,
-                height: (*spec).height as u32,
-            };
-            let mut fresh1: spa_fraction = spa_fraction {
-                num: (*spec).framerate_numerator as u32,
-                denom: (*spec).framerate_denominator as u32,
-            };
-            RustV_PodAdd(
-                _b,
-                SPA_FORMAT_mediaType as c_int,
-                c"I".as_ptr(),
-                SPA_MEDIA_TYPE_video as c_int,
-                SPA_FORMAT_mediaSubtype as c_int,
-                c"I".as_ptr(),
-                SPA_MEDIA_SUBTYPE_mjpg as c_int,
-                SPA_FORMAT_VIDEO_size as c_int,
-                c"R".as_ptr(),
-                &raw mut fresh0,
-                SPA_FORMAT_VIDEO_framerate as c_int,
-                c"F".as_ptr(),
-                &raw mut fresh1,
-                0i32,
-            );
-            spa_pod_builder_pop(_b, &raw mut _f)
-        }) as *const spa_pod;
-    } else {
-        let fresh5 = n_params;
-        n_params = n_params + 1;
-        params[fresh5 as usize] = ({
-            let _b: *mut spa_pod_builder = &raw mut b;
-            let mut _f: spa_pod_frame = spa_pod_frame {
-                pod: spa_pod { size: 0, r#type: 0 },
-                parent: core::ptr::null_mut::<spa_pod_frame>(),
-                offset: 0,
-                flags: 0,
-            };
-            spa_pod_builder_push_object(
-                _b,
-                &raw mut _f,
-                SPA_TYPE_OBJECT_Format as c_int as u32,
-                SPA_PARAM_EnumFormat as c_int as u32,
-            );
-            let mut fresh3: spa_rectangle = spa_rectangle {
-                width: (*spec).width as u32,
-                height: (*spec).height as u32,
-            };
-            let mut fresh4: spa_fraction = spa_fraction {
-                num: (*spec).framerate_numerator as u32,
-                denom: (*spec).framerate_denominator as u32,
-            };
-            RustV_PodAdd(
-                _b,
-                SPA_FORMAT_mediaType as c_int,
-                c"I".as_ptr(),
-                SPA_MEDIA_TYPE_video as c_int,
-                SPA_FORMAT_mediaSubtype as c_int,
-                c"I".as_ptr(),
-                SPA_MEDIA_SUBTYPE_raw as c_int,
-                SPA_FORMAT_VIDEO_format as c_int,
-                c"I".as_ptr(),
-                sdl_format_to_id((*spec).format),
-                SPA_FORMAT_VIDEO_size as c_int,
-                c"R".as_ptr(),
-                &raw mut fresh3,
-                SPA_FORMAT_VIDEO_framerate as c_int,
-                c"F".as_ptr(),
-                &raw mut fresh4,
-                0i32,
-            );
-            spa_pod_builder_pop(_b, &raw mut _f)
-        }) as *const spa_pod;
-    }
+    let mjpeg = (*spec).format == SDL_PIXELFORMAT_MJPG;
+    let format = if mjpeg { SPA_VIDEO_FORMAT_UNKNOWN } else { sdl_format_to_id((*spec).format) };
+    params[n_params as usize] = camera_format(
+        &raw mut b, mjpeg, format, (*spec).width as u32, (*spec).height as u32,
+        (*spec).framerate_numerator as u32, (*spec).framerate_denominator as u32,
+    );
+    n_params += 1;
     res = PIPEWIRE_pw_stream_connect
         .unwrap_or_else(|| abort_process())(
         (*(*device).hidden).stream,
@@ -4096,6 +4037,3 @@ pub const PW_KEY_MEDIA_CLASS: [c_char; 12] = unsafe {
 pub const PW_KEY_TARGET_OBJECT: [c_char; 14] = unsafe {
     core::mem::transmute::<[u8; 14], [c_char; 14]>(*b"target.object\0")
 };
-unsafe extern "C" {
-    fn RustV_PodAdd(*mut spa_pod_builder builder, ...) -> c_int;
-}

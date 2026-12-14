@@ -4,7 +4,13 @@
 #include <stdarg.h>
 
 _Static_assert(sizeof(va_list) == 24 && _Alignof(va_list) == 8, "Unexpected SysV argument list");
+_Static_assert(SDL_LOG_CATEGORY_APPLICATION == 0 && SDL_LOG_PRIORITY_TRACE == 1 &&
+               SDL_LOG_PRIORITY_VERBOSE == 2 && SDL_LOG_PRIORITY_DEBUG == 3 &&
+               SDL_LOG_PRIORITY_INFO == 4 && SDL_LOG_PRIORITY_WARN == 5 &&
+               SDL_LOG_PRIORITY_ERROR == 6 && SDL_LOG_PRIORITY_CRITICAL == 7,
+               "Unexpected SDL log priorities");
 
+#ifndef RUSTV_NATIVE_VARIADIC
 #define FORWARD(type, target, ...) do { \
     va_list args; \
     va_start(args, fmt); \
@@ -91,3 +97,4 @@ bool SDLCALL SDL_RenderDebugTextFormat(SDL_Renderer *renderer, float x, float y,
 {
     FORMAT(true, renderer, x, y);
 }
+#endif

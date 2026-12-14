@@ -3,7 +3,11 @@
 #include "SDL_internal.h"
 #include <stdarg.h>
 _Static_assert(sizeof(va_list) == 24 && _Alignof(va_list) == 8, "Unexpected SysV argument list");
+#include "rv_contract.h"
+RV_CHECK_CALL(SDL_SetError, bool, (const char *, ...));
+RV_CHECK_CALL(SDL_LogMessage, void, (int, SDL_LogPriority, const char *, ...));
 
+#ifndef RUSTV_NATIVE_VARIADIC
 extern void RustV_v_SDL_Log(const char *, void *);
 
 void SDL_Log_REAL(const char *fmt, ...)
@@ -114,3 +118,4 @@ void RustV_debug_print(const char *fmt, ...)
     RustV_v_debug_print(fmt, &args);
     va_end(args);
 }
+#endif

@@ -21,6 +21,9 @@ endif()
 
 # Only make calls to optional backends that the enclosing SDL build has enabled.
 set(platform_flags)
+if(NOT SDL_VIDEO_DRIVER_X11)
+    list(APPEND platform_flags --cfg rv_no_x11)
+endif()
 if(SDL_VIDEO_DRIVER_WAYLAND)
     list(APPEND platform_flags --cfg rv_wayland)
 endif()

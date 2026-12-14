@@ -4,6 +4,7 @@
 #include <stdarg.h>
 _Static_assert(sizeof(va_list) == 24 && _Alignof(va_list) == 8, "Unexpected SysV argument list");
 
+#ifndef RUSTV_NATIVE_VARIADIC
 extern bool RustV_v_SDL_DBus_CallMethodOnConnection(void *, void **, const char *, const char *, const char *, const char *, void *);
 
 bool SDL_DBus_CallMethodOnConnection(void *conn, void **save_reply, const char *node, const char *path, const char *interface, const char *method, ...)
@@ -57,3 +58,4 @@ void *RustV_NextPointer(void *values)
 {
     return va_arg(*(va_list *)values, void *);
 }
+#endif

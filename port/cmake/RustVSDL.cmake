@@ -22,7 +22,7 @@ if(RUSTV_SDL_CARGO_BUILD)
         execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "cargo:rerun-if-changed=${rv_input}"
                         COMMAND_ERROR_IS_FATAL ANY)
     endforeach()
-    foreach(rv_key IN ITEMS RUSTV_COMPILER RUSTV_SDK RUSTC)
+    foreach(rv_key IN ITEMS RUSTV_COMPILER RUSTV_SDK RUSTC RUSTV_SDL_VARIADIC)
         execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "cargo:rerun-if-env-changed=${rv_key}"
                         COMMAND_ERROR_IS_FATAL ANY)
     endforeach()

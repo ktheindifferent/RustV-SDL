@@ -17,7 +17,9 @@ ctest --test-dir build/port --output-on-failure -R '^(static-renderer|native-abi
   ./test/testautomation --filter Audio --seed RVSDL3414)
 ```
 
-Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers. The [CMake integration](port/cmake/RustVSDL.cmake) builds the RustV functions, extracts their position-independent object, and inserts it into the SDL static and shared libraries. The [native adapters](port/adapter) translate SDL's pointers, report parameter errors and write results. With the [matching desktop configuration](docs/linux.md), both libraries use RustV for every SDL subsystem. The full static build contains 36 RustV objects, and the smaller engine build contains 29. The other objects check the ABI against SDL's headers and bridge C variadic calls. On other configurations CMake selects the matching set of drivers and fallbacks. Check the configuration log before testing the port.
+Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers. The [CMake integration](port/cmake/RustVSDL.cmake) builds the RustV functions, extracts their position-independent object, and inserts it into the SDL static and shared libraries. The [native adapters](port/adapter) translate SDL's pointers, report parameter errors and write results. With the [matching desktop configuration](docs/linux.md), both libraries use RustV for every SDL subsystem. The full static build contains 36 RustV objects, and the smaller engine build contains 29. On backends that support C variadic functions and `VaList::next_arg`, the remaining C objects contain only compile-time ABI checks. Older backends use the seven variadic adapters. On other configurations CMake selects the matching set of drivers and fallbacks. Check the configuration log before testing the port.
+
+For a native-only SDL implementation, configure with `-DRUSTV_SDL_VARIADIC=ON` and add `--require-rustv` to the [native ABI test](tests/native_abi.py) or [Cargo binding check](tests/binding.py). CMake tries a small program with the selected compiler by default. `OFF` selects C variadic entry points for compatibility testing. The strict check rejects both leftover SDL implementations and code in the header-check objects. This check covers SDL itself. The application still calls platform libraries such as glibc.
 
 ## Link a local Cargo application
 
@@ -30,7 +32,7 @@ port=/absolute/path/to/RustV-SDL
 python3 "$port/tests/binding.py" target/rustv-sdl/debug
 ```
 
-The helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invocation. Cargo keeps the application’s lockfile, features and ordinary source dependencies. The toolchain disables XTest, uses static SDL and registers the port and compilers as build inputs. Set `RUSTV_SDL_TARGET_DIR` to choose another dedicated Cargo cache. The [binding check](tests/binding.py) reads the actual static archives and Rust bindings. It rejects missing or duplicate members, linked originals and mismatched RustV objects.
+The helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invocation. Cargo keeps the application’s lockfile, features and ordinary source dependencies. The toolchain disables XTest, uses static SDL and registers the port and compilers as build inputs. Set `RUSTV_SDL_TARGET_DIR` to choose another dedicated Cargo cache. The Cargo helper accepts `RUSTV_SDL_VARIADIC=ON` or `OFF` in the environment. The [binding check](tests/binding.py) reads the actual static archives and Rust bindings. It rejects missing or duplicate members, linked originals and mismatched RustV objects.
 
 ## What runs in RustV
 
@@ -52,6 +54,8 @@ Run the [native ABI probe](tests/native_abi.c) through CTest. After building the
 
 ```sh
 python3 tests/native_abi.py build/reference build/port/upstream
+python3 tests/pipewire.py build/port/upstream
+python3 tests/bus.py build/reference build/port/upstream
 cmake --build build/port --target testatomic
 build/port/upstream/test/testatomic
 ```

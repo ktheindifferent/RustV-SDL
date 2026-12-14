@@ -5090,142 +5090,109 @@ unsafe extern "C" fn spa_choice_from_id(c_char id) -> u32 {
     };
 }
 pub const SPA_AUDIO_MAX_CHANNELS: c_uint = 64u32;
-#[inline]
-unsafe extern "C" fn spa_format_audio_raw_parse(
-    mut *const spa_pod format,
-    mut *mut spa_audio_info_raw info,
-) -> c_int {
-    let mut position: *mut spa_pod = core::ptr::null_mut::<spa_pod>();
-    let mut res: c_int = 0;
-    (*info).flags = 0u32;
-    res = ({
-        let mut _p: spa_pod_parser = spa_pod_parser {
-            data: core::ptr::null::<c_void>(),
-            size: 0,
-            _padding: 0,
-            state: spa_pod_parser_state {
-                offset: 0,
-                flags: 0,
-                frame: core::ptr::null_mut::<spa_pod_frame>(),
-            },
-        };
-        spa_pod_parser_pod(&raw mut _p, format);
-        ({
-            let mut _f: spa_pod_frame = spa_pod_frame {
-                pod: spa_pod { size: 0, r#type: 0 },
-                parent: core::ptr::null_mut::<spa_pod_frame>(),
-                offset: 0,
-                flags: 0,
-            };
-            let mut _res: c_int = spa_pod_parser_push_object(
-                &raw mut _p,
-                &raw mut _f,
-                SPA_TYPE_OBJECT_Format as c_int as u32,
-                core::ptr::null_mut::<u32>(),
-            );
-            if _res == 0i32 {
-                _res = RustV_PodGet(
-                    &raw mut _p,
-                    SPA_FORMAT_AUDIO_format as c_int,
-                    c"?I".as_ptr(),
-                    &raw mut (*info).format,
-                    SPA_FORMAT_AUDIO_rate as c_int,
-                    c"?i".as_ptr(),
-                    &raw mut (*info).rate,
-                    SPA_FORMAT_AUDIO_channels as c_int,
-                    c"?i".as_ptr(),
-                    &raw mut (*info).channels,
-                    SPA_FORMAT_AUDIO_position as c_int,
-                    c"?P".as_ptr(),
-                    &raw mut position,
-                    0i32,
-                );
-                spa_pod_parser_pop(&raw mut _p, &raw mut _f);
+// Match the four optional fields in spa_format_audio_raw_parse. Preserve
+// the search cursor for reordered properties and repeated keys. A fixed
+// choice carries its value in the child pod.
+unsafe fn audio_properties(*const spa_pod_object object, *mut spa_audio_info_raw info,
+                           *mut *const spa_pod position) -> c_int {
+    let fields = [
+        (SPA_FORMAT_AUDIO_format, b'I'),
+        (SPA_FORMAT_AUDIO_rate, b'i'),
+        (SPA_FORMAT_AUDIO_channels, b'i'),
+        (SPA_FORMAT_AUDIO_position, b'P'),
+    ];
+    let mut property = core::ptr::null();
+    let mut count = 0;
+    for (key, kind) in fields {
+        property = spa_pod_object_find_prop(object, property, key);
+        if property.is_null() {
+            continue;
+        }
+        let mut pod = &raw const (*property).value;
+        if !spa_pod_parser_can_collect(pod, kind as c_char) {
+            continue;
+        }
+        if (*pod).r#type == SPA_TYPE_Choice {
+            pod = &raw const (*pod.cast::<spa_pod_choice>()).body.child;
+        }
+        match key {
+            SPA_FORMAT_AUDIO_format => (*info).format = (*pod.cast::<spa_pod_id>()).value,
+            SPA_FORMAT_AUDIO_rate => (*info).rate = (*pod.cast::<spa_pod_int>()).value as u32,
+            SPA_FORMAT_AUDIO_channels => (*info).channels = (*pod.cast::<spa_pod_int>()).value as u32,
+            _ => {
+                if (*pod).r#type != SPA_TYPE_None {
+                    *position = pod;
+                }
             }
-            _res
-        })
-    });
-    if position.is_null()
-        || spa_pod_copy_array(
-            position,
-            SPA_TYPE_Id as c_int as u32,
-            &raw mut (*info).position as *mut u32 as *mut c_void,
-            SPA_AUDIO_MAX_CHANNELS as u32,
-        ) == 0
-    {
-        (*info).flags |= ((1i32) << 0i32) as u32;
+        }
+        count += 1;
     }
-    return res;
+    count
 }
-#[inline]
+
+#[cfg_attr(rv_probe, unsafe(export_name = "RustV_TestAudioParse"))]
+unsafe extern "C" fn spa_format_audio_raw_parse(
+    *const spa_pod format,
+    *mut spa_audio_info_raw info,
+) -> c_int {
+    let mut position = core::ptr::null();
+    let mut parser: spa_pod_parser = core::mem::zeroed();
+    let mut frame: spa_pod_frame = core::mem::zeroed();
+    (*info).flags = 0;
+    spa_pod_parser_pod(&raw mut parser, format);
+    let mut result = spa_pod_parser_push_object(
+        &raw mut parser, &raw mut frame, SPA_TYPE_OBJECT_Format, core::ptr::null_mut(),
+    );
+    if result == 0 {
+        let object = spa_pod_parser_frame(&raw mut parser, &raw mut frame);
+        result = audio_properties(object.cast(), info, &raw mut position);
+        spa_pod_parser_pop(&raw mut parser, &raw mut frame);
+    }
+    if position.is_null() || spa_pod_copy_array(
+        position, SPA_TYPE_Id, (&raw mut (*info).position).cast(), SPA_AUDIO_MAX_CHANNELS,
+    ) == 0 {
+        (*info).flags |= 1; // SPA_AUDIO_FLAG_UNPOSITIONED
+    }
+    result
+}
+
+#[cfg_attr(rv_probe, unsafe(export_name = "RustV_TestAudioBuild"))]
 unsafe extern "C" fn spa_format_audio_raw_build(
     *mut spa_pod_builder builder,
     u32 id,
     *const spa_audio_info_raw info,
 ) -> *mut spa_pod {
-    let mut f: spa_pod_frame = spa_pod_frame {
-        pod: spa_pod { size: 0, r#type: 0 },
-        parent: core::ptr::null_mut::<spa_pod_frame>(),
-        offset: 0,
-        flags: 0,
-    };
-    spa_pod_builder_push_object(
-        builder,
-        &raw mut f,
-        SPA_TYPE_OBJECT_Format as c_int as u32,
-        id,
-    );
-    RustV_PodAdd(
-        builder,
-        SPA_FORMAT_mediaType as c_int,
-        c"I".as_ptr(),
-        SPA_MEDIA_TYPE_audio as c_int,
-        SPA_FORMAT_mediaSubtype as c_int,
-        c"I".as_ptr(),
-        SPA_MEDIA_SUBTYPE_raw as c_int,
-        0i32,
-    );
-    if (*info).format as c_uint != SPA_AUDIO_FORMAT_UNKNOWN as c_int as c_uint {
-        RustV_PodAdd(
-            builder,
-            SPA_FORMAT_AUDIO_format as c_int,
-            c"I".as_ptr(),
-            (*info).format as c_uint,
-            0i32,
-        );
+    let mut frame: spa_pod_frame = core::mem::zeroed();
+    spa_pod_builder_push_object(builder, &raw mut frame, SPA_TYPE_OBJECT_Format, id);
+    spa_pod_builder_prop(builder, SPA_FORMAT_mediaType, 0);
+    spa_pod_builder_id(builder, SPA_MEDIA_TYPE_audio);
+    spa_pod_builder_prop(builder, SPA_FORMAT_mediaSubtype, 0);
+    spa_pod_builder_id(builder, SPA_MEDIA_SUBTYPE_raw);
+    if (*info).format != SPA_AUDIO_FORMAT_UNKNOWN {
+        spa_pod_builder_prop(builder, SPA_FORMAT_AUDIO_format, 0);
+        spa_pod_builder_id(builder, (*info).format);
     }
-    if (*info).rate != 0u32 {
-        RustV_PodAdd(
-            builder,
-            SPA_FORMAT_AUDIO_rate as c_int,
-            c"i".as_ptr(),
-            (*info).rate,
-            0i32,
-        );
+    if (*info).rate != 0 {
+        spa_pod_builder_prop(builder, SPA_FORMAT_AUDIO_rate, 0);
+        spa_pod_builder_int(builder, (*info).rate as i32);
     }
-    if (*info).channels != 0u32 {
-        RustV_PodAdd(
-            builder,
-            SPA_FORMAT_AUDIO_channels as c_int,
-            c"i".as_ptr(),
-            (*info).channels,
-            0i32,
-        );
-        if !((*info).flags & ((1i32) << 0i32) as u32 == ((1i32) << 0i32) as u32) {
-            RustV_PodAdd(
-                builder,
-                SPA_FORMAT_AUDIO_position as c_int,
-                c"a".as_ptr(),
-                core::mem::size_of::<u32>(),
-                SPA_TYPE_Id as c_int,
-                (*info).channels,
-                &raw const (*info).position as *const u32,
-                0i32,
-            );
+    if (*info).channels != 0 {
+        spa_pod_builder_prop(builder, SPA_FORMAT_AUDIO_channels, 0);
+        spa_pod_builder_int(builder, (*info).channels as i32);
+        if (*info).flags & 1 == 0 {
+            // The fixed-size position array is part of the SPA ABI.
+            if (*info).channels > SPA_AUDIO_MAX_CHANNELS {
+                spa_pod_builder_pop(builder, &raw mut frame);
+                return core::ptr::null_mut();
+            }
+            spa_pod_builder_prop(builder, SPA_FORMAT_AUDIO_position, 0);
+            spa_pod_builder_array(builder, core::mem::size_of::<u32>() as u32, SPA_TYPE_Id,
+                                  (*info).channels, (&raw const (*info).position).cast());
         }
     }
-    return spa_pod_builder_pop(builder, &raw mut f) as *mut spa_pod;
+    spa_pod_builder_pop(builder, &raw mut frame).cast()
 }
+
 #[inline]
 unsafe extern "C" fn spa_json_get_string(
     *mut spa_json iter,
@@ -5326,9 +5293,3 @@ pub const PW_KEY_AUDIO_CHANNELS: [c_char; 15] = unsafe {
 pub const PW_KEY_TARGET_OBJECT: [c_char; 14] = unsafe {
     core::mem::transmute::<[u8; 14], [c_char; 14]>(*b"target.object\0")
 };
-unsafe extern "C" {
-    fn RustV_PodAdd(*mut spa_pod_builder builder, ...) -> c_int;
-}
-unsafe extern "C" {
-    fn RustV_PodGet(*mut spa_pod_parser parser, ...) -> c_int;
-}

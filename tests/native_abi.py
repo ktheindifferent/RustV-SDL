@@ -28,7 +28,7 @@ def members(archive):
     return result
 
 
-def check_link(reference, port):
+def check_link(reference, port, require_rustv=False):
     # Include the ELF symbol version and binding in the comparison.
     def exports(directory):
         return {tuple(line.split()[-2:]) for line in
@@ -37,7 +37,7 @@ def check_link(reference, port):
     want, got = exports(reference), exports(port)
     if want != got:
         raise AssertionError(f"missing {want - got}, added {got - want}")
-    check(port / "libSDL3.a")
+    check(port / "libSDL3.a", require_rustv)
     old, new = members(reference / "libSDL3.a"), members(port / "libSDL3.a")
     required = set()
     for name in ("atomic", "spinlock", "guid", "hashtable", "list", "memcpy", "memmove",
@@ -70,14 +70,12 @@ def check_link(reference, port):
                     expected.update(old[Path(file).name + ".o"])
             expected.update(mapper)
         for bridge in set(bridges.values()) | bridge_members(group):
-            # The record layout contracts for these two groups must have
-            # no runtime implementation. Every other bridge passes varargs.
+            # Only older backends need executable code in variadic adapters.
+            # The other translation units only check ABI contracts.
             if group in ("Streams", "Surface"):
                 if new[bridge]:
                     raise AssertionError(f"unexpected C implementation in {bridge}")
                 continue
-            if not new[bridge]:
-                raise AssertionError(f"missing ABI bridge {bridge}")
             supplied.update(new[bridge])
         expected.update(extra)
         if expected != supplied:
@@ -89,7 +87,6 @@ def check_link(reference, port):
     extra = {
         "Video": ("RustV_RenderDebugTextV", "RustV_NextString"),
         "Dynamic": ("RustV_DynamicFormat",),
-        "PipeWire": ("RustV_PodAdd", "RustV_PodGet"),
         "Hid": ("RustV_register_device_error_format", "RustV_register_global_error_format",
                 "RustV_v_register_device_error_format", "RustV_v_register_global_error_format"),
         "Io": tuple("RustV_v_SDL_" + name for name in
@@ -308,9 +305,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="original SDL build directory")
     parser.add_argument("port", type=Path, help="RustV-SDL build directory containing libSDL3.so")
+    parser.add_argument("--require-rustv", action="store_true",
+                        help="require the native variadic implementations")
     args = parser.parse_args()
     os.environ.pop("SDL3_DYNAMIC_API", None)
-    check_link(args.reference, args.port)
+    check_link(args.reference, args.port, args.require_rustv)
     compare_protocols(args.reference, args.port)
     compare_wayland_loader(args.reference, args.port)
     compare_variadic(args.reference, args.port)

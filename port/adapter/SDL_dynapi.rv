@@ -1801,7 +1801,7 @@ pub type SDL_TimerCallback = option<
 >;
 // The order and types below form the SDL 3.4.14 dispatch ABI. The
 // procedure list and all slot addresses are checked by tests/dynamic.c.
-// C receives the sixteen variadic calls and forwards their va_list.
+// The sixteen variadic calls use the V entry points in the active table.
 macro_rules! forward {
     (variadic $name:ident ($($param:tt)*) -> $result:ty) => {};
     (direct $name:ident ($($arg:ident: $ty:ty),*) -> $result:ty) => {
@@ -3255,4 +3255,54 @@ pub unsafe extern "C" fn RustV_DynamicFormat(
         (table.SDL_free)(message.cast());
     }
     result
+}
+
+#[cfg(rv_variadic)]
+mod variadic {
+    use super::*;
+
+    variadic_api! {
+        SDL_IOprintf(stream: *mut SDL_IOStream, fmt: *const c_char) -> usize => SDL_IOvprintf;
+        SDL_sscanf(text: *const c_char, fmt: *const c_char) -> c_int => SDL_vsscanf;
+        SDL_snprintf(dst: *mut c_char, size: usize, fmt: *const c_char) -> c_int => SDL_vsnprintf;
+        SDL_swprintf(dst: *mut wchar_t, size: usize, fmt: *const wchar_t) -> c_int => SDL_vswprintf;
+        SDL_asprintf(dst: *mut *mut c_char, fmt: *const c_char) -> c_int => SDL_vasprintf;
+        SDL_LogMessage(category: c_int, priority: SDL_LogPriority, fmt: *const c_char) -> () => SDL_LogMessageV;
+    }
+
+    // Forward to the active provider's V entries, including on the first
+    // call into SDL. The priorities are checked against SDL_log.h.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn SDL_Log(*const c_char fmt, mut args: ...) {
+        SDL_LogMessageV(0, 4, fmt, (&raw mut args).cast());
+    }
+
+    macro_rules! log_levels {
+        ($($name:ident = $priority:literal),+) => {
+            $(
+                #[unsafe(no_mangle)]
+                pub unsafe extern "C" fn $name(category: c_int, fmt: *const c_char, mut args: ...) {
+                    SDL_LogMessageV(category, $priority, fmt, (&raw mut args).cast());
+                }
+            )+
+        };
+    }
+    log_levels!(SDL_LogTrace = 1, SDL_LogVerbose = 2, SDL_LogDebug = 3, SDL_LogInfo = 4,
+                SDL_LogWarn = 5, SDL_LogError = 6, SDL_LogCritical = 7);
+
+    // A long message must be formatted a second time from a fresh list.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn SDL_SetError(*const c_char fmt, mut args: ...) -> bool {
+        let mut copy = args.clone();
+        RustV_DynamicFormat(false, core::ptr::null_mut(), 0.0, 0.0, fmt,
+                            (&raw mut args).cast(), (&raw mut copy).cast())
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn SDL_RenderDebugTextFormat(
+        *mut SDL_Renderer renderer, f32 x, f32 y, *const c_char fmt, mut args: ...,
+    ) -> bool {
+        let mut copy = args.clone();
+        RustV_DynamicFormat(true, renderer, x, y, fmt, (&raw mut args).cast(), (&raw mut copy).cast())
+    }
 }

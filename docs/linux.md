@@ -43,9 +43,13 @@ SDL_VIDEO_DRIVER=x11 build/port/rustv-sdl-gpu
 
 The Linux audio drivers are separate RustV compilation units for [ALSA](../port/adapter/alsa.rv), [PulseAudio](../port/adapter/pulse.rv), [sndio](../port/adapter/sndio.rv) and [PipeWire](../port/adapter/pipewire.rv). The PipeWire driver retains the notices for the inline PipeWire and SPA routines. The [image implementation](../port/adapter/SDL_stb.rv) includes SDL's adaptations of stb_image and miniz. The [CPU probe](../port/adapter/SDL_cpuinfo.rv) uses x86-64 intrinsics and honors `SDL_CPU_FEATURE_MASK`.
 
-[Streams](../port/adapter/streams.rv) and [Surface](../port/adapter/surface.rv) replace all the executable code in their earlier partial overlays. Their C translation units verify function types and record layouts at compile time against the real headers. The [C contracts](../port/adapter/rv_contract.h) pair with RustV size, alignment and offset checks. [I/O](../port/adapter/io.rv), [logging](../port/adapter/logging.rv), [D-Bus](../port/adapter/dbus.rv) and rendering retain small C bridges for the variadic calling convention. The tests compare mixed integer and floating-point calls, wide strings, log output and rendered text.
+[Streams](../port/adapter/streams.rv) and [Surface](../port/adapter/surface.rv) replace all the executable code in their earlier partial overlays. Their C translation units verify function types and record layouts at compile time against the real headers. The [C contracts](../port/adapter/rv_contract.h) pair with RustV size, alignment and offset checks. [I/O](../port/adapter/io.rv), [logging](../port/adapter/logging.rv), [D-Bus](../port/adapter/dbus.rv), HID, rendering and public dispatch share the [RustV variadic definitions](../port/adapter/varargs.rv). The [configure probe](../port/cmake/Variadic.cmake) checks typed argument access, size and alignment and a copy of the argument list. Public entry points forward to the selected provider. Long formatted messages retry with a fresh list. The tests compare mixed integer and floating-point calls, wide strings, log output and rendered text.
 
 [Software](../port/adapter/software.rv) supplies the native entry points for the portable RustV kernels. Its [source manifest](../port/cmake/SoftwareSources.cmake) includes 18 adapters for audio, bitmap and WAVE files, calendar arithmetic, pixel formats, drawing, blits, scaling, YUV and other software routines. The corresponding `.c.in` files support alternate SDL configurations. Sanitizer probes link the selected native object when it is present. In that case the sanitizers apply to the probe and its C dependencies.
+
+The PipeWire audio and camera modules build their format records directly from typed SPA properties. Run `python3 tests/pipewire.py build/port/upstream` with the SPA development headers and `pkg-config`. This rebuilds the lowered private functions with test-only exports. [The probe](../tests/pipewire.c) compares the buffers, parser outputs and builder state against the installed headers over varying capacities. It needs no physical device or running PipeWire daemon.
+
+The [D-Bus and HID probe](../tests/bus.py) runs each SDL library under `dbus-run-session` with the system bus disconnected. It registers, checks and releases names only on those private buses. The same probe checks global and device-specific HID error paths without opening hardware.
 
 ## Device selection
 
@@ -63,7 +67,7 @@ The [source list](../port/cmake/LinuxSources.cmake) pins every replaced input by
 
 [Inputs.cmake](../port/cmake/Inputs.cmake) translates the backend's dependency list to the RustV sources it used. The next build lowers a changed tree and recompiles the affected subsystems. CMake keeps the other objects when their sources and flags stay the same.
 
-On a different ABI or an unsupported configuration, CMake retains the corresponding upstream drivers. [Overlay.cmake](../port/cmake/Overlay.cmake) provides the fallback implementations. On the matched desktop profile, the [archive check](../tests/binding.py) rejects any original SDL C object, including generated Wayland code. Header checks use SDL's actual configuration. Small C bridges handle variadic calls. System libraries retain their usual ABI. Check the build log for `RustV-SDL Linux drivers enabled` and `RustV-SDL Linux subsystems` to see which targets were selected.
+On a different ABI or an unsupported configuration, CMake retains the corresponding upstream drivers. [Overlay.cmake](../port/cmake/Overlay.cmake) provides the fallback implementations. On the matched desktop profile, the [archive check](../tests/binding.py) rejects any original SDL C object, including generated Wayland code. Header checks use SDL's actual configuration. Set `RUSTV_SDL_VARIADIC=ON` in the CMake cache to require native variadic definitions or `OFF` to test the C adapters. System libraries retain their usual ABI. Check the build log for `RustV-SDL Linux drivers enabled` and `RustV-SDL Linux subsystems` to see which targets were selected.
 
 ## Verification
 
@@ -74,7 +78,7 @@ rustv1 project verify port/adapter
 python3 tools/wayland.py --check
 cmake --build build/port --target rustv-sdl-platform rustv-sdl-smoke testautomation
 ctest --test-dir build/port -R 'linux-platform|static-renderer' --output-on-failure
-python3 tests/native_abi.py build/reference build/port/upstream
+python3 tests/native_abi.py --require-rustv build/reference build/port/upstream
 SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy SDL_RENDER_DRIVER=software \
   build/port/upstream/test/testautomation --seed RVSDL3414
 ```

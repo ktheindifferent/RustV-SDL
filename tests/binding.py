@@ -73,7 +73,23 @@ def members(groups=DESKTOP):
     return required, excluded
 
 
-def check(archive):
+def check_code(archive):
+    """Reject executable code in any SDL C object, including local helpers."""
+    functions = []
+    result = subprocess.run(["nm", "-A", "--defined-only", archive], check=True,
+                            capture_output=True, text=True)
+    for line in result.stdout.splitlines():
+        fields = line.rsplit(":", 2)
+        if len(fields) != 3 or not fields[1].endswith(".c.o"):
+            continue
+        data = fields[-1].split()
+        if len(data) >= 2 and data[-2] in ("T", "t", "W", "w", "I", "i"):
+            functions.append((fields[1], data[-1]))
+    if functions:
+        raise SystemExit(f"{archive} contains C implementations {functions}")
+
+
+def check(archive, require_rustv=False):
     objects = Counter(subprocess.check_output(["ar", "t", archive], text=True).splitlines())
     groups = MINIMAL if objects["rustv_minimal.o"] else DESKTOP
     required, excluded = members(groups)
@@ -86,6 +102,12 @@ def check(archive):
     if missing or originals:
         raise SystemExit(f"{archive} has missing or repeated members {sorted(missing)} "
                          f"and unexpected originals {sorted(originals)}")
+    if require_rustv:
+        if archive.suffix == ".a":
+            extra = set(objects) - required - {"RustV_stamp.c.o"}
+            if extra:
+                raise SystemExit(f"{archive} contains unrecognized objects {sorted(extra)}")
+        check_code(archive)
     # Also catch a stale rlib left over from a different revision.
     return tuple(sha256(subprocess.check_output(["ar", "p", archive, member])).digest()
                  for member in rustv_objects(groups))
@@ -94,14 +116,16 @@ def check(archive):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", type=Path, help="Cargo target profile directory, e.g. target/rustv-sdl/debug")
+    parser.add_argument("--require-rustv", action="store_true",
+                        help="fail if a variadic function or other code is still provided by C")
     args = parser.parse_args()
     libraries = list(args.target.rglob("libsdl3_sys-*.rlib"))
     archives = [path for path in args.target.rglob("libSDL3.a") if path.parent.name == "lib"]
     if not libraries or not archives:
         raise SystemExit(f"Expected both an sdl3-sys rlib and installed libSDL3.a under {args.target}")
-    expected = {check(archive) for archive in archives}
+    expected = {check(archive, args.require_rustv) for archive in archives}
     for library in libraries:
-        if check(library) not in expected:
+        if check(library, args.require_rustv) not in expected:
             raise SystemExit(f"RustV objects in {library} differ from the SDL build")
     counts = ", ".join(str(n) for n in sorted({len(digests) for digests in expected}))
     print(f"Verified all {counts} RustV objects in {len(libraries)} bindings and {len(archives)} SDL archives")
