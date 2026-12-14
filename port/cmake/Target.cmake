@@ -35,13 +35,13 @@ function(rustv_target_object unit entry)
                 --crate-type=staticlib -Ccodegen-units=1 -Cpanic=abort -Copt-level=2
                 -Clto=fat -Crelocation-model=pic ${ARGN}
                 "--emit=link,dep-info=${archive}.inputs" -o "${archive}" "${entry}.rs"
-        COMMAND "${CMAKE_COMMAND}" "-DINFO=${archive}.inputs" "-DSOURCE=${rustv_port}/adapter"
+        COMMAND "${CMAKE_COMMAND}" "-DINFO=${archive}.inputs" "-DSOURCE=${native_source}"
                 "-DOBJECT=${object}" "-DDEPFILE=${object}.d"
                 -P "${rustv_port}/cmake/Inputs.cmake"
         COMMAND "${CMAKE_COMMAND}" "-DAR=${CMAKE_AR}" "-DUNIT=${crate}"
                 "-DARCHIVE=${archive}" "-DOBJECT=${object}" ${export_flags}
                 -P "${rustv_port}/cmake/Extract.cmake"
-        DEPENDS rustv_sdl_native ${native_deps} "${rustv_port}/adapter/${entry}.rv"
+        DEPENDS rustv_sdl_native ${native_deps} "${native_source}/${entry}.rv"
                 "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" "${rustv_port}/cmake/Inputs.cmake"
                 "${rustv_port}/cmake/Extract.cmake"
         COMMENT "Compiling RustV-SDL ${unit}" VERBATIM)

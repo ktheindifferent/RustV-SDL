@@ -24,6 +24,13 @@ or package registry is an input. Applications still use the target's OS,
 graphics and audio libraries. Use matching SDL 3.4.14 bindings or headers
 when building an application.
 
+CMake stages the selected RustV files before lowering them. After a source
+change, reconfigure and build in the same directory. Ninja uses the staged
+files read by each driver to avoid recompiling unrelated drivers. Run
+`python3 tests/incremental.py` on the Linux host to check a backdated edit
+to one driver and a second build with no changes. The check needs `nm` and
+uses the same `RUSTV_COMPILER` and backend as the build above.
+
 ## Select a target
 
 Choose a separate `-B` directory per target. Install the target's Rust standard

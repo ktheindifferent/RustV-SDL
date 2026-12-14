@@ -1,5 +1,7 @@
 # rustc records the exact lowered modules it used, including conditional
-# drivers. Translate this flat list back to the maintained RustV files.
+# drivers. Track the staged RustV inputs passed to project emit. An edit
+# between configuration and compilation can predate the object compiled
+# from the previous copy. configure_file updates just the changed inputs.
 # RustV recreates its output tree on every emit, so depending on the .rs
 # timestamps would unnecessarily recompile unrelated drivers.
 file(STRINGS "${INFO}" first LIMIT_COUNT 1)
