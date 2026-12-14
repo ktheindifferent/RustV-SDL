@@ -1,0 +1,2 @@
+# The Pulse RustV compilation unit provides these SDL implementations.
+rustv_linux_source(audio/pulseaudio/SDL_pulseaudio.c 65cab525597e6f99fb208723b2362419dec1fd52e6a33b8c63b2fccfb614bdee)

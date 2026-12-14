@@ -12,6 +12,16 @@ header = struct.Struct("=14i")
 cc = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
 
 
+def uses_native(build, group):
+    members = subprocess.check_output(["ar", "t", build / "libSDL3.a"], text=True).splitlines()
+    return f"rustv_{group}.o" in members
+
+
+def fallback(build, group, *sources):
+    """Only instrument a C implementation if the archive actually uses it."""
+    return [] if uses_native(build, group) else list(sources)
+
+
 def run(path, build, test, extra_flags=()):
     config, = build.glob("include-config-*/build_config/SDL_build_config.h")
     binary = path.parent / test

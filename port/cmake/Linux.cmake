@@ -87,20 +87,30 @@ set_source_files_properties("${rustv_port}/adapter/rv_linux.c" PROPERTIES
 
 # Reuse the same lowering as abi.rv. Extract just the RustV compilation
 # unit to avoid shipping a second copy of compiler intrinsics in libSDL3.
+# SDL declares its own CMake policy version. Give Ninja consistent absolute
+# dependency paths for both standalone builds and CMake subprojects.
+if(POLICY CMP0116)
+    cmake_policy(SET CMP0116 NEW)
+endif()
 function(rustv_linux_object unit entry)
     set(crate "rustv_sdl_${unit}")
     set(object "${rustv_gen}/rustv_${unit}.o")
     set(archive "${rustv_gen}/${unit}.a")
     add_custom_command(OUTPUT "${object}"
-        BYPRODUCTS "${archive}"
-        COMMAND "${RUSTV_NATIVE_RUSTC}" --edition=2024 --crate-name "${crate}"
+        BYPRODUCTS "${archive}" "${archive}.inputs"
+        DEPFILE "${object}.d"
+        COMMAND "${CMAKE_COMMAND}" -E chdir "${native_tree}" "${RUSTV_NATIVE_RUSTC}" --edition=2024 --crate-name "${crate}"
                 --crate-type=staticlib -Ccodegen-units=1 -Cpanic=abort -Copt-level=2
                 -Clto=fat -Crelocation-model=pic ${ARGN}
-                -o "${archive}" "${native_tree}/${entry}.rs"
+                "--emit=link,dep-info=${archive}.inputs" -o "${archive}" "${entry}.rs"
+        COMMAND "${CMAKE_COMMAND}" "-DINFO=${archive}.inputs" "-DSOURCE=${rustv_port}/adapter"
+                "-DOBJECT=${object}" "-DDEPFILE=${object}.d"
+                -P "${rustv_port}/cmake/Inputs.cmake"
         COMMAND "${CMAKE_COMMAND}" "-DAR=${CMAKE_AR}" "-DUNIT=${crate}"
                 "-DARCHIVE=${archive}" "-DOBJECT=${object}"
                 -P "${rustv_port}/cmake/Extract.cmake"
-        DEPENDS "${rustv_native_object}" "${CMAKE_CURRENT_LIST_FILE}"
+        DEPENDS rustv_sdl_native ${native_deps} "${rustv_port}/adapter/${entry}.rv"
+                "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" "${rustv_port}/cmake/Inputs.cmake"
                 "${rustv_port}/cmake/Extract.cmake"
         COMMENT "Compiling RustV-SDL ${unit}" VERBATIM)
     set_source_files_properties("${object}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)

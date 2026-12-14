@@ -1,0 +1,135 @@
+/* Vulkan command, transfer, fence and presentation probe.
+   SPDX-License-Identifier: Zlib */
+#include <SDL3/SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "GPU check failed at line %d (%s): %s\n", \
+                __LINE__, #expr, SDL_GetError()); \
+        exit(1); \
+    } \
+} while (0)
+
+enum { WIDTH = 37, HEIGHT = 23, STRIDE = 48, FRAMES = 23 };
+
+static void clear(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *texture, int frame)
+{
+    const SDL_GPUColorTargetInfo target = {
+        .texture = texture,
+        .load_op = SDL_GPU_LOADOP_CLEAR,
+        .store_op = SDL_GPU_STOREOP_STORE,
+        .clear_color = { (float)(frame & 1), (float)((frame >> 1) & 1),
+                         (float)((frame >> 2) & 1), 1.0f },
+    };
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
+    CHECK(pass);
+    SDL_EndGPURenderPass(pass);
+}
+
+static void readback(SDL_GPUDevice *device)
+{
+    const SDL_GPUTextureCreateInfo texture_info = {
+        .type = SDL_GPU_TEXTURETYPE_2D,
+        .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        .width = WIDTH, .height = HEIGHT,
+        .layer_count_or_depth = 1, .num_levels = 1,
+    };
+    SDL_GPUTexture *texture = SDL_CreateGPUTexture(device, &texture_info);
+    CHECK(texture);
+    const SDL_GPUTransferBufferCreateInfo buffer_info = {
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
+        .size = STRIDE * HEIGHT * 4 * FRAMES,
+    };
+    SDL_GPUTransferBuffer *buffer = SDL_CreateGPUTransferBuffer(device, &buffer_info);
+    CHECK(buffer);
+    SDL_GPUFence *fences[FRAMES];
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
+        CHECK(commands);
+        clear(commands, texture, frame);
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+        CHECK(copy);
+        const SDL_GPUTextureRegion source = { .texture = texture, .w = WIDTH, .h = HEIGHT, .d = 1 };
+        const SDL_GPUTextureTransferInfo dest = {
+            .transfer_buffer = buffer,
+            .offset = (Uint32)(frame * STRIDE * HEIGHT * 4),
+            .pixels_per_row = STRIDE, .rows_per_layer = HEIGHT,
+        };
+        SDL_DownloadFromGPUTexture(copy, &source, &dest);
+        SDL_EndGPUCopyPass(copy);
+        fences[frame] = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+        CHECK(fences[frame]);
+    }
+    /* Exercise both inline and dynamically allocated fence storage. */
+    CHECK(SDL_WaitForGPUFences(device, false, fences, 2));
+    CHECK(SDL_WaitForGPUFences(device, true, fences, FRAMES));
+    const Uint8 *pixels = SDL_MapGPUTransferBuffer(device, buffer, false);
+    CHECK(pixels);
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        CHECK(SDL_QueryGPUFence(device, fences[frame]));
+        SDL_ReleaseGPUFence(device, fences[frame]);
+        const Uint8 expected[4] = { (frame & 1) ? 255 : 0, (frame & 2) ? 255 : 0,
+                                    (frame & 4) ? 255 : 0, 255 };
+        for (int y = 0; y < HEIGHT; ++y) {
+            for (int x = 0; x < WIDTH; ++x) {
+                int offset = ((frame * HEIGHT + y) * STRIDE + x) * 4;
+                if (SDL_memcmp(pixels + offset, expected, sizeof(expected)) != 0) {
+                    fprintf(stderr, "Unexpected pixel at frame %d (%d,%d)\n", frame, x, y);
+                    exit(1);
+                }
+            }
+        }
+    }
+    SDL_UnmapGPUTransferBuffer(device, buffer);
+    SDL_ReleaseGPUTransferBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, texture);
+    printf("Verified %d RGBA pixels across %d GPU submissions\n", WIDTH * HEIGHT * FRAMES, FRAMES);
+}
+
+static void present(SDL_GPUDevice *device)
+{
+    SDL_Window *window = SDL_CreateWindow("RustV-SDL GPU test", 384, 216, SDL_WINDOW_RESIZABLE);
+    CHECK(window);
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    int presented = 0;
+    for (int n = 0; n < 48 && presented < 8; ++n) {
+        SDL_PumpEvents();
+        SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
+        CHECK(commands);
+        SDL_GPUTexture *frame = NULL;
+        Uint32 width = 0, height = 0;
+        CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &frame, &width, &height));
+        if (frame) {
+            CHECK(width && height);
+            clear(commands, frame, presented++);
+        }
+        CHECK(SDL_SubmitGPUCommandBuffer(commands));
+        if (!frame) {
+            SDL_Delay(10);
+        }
+    }
+    CHECK(presented == 8);
+    CHECK(SDL_WaitForGPUIdle(device));
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyWindow(window);
+    printf("Presented %d frames on %s\n", presented, SDL_GetCurrentVideoDriver());
+}
+
+int main(int argc, char **argv)
+{
+    bool headless = argc == 2 && SDL_strcmp(argv[1], "--headless") == 0;
+    CHECK(argc == 1 || headless);
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    CHECK(device);
+    readback(device);
+    if (!headless) {
+        present(device);
+    }
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+    return 0;
+}

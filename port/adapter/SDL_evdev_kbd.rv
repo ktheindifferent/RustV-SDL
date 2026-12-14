@@ -1,0 +1,3775 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/linux/SDL_evdev_kbd.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn atexit(option<unsafe extern "C" fn()> __func) -> c_int;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_CompareAndSwapAtomicInt_REAL(
+        *mut SDL_AtomicInt a,
+        c_int oldval,
+        c_int newval,
+    ) -> bool;
+    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn close(c_int __fd) -> c_int;
+    fn open(*const c_char __file, c_int __oflag, ...) -> c_int;
+    fn ioctl(c_int __fd, c_ulong __request, ...) -> c_int;
+    fn raise(c_int __sig) -> c_int;
+    fn sigemptyset(*mut sigset_t __set) -> c_int;
+    fn sigaddset(*mut sigset_t __set, c_int __signo) -> c_int;
+    fn sigprocmask(c_int __how, *const sigset_t __set, *mut sigset_t __oset) -> c_int;
+    fn sigaction(c_int __sig, *const sigaction __act, *mut sigaction __oact) -> c_int;
+    fn __libc_current_sigrtmin() -> c_int;
+    fn __libc_current_sigrtmax() -> c_int;
+    fn SDL_SendKeyboardText(*const c_char text);
+}
+pub type __pid_t = c_int;
+pub type __clock_t = c_long;
+pub type uint = c_uint;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct __sigset_t {
+    pub [c_ulong; 16] __val,
+}
+pub type sigset_t = __sigset_t;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AtomicInt {
+    pub c_int value,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct vt_mode {
+    pub __u8 mode,
+    pub __u8 waitv,
+    pub __s16 relsig,
+    pub __s16 acqsig,
+    pub __s16 frsig,
+}
+pub type __s16 = c_short;
+pub type __u8 = c_uchar;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct sigaction {
+    pub sigaction_SigactionHandler __sigaction_handler,
+    pub __sigset_t sa_mask,
+    pub c_int sa_flags,
+    pub option<unsafe extern "C" fn()> sa_restorer,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union sigaction_SigactionHandler {
+    pub sa_handler: __sighandler_t,
+    pub sa_sigaction: option<unsafe extern "C" fn(c_int, *mut siginfo_t, *mut c_void)>,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t {
+    pub c_int si_signo,
+    pub c_int si_errno,
+    pub c_int si_code,
+    pub c_int __pad0,
+    pub siginfo_t_Sifields _sifields,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union siginfo_t_Sifields {
+    pub _pad: [c_int; 28],
+    pub _kill: siginfo_t_Sifields_Kill,
+    pub _timer: siginfo_t_Sifields_Timer,
+    pub _rt: siginfo_t_Sifields_Rt,
+    pub _sigchld: siginfo_t_Sifields_Sigchld,
+    pub _sigfault: siginfo_t_Sifields_Sigfault,
+    pub _sigpoll: siginfo_t_Sifields_Sigpoll,
+    pub _sigsys: siginfo_t_Sifields_Sigsys,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigsys {
+    pub *mut c_void _call_addr,
+    pub c_int _syscall,
+    pub c_uint _arch,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigpoll {
+    pub c_long si_band,
+    pub c_int si_fd,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigfault {
+    pub *mut c_void si_addr,
+    pub c_short si_addr_lsb,
+    pub siginfo_t_Sifields_Sigfault_Bounds _bounds,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union siginfo_t_Sifields_Sigfault_Bounds {
+    pub _addr_bnd: siginfo_t_Sifields_Sigfault_Bounds_AddrBnd,
+    pub _pkey: u32,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigfault_Bounds_AddrBnd {
+    pub *mut c_void _lower,
+    pub *mut c_void _upper,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigchld {
+    pub __pid_t si_pid,
+    pub __uid_t si_uid,
+    pub c_int si_status,
+    pub __clock_t si_utime,
+    pub __clock_t si_stime,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Rt {
+    pub __pid_t si_pid,
+    pub __uid_t si_uid,
+    pub __sigval_t si_sigval,
+}
+pub type __sigval_t = sigval;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union sigval {
+    pub sival_int: c_int,
+    pub sival_ptr: *mut c_void,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Timer {
+    pub c_int si_tid,
+    pub c_int si_overrun,
+    pub __sigval_t si_sigval,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Kill {
+    pub __pid_t si_pid,
+    pub __uid_t si_uid,
+}
+pub type __sighandler_t = option<unsafe extern "C" fn(c_int)>;
+pub const VT_SIGNAL_ACQUIRE: SDL_evdev_kbd_Layout_10 = 2;
+pub type signal_handler = option<unsafe extern "C" fn(c_int)>;
+pub const VT_SIGNAL_RELEASE: SDL_evdev_kbd_Layout_10 = 1;
+pub const VT_SIGNAL_NONE: SDL_evdev_kbd_Layout_10 = 0;
+pub type k_handler_fn = unsafe extern "C" fn(
+    *mut SDL_EVDEV_keyboard_state,
+    c_uchar,
+    c_char,
+);
+pub type fn_handler_fn = unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state);
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct kbentry {
+    pub c_uchar kb_table,
+    pub c_uchar kb_index,
+    pub c_ushort kb_value,
+}
+pub type SDL_evdev_kbd_Layout_10 = c_uint;
+pub const SDL_HINT_MUTE_CONSOLE_KEYBOARD: [c_char; 26] = unsafe {
+    core::mem::transmute::<[u8; 26], [c_char; 26]>(*b"SDL_MUTE_CONSOLE_KEYBOARD\0")
+};
+pub const SDL_HINT_NO_SIGNAL_HANDLERS: [c_char; 23] = unsafe {
+    core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"SDL_NO_SIGNAL_HANDLERS\0")
+};
+static mut k_handler: [option<k_handler_fn>; 16] = unsafe {
+    [
+        some(
+            k_self
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_fn as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_spec
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_pad as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_dead
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_cons
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_cur as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_shift
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_meta
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_ascii
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_lock
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_lowercase
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_slock
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_dead2
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_brl as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+        some(
+            k_ignore
+                as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state, c_uchar, c_char),
+        ),
+    ]
+};
+static mut fn_handler: [option<fn_handler_fn>; 20] = unsafe {
+    [
+        none(),
+        some(fn_enter as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state)),
+        none(),
+        none(),
+        none(),
+        none(),
+        none(),
+        some(fn_caps_toggle as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state)),
+        some(fn_num as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state)),
+        none(),
+        none(),
+        none(),
+        none(),
+        some(fn_caps_on as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state)),
+        some(fn_compose as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state)),
+        none(),
+        none(),
+        none(),
+        none(),
+        some(fn_num as unsafe extern "C" fn(*mut SDL_EVDEV_keyboard_state)),
+    ]
+};
+static mut kbd_cleanup_state: *mut SDL_EVDEV_keyboard_state = core::ptr::null::<
+    SDL_EVDEV_keyboard_state,
+>() as *mut SDL_EVDEV_keyboard_state;
+static mut kbd_cleanup_sigactions_installed: c_int = 0i32;
+static mut kbd_cleanup_atexit_installed: c_int = 0i32;
+static mut old_sigaction: [sigaction; 65] = [sigaction {
+    __sigaction_handler: sigaction_SigactionHandler {
+        sa_handler: none(),
+    },
+    sa_mask: __sigset_t { __val: [0; 16] },
+    sa_flags: 0,
+    sa_restorer: none(),
+}; 65];
+static mut fatal_signals: [c_int; 9] = [
+    SIGHUP,
+    SIGQUIT,
+    SIGILL,
+    SIGABRT,
+    SIGFPE,
+    SIGSEGV,
+    SIGPIPE,
+    SIGBUS,
+    SIGSYS,
+];
+unsafe extern "C" fn kbd_cleanup() {
+    let kbd: *mut SDL_EVDEV_keyboard_state = kbd_cleanup_state;
+    if kbd.is_null() {
+        return;
+    }
+    kbd_cleanup_state = core::ptr::null_mut::<SDL_EVDEV_keyboard_state>();
+    ioctl((*kbd).console_fd, KDSKBMODE as c_ulong, (*kbd).old_kbd_mode);
+}
+unsafe extern "C" fn SDL_EVDEV_kbd_reraise_signal(c_int sig) {
+    raise(sig);
+}
+static mut SDL_EVDEV_kdb_cleanup_siginfo: *mut siginfo_t = core::ptr::null::<siginfo_t>()
+    as *mut siginfo_t;
+static mut SDL_EVDEV_kdb_cleanup_ucontext: *mut c_void = NULL;
+unsafe extern "C" fn kbd_cleanup_signal_action(
+    c_int signum,
+    *mut siginfo_t info,
+    *mut c_void ucontext,
+) {
+    let old_action_p: *mut sigaction = (&raw mut old_sigaction as *mut sigaction)
+        .offset(signum as isize) as *mut sigaction;
+    let mut sigset: sigset_t = __sigset_t { __val: [0; 16] };
+    sigaction(signum, old_action_p, core::ptr::null_mut::<sigaction>());
+    sigemptyset(&raw mut sigset);
+    sigaddset(&raw mut sigset, signum);
+    sigprocmask(SIG_UNBLOCK, &raw mut sigset, core::ptr::null_mut::<sigset_t>());
+    SDL_EVDEV_kdb_cleanup_siginfo = info;
+    SDL_EVDEV_kdb_cleanup_ucontext = ucontext;
+    kbd_cleanup();
+    SDL_EVDEV_kbd_reraise_signal(signum);
+}
+unsafe extern "C" fn kbd_unregister_emerg_cleanup() {
+    let mut tabidx: c_int = 0;
+    kbd_cleanup_state = core::ptr::null_mut::<SDL_EVDEV_keyboard_state>();
+    if kbd_cleanup_sigactions_installed == 0 {
+        return;
+    }
+    kbd_cleanup_sigactions_installed = 0i32;
+    tabidx = 0i32;
+    while (tabidx as usize)
+        < (core::mem::size_of::<[c_int; 9]>() as usize)
+            .wrapping_div(core::mem::size_of::<c_int>() as usize)
+    {
+        let mut old_action_p: *mut sigaction = core::ptr::null_mut::<sigaction>();
+        let mut cur_action: sigaction = sigaction {
+            __sigaction_handler: sigaction_SigactionHandler {
+                sa_handler: none(),
+            },
+            sa_mask: __sigset_t { __val: [0; 16] },
+            sa_flags: 0,
+            sa_restorer: none(),
+        };
+        let signum: c_int = fatal_signals[tabidx as usize];
+        old_action_p = (&raw mut old_sigaction as *mut sigaction).offset(signum as isize)
+            as *mut sigaction;
+        if !(sigaction(signum, core::ptr::null::<sigaction>(), &raw mut cur_action) != 0)
+        {
+            if !(cur_action.sa_flags & SA_SIGINFO == 0
+                || cur_action.__sigaction_handler.sa_sigaction.map(|f| f as *const ()) != some(kbd_cleanup_signal_action as *const ()))
+            {
+                sigaction(signum, old_action_p, core::ptr::null_mut::<sigaction>());
+            }
+        }
+        tabidx += 1;
+    }
+}
+unsafe extern "C" fn kbd_cleanup_atexit() {
+    kbd_cleanup();
+    kbd_unregister_emerg_cleanup();
+}
+unsafe extern "C" fn kbd_register_emerg_cleanup(*mut SDL_EVDEV_keyboard_state kbd) {
+    let mut tabidx: c_int = 0;
+    if !{ kbd_cleanup_state }.is_null() {
+        return;
+    }
+    kbd_cleanup_state = kbd;
+    if kbd_cleanup_atexit_installed == 0 {
+        atexit(some(kbd_cleanup_atexit as unsafe extern "C" fn()));
+        kbd_cleanup_atexit_installed = 1i32;
+    }
+    if kbd_cleanup_sigactions_installed != 0 {
+        return;
+    }
+    kbd_cleanup_sigactions_installed = 1i32;
+    tabidx = 0i32;
+    while (tabidx as usize)
+        < (core::mem::size_of::<[c_int; 9]>() as usize)
+            .wrapping_div(core::mem::size_of::<c_int>() as usize)
+    {
+        let mut old_action_p: *mut sigaction = core::ptr::null_mut::<sigaction>();
+        let mut new_action: sigaction = sigaction {
+            __sigaction_handler: sigaction_SigactionHandler {
+                sa_handler: none(),
+            },
+            sa_mask: __sigset_t { __val: [0; 16] },
+            sa_flags: 0,
+            sa_restorer: none(),
+        };
+        let signum: c_int = fatal_signals[tabidx as usize];
+        old_action_p = (&raw mut old_sigaction as *mut sigaction).offset(signum as isize)
+            as *mut sigaction;
+        if !(sigaction(signum, core::ptr::null::<sigaction>(), old_action_p) != 0) {
+            if !((signum == SIGHUP || signum == SIGPIPE)
+                && (is_some((*old_action_p).__sigaction_handler.sa_handler)
+                    || core::mem::transmute::<
+                        option<unsafe extern "C" fn(c_int, *mut siginfo_t, *mut c_void)>,
+                        option<unsafe extern "C" fn(c_int)>,
+                    >((*old_action_p).__sigaction_handler.sa_sigaction)
+                        .is_some()))
+            {
+                new_action = *old_action_p;
+                new_action.sa_flags |= SA_SIGINFO;
+                new_action.__sigaction_handler.sa_sigaction = some(
+                    kbd_cleanup_signal_action
+                        as unsafe extern "C" fn(c_int, *mut siginfo_t, *mut c_void),
+                ) as option<unsafe extern "C" fn(c_int, *mut siginfo_t, *mut c_void)>;
+                sigaction(
+                    signum,
+                    &raw mut new_action,
+                    core::ptr::null_mut::<sigaction>(),
+                );
+            }
+        }
+        tabidx += 1;
+    }
+}
+static mut vt_release_signal: c_int = 0;
+static mut vt_acquire_signal: c_int = 0;
+static mut vt_signal_pending: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+unsafe extern "C" fn kbd_vt_release_signal_action(c_int signum) {
+    SDL_SetAtomicInt_REAL(&raw mut vt_signal_pending, VT_SIGNAL_RELEASE as c_int);
+}
+unsafe extern "C" fn kbd_vt_acquire_signal_action(c_int signum) {
+    SDL_SetAtomicInt_REAL(&raw mut vt_signal_pending, VT_SIGNAL_ACQUIRE as c_int);
+}
+unsafe extern "C" fn setup_vt_signal(c_int signum, signal_handler handler) -> bool {
+    let mut old_action_p: *mut sigaction = core::ptr::null_mut::<sigaction>();
+    let mut new_action: sigaction = sigaction {
+        __sigaction_handler: sigaction_SigactionHandler {
+            sa_handler: none(),
+        },
+        sa_mask: __sigset_t { __val: [0; 16] },
+        sa_flags: 0,
+        sa_restorer: none(),
+    };
+    old_action_p = (&raw mut old_sigaction as *mut sigaction).offset(signum as isize)
+        as *mut sigaction;
+    memset(
+        &raw mut new_action as *mut c_void,
+        0i32,
+        core::mem::size_of::<sigaction>() as usize,
+    );
+    new_action.__sigaction_handler.sa_handler = handler as __sighandler_t;
+    new_action.sa_flags = SA_RESTART;
+    if sigaction(signum, &raw mut new_action, old_action_p) < 0i32 {
+        return false;
+    }
+    if is_some((*old_action_p).__sigaction_handler.sa_handler) {
+        sigaction(signum, old_action_p, core::ptr::null_mut::<sigaction>());
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn find_free_signal(signal_handler handler) -> c_int {
+    let mut i: c_int = __libc_current_sigrtmin() + 2i32;
+    while i <= __libc_current_sigrtmax() {
+        if setup_vt_signal(i, handler) {
+            return i;
+        }
+        i += 1;
+    }
+    if setup_vt_signal(SIGUSR1, handler) {
+        return SIGUSR1;
+    }
+    if setup_vt_signal(SIGUSR2, handler) {
+        return SIGUSR2;
+    }
+    return 0i32;
+}
+unsafe extern "C" fn kbd_vt_quit(c_int console_fd) {
+    let mut mode: vt_mode = vt_mode {
+        mode: 0,
+        waitv: 0,
+        relsig: 0,
+        acqsig: 0,
+        frsig: 0,
+    };
+    if vt_release_signal != 0 {
+        sigaction(
+            vt_release_signal,
+            (&raw mut old_sigaction as *mut sigaction).offset(vt_release_signal as isize)
+                as *mut sigaction,
+            core::ptr::null_mut::<sigaction>(),
+        );
+        vt_release_signal = 0i32;
+    }
+    if vt_acquire_signal != 0 {
+        sigaction(
+            vt_acquire_signal,
+            (&raw mut old_sigaction as *mut sigaction).offset(vt_acquire_signal as isize)
+                as *mut sigaction,
+            core::ptr::null_mut::<sigaction>(),
+        );
+        vt_acquire_signal = 0i32;
+    }
+    memset(&raw mut mode as *mut c_void, 0i32, core::mem::size_of::<vt_mode>() as usize);
+    mode.mode = VT_AUTO as __u8;
+    ioctl(console_fd, VT_SETMODE as c_ulong, &raw mut mode);
+}
+unsafe extern "C" fn kbd_vt_init(c_int console_fd) -> bool {
+    let mut mode: vt_mode = vt_mode {
+        mode: 0,
+        waitv: 0,
+        relsig: 0,
+        acqsig: 0,
+        frsig: 0,
+    };
+    vt_release_signal = find_free_signal(
+        some(kbd_vt_release_signal_action as unsafe extern "C" fn(c_int)),
+    );
+    vt_acquire_signal = find_free_signal(
+        some(kbd_vt_acquire_signal_action as unsafe extern "C" fn(c_int)),
+    );
+    if vt_release_signal == 0 || vt_acquire_signal == 0 {
+        kbd_vt_quit(console_fd);
+        return false;
+    }
+    memset(&raw mut mode as *mut c_void, 0i32, core::mem::size_of::<vt_mode>() as usize);
+    mode.mode = VT_PROCESS as __u8;
+    mode.relsig = vt_release_signal as __s16;
+    mode.acqsig = vt_acquire_signal as __s16;
+    mode.frsig = SIGIO as __s16;
+    if ioctl(console_fd, VT_SETMODE as c_ulong, &raw mut mode) < 0i32 {
+        kbd_vt_quit(console_fd);
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn kbd_vt_update(*mut SDL_EVDEV_keyboard_state state) {
+    let signal_pending: c_int = SDL_GetAtomicInt_REAL(&raw mut vt_signal_pending);
+    if signal_pending != VT_SIGNAL_NONE as c_int {
+        if signal_pending == VT_SIGNAL_RELEASE as c_int {
+            if is_some((*state).vt_release_callback) {
+                (*state)
+                    .vt_release_callback
+                    .unwrap_or_else(|| abort_process())(
+                    (*state).vt_release_callback_data,
+                );
+            }
+            ioctl((*state).console_fd, VT_RELDISP as c_ulong, 1i32);
+        } else {
+            if is_some((*state).vt_acquire_callback) {
+                (*state)
+                    .vt_acquire_callback
+                    .unwrap_or_else(|| abort_process())(
+                    (*state).vt_acquire_callback_data,
+                );
+            }
+            ioctl((*state).console_fd, VT_RELDISP as c_ulong, VT_ACKACQ);
+        }
+        SDL_CompareAndSwapAtomicInt_REAL(
+            &raw mut vt_signal_pending,
+            signal_pending,
+            VT_SIGNAL_NONE as c_int,
+        );
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EVDEV_kbd_init() -> *mut SDL_EVDEV_keyboard_state {
+    let mut kbd: *mut SDL_EVDEV_keyboard_state = core::ptr::null_mut::<
+        SDL_EVDEV_keyboard_state,
+    >();
+    let mut flag_state: c_char = 0;
+    let mut kbtype: c_char = 0;
+    let mut shift_state: [c_char; 8] = [
+        TIOCL_GETSHIFTSTATE as c_char,
+        0i32 as c_char,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    kbd = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_EVDEV_keyboard_state>() as usize,
+    ) as *mut SDL_EVDEV_keyboard_state;
+    if kbd.is_null() {
+        return core::ptr::null_mut::<SDL_EVDEV_keyboard_state>();
+    }
+    (*kbd).console_fd = open(c"/dev/tty".as_ptr(), O_RDONLY | O_CLOEXEC);
+    if !(ioctl((*kbd).console_fd, KDGKBTYPE as c_ulong, &raw mut kbtype) == 0i32
+        && (kbtype as c_int == KB_101 || kbtype as c_int == KB_84))
+    {
+        close((*kbd).console_fd);
+        (*kbd).console_fd = -(1i32);
+    }
+    (*kbd).npadch = -(1i32);
+    if ioctl(
+        (*kbd).console_fd,
+        TIOCLINUX as c_ulong,
+        &raw mut shift_state as *mut c_char,
+    ) == 0i32
+    {
+        (*kbd).shift_state = *(&raw mut shift_state as *mut c_char);
+    }
+    if ioctl((*kbd).console_fd, KDGKBLED as c_ulong, &raw mut flag_state) == 0i32 {
+        (*kbd).ledflagstate = flag_state as c_uchar;
+    }
+    (*kbd).accents = &raw mut default_accents;
+    (*kbd).key_maps = &raw mut default_key_maps as *mut *mut c_ushort;
+    if ioctl((*kbd).console_fd, KDGKBMODE as c_ulong, &raw mut (*kbd).old_kbd_mode)
+        == 0i32
+    {
+        ioctl((*kbd).console_fd, KDSKBMODE as c_ulong, K_UNICODE);
+    }
+    kbd_vt_init((*kbd).console_fd);
+    return kbd;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EVDEV_kbd_set_muted(
+    mut *mut SDL_EVDEV_keyboard_state state,
+    mut bool muted,
+) {
+    if state.is_null() {
+        return;
+    }
+    if muted as c_int == (*state).muted as c_int {
+        return;
+    }
+    if muted {
+        if SDL_GetHintBoolean_REAL(SDL_HINT_MUTE_CONSOLE_KEYBOARD.as_ptr(), true) {
+            ioctl((*state).console_fd, KDSKBMODE as c_ulong, K_OFF);
+            if !SDL_GetHintBoolean_REAL(SDL_HINT_NO_SIGNAL_HANDLERS.as_ptr(), false) {
+                kbd_register_emerg_cleanup(state);
+            }
+        }
+    } else {
+        kbd_unregister_emerg_cleanup();
+        ioctl((*state).console_fd, KDSKBMODE as c_ulong, (*state).old_kbd_mode);
+    }
+    (*state).muted = muted;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EVDEV_kbd_set_vt_switch_callbacks(
+    mut *mut SDL_EVDEV_keyboard_state state,
+    option<unsafe extern "C" fn(*mut c_void)> release_callback,
+    *mut c_void release_callback_data,
+    option<unsafe extern "C" fn(*mut c_void)> acquire_callback,
+    *mut c_void acquire_callback_data,
+) {
+    if state.is_null() {
+        return;
+    }
+    (*state).vt_release_callback = release_callback;
+    (*state).vt_release_callback_data = release_callback_data;
+    (*state).vt_acquire_callback = acquire_callback;
+    (*state).vt_acquire_callback_data = acquire_callback_data;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EVDEV_kbd_update(*mut SDL_EVDEV_keyboard_state state) {
+    if state.is_null() {
+        return;
+    }
+    kbd_vt_update(state);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EVDEV_kbd_quit(mut *mut SDL_EVDEV_keyboard_state state) {
+    if state.is_null() {
+        return;
+    }
+    SDL_EVDEV_kbd_set_muted(state, false);
+    kbd_vt_quit((*state).console_fd);
+    if (*state).console_fd >= 0i32 {
+        close((*state).console_fd);
+        (*state).console_fd = -(1i32);
+    }
+    if !(*state).key_maps.is_null()
+        && (*state).key_maps != &raw mut default_key_maps as *mut *mut c_ushort
+    {
+        let mut i: c_int = 0i32;
+        while i < MAX_NR_KEYMAPS {
+            SDL_free_REAL(*(*state).key_maps.offset(i as isize) as *mut c_void);
+            i += 1;
+        }
+        SDL_free_REAL((*state).key_maps as *mut c_void);
+    }
+    SDL_free_REAL(state as *mut c_void);
+}
+unsafe extern "C" fn put_queue(mut *mut SDL_EVDEV_keyboard_state kbd, uint c) {
+    if ((*kbd).text_len as usize)
+        < (core::mem::size_of::<[c_char; 128]>() as usize).wrapping_sub(1usize)
+    {
+        let fresh0 = (*kbd).text_len;
+        (*kbd).text_len = (*kbd).text_len.wrapping_add(1);
+        (*kbd).text[fresh0 as usize] = c as c_char;
+    }
+}
+unsafe extern "C" fn put_utf8(*mut SDL_EVDEV_keyboard_state kbd, uint c) {
+    if c < 0x80 as uint {
+        put_queue(kbd, c);
+    } else if c < 0x800 as uint {
+        put_queue(kbd, 0xc0 as uint | c >> 6i32);
+        put_queue(kbd, 0x80 as uint | c & 0x3f as uint);
+    } else if c < 0x10000i32 as uint {
+        if c >= 0xd800 as uint && c < 0xe000 as uint {
+            return;
+        }
+        if c == 0xffff as uint {
+            return;
+        }
+        put_queue(kbd, 0xe0 as uint | c >> 12i32);
+        put_queue(kbd, 0x80 as uint | c >> 6i32 & 0x3f as uint);
+        put_queue(kbd, 0x80 as uint | c & 0x3f as uint);
+    } else if c < 0x110000i32 as uint {
+        put_queue(kbd, 0xf0 as uint | c >> 18i32);
+        put_queue(kbd, 0x80 as uint | c >> 12i32 & 0x3f as uint);
+        put_queue(kbd, 0x80 as uint | c >> 6i32 & 0x3f as uint);
+        put_queue(kbd, 0x80 as uint | c & 0x3f as uint);
+    }
+}
+unsafe extern "C" fn handle_diacr(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    c_uint ch,
+) -> c_uint {
+    let d: c_uint = (*kbd).diacr;
+    let mut i: c_uint = 0;
+    (*kbd).diacr = 0u32;
+    if (*kbd).console_fd >= 0i32 {
+        ioctl((*kbd).console_fd, KDGKBDIACR as c_ulong, (*kbd).accents);
+    }
+    i = 0u32;
+    while i < (*(*kbd).accents).kb_cnt {
+        if (*(*kbd).accents).kbdiacr[i as usize].diacr as c_uint == d
+            && (*(*kbd).accents).kbdiacr[i as usize].base as c_uint == ch
+        {
+            return (*(*kbd).accents).kbdiacr[i as usize].result as c_uint;
+        }
+        i = i.wrapping_add(1);
+    }
+    if ch == ' ' as i32 as c_uint || ch == d {
+        return d;
+    }
+    put_utf8(kbd, d as uint);
+    return ch;
+}
+unsafe extern "C" fn vc_kbd_led(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_int flag,
+) -> bool {
+    return (*kbd).ledflagstate as c_int & flag != 0i32;
+}
+unsafe extern "C" fn set_vc_kbd_led(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    c_int flag,
+) {
+    (*kbd).ledflagstate = ((*kbd).ledflagstate as c_int | flag) as c_uchar;
+    ioctl((*kbd).console_fd, KDSETLED as c_ulong, (*kbd).ledflagstate as c_ulong);
+}
+unsafe extern "C" fn clr_vc_kbd_led(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    c_int flag,
+) {
+    (*kbd).ledflagstate = ((*kbd).ledflagstate as c_int & !flag) as c_uchar;
+    ioctl((*kbd).console_fd, KDSETLED as c_ulong, (*kbd).ledflagstate as c_ulong);
+}
+unsafe extern "C" fn chg_vc_kbd_lock(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    c_int flag,
+) {
+    (*kbd).lockstate = ((*kbd).lockstate as c_int ^ (1i32) << flag) as c_uchar;
+}
+unsafe extern "C" fn chg_vc_kbd_slock(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    c_int flag,
+) {
+    (*kbd).slockstate = ((*kbd).slockstate as c_int ^ (1i32) << flag) as c_uchar;
+}
+unsafe extern "C" fn chg_vc_kbd_led(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    c_int flag,
+) {
+    (*kbd).ledflagstate = ((*kbd).ledflagstate as c_int ^ flag) as c_uchar;
+    ioctl((*kbd).console_fd, KDSETLED as c_ulong, (*kbd).ledflagstate as c_ulong);
+}
+unsafe extern "C" fn fn_enter(mut *mut SDL_EVDEV_keyboard_state kbd) {
+    if (*kbd).diacr != 0 {
+        put_utf8(kbd, (*kbd).diacr as uint);
+        (*kbd).diacr = 0u32;
+    }
+}
+unsafe extern "C" fn fn_caps_toggle(*mut SDL_EVDEV_keyboard_state kbd) {
+    if (*kbd).rep {
+        return;
+    }
+    chg_vc_kbd_led(kbd, K_CAPSLOCK);
+}
+unsafe extern "C" fn fn_caps_on(*mut SDL_EVDEV_keyboard_state kbd) {
+    if (*kbd).rep {
+        return;
+    }
+    set_vc_kbd_led(kbd, K_CAPSLOCK);
+}
+unsafe extern "C" fn fn_num(*mut SDL_EVDEV_keyboard_state kbd) {
+    if !(*kbd).rep {
+        chg_vc_kbd_led(kbd, K_NUMLOCK);
+    }
+}
+unsafe extern "C" fn fn_compose(mut *mut SDL_EVDEV_keyboard_state kbd) {
+    (*kbd).dead_key_next = true;
+}
+unsafe extern "C" fn k_ignore(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {}
+unsafe extern "C" fn k_spec(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {
+    if up_flag != 0 {
+        return;
+    }
+    if value as usize
+        >= (core::mem::size_of::<[option<fn_handler_fn>; 20]>() as usize)
+            .wrapping_div(core::mem::size_of::<option<fn_handler_fn>>() as usize)
+    {
+        return;
+    }
+    if is_some({ fn_handler[value as usize] }) {
+        fn_handler[value as usize].unwrap_or_else(|| abort_process())(kbd);
+    }
+}
+unsafe extern "C" fn k_lowercase(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {}
+unsafe extern "C" fn k_self(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    mut c_uchar value,
+    c_char up_flag,
+) {
+    if up_flag != 0 {
+        return;
+    }
+    if (*kbd).diacr != 0 {
+        value = handle_diacr(kbd, value as c_uint) as c_uchar;
+    }
+    if (*kbd).dead_key_next {
+        (*kbd).dead_key_next = false;
+        (*kbd).diacr = value as c_uint;
+        return;
+    }
+    put_utf8(kbd, value as uint);
+}
+unsafe extern "C" fn k_deadunicode(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    c_uint value,
+    c_char up_flag,
+) {
+    if up_flag != 0 {
+        return;
+    }
+    (*kbd).diacr = if (*kbd).diacr != 0 { handle_diacr(kbd, value) } else { value };
+}
+unsafe extern "C" fn k_dead(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {
+    let ret_diacr: [c_uchar; 27] = [
+        '`' as i32 as c_uchar,
+        '\'' as i32 as c_uchar,
+        '^' as i32 as c_uchar,
+        '~' as i32 as c_uchar,
+        '"' as i32 as c_uchar,
+        ',' as i32 as c_uchar,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    k_deadunicode(kbd, ret_diacr[value as usize] as c_uint, up_flag);
+}
+unsafe extern "C" fn k_dead2(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {
+    k_deadunicode(kbd, value as c_uint, up_flag);
+}
+unsafe extern "C" fn k_cons(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {}
+unsafe extern "C" fn k_fn(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {}
+unsafe extern "C" fn k_cur(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {}
+unsafe extern "C" fn k_pad(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {
+    static mut pad_chars: [c_char; 22] = unsafe {
+        core::mem::transmute::<[u8; 22], [c_char; 22]>(*b"0123456789+-*/\r,.?()#\0")
+    };
+    if up_flag != 0 {
+        return;
+    }
+    if !vc_kbd_led(kbd, K_NUMLOCK) {
+        return;
+    }
+    put_queue(kbd, pad_chars[value as usize] as uint);
+}
+unsafe extern "C" fn k_shift(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    mut c_uchar value,
+    c_char up_flag,
+) {
+    let old_state: c_int = (*kbd).shift_state as c_int;
+    if (*kbd).rep {
+        return;
+    }
+    if value as c_int == ((7i32) << 8i32 | 8i32) & 0xffi32 {
+        value = (((7i32) << 8i32 | 0i32) & 0xffi32) as c_uchar;
+        if up_flag == 0 {
+            clr_vc_kbd_led(kbd, K_CAPSLOCK);
+        }
+    }
+    if up_flag != 0 {
+        if (*kbd).shift_down[value as usize] != 0 {
+            (*kbd).shift_down[value as usize] = (*kbd)
+                .shift_down[value as usize]
+                .wrapping_sub(1);
+        }
+    } else {
+        (*kbd).shift_down[value as usize] = (*kbd)
+            .shift_down[value as usize]
+            .wrapping_add(1);
+    }
+    if (*kbd).shift_down[value as usize] != 0 {
+        (*kbd).shift_state = ((*kbd).shift_state as c_int | (1i32) << value as c_int)
+            as c_char;
+    } else {
+        (*kbd).shift_state = ((*kbd).shift_state as c_int & !((1i32) << value as c_int))
+            as c_char;
+    }
+    if up_flag as c_int != 0 && (*kbd).shift_state as c_int != old_state
+        && (*kbd).npadch != -(1i32)
+    {
+        put_utf8(kbd, (*kbd).npadch as uint);
+        (*kbd).npadch = -(1i32);
+    }
+}
+unsafe extern "C" fn k_meta(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {}
+unsafe extern "C" fn k_ascii(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    mut c_uchar value,
+    c_char up_flag,
+) {
+    let mut base: c_int = 0;
+    if up_flag != 0 {
+        return;
+    }
+    if (value as c_int) < 10i32 {
+        base = 10i32;
+    } else {
+        value = (value as c_int - 10i32) as c_uchar;
+        base = 16i32;
+    }
+    if (*kbd).npadch == -(1i32) {
+        (*kbd).npadch = value as c_int;
+    } else {
+        (*kbd).npadch = (*kbd).npadch * base + value as c_int;
+    };
+}
+unsafe extern "C" fn k_lock(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {
+    if up_flag as c_int != 0 || (*kbd).rep as c_int != 0 {
+        return;
+    }
+    chg_vc_kbd_lock(kbd, value as c_int);
+}
+unsafe extern "C" fn k_slock(
+    mut *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {
+    k_shift(kbd, value, up_flag);
+    if up_flag as c_int != 0 || (*kbd).rep as c_int != 0 {
+        return;
+    }
+    chg_vc_kbd_slock(kbd, value as c_int);
+    if (*(*kbd)
+        .key_maps
+        .offset(((*kbd).lockstate as c_int ^ (*kbd).slockstate as c_int) as isize))
+        .is_null()
+    {
+        (*kbd).slockstate = 0u8;
+        chg_vc_kbd_slock(kbd, value as c_int);
+    }
+}
+unsafe extern "C" fn k_brl(
+    *mut SDL_EVDEV_keyboard_state kbd,
+    c_uchar value,
+    c_char up_flag,
+) {}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EVDEV_kbd_keycode(
+    mut *mut SDL_EVDEV_keyboard_state state,
+    c_uint keycode,
+    c_int down,
+) {
+    let mut shift_final: c_uchar = 0;
+    let mut r#type: c_uchar = 0;
+    let mut key_map: *mut c_ushort = core::ptr::null_mut::<c_ushort>();
+    let mut keysym: c_ushort = 0;
+    if state.is_null() {
+        return;
+    }
+    (*state).rep = down == 2i32;
+    shift_final = (((*state).shift_state as c_int | (*state).slockstate as c_int)
+        ^ (*state).lockstate as c_int) as c_uchar;
+    key_map = *(*state).key_maps.offset(shift_final as isize);
+    if key_map.is_null() {
+        (*state).shift_state = 0i8;
+        (*state).slockstate = 0u8;
+        (*state).lockstate = 0u8;
+        return;
+    }
+    if keycode < NR_KEYS as c_uint {
+        if (*state).console_fd < 0i32 {
+            keysym = *key_map.offset(keycode as isize);
+        } else {
+            let mut kbe: kbentry = kbentry {
+                kb_table: 0,
+                kb_index: 0,
+                kb_value: 0,
+            };
+            kbe.kb_table = shift_final;
+            kbe.kb_index = keycode as c_uchar;
+            if ioctl((*state).console_fd, KDGKBENT as c_ulong, &raw mut kbe) == 0i32 {
+                keysym = (kbe.kb_value as c_int ^ 0xf000i32) as c_ushort;
+            } else {
+                return
+            }
+        }
+    } else {
+        return
+    }
+    r#type = (keysym as c_int >> 8i32) as c_uchar;
+    if (r#type as c_int) < 0xf0i32 {
+        if down != 0 {
+            put_utf8(state, keysym as uint);
+        }
+    } else {
+        r#type = (r#type as c_int - 0xf0i32) as c_uchar;
+        if r#type as c_int == KT_LETTER {
+            r#type = KT_LATIN as c_uchar;
+            if vc_kbd_led(state, K_CAPSLOCK) {
+                shift_final = (shift_final as c_int ^ (1i32) << KG_SHIFT) as c_uchar;
+                key_map = *(*state).key_maps.offset(shift_final as isize);
+                if !key_map.is_null() {
+                    if (*state).console_fd < 0i32 {
+                        keysym = *key_map.offset(keycode as isize);
+                    } else {
+                        let mut kbe_0: kbentry = kbentry {
+                            kb_table: 0,
+                            kb_index: 0,
+                            kb_value: 0,
+                        };
+                        kbe_0.kb_table = shift_final;
+                        kbe_0.kb_index = keycode as c_uchar;
+                        if ioctl(
+                            (*state).console_fd,
+                            KDGKBENT as c_ulong,
+                            &raw mut kbe_0,
+                        ) == 0i32
+                        {
+                            keysym = (kbe_0.kb_value as c_int ^ 0xf000i32) as c_ushort;
+                        }
+                    }
+                }
+            }
+        }
+        some(
+                (*(&raw mut k_handler as *mut option<k_handler_fn>)
+                    .offset(r#type as isize))
+                    .unwrap_or_else(|| abort_process()),
+            )
+            .unwrap_or_else(|| abort_process())(
+            state,
+            (keysym as c_int & 0xffi32) as c_uchar,
+            (down == 0) as c_int as c_char,
+        );
+        if r#type as c_int != KT_SLOCK {
+            (*state).slockstate = 0u8;
+        }
+    }
+    if (*state).text_len > 0u32 {
+        (*state).text[(*state).text_len as usize] = '\0' as i32 as c_char;
+        SDL_SendKeyboardText(&raw mut (*state).text as *mut c_char);
+        (*state).text_len = 0u32;
+    }
+}
+pub const KDSETLED: c_int = 0x4b32i32;
+pub const KDGKBTYPE: c_int = 0x4b33i32;
+pub const KB_84: c_int = 0x1i32;
+pub const KB_101: c_int = 0x2i32;
+pub const K_UNICODE: c_int = 0x3i32;
+pub const K_OFF: c_int = 0x4i32;
+pub const KDGKBMODE: c_int = 0x4b44i32;
+pub const KDSKBMODE: c_int = 0x4b45i32;
+pub const K_NUMLOCK: c_int = 0x2i32;
+pub const K_CAPSLOCK: c_int = 0x4i32;
+pub const KDGKBLED: c_int = 0x4b64i32;
+pub const KDGKBENT: c_int = 0x4b46i32;
+pub const KDGKBDIACR: c_int = 0x4b4ai32;
+pub const VT_SETMODE: c_int = 0x5602i32;
+pub const VT_AUTO: c_int = 0i32;
+pub const VT_PROCESS: c_int = 0x1i32;
+pub const VT_ACKACQ: c_int = 0x2i32;
+pub const VT_RELDISP: c_int = 0x5605i32;
+pub const TIOCL_GETSHIFTSTATE: c_int = 6i32;
+pub const SA_SIGINFO: c_int = 4i32;
+pub const SA_RESTART: c_int = 0x10000000i32;
+pub const SIG_UNBLOCK: c_int = 1i32;
+static mut default_accents: kbdiacrs = kbdiacrs {
+    kb_cnt: 68u32,
+    kbdiacr: [
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x41u8,
+            result: 0xc0u8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x61u8,
+            result: 0xe0u8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x41u8,
+            result: 0xc1u8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x61u8,
+            result: 0xe1u8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x41u8,
+            result: 0xc2u8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x61u8,
+            result: 0xe2u8,
+        },
+        kbdiacr {
+            diacr: 0x7eu8,
+            base: 0x41u8,
+            result: 0xc3u8,
+        },
+        kbdiacr {
+            diacr: 0x7eu8,
+            base: 0x61u8,
+            result: 0xe3u8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x41u8,
+            result: 0xc4u8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x61u8,
+            result: 0xe4u8,
+        },
+        kbdiacr {
+            diacr: 0x4fu8,
+            base: 0x41u8,
+            result: 0xc5u8,
+        },
+        kbdiacr {
+            diacr: 0x6fu8,
+            base: 0x61u8,
+            result: 0xe5u8,
+        },
+        kbdiacr {
+            diacr: 0x30u8,
+            base: 0x41u8,
+            result: 0xc5u8,
+        },
+        kbdiacr {
+            diacr: 0x30u8,
+            base: 0x61u8,
+            result: 0xe5u8,
+        },
+        kbdiacr {
+            diacr: 0x41u8,
+            base: 0x41u8,
+            result: 0xc5u8,
+        },
+        kbdiacr {
+            diacr: 0x61u8,
+            base: 0x61u8,
+            result: 0xe5u8,
+        },
+        kbdiacr {
+            diacr: 0x41u8,
+            base: 0x45u8,
+            result: 0xc6u8,
+        },
+        kbdiacr {
+            diacr: 0x61u8,
+            base: 0x65u8,
+            result: 0xe6u8,
+        },
+        kbdiacr {
+            diacr: 0x2cu8,
+            base: 0x43u8,
+            result: 0xc7u8,
+        },
+        kbdiacr {
+            diacr: 0x2cu8,
+            base: 0x63u8,
+            result: 0xe7u8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x45u8,
+            result: 0xc8u8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x65u8,
+            result: 0xe8u8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x45u8,
+            result: 0xc9u8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x65u8,
+            result: 0xe9u8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x45u8,
+            result: 0xcau8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x65u8,
+            result: 0xeau8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x45u8,
+            result: 0xcbu8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x65u8,
+            result: 0xebu8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x49u8,
+            result: 0xccu8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x69u8,
+            result: 0xecu8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x49u8,
+            result: 0xcdu8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x69u8,
+            result: 0xedu8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x49u8,
+            result: 0xceu8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x69u8,
+            result: 0xeeu8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x49u8,
+            result: 0xcfu8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x69u8,
+            result: 0xefu8,
+        },
+        kbdiacr {
+            diacr: 0x2du8,
+            base: 0x44u8,
+            result: 0xd0u8,
+        },
+        kbdiacr {
+            diacr: 0x2du8,
+            base: 0x64u8,
+            result: 0xf0u8,
+        },
+        kbdiacr {
+            diacr: 0x7eu8,
+            base: 0x4eu8,
+            result: 0xd1u8,
+        },
+        kbdiacr {
+            diacr: 0x7eu8,
+            base: 0x6eu8,
+            result: 0xf1u8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x4fu8,
+            result: 0xd2u8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x6fu8,
+            result: 0xf2u8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x4fu8,
+            result: 0xd3u8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x6fu8,
+            result: 0xf3u8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x4fu8,
+            result: 0xd4u8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x6fu8,
+            result: 0xf4u8,
+        },
+        kbdiacr {
+            diacr: 0x7eu8,
+            base: 0x4fu8,
+            result: 0xd5u8,
+        },
+        kbdiacr {
+            diacr: 0x7eu8,
+            base: 0x6fu8,
+            result: 0xf5u8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x4fu8,
+            result: 0xd6u8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x6fu8,
+            result: 0xf6u8,
+        },
+        kbdiacr {
+            diacr: 0x2fu8,
+            base: 0x4fu8,
+            result: 0xd8u8,
+        },
+        kbdiacr {
+            diacr: 0x2fu8,
+            base: 0x6fu8,
+            result: 0xf8u8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x55u8,
+            result: 0xd9u8,
+        },
+        kbdiacr {
+            diacr: 0x60u8,
+            base: 0x75u8,
+            result: 0xf9u8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x55u8,
+            result: 0xdau8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x75u8,
+            result: 0xfau8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x55u8,
+            result: 0xdbu8,
+        },
+        kbdiacr {
+            diacr: 0x5eu8,
+            base: 0x75u8,
+            result: 0xfbu8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x55u8,
+            result: 0xdcu8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x75u8,
+            result: 0xfcu8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x59u8,
+            result: 0xddu8,
+        },
+        kbdiacr {
+            diacr: 0x27u8,
+            base: 0x79u8,
+            result: 0xfdu8,
+        },
+        kbdiacr {
+            diacr: 0x54u8,
+            base: 0x48u8,
+            result: 0xdeu8,
+        },
+        kbdiacr {
+            diacr: 0x74u8,
+            base: 0x68u8,
+            result: 0xfeu8,
+        },
+        kbdiacr {
+            diacr: 0x73u8,
+            base: 0x73u8,
+            result: 0xdfu8,
+        },
+        kbdiacr {
+            diacr: 0x22u8,
+            base: 0x79u8,
+            result: 0xffu8,
+        },
+        kbdiacr {
+            diacr: 0x73u8,
+            base: 0x7au8,
+            result: 0xdfu8,
+        },
+        kbdiacr {
+            diacr: 0x69u8,
+            base: 0x6au8,
+            result: 0xffu8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+        kbdiacr {
+            diacr: 0u8,
+            base: 0u8,
+            result: 0u8,
+        },
+    ],
+};
+static mut default_key_map_0: [c_ushort; 256] = [
+    0xf200i32 as c_ushort,
+    0xf01bi32 as c_ushort,
+    0xf031i32 as c_ushort,
+    0xf032i32 as c_ushort,
+    0xf033i32 as c_ushort,
+    0xf034i32 as c_ushort,
+    0xf035i32 as c_ushort,
+    0xf036i32 as c_ushort,
+    0xf037i32 as c_ushort,
+    0xf038i32 as c_ushort,
+    0xf039i32 as c_ushort,
+    0xf030i32 as c_ushort,
+    0xf02di32 as c_ushort,
+    0xf03di32 as c_ushort,
+    0xf07fi32 as c_ushort,
+    0xf009i32 as c_ushort,
+    0xfb71i32 as c_ushort,
+    0xfb77i32 as c_ushort,
+    0xfb65i32 as c_ushort,
+    0xfb72i32 as c_ushort,
+    0xfb74i32 as c_ushort,
+    0xfb79i32 as c_ushort,
+    0xfb75i32 as c_ushort,
+    0xfb69i32 as c_ushort,
+    0xfb6fi32 as c_ushort,
+    0xfb70i32 as c_ushort,
+    0xf05bi32 as c_ushort,
+    0xf05di32 as c_ushort,
+    0xf201i32 as c_ushort,
+    0xf702i32 as c_ushort,
+    0xfb61i32 as c_ushort,
+    0xfb73i32 as c_ushort,
+    0xfb64i32 as c_ushort,
+    0xfb66i32 as c_ushort,
+    0xfb67i32 as c_ushort,
+    0xfb68i32 as c_ushort,
+    0xfb6ai32 as c_ushort,
+    0xfb6bi32 as c_ushort,
+    0xfb6ci32 as c_ushort,
+    0xf03bi32 as c_ushort,
+    0xf027i32 as c_ushort,
+    0xf060i32 as c_ushort,
+    0xf700i32 as c_ushort,
+    0xf05ci32 as c_ushort,
+    0xfb7ai32 as c_ushort,
+    0xfb78i32 as c_ushort,
+    0xfb63i32 as c_ushort,
+    0xfb76i32 as c_ushort,
+    0xfb62i32 as c_ushort,
+    0xfb6ei32 as c_ushort,
+    0xfb6di32 as c_ushort,
+    0xf02ci32 as c_ushort,
+    0xf02ei32 as c_ushort,
+    0xf02fi32 as c_ushort,
+    0xf700i32 as c_ushort,
+    0xf30ci32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf020i32 as c_ushort,
+    0xfa06i32 as c_ushort,
+    0xf100i32 as c_ushort,
+    0xf101i32 as c_ushort,
+    0xf102i32 as c_ushort,
+    0xf103i32 as c_ushort,
+    0xf104i32 as c_ushort,
+    0xf105i32 as c_ushort,
+    0xf106i32 as c_ushort,
+    0xf107i32 as c_ushort,
+    0xf108i32 as c_ushort,
+    0xf109i32 as c_ushort,
+    0xf208i32 as c_ushort,
+    0xf209i32 as c_ushort,
+    0xf307i32 as c_ushort,
+    0xf308i32 as c_ushort,
+    0xf309i32 as c_ushort,
+    0xf30bi32 as c_ushort,
+    0xf304i32 as c_ushort,
+    0xf305i32 as c_ushort,
+    0xf306i32 as c_ushort,
+    0xf30ai32 as c_ushort,
+    0xf301i32 as c_ushort,
+    0xf302i32 as c_ushort,
+    0xf303i32 as c_ushort,
+    0xf300i32 as c_ushort,
+    0xf310i32 as c_ushort,
+    0xf206i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf03ci32 as c_ushort,
+    0xf10ai32 as c_ushort,
+    0xf10bi32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf30ei32 as c_ushort,
+    0xf702i32 as c_ushort,
+    0xf30di32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf205i32 as c_ushort,
+    0xf114i32 as c_ushort,
+    0xf603i32 as c_ushort,
+    0xf118i32 as c_ushort,
+    0xf601i32 as c_ushort,
+    0xf602i32 as c_ushort,
+    0xf117i32 as c_ushort,
+    0xf600i32 as c_ushort,
+    0xf119i32 as c_ushort,
+    0xf115i32 as c_ushort,
+    0xf116i32 as c_ushort,
+    0xf11ai32 as c_ushort,
+    0xf10ci32 as c_ushort,
+    0xf10di32 as c_ushort,
+    0xf11bi32 as c_ushort,
+    0xf11ci32 as c_ushort,
+    0xf110i32 as c_ushort,
+    0xf311i32 as c_ushort,
+    0xf11di32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf310i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+];
+static mut default_key_map_1: [c_ushort; 256] = [
+    0xf200i32 as c_ushort,
+    0xf01bi32 as c_ushort,
+    0xf021i32 as c_ushort,
+    0xf040i32 as c_ushort,
+    0xf023i32 as c_ushort,
+    0xf024i32 as c_ushort,
+    0xf025i32 as c_ushort,
+    0xf05ei32 as c_ushort,
+    0xf026i32 as c_ushort,
+    0xf02ai32 as c_ushort,
+    0xf028i32 as c_ushort,
+    0xf029i32 as c_ushort,
+    0xf05fi32 as c_ushort,
+    0xf02bi32 as c_ushort,
+    0xf07fi32 as c_ushort,
+    0xf009i32 as c_ushort,
+    0xfb51i32 as c_ushort,
+    0xfb57i32 as c_ushort,
+    0xfb45i32 as c_ushort,
+    0xfb52i32 as c_ushort,
+    0xfb54i32 as c_ushort,
+    0xfb59i32 as c_ushort,
+    0xfb55i32 as c_ushort,
+    0xfb49i32 as c_ushort,
+    0xfb4fi32 as c_ushort,
+    0xfb50i32 as c_ushort,
+    0xf07bi32 as c_ushort,
+    0xf07di32 as c_ushort,
+    0xf201i32 as c_ushort,
+    0xf702i32 as c_ushort,
+    0xfb41i32 as c_ushort,
+    0xfb53i32 as c_ushort,
+    0xfb44i32 as c_ushort,
+    0xfb46i32 as c_ushort,
+    0xfb47i32 as c_ushort,
+    0xfb48i32 as c_ushort,
+    0xfb4ai32 as c_ushort,
+    0xfb4bi32 as c_ushort,
+    0xfb4ci32 as c_ushort,
+    0xf03ai32 as c_ushort,
+    0xf022i32 as c_ushort,
+    0xf07ei32 as c_ushort,
+    0xf700i32 as c_ushort,
+    0xf07ci32 as c_ushort,
+    0xfb5ai32 as c_ushort,
+    0xfb58i32 as c_ushort,
+    0xfb43i32 as c_ushort,
+    0xfb56i32 as c_ushort,
+    0xfb42i32 as c_ushort,
+    0xfb4ei32 as c_ushort,
+    0xfb4di32 as c_ushort,
+    0xf03ci32 as c_ushort,
+    0xf03ei32 as c_ushort,
+    0xf03fi32 as c_ushort,
+    0xf700i32 as c_ushort,
+    0xf30ci32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf020i32 as c_ushort,
+    0xfa06i32 as c_ushort,
+    0xf10ci32 as c_ushort,
+    0xf10di32 as c_ushort,
+    0xf10ei32 as c_ushort,
+    0xf10fi32 as c_ushort,
+    0xf110i32 as c_ushort,
+    0xf111i32 as c_ushort,
+    0xf112i32 as c_ushort,
+    0xf113i32 as c_ushort,
+    0xf11ei32 as c_ushort,
+    0xf11fi32 as c_ushort,
+    0xf208i32 as c_ushort,
+    0xf203i32 as c_ushort,
+    0xf307i32 as c_ushort,
+    0xf308i32 as c_ushort,
+    0xf309i32 as c_ushort,
+    0xf30bi32 as c_ushort,
+    0xf304i32 as c_ushort,
+    0xf305i32 as c_ushort,
+    0xf306i32 as c_ushort,
+    0xf30ai32 as c_ushort,
+    0xf301i32 as c_ushort,
+    0xf302i32 as c_ushort,
+    0xf303i32 as c_ushort,
+    0xf300i32 as c_ushort,
+    0xf310i32 as c_ushort,
+    0xf206i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf03ei32 as c_ushort,
+    0xf120i32 as c_ushort,
+    0xf121i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf30ei32 as c_ushort,
+    0xf702i32 as c_ushort,
+    0xf30di32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf205i32 as c_ushort,
+    0xf114i32 as c_ushort,
+    0xf603i32 as c_ushort,
+    0xf20bi32 as c_ushort,
+    0xf601i32 as c_ushort,
+    0xf602i32 as c_ushort,
+    0xf117i32 as c_ushort,
+    0xf600i32 as c_ushort,
+    0xf20ai32 as c_ushort,
+    0xf115i32 as c_ushort,
+    0xf116i32 as c_ushort,
+    0xf11ai32 as c_ushort,
+    0xf10ci32 as c_ushort,
+    0xf10di32 as c_ushort,
+    0xf11bi32 as c_ushort,
+    0xf11ci32 as c_ushort,
+    0xf110i32 as c_ushort,
+    0xf311i32 as c_ushort,
+    0xf11di32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf310i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+];
+static mut default_key_map_2: [c_ushort; 256] = [
+    0xf200i32 as c_ushort,
+    0xf01bi32 as c_ushort,
+    0xf031i32 as c_ushort,
+    0xf032i32 as c_ushort,
+    0xf033i32 as c_ushort,
+    0xf034i32 as c_ushort,
+    0xf035i32 as c_ushort,
+    0xf036i32 as c_ushort,
+    0xf037i32 as c_ushort,
+    0xf038i32 as c_ushort,
+    0xf039i32 as c_ushort,
+    0xf030i32 as c_ushort,
+    0xf02di32 as c_ushort,
+    0xf03di32 as c_ushort,
+    0xf07fi32 as c_ushort,
+    0xf009i32 as c_ushort,
+    0xfb71i32 as c_ushort,
+    0xfb77i32 as c_ushort,
+    0xfb65i32 as c_ushort,
+    0xfb72i32 as c_ushort,
+    0xfb74i32 as c_ushort,
+    0xfb79i32 as c_ushort,
+    0xfb75i32 as c_ushort,
+    0xfb69i32 as c_ushort,
+    0xfb6fi32 as c_ushort,
+    0xfb70i32 as c_ushort,
+    0xf05bi32 as c_ushort,
+    0xf05di32 as c_ushort,
+    0xf201i32 as c_ushort,
+    0xf702i32 as c_ushort,
+    0xfb61i32 as c_ushort,
+    0xfb73i32 as c_ushort,
+    0xfb64i32 as c_ushort,
+    0xfb66i32 as c_ushort,
+    0xfb67i32 as c_ushort,
+    0xfb68i32 as c_ushort,
+    0xfb6ai32 as c_ushort,
+    0xfb6bi32 as c_ushort,
+    0xfb6ci32 as c_ushort,
+    0xf03bi32 as c_ushort,
+    0xf027i32 as c_ushort,
+    0xf060i32 as c_ushort,
+    0xf700i32 as c_ushort,
+    0xf05ci32 as c_ushort,
+    0xfb7ai32 as c_ushort,
+    0xfb78i32 as c_ushort,
+    0xfb63i32 as c_ushort,
+    0xfb76i32 as c_ushort,
+    0xfb62i32 as c_ushort,
+    0xfb6ei32 as c_ushort,
+    0xfb6di32 as c_ushort,
+    0xf02ci32 as c_ushort,
+    0xf02ei32 as c_ushort,
+    0xf02fi32 as c_ushort,
+    0xf700i32 as c_ushort,
+    0xf916i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf020i32 as c_ushort,
+    0xfa06i32 as c_ushort,
+    0xf50ci32 as c_ushort,
+    0xf50di32 as c_ushort,
+    0xf50ei32 as c_ushort,
+    0xf50fi32 as c_ushort,
+    0xf510i32 as c_ushort,
+    0xf511i32 as c_ushort,
+    0xf512i32 as c_ushort,
+    0xf513i32 as c_ushort,
+    0xf514i32 as c_ushort,
+    0xf515i32 as c_ushort,
+    0xf914i32 as c_ushort,
+    0xf202i32 as c_ushort,
+    0xf911i32 as c_ushort,
+    0xf912i32 as c_ushort,
+    0xf913i32 as c_ushort,
+    0xf917i32 as c_ushort,
+    0xf90ei32 as c_ushort,
+    0xf90fi32 as c_ushort,
+    0xf910i32 as c_ushort,
+    0xf918i32 as c_ushort,
+    0xf90bi32 as c_ushort,
+    0xf90ci32 as c_ushort,
+    0xf90di32 as c_ushort,
+    0xf90ai32 as c_ushort,
+    0xf310i32 as c_ushort,
+    0xf206i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf07ci32 as c_ushort,
+    0xf516i32 as c_ushort,
+    0xf517i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf919i32 as c_ushort,
+    0xf702i32 as c_ushort,
+    0xf915i32 as c_ushort,
+    0xf01ci32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf205i32 as c_ushort,
+    0xf114i32 as c_ushort,
+    0xf603i32 as c_ushort,
+    0xf118i32 as c_ushort,
+    0xf601i32 as c_ushort,
+    0xf602i32 as c_ushort,
+    0xf117i32 as c_ushort,
+    0xf600i32 as c_ushort,
+    0xf119i32 as c_ushort,
+    0xf115i32 as c_ushort,
+    0xf116i32 as c_ushort,
+    0xf11ai32 as c_ushort,
+    0xf10ci32 as c_ushort,
+    0xf10di32 as c_ushort,
+    0xf11bi32 as c_ushort,
+    0xf11ci32 as c_ushort,
+    0xf110i32 as c_ushort,
+    0xf311i32 as c_ushort,
+    0xf11di32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf310i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+    0i32 as c_ushort,
+];
+static mut default_key_map_3: [c_ushort; 256] = [
+    0xf27ei32 as c_ushort,
+    0xf01bi32 as c_ushort,
+    0xf021i32 as c_ushort,
+    0xf040i32 as c_ushort,
+    0xf023i32 as c_ushort,
+    0xf024i32 as c_ushort,
+    0xf025i32 as c_ushort,
+    0xf05ei32 as c_ushort,
+    0xf026i32 as c_ushort,
+    0xf02ai32 as c_ushort,
+    0xf028i32 as c_ushort,
+    0xf029i32 as c_ushort,
+    0xf05fi32 as c_ushort,
+    0xf02bi32 as c_ushort,
+    0xf07fi32 as c_ushort,
+    0xf009i32 as c_ushort,
+    0xfb51i32 as c_ushort,
+    0xfb57i32 as c_ushort,
+    0xfb45i32 as c_ushort,
+    0xfb52i32 as c_ushort,
+    0xfb54i32 as c_ushort,
+    0xfb59i32 as c_ushort,
+    0xfb55i32 as c_ushort,
+    0xfb49i32 as c_ushort,
+    0xfb4fi32 as c_ushort,
+    0xfb50i32 as c_ushort,
+    0xf07bi32 as c_ushort,
+    0xf07di32 as c_ushort,
+    0xf201i32 as c_ushort,
+    0xf702i32 as c_ushort,
+    0xfb41i32 as c_ushort,
+    0xfb53i32 as c_ushort,
+    0xfb44i32 as c_ushort,
+    0xfb46i32 as c_ushort,
+    0xfb47i32 as c_ushort,
+    0xfb48i32 as c_ushort,
+    0xfb4ai32 as c_ushort,
+    0xfb4bi32 as c_ushort,
+    0xfb4ci32 as c_ushort,
+    0xf03ai32 as c_ushort,
+    0xf022i32 as c_ushort,
+    0xf07ei32 as c_ushort,
+    0xf700i32 as c_ushort,
+    0xf07ci32 as c_ushort,
+    0xfb5ai32 as c_ushort,
+    0xfb58i32 as c_ushort,
+    0xfb43i32 as c_ushort,
+    0xfb56i32 as c_ushort,
+    0xfb42i32 as c_ushort,
+    0xfb4ei32 as c_ushort,
+    0xfb4di32 as c_ushort,
+    0xf03ci32 as c_ushort,
+    0xf03ei32 as c_ushort,
+    0xf03fi32 as c_ushort,
+    0xf700i32 as c_ushort,
+    0xf30ci32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf020i32 as c_ushort,
+    0xfa06i32 as c_ushort,
+    0xf518i32 as c_ushort,
+    0xf519i32 as c_ushort,
+    0xf51ai32 as c_ushort,
+    0xf51bi32 as c_ushort,
+    0xf51ci32 as c_ushort,
+    0xf51di32 as c_ushort,
+    0xf51ei32 as c_ushort,
+    0xf51fi32 as c_ushort,
+    0xf520i32 as c_ushort,
+    0xf521i32 as c_ushort,
+    0xf208i32 as c_ushort,
+    0xf209i32 as c_ushort,
+    0xf307i32 as c_ushort,
+    0xf308i32 as c_ushort,
+    0xf309i32 as c_ushort,
+    0xf30bi32 as c_ushort,
+    0xf304i32 as c_ushort,
+    0xf305i32 as c_ushort,
+    0xf306i32 as c_ushort,
+    0xf30ai32 as c_ushort,
+    0xf301i32 as c_ushort,
+    0xf302i32 as c_ushort,
+    0xf303i32 as c_ushort,
+    0xf300i32 as c_ushort,
+    0xf310i32 as c_ushort,
+    0xf206i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xa6i32 as c_ushort,
+    0xf522i32 as c_ushort,
+    0xf523i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf30ei32 as c_ushort,
+    0xf702i32 as c_ushort,
+    0xf30di32 as c_ushort,
+    0xf01ci32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf205i32 as c_ushort,
+    0xf114i32 as c_ushort,
+    0xf603i32 as c_ushort,
+    0xf118i32 as c_ushort,
+    0xf601i32 as c_ushort,
+    0xf602i32 as c_ushort,
+    0xf117i32 as c_ushort,
+    0xf600i32 as c_ushort,
+    0xf119i32 as c_ushort,
+    0xf115i32 as c_ushort,
+    0xf116i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf11di32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf310i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf703i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+    0xf200i32 as c_ushort,
+];
+static mut default_key_maps: [*mut c_ushort; 256] = unsafe {
+    [
+        &raw const default_key_map_0 as *mut c_ushort,
+        &raw const default_key_map_1 as *mut c_ushort,
+        &raw const default_key_map_2 as *mut c_ushort,
+        &raw const default_key_map_3 as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+        core::ptr::null::<c_ushort>() as *mut c_ushort,
+    ]
+};
+pub const NULL: *mut c_void = core::ptr::null_mut::<c_void>();
+pub const TIOCLINUX: c_int = 0x541ci32;
+pub const KG_SHIFT: c_int = 0i32;
+pub const NR_KEYS: c_int = 256i32;
+pub const MAX_NR_KEYMAPS: c_int = 256i32;
+pub const KT_LATIN: c_int = 0i32;
+pub const KT_LETTER: c_int = 11i32;
+pub const KT_SLOCK: c_int = 12i32;
+pub const SIGILL: c_int = 4i32;
+pub const SIGABRT: c_int = 6i32;
+pub const SIGFPE: c_int = 8i32;
+pub const SIGSEGV: c_int = 11i32;
+pub const SIGHUP: c_int = 1i32;
+pub const SIGQUIT: c_int = 3i32;
+pub const SIGPIPE: c_int = 13i32;
+pub const SIGBUS: c_int = 7i32;
+pub const SIGSYS: c_int = 31i32;
+pub const SIGPOLL: c_int = 29i32;
+pub const SIGUSR1: c_int = 10i32;
+pub const SIGUSR2: c_int = 12i32;
+pub const SIGIO: c_int = SIGPOLL;

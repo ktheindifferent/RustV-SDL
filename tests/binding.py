@@ -8,7 +8,9 @@ import re
 import subprocess
 
 PORT = Path(__file__).resolve().parents[1] / "port"
-DESKTOP = ("X11", "Wayland", "Kms", "Video")
+DESKTOP = ("X11", "Wayland", "Kms", "Video", "Cpu", "Input", "DBus", "Alsa",
+           "Pulse", "Sndio", "PipeWire", "Images", "Surface", "Gpu", "Vulkan",
+           "Logging", "Io", "Streams")
 RUSTV_OBJECTS = ("rustv_sdl.o", "rustv_native.o", "rustv_platform.o", "rustv_math.o",
                  *(f"rustv_{group.lower()}.o" for group in DESKTOP))
 
@@ -17,6 +19,12 @@ def overlay_members(group):
     manifest = (PORT / f"cmake/{group}Sources.cmake").read_text()
     return {Path(source).name + ".o": name + ".c.o" for name, source in
             re.findall(r"^rustv_linux_overlay\((RustV_\w+) (\S+\.c)\)", manifest, re.M)}
+
+
+def bridge_members(group):
+    manifest = (PORT / f"cmake/{group}Sources.cmake").read_text()
+    return {f"RustV_{name}.c.o" for name in
+            re.findall(r"^rustv_linux_bridge\((\w+)\)", manifest, re.M)}
 
 
 def linux_members(group="Linux"):
@@ -36,6 +44,7 @@ def members():
     excluded.update(linux_members())
     excluded.update(linux_members("Math"))
     for group in DESKTOP:
+        required.update(bridge_members(group))
         excluded.update(linux_members(group))
     text = (PORT / "cmake/Overlay.cmake").read_text()
     for name in re.findall(r"^rustv_source_end\((RustV_\w+)\)", text, re.M):

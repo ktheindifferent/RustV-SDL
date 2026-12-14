@@ -1,0 +1,5 @@
+# The Input RustV compilation unit provides these SDL implementations.
+rustv_linux_source(core/linux/SDL_evdev.c 27a98d74f6fbd8853c33ef19daf96370e4b4b5ad001a3f5e7ad7195e7d4c1fde)
+rustv_linux_source(core/linux/SDL_evdev_capabilities.c dc3e9c9c1f672b70ea671bdf75f0eb88b4ae399655bb35a87dfe2e029dae5106)
+rustv_linux_source(core/linux/SDL_evdev_kbd.c 5d1cac5365ad25e41082b94b6f48e4d1698a658346f130c9e8d8befdffc521d7)
+rustv_linux_source(core/linux/SDL_udev.c 93ffa95e1c81d641ffb7bf6c4489790c43b0dc946fe537f71bb6dabda0d4c9ed)

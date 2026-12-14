@@ -1,0 +1,776 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/audio/sndio/SDL_sndioaudio.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct SDL_Thread {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct SDL_Mutex {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct SDL_Condition {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct sio_hdl {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct SDL_AudioQueue {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct SDL_SharedObject {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_ClosestAudioFormats(SDL_AudioFormat format) -> *const SDL_AudioFormat;
+    fn SDL_AddAudioDevice(
+        bool recording,
+        *const c_char name,
+        *const SDL_AudioSpec spec,
+        *mut c_void handle,
+    ) -> *mut SDL_AudioDevice;
+    fn SDL_UpdatedAudioDeviceFormat(*mut SDL_AudioDevice device);
+    fn poll(*mut pollfd __fds, nfds_t __nfds, c_int __timeout) -> c_int;
+    fn SDL_LoadObject_REAL(*const c_char sofile) -> *mut SDL_SharedObject;
+    fn SDL_LoadFunction_REAL(
+        *mut SDL_SharedObject handle,
+        *const c_char name,
+    ) -> SDL_FunctionPointer;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+}
+pub type SDL_FunctionPointer = option<unsafe extern "C" fn()>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AtomicInt {
+    pub c_int value,
+}
+pub type SDL_PropertiesID = u32;
+pub type SDL_AudioFormat = c_uint;
+pub const SDL_AUDIO_S32BE: SDL_AudioFormat = 36896;
+pub const SDL_AUDIO_S32LE: SDL_AudioFormat = 32800;
+pub const SDL_AUDIO_S16BE: SDL_AudioFormat = 36880;
+pub const SDL_AUDIO_S16LE: SDL_AudioFormat = 32784;
+pub const SDL_AUDIO_S8: SDL_AudioFormat = 32776;
+pub const SDL_AUDIO_U8: SDL_AudioFormat = 8;
+pub const SDL_AUDIO_UNKNOWN: SDL_AudioFormat = 0;
+pub type SDL_AudioDeviceID = u32;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioSpec {
+    pub SDL_AudioFormat format,
+    pub c_int channels,
+    pub c_int freq,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioStream {
+    pub *mut SDL_Mutex lock,
+    pub SDL_PropertiesID props,
+    pub SDL_AudioStreamCallback get_callback,
+    pub *mut c_void get_callback_userdata,
+    pub SDL_AudioStreamCallback put_callback,
+    pub *mut c_void put_callback_userdata,
+    pub SDL_AudioSpec src_spec,
+    pub SDL_AudioSpec dst_spec,
+    pub *mut c_int src_chmap,
+    pub *mut c_int dst_chmap,
+    pub c_float freq_ratio,
+    pub c_float gain,
+    pub *mut SDL_AudioQueue queue,
+    pub SDL_AudioSpec input_spec,
+    pub *mut c_int input_chmap,
+    pub [c_int; 8] input_chmap_storage,
+    pub i64 resample_offset,
+    pub *mut u8 work_buffer,
+    pub usize work_buffer_allocation,
+    pub bool simplified,
+    pub *mut SDL_LogicalAudioDevice bound_device,
+    pub *mut SDL_AudioStream next_binding,
+    pub *mut SDL_AudioStream prev_binding,
+    pub *mut SDL_AudioStream prev,
+    pub *mut SDL_AudioStream next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_LogicalAudioDevice {
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut SDL_AudioDevice physical_device,
+    pub SDL_AtomicInt paused,
+    pub c_float gain,
+    pub *mut SDL_AudioStream bound_streams,
+    pub bool opened_as_default,
+    pub bool simplified,
+    pub SDL_AudioPostmixCallback postmix,
+    pub *mut c_void postmix_userdata,
+    pub *mut SDL_LogicalAudioDevice next,
+    pub *mut SDL_LogicalAudioDevice prev,
+}
+pub type SDL_AudioPostmixCallback = option<
+    unsafe extern "C" fn(*mut c_void, *const SDL_AudioSpec, *mut c_float, c_int),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDevice {
+    pub *mut SDL_Mutex lock,
+    pub *mut SDL_Condition close_cond,
+    pub SDL_AtomicInt refcount,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub *mut c_char name,
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut c_void handle,
+    pub SDL_AudioSpec spec,
+    pub c_int buffer_size,
+    pub *mut c_int chmap,
+    pub SDL_AudioSpec default_spec,
+    pub c_int sample_frames,
+    pub c_int silence_value,
+    pub SDL_AtomicInt shutdown,
+    pub SDL_AtomicInt zombie,
+    pub bool recording,
+    pub bool simple_copy,
+    pub *mut u8 work_buffer,
+    pub *mut u8 mix_buffer,
+    pub *mut c_float postmix_buffer,
+    pub c_int work_buffer_size,
+    pub *mut SDL_Thread thread,
+    pub bool currently_opened,
+    pub *mut SDL_PrivateAudioData hidden,
+    pub *mut SDL_LogicalAudioDevice logical_devices,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_PrivateAudioData {
+    pub *mut sio_hdl dev,
+    pub *mut u8 mixbuf,
+    pub *mut pollfd pfd,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct pollfd {
+    pub c_int fd,
+    pub c_short events,
+    pub c_short revents,
+}
+pub type SDL_AudioStreamCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut SDL_AudioStream, c_int, c_int),
+>;
+pub type nfds_t = c_ulong;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDriverImpl {
+    pub option<
+        unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+    > DetectDevices,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> OpenDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadInit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadDeinit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> CloseDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FreeDeviceHandle,
+    pub option<unsafe extern "C" fn()> DeinitializeStart,
+    pub option<unsafe extern "C" fn()> Deinitialize,
+    pub bool ProvidesOwnCallbackThread,
+    pub bool HasRecordingSupport,
+    pub bool OnlyHasDefaultPlaybackDevice,
+    pub bool OnlyHasDefaultRecordingDevice,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct AudioBootStrap {
+    pub *const c_char name,
+    pub *const c_char desc,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool> init,
+    pub bool demand_only,
+    pub bool is_preferred,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct sio_par {
+    pub c_uint bits,
+    pub c_uint bps,
+    pub c_uint sig,
+    pub c_uint le,
+    pub c_uint msb,
+    pub c_uint rchan,
+    pub c_uint pchan,
+    pub c_uint rate,
+    pub c_uint bufsz,
+    pub c_uint xrun,
+    pub c_uint round,
+    pub c_uint appbufsz,
+    pub [c_int; 3] __pad,
+    pub c_uint __magic,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_sndioaudio_Layout {
+    pub SDL_sndioaudio_Layout_Nhdr nhdr,
+    pub [c_char; 4] name,
+    pub [c_char; 132] dlopen_json,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_sndioaudio_Layout_Nhdr {
+    pub u32 n_namesz,
+    pub u32 n_descsz,
+    pub u32 n_type,
+}
+pub const SDL_AUDIO_MASK_BITSIZE: c_uint = 0xffu32;
+pub const SDL_AUDIO_MASK_FLOAT: c_uint = (1u32) << 8i32;
+pub const SDL_AUDIO_MASK_BIG_ENDIAN: c_uint = (1u32) << 12i32;
+pub const SDL_AUDIO_MASK_SIGNED: c_uint = (1u32) << 15i32;
+pub const DEFAULT_PLAYBACK_DEVNAME: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"System audio playback device\0")
+};
+pub const DEFAULT_RECORDING_DEVNAME: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"System audio recording device\0")
+};
+pub const SIO_DEVANY: [c_char; 8] = unsafe {
+    core::mem::transmute::<[u8; 8], [c_char; 8]>(*b"default\0")
+};
+pub const SIO_PLAY: c_int = 1i32;
+pub const SIO_REC: c_int = 2i32;
+static mut SNDIO_sio_open: option<
+    unsafe extern "C" fn(*const c_char, c_uint, c_int) -> *mut sio_hdl,
+> = none();
+static mut SNDIO_sio_close: option<unsafe extern "C" fn(*mut sio_hdl)> = none();
+static mut SNDIO_sio_setpar: option<
+    unsafe extern "C" fn(*mut sio_hdl, *mut sio_par) -> c_int,
+> = none();
+static mut SNDIO_sio_getpar: option<
+    unsafe extern "C" fn(*mut sio_hdl, *mut sio_par) -> c_int,
+> = none();
+static mut SNDIO_sio_start: option<unsafe extern "C" fn(*mut sio_hdl) -> c_int> = none();
+static mut SNDIO_sio_stop: option<unsafe extern "C" fn(*mut sio_hdl) -> c_int> = none();
+static mut SNDIO_sio_read: option<
+    unsafe extern "C" fn(*mut sio_hdl, *mut c_void, usize) -> usize,
+> = none();
+static mut SNDIO_sio_write: option<
+    unsafe extern "C" fn(*mut sio_hdl, *const c_void, usize) -> usize,
+> = none();
+static mut SNDIO_sio_nfds: option<unsafe extern "C" fn(*mut sio_hdl) -> c_int> = none();
+static mut SNDIO_sio_pollfd: option<
+    unsafe extern "C" fn(*mut sio_hdl, *mut pollfd, c_int) -> c_int,
+> = none();
+static mut SNDIO_sio_revents: option<
+    unsafe extern "C" fn(*mut sio_hdl, *mut pollfd) -> c_int,
+> = none();
+static mut SNDIO_sio_eof: option<unsafe extern "C" fn(*mut sio_hdl) -> c_int> = none();
+static mut SNDIO_sio_initpar: option<unsafe extern "C" fn(*mut sio_par)> = none();
+static mut sndio_library: *const c_char = SDL_AUDIO_DRIVER_SNDIO_DYNAMIC.as_ptr();
+static mut sndio_handle: *mut SDL_SharedObject = core::ptr::null::<SDL_SharedObject>()
+    as *mut SDL_SharedObject;
+unsafe extern "C" fn load_sndio_sym(
+    *const c_char r#fn,
+    mut *mut *mut c_void addr,
+) -> bool {
+    *addr = core::mem::transmute::<
+        SDL_FunctionPointer,
+        *mut c_void,
+    >(SDL_LoadFunction_REAL(sndio_handle, r#fn));
+    if (*addr).is_null() {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn load_sndio_syms() -> bool {
+    if !load_sndio_sym(
+        c"sio_open".as_ptr(),
+        &raw mut SNDIO_sio_open as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_close".as_ptr(),
+        &raw mut SNDIO_sio_close as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_setpar".as_ptr(),
+        &raw mut SNDIO_sio_setpar as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_getpar".as_ptr(),
+        &raw mut SNDIO_sio_getpar as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_start".as_ptr(),
+        &raw mut SNDIO_sio_start as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_stop".as_ptr(),
+        &raw mut SNDIO_sio_stop as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_read".as_ptr(),
+        &raw mut SNDIO_sio_read as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_write".as_ptr(),
+        &raw mut SNDIO_sio_write as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_nfds".as_ptr(),
+        &raw mut SNDIO_sio_nfds as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_pollfd".as_ptr(),
+        &raw mut SNDIO_sio_pollfd as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_revents".as_ptr(),
+        &raw mut SNDIO_sio_revents as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_eof".as_ptr(),
+        &raw mut SNDIO_sio_eof as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    if !load_sndio_sym(
+        c"sio_initpar".as_ptr(),
+        &raw mut SNDIO_sio_initpar as *mut c_char as *mut *mut c_void,
+    ) {
+        return false;
+    }
+    return true;
+}
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static mut s_SDL_dlopen_note_116: SDL_sndioaudio_Layout = unsafe {
+    SDL_sndioaudio_Layout {
+        nhdr: SDL_sndioaudio_Layout_Nhdr {
+            n_namesz: core::mem::size_of::<[c_char; 4]>() as u32,
+            n_descsz: core::mem::size_of::<[c_char; 132]>() as u32,
+            n_type: SDL_ELF_NOTE_DLOPEN_TYPE as u32,
+        },
+        name: SDL_ELF_NOTE_DLOPEN_VENDOR,
+        dlopen_json: core::mem::transmute::<
+            [u8; 132],
+            [c_char; 132],
+        >(
+            *b"[{\"feature\":\"audio-libsndio\",\"description\":\"Support for audio through libsndio\",\"priority\":\"suggested\",\"soname\":[\"libsndio.so.7\"]}]\0",
+        ),
+    }
+};
+unsafe extern "C" fn UnloadSNDIOLibrary() {
+    if !{ sndio_handle }.is_null() {
+        SDL_UnloadObject_REAL(sndio_handle);
+        sndio_handle = core::ptr::null_mut::<SDL_SharedObject>();
+    }
+}
+unsafe extern "C" fn LoadSNDIOLibrary() -> bool {
+    let mut result: bool = true;
+    if { sndio_handle }.is_null() {
+        sndio_handle = SDL_LoadObject_REAL(sndio_library);
+        if { sndio_handle }.is_null() {
+            result = false;
+        } else {
+            result = load_sndio_syms();
+            if !result {
+                UnloadSNDIOLibrary();
+            }
+        }
+    }
+    return result;
+}
+unsafe extern "C" fn SNDIO_WaitDevice(mut *mut SDL_AudioDevice device) -> bool {
+    let recording: bool = (*device).recording;
+    while SDL_GetAtomicInt_REAL(&raw mut (*device).shutdown) == 0 {
+        if SNDIO_sio_eof.unwrap_or_else(|| abort_process())((*(*device).hidden).dev)
+            != 0
+        {
+            return false;
+        }
+        let nfds: c_int = SNDIO_sio_pollfd
+            .unwrap_or_else(|| abort_process())(
+            (*(*device).hidden).dev,
+            (*(*device).hidden).pfd,
+            if recording as c_int != 0 { POLLIN } else { POLLOUT },
+        ) as c_int;
+        if nfds <= 0i32 || poll((*(*device).hidden).pfd, nfds as nfds_t, 10i32) < 0i32 {
+            return false;
+        }
+        let revents: c_int = SNDIO_sio_revents
+            .unwrap_or_else(|| abort_process())(
+            (*(*device).hidden).dev,
+            (*(*device).hidden).pfd,
+        ) as c_int;
+        if recording as c_int != 0 && revents & POLLIN != 0 {
+            break;
+        }
+        if !recording && revents & POLLOUT != 0 {
+            break;
+        }
+        if revents & POLLHUP != 0 {
+            return false;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn SNDIO_PlayDevice(
+    *mut SDL_AudioDevice device,
+    *const u8 buffer,
+    c_int buflen,
+) -> bool {
+    if SNDIO_sio_write
+        .unwrap_or_else(|| abort_process())(
+        (*(*device).hidden).dev,
+        buffer as *const c_void,
+        buflen as usize,
+    ) != buflen as usize
+    {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn SNDIO_RecordDevice(
+    *mut SDL_AudioDevice device,
+    *mut c_void buffer,
+    c_int buflen,
+) -> c_int {
+    let br: usize = SNDIO_sio_read
+        .unwrap_or_else(|| abort_process())(
+        (*(*device).hidden).dev,
+        buffer,
+        buflen as usize,
+    ) as usize;
+    if br == 0usize
+        && SNDIO_sio_eof.unwrap_or_else(|| abort_process())((*(*device).hidden).dev)
+            != 0
+    {
+        return -(1i32);
+    }
+    return br as c_int;
+}
+unsafe extern "C" fn SNDIO_FlushRecording(mut *mut SDL_AudioDevice device) {
+    let mut buf: [c_char; 512] = [0; 512];
+    while SDL_GetAtomicInt_REAL(&raw mut (*device).shutdown) == 0
+        && SNDIO_sio_read
+            .unwrap_or_else(|| abort_process())(
+            (*(*device).hidden).dev,
+            &raw mut buf as *mut c_char as *mut c_void,
+            core::mem::size_of::<[c_char; 512]>() as usize,
+        ) > 0usize
+    {}
+}
+unsafe extern "C" fn SNDIO_GetDeviceBuf(
+    *mut SDL_AudioDevice device,
+    *mut c_int buffer_size,
+) -> *mut u8 {
+    return (*(*device).hidden).mixbuf;
+}
+unsafe extern "C" fn SNDIO_CloseDevice(mut *mut SDL_AudioDevice device) {
+    if !(*device).hidden.is_null() {
+        if !(*(*device).hidden).dev.is_null() {
+            SNDIO_sio_stop
+                .unwrap_or_else(|| abort_process())((*(*device).hidden).dev);
+            SNDIO_sio_close
+                .unwrap_or_else(|| abort_process())((*(*device).hidden).dev);
+        }
+        SDL_free_REAL((*(*device).hidden).pfd as *mut c_void);
+        SDL_free_REAL((*(*device).hidden).mixbuf as *mut c_void);
+        SDL_free_REAL((*device).hidden as *mut c_void);
+        (*device).hidden = core::ptr::null_mut::<SDL_PrivateAudioData>();
+    }
+}
+unsafe extern "C" fn SNDIO_OpenDevice(mut *mut SDL_AudioDevice device) -> bool {
+    (*device).hidden = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_PrivateAudioData>() as usize,
+    ) as *mut SDL_PrivateAudioData;
+    if (*device).hidden.is_null() {
+        return false;
+    }
+    (*(*device).hidden).dev = SNDIO_sio_open
+        .unwrap_or_else(|| abort_process())(
+        SIO_DEVANY.as_ptr(),
+        (if (*device).recording as c_int != 0 { SIO_REC } else { SIO_PLAY }) as c_uint,
+        (*device).recording as c_int,
+    );
+    if (*(*device).hidden).dev.is_null() {
+        return SDL_SetError_REAL(c"sio_open() failed".as_ptr());
+    }
+    (*(*device).hidden).pfd = SDL_malloc_REAL(
+        (core::mem::size_of::<pollfd>() as usize)
+            .wrapping_mul(
+                SNDIO_sio_nfds
+                    .unwrap_or_else(|| abort_process())((*(*device).hidden).dev)
+                    as usize,
+            ),
+    ) as *mut pollfd;
+    if (*(*device).hidden).pfd.is_null() {
+        return false;
+    }
+    let mut par: sio_par = sio_par {
+        bits: 0,
+        bps: 0,
+        sig: 0,
+        le: 0,
+        msb: 0,
+        rchan: 0,
+        pchan: 0,
+        rate: 0,
+        bufsz: 0,
+        xrun: 0,
+        round: 0,
+        appbufsz: 0,
+        __pad: [0; 3],
+        __magic: 0,
+    };
+    SNDIO_sio_initpar.unwrap_or_else(|| abort_process())(&raw mut par);
+    par.rate = (*device).spec.freq as c_uint;
+    par.pchan = (*device).spec.channels as c_uint;
+    par.round = (*device).sample_frames as c_uint;
+    par.appbufsz = par.round.wrapping_mul(2u32);
+    let mut test_format: SDL_AudioFormat = SDL_AUDIO_UNKNOWN;
+    let mut closefmts: *const SDL_AudioFormat = SDL_ClosestAudioFormats(
+        (*device).spec.format,
+    );
+    loop {
+        let fresh0 = closefmts;
+        closefmts = closefmts.offset(1);
+        test_format = *fresh0;
+        if !(test_format as c_uint != 0u32) {
+            break;
+        }
+        if !(test_format as c_uint & SDL_AUDIO_MASK_FLOAT == 0) {
+            continue;
+        }
+        par.le = (if test_format as c_uint & SDL_AUDIO_MASK_BIG_ENDIAN == 0 {
+            1i32
+        } else {
+            0i32
+        }) as c_uint;
+        par.sig = (if test_format as c_uint & SDL_AUDIO_MASK_SIGNED != 0 {
+            1i32
+        } else {
+            0i32
+        }) as c_uint;
+        par.bits = test_format as c_uint & SDL_AUDIO_MASK_BITSIZE;
+        if SNDIO_sio_setpar
+            .unwrap_or_else(|| abort_process())(
+            (*(*device).hidden).dev,
+            &raw mut par,
+        ) == 0i32
+        {
+            continue;
+        }
+        if SNDIO_sio_getpar
+            .unwrap_or_else(|| abort_process())(
+            (*(*device).hidden).dev,
+            &raw mut par,
+        ) == 0i32
+        {
+            return SDL_SetError_REAL(c"sio_getpar() failed".as_ptr());
+        }
+        if par.bps
+            != (if par.bits <= 8u32 {
+                1i32
+            } else {
+                (if par.bits <= 16u32 { 2i32 } else { 4i32 })
+            }) as c_uint
+        {
+            continue;
+        }
+        if par.bits == (8u32).wrapping_mul(par.bps) || par.msb != 0 {
+            break;
+        }
+    }
+    if test_format as int == 0 {
+        return SDL_SetError_REAL(c"sndio: Unsupported audio format".as_ptr());
+    }
+    if par.bps == 4u32 && par.sig != 0 && par.le != 0 {
+        (*device).spec.format = SDL_AUDIO_S32LE;
+    } else if par.bps == 4u32 && par.sig != 0 && par.le == 0 {
+        (*device).spec.format = SDL_AUDIO_S32BE;
+    } else if par.bps == 2u32 && par.sig != 0 && par.le != 0 {
+        (*device).spec.format = SDL_AUDIO_S16LE;
+    } else if par.bps == 2u32 && par.sig != 0 && par.le == 0 {
+        (*device).spec.format = SDL_AUDIO_S16BE;
+    } else if par.bps == 1u32 && par.sig != 0 {
+        (*device).spec.format = SDL_AUDIO_S8;
+    } else if par.bps == 1u32 && par.sig == 0 {
+        (*device).spec.format = SDL_AUDIO_U8;
+    } else {
+        return SDL_SetError_REAL(
+            c"sndio: Got unsupported hardware audio format.".as_ptr(),
+        )
+    }
+    (*device).spec.freq = par.rate as c_int;
+    (*device).spec.channels = par.pchan as c_int;
+    (*device).sample_frames = par.round as c_int;
+    SDL_UpdatedAudioDeviceFormat(device);
+    (*(*device).hidden).mixbuf = SDL_malloc_REAL((*device).buffer_size as usize)
+        as *mut u8;
+    if (*(*device).hidden).mixbuf.is_null() {
+        return false;
+    }
+    memset(
+        (*(*device).hidden).mixbuf as *mut c_void,
+        (*device).silence_value,
+        (*device).buffer_size as usize,
+    );
+    if SNDIO_sio_start.unwrap_or_else(|| abort_process())((*(*device).hidden).dev)
+        == 0
+    {
+        return SDL_SetError_REAL(c"sio_start() failed".as_ptr());
+    }
+    return true;
+}
+unsafe extern "C" fn SNDIO_Deinitialize() {
+    UnloadSNDIOLibrary();
+}
+unsafe extern "C" fn SNDIO_DetectDevices(
+    mut *mut *mut SDL_AudioDevice default_playback,
+    mut *mut *mut SDL_AudioDevice default_recording,
+) {
+    *default_playback = SDL_AddAudioDevice(
+        false,
+        DEFAULT_PLAYBACK_DEVNAME.as_ptr(),
+        core::ptr::null::<SDL_AudioSpec>(),
+        0x1i32 as *mut c_void,
+    );
+    *default_recording = SDL_AddAudioDevice(
+        true,
+        DEFAULT_RECORDING_DEVNAME.as_ptr(),
+        core::ptr::null::<SDL_AudioSpec>(),
+        0x2i32 as *mut c_void,
+    );
+}
+unsafe extern "C" fn SNDIO_Init(mut *mut SDL_AudioDriverImpl r#impl) -> bool {
+    if !LoadSNDIOLibrary() {
+        return false;
+    }
+    (*r#impl).OpenDevice = some(
+        SNDIO_OpenDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).WaitDevice = some(
+        SNDIO_WaitDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).PlayDevice = some(
+        SNDIO_PlayDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool>;
+    (*r#impl).GetDeviceBuf = some(
+        SNDIO_GetDeviceBuf
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8>;
+    (*r#impl).CloseDevice = some(
+        SNDIO_CloseDevice as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).WaitRecordingDevice = some(
+        SNDIO_WaitDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).RecordDevice = some(
+        SNDIO_RecordDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int>;
+    (*r#impl).FlushRecording = some(
+        SNDIO_FlushRecording as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).Deinitialize = some(SNDIO_Deinitialize as unsafe extern "C" fn())
+        as option<unsafe extern "C" fn()>;
+    (*r#impl).DetectDevices = some(
+        SNDIO_DetectDevices
+            as unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+    )
+        as option<
+            unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+        >;
+    (*r#impl).HasRecordingSupport = true;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub static mut SNDIO_bootstrap: AudioBootStrap = unsafe {
+    AudioBootStrap {
+        name: c"sndio".as_ptr(),
+        desc: c"OpenBSD sndio".as_ptr(),
+        init: some(SNDIO_Init as unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool),
+        demand_only: false,
+        is_preferred: false,
+    }
+};
+pub const SDL_AUDIO_DRIVER_SNDIO_DYNAMIC: [c_char; 14] = unsafe {
+    core::mem::transmute::<[u8; 14], [c_char; 14]>(*b"libsndio.so.7\0")
+};
+pub const POLLIN: c_int = 0x1i32;
+pub const POLLOUT: c_int = 0x4i32;
+pub const POLLHUP: c_int = 0x10i32;
+pub const SDL_ELF_NOTE_DLOPEN_VENDOR: [c_char; 4] = unsafe {
+    core::mem::transmute::<[u8; 4], [c_char; 4]>(*b"FDO\0")
+};
+pub const SDL_ELF_NOTE_DLOPEN_TYPE: c_uint = 0x407c0c0au32;

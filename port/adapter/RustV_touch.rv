@@ -1,0 +1,716 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/events/SDL_touch.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
+    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
+    fn SDL_GetWindowID_REAL(*mut SDL_Window window) -> SDL_WindowID;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_GetMouse() -> *mut SDL_Mouse;
+    fn SDL_SendMouseMotion(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_MouseID mouseID,
+        bool relative,
+        c_float x,
+        c_float y,
+    );
+    fn SDL_SendMouseButton(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_MouseID mouseID,
+        u8 button,
+        bool down,
+    );
+    fn SDL_GetPersistentString(*const c_char string) -> *const c_char;
+    fn rv_sdl_touch_change(
+        rv_SdlTouchSample p_previous,
+        rv_SdlTouchSample p_sample,
+        bool p_known,
+        bool p_down,
+        bool p_motion,
+    ) -> rv_SdlFingerChange;
+    fn rv_sdl_touch_owner(
+        rv_SdlContact p_owner,
+        rv_SdlContact p_input,
+        bool p_down,
+    ) -> rv_SdlContact;
+    fn rv_sdl_touch_pointer(
+        rv_SdlContact p_owner,
+        rv_SdlContact p_input,
+        rv_SdlTouchPolicy p_policy,
+        rv_SdlPoint2 p_point,
+        i64 p_width,
+        i64 p_height,
+        bool p_down,
+        bool p_motion,
+    ) -> rv_SdlTouchPointer;
+    fn SDL_PushEvent_REAL(*mut SDL_Event event) -> bool;
+    fn SDL_EventEnabled_REAL(u32 r#type) -> bool;
+}
+pub const SDL_TOUCH_DEVICE_INVALID: SDL_TouchDeviceType = -1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Finger {
+    pub SDL_FingerID id,
+    pub c_float x,
+    pub c_float y,
+    pub c_float pressure,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Touch {
+    pub SDL_TouchID id,
+    pub SDL_TouchDeviceType r#type,
+    pub c_int num_fingers,
+    pub c_int max_fingers,
+    pub *mut *mut SDL_Finger fingers,
+    pub *mut c_char name,
+}
+pub const SDL_EVENT_FINGER_CANCELED: SDL_EventType = 1795;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlFingerChange {
+    pub rv_SdlTouchSample p_sample,
+    pub rv_SdlPoint2 p_delta,
+    pub bool p_send,
+    pub bool p_begin,
+    pub bool p_cancel,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlTouchSample {
+    pub rv_SdlPoint2 p_position,
+    pub c_float p_pressure,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlTouchPointer {
+    pub rv_SdlPoint2 p_position,
+    pub bool p_move_pointer,
+    pub bool p_press,
+    pub bool p_release,
+    pub bool p_track,
+    pub bool p_accept,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlTouchPolicy {
+    pub bool p_from_mouse,
+    pub bool p_from_pen,
+    pub bool p_mouse_touch,
+    pub bool p_pen_touch,
+    pub bool p_touch_mouse,
+    pub bool p_window,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlContact {
+    pub int p_device,
+    pub int p_finger,
+    pub bool p_active,
+}
+pub const SDL_TOUCH_MOUSEID: SDL_MouseID = -(1i32) as SDL_MouseID;
+static mut SDL_touch_lock: *mut SDL_Mutex = core::ptr::null::<SDL_Mutex>()
+    as *mut SDL_Mutex;
+static mut SDL_touch_locked: c_int = 0i32;
+static mut SDL_num_touch: c_int = 0i32;
+static mut SDL_touchDevices: *mut *mut SDL_Touch = core::ptr::null::<*mut SDL_Touch>()
+    as *mut *mut SDL_Touch;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitTouch() -> bool {
+    SDL_touch_lock = SDL_CreateMutex_REAL();
+    return true;
+}
+unsafe extern "C" fn SDL_LockTouch() {
+    SDL_LockMutex_REAL(SDL_touch_lock);
+    SDL_touch_locked += 1;
+}
+unsafe extern "C" fn SDL_UnlockTouch() {
+    SDL_touch_locked -= 1;
+    SDL_UnlockMutex_REAL(SDL_touch_lock);
+}
+unsafe extern "C" fn SDL_AssertTouchLocked() {}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TouchDevicesAvailable() -> bool {
+    let mut available: bool = false;
+    SDL_LockTouch();
+    available = SDL_num_touch > 0i32;
+    SDL_UnlockTouch();
+    return available;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetTouchDevices_REAL(
+    mut *mut c_int count,
+) -> *mut SDL_TouchID {
+    let mut result: *mut SDL_TouchID = core::ptr::null_mut::<SDL_TouchID>();
+    if !count.is_null() {
+        *count = 0i32;
+    }
+    SDL_LockTouch();
+    let total: c_int = SDL_num_touch;
+    result = SDL_malloc_REAL(
+        (core::mem::size_of::<SDL_TouchID>() as usize)
+            .wrapping_mul((total + 1i32) as usize),
+    ) as *mut SDL_TouchID;
+    if !result.is_null() {
+        let mut i: c_int = 0i32;
+        while i < total {
+            *result.offset(i as isize) = (**SDL_touchDevices.offset(i as isize)).id;
+            i += 1;
+        }
+        *result.offset(total as isize) = 0 as SDL_TouchID;
+        if !count.is_null() {
+            *count = SDL_num_touch;
+        }
+    }
+    SDL_UnlockTouch();
+    return result;
+}
+unsafe extern "C" fn SDL_GetTouchIndex(SDL_TouchID id) -> c_int {
+    let mut index: c_int = 0;
+    let mut touch: *mut SDL_Touch = core::ptr::null_mut::<SDL_Touch>();
+    SDL_AssertTouchLocked();
+    index = 0i32;
+    while index < SDL_num_touch {
+        touch = *SDL_touchDevices.offset(index as isize);
+        if (*touch).id == id {
+            return index;
+        }
+        index += 1;
+    }
+    return -(1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetTouch(SDL_TouchID id) -> *mut SDL_Touch {
+    SDL_AssertTouchLocked();
+    let index: c_int = SDL_GetTouchIndex(id);
+    if index < 0i32 || index >= SDL_num_touch {
+        if !(id == SDL_MOUSE_TOUCHID || id == SDL_PEN_TOUCHID) {
+            if is_some((*SDL_GetVideoDevice()).ResetTouch) {
+                SDL_SetError_REAL(
+                    c"Unknown touch id %d, resetting".as_ptr(),
+                    id as c_int,
+                );
+                (*SDL_GetVideoDevice())
+                    .ResetTouch
+                    .unwrap_or_else(|| abort_process())(SDL_GetVideoDevice());
+            } else {
+                SDL_SetError_REAL(
+                    c"Unknown touch device id %d, cannot reset".as_ptr(),
+                    id as c_int,
+                );
+            }
+        }
+        return core::ptr::null_mut::<SDL_Touch>();
+    }
+    return *SDL_touchDevices.offset(index as isize);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetTouchDeviceName_REAL(SDL_TouchID id) -> *const c_char {
+    let mut name: *const c_char = core::ptr::null::<c_char>();
+    SDL_LockTouch();
+    let touch: *mut SDL_Touch = SDL_GetTouch(id);
+    if !touch.is_null() {
+        name = SDL_GetPersistentString((*touch).name);
+    }
+    SDL_UnlockTouch();
+    return name;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetTouchDeviceType_REAL(
+    SDL_TouchID id,
+) -> SDL_TouchDeviceType {
+    let mut r#type: SDL_TouchDeviceType = SDL_TOUCH_DEVICE_INVALID;
+    SDL_LockTouch();
+    let touch: *mut SDL_Touch = SDL_GetTouch(id);
+    if !touch.is_null() {
+        r#type = (*touch).r#type;
+    }
+    SDL_UnlockTouch();
+    return r#type;
+}
+unsafe extern "C" fn SDL_GetFingerIndex(
+    *const SDL_Touch touch,
+    SDL_FingerID fingerid,
+) -> c_int {
+    SDL_AssertTouchLocked();
+    let mut index: c_int = 0i32;
+    while index < (*touch).num_fingers {
+        if (**(*touch).fingers.offset(index as isize)).id == fingerid {
+            return index;
+        }
+        index += 1;
+    }
+    return -(1i32);
+}
+unsafe extern "C" fn SDL_GetFinger(
+    *const SDL_Touch touch,
+    SDL_FingerID id,
+) -> *mut SDL_Finger {
+    SDL_AssertTouchLocked();
+    let index: c_int = SDL_GetFingerIndex(touch, id);
+    if index < 0i32 || index >= (*touch).num_fingers {
+        return core::ptr::null_mut::<SDL_Finger>();
+    }
+    return *(*touch).fingers.offset(index as isize);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetTouchFingers_REAL(
+    SDL_TouchID touchID,
+    mut *mut c_int count,
+) -> *mut *mut SDL_Finger {
+    let mut fingers: *mut *mut SDL_Finger = core::ptr::null_mut::<*mut SDL_Finger>();
+    let mut finger_data: *mut SDL_Finger = core::ptr::null_mut::<SDL_Finger>();
+    if !count.is_null() {
+        *count = 0i32;
+    }
+    SDL_LockTouch();
+    let touch: *mut SDL_Touch = SDL_GetTouch(touchID);
+    if touch.is_null() {
+        SDL_UnlockTouch();
+        return core::ptr::null_mut::<*mut SDL_Finger>();
+    }
+    fingers = SDL_malloc_REAL(
+        (((*touch).num_fingers + 1i32) as usize)
+            .wrapping_mul(core::mem::size_of::<*mut SDL_Finger>() as usize)
+            .wrapping_add(
+                ((*touch).num_fingers as usize)
+                    .wrapping_mul(core::mem::size_of::<SDL_Finger>() as usize),
+            ),
+    ) as *mut *mut SDL_Finger;
+    if fingers.is_null() {
+        SDL_UnlockTouch();
+        return core::ptr::null_mut::<*mut SDL_Finger>();
+    }
+    finger_data = fingers.offset(((*touch).num_fingers + 1i32) as isize)
+        as *mut SDL_Finger;
+    let mut i: c_int = 0i32;
+    while i < (*touch).num_fingers {
+        let ref mut fresh0 = *fingers.offset(i as isize);
+        *fresh0 = finger_data.offset(i as isize) as *mut SDL_Finger;
+        memcpy(
+            *fingers.offset(i as isize) as *mut c_void,
+            *(*touch).fingers.offset(i as isize) as *const c_void,
+            core::mem::size_of::<SDL_Finger>() as usize,
+        );
+        i += 1;
+    }
+    let ref mut fresh1 = *fingers.offset((*touch).num_fingers as isize);
+    *fresh1 = core::ptr::null_mut::<SDL_Finger>();
+    if !count.is_null() {
+        *count = (*touch).num_fingers;
+    }
+    SDL_UnlockTouch();
+    return fingers;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AddTouch(
+    SDL_TouchID touchID,
+    mut SDL_TouchDeviceType r#type,
+    *const c_char name,
+) -> c_int {
+    let mut touchDevices: *mut *mut SDL_Touch = core::ptr::null_mut::<*mut SDL_Touch>();
+    let mut index: c_int = 0;
+    SDL_LockTouch();
+    index = SDL_GetTouchIndex(touchID);
+    if index >= 0i32 {
+        SDL_UnlockTouch();
+        return index;
+    }
+    touchDevices = SDL_realloc_REAL(
+        SDL_touchDevices as *mut c_void,
+        ((SDL_num_touch + 1i32) as usize)
+            .wrapping_mul(core::mem::size_of::<*mut SDL_Touch>() as usize),
+    ) as *mut *mut SDL_Touch;
+    if touchDevices.is_null() {
+        SDL_UnlockTouch();
+        return -(1i32);
+    }
+    SDL_touchDevices = touchDevices;
+    index = SDL_num_touch;
+    let ref mut fresh2 = *SDL_touchDevices.offset(index as isize);
+    *fresh2 = SDL_malloc_REAL(core::mem::size_of::<SDL_Touch>() as usize)
+        as *mut SDL_Touch;
+    if { (*SDL_touchDevices.offset(index as isize)) }.is_null() {
+        SDL_UnlockTouch();
+        return -(1i32);
+    }
+    SDL_num_touch += 1;
+    (**SDL_touchDevices.offset(index as isize)).id = touchID;
+    (**SDL_touchDevices.offset(index as isize)).r#type = r#type;
+    (**SDL_touchDevices.offset(index as isize)).num_fingers = 0i32;
+    (**SDL_touchDevices.offset(index as isize)).max_fingers = 0i32;
+    let ref mut fresh3 = (**SDL_touchDevices.offset(index as isize)).fingers;
+    *fresh3 = core::ptr::null_mut::<*mut SDL_Finger>();
+    let ref mut fresh4 = (**SDL_touchDevices.offset(index as isize)).name;
+    *fresh4 = SDL_strdup_REAL(if !name.is_null() { name } else { c"".as_ptr() });
+    SDL_UnlockTouch();
+    return index;
+}
+unsafe extern "C" fn SDL_AddFinger(
+    mut *mut SDL_Touch touch,
+    SDL_FingerID fingerid,
+    mut c_float x,
+    mut c_float y,
+    mut c_float pressure,
+) -> bool {
+    let mut finger: *mut SDL_Finger = core::ptr::null_mut::<SDL_Finger>();
+    SDL_AssertTouchLocked();
+    if (*touch).num_fingers == (*touch).max_fingers {
+        let mut new_fingers: *mut *mut SDL_Finger = SDL_realloc_REAL(
+            (*touch).fingers as *mut c_void,
+            (((*touch).max_fingers + 1i32) as usize)
+                .wrapping_mul(core::mem::size_of::<*mut SDL_Finger>() as usize),
+        ) as *mut *mut SDL_Finger;
+        if new_fingers.is_null() {
+            return false;
+        }
+        (*touch).fingers = new_fingers;
+        let ref mut fresh6 = *(*touch).fingers.offset((*touch).max_fingers as isize);
+        *fresh6 = SDL_malloc_REAL(core::mem::size_of::<SDL_Finger>() as usize)
+            as *mut SDL_Finger;
+        if (*(*touch).fingers.offset((*touch).max_fingers as isize)).is_null() {
+            return false;
+        }
+        (*touch).max_fingers += 1;
+    }
+    let fresh7 = (*touch).num_fingers;
+    (*touch).num_fingers = (*touch).num_fingers + 1;
+    finger = *(*touch).fingers.offset(fresh7 as isize);
+    (*finger).id = fingerid;
+    (*finger).x = x;
+    (*finger).y = y;
+    (*finger).pressure = pressure;
+    return true;
+}
+unsafe extern "C" fn SDL_DelFinger(mut *mut SDL_Touch touch, SDL_FingerID fingerid) {
+    SDL_AssertTouchLocked();
+    let index: c_int = SDL_GetFingerIndex(touch, fingerid);
+    if index < 0i32 {
+        return;
+    }
+    (*touch).num_fingers -= 1;
+    if index < (*touch).num_fingers {
+        let deleted_finger: *mut SDL_Finger = *(*touch).fingers.offset(index as isize);
+        memmove(
+            (*touch).fingers.offset(index as isize) as *mut *mut SDL_Finger
+                as *mut c_void,
+            (*touch).fingers.offset((index + 1i32) as isize) as *mut *mut SDL_Finger
+                as *const c_void,
+            (((*touch).num_fingers - index) as usize)
+                .wrapping_mul(core::mem::size_of::<*mut SDL_Finger>() as usize),
+        );
+        let ref mut fresh5 = *(*touch).fingers.offset((*touch).num_fingers as isize);
+        *fresh5 = deleted_finger;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DelTouch(SDL_TouchID id) {
+    let mut i: c_int = 0;
+    let mut index: c_int = 0;
+    let mut touch: *mut SDL_Touch = core::ptr::null_mut::<SDL_Touch>();
+    SDL_LockTouch();
+    if SDL_num_touch == 0i32 {
+        SDL_UnlockTouch();
+        return;
+    }
+    index = SDL_GetTouchIndex(id);
+    touch = SDL_GetTouch(id);
+    if touch.is_null() {
+        SDL_UnlockTouch();
+        return;
+    }
+    i = 0i32;
+    while i < (*touch).max_fingers {
+        SDL_free_REAL(*(*touch).fingers.offset(i as isize) as *mut c_void);
+        i += 1;
+    }
+    SDL_free_REAL((*touch).fingers as *mut c_void);
+    SDL_free_REAL((*touch).name as *mut c_void);
+    SDL_free_REAL(touch as *mut c_void);
+    SDL_num_touch -= 1;
+    let ref mut fresh8 = *SDL_touchDevices.offset(index as isize);
+    *fresh8 = *SDL_touchDevices.offset(SDL_num_touch as isize);
+    SDL_UnlockTouch();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitTouch() {
+    let mut i: c_int = 0;
+    SDL_LockTouch();
+    i = SDL_num_touch;
+    loop {
+        let fresh9 = i;
+        i = i - 1;
+        if !(fresh9 != 0) {
+            break;
+        }
+        SDL_DelTouch((**SDL_touchDevices.offset(i as isize)).id);
+    }
+    SDL_free_REAL(SDL_touchDevices as *mut c_void);
+    SDL_touchDevices = core::ptr::null_mut::<*mut SDL_Touch>();
+    SDL_UnlockTouch();
+    SDL_DestroyMutex_REAL(SDL_touch_lock);
+    SDL_touch_lock = core::ptr::null_mut::<SDL_Mutex>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendPinch(
+    mut SDL_EventType r#type,
+    mut int timestamp,
+    *mut SDL_Window window,
+    mut c_float scale,
+) -> c_int {
+    let mut posted: c_int = 0i32;
+    if SDL_EventEnabled_REAL(r#type as u32) {
+        let mut event: SDL_Event = SDL_Event { r#type: 0 };
+        event.r#type = r#type as u32;
+        event.common.timestamp = timestamp;
+        event.pinch.scale = scale;
+        event.pinch.windowID = if !window.is_null() {
+            SDL_GetWindowID_REAL(window)
+        } else {
+            0 as SDL_WindowID
+        };
+        posted = (SDL_PushEvent_REAL(&raw mut event) as c_int > 0i32) as c_int;
+    }
+    return posted;
+}
+static mut RV_touch_owner: rv_SdlContact = rv_SdlContact {
+    p_device: 0,
+    p_finger: 0,
+    p_active: false,
+};
+unsafe extern "C" fn RV_TouchMouse(
+    int timestamp,
+    SDL_TouchID id,
+    SDL_FingerID fingerid,
+    *mut SDL_Window window,
+    rv_SdlPoint2 point,
+    bool down,
+    bool motion,
+) -> bool {
+    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+    let mouse_events: bool = (*mouse).touch_mouse_events;
+    let input: rv_SdlContact = rv_SdlContact {
+        p_device: id as int,
+        p_finger: fingerid as int,
+        p_active: true,
+    };
+    let policy: rv_SdlTouchPolicy = rv_SdlTouchPolicy {
+        p_from_mouse: id == SDL_MOUSE_TOUCHID,
+        p_from_pen: id == SDL_PEN_TOUCHID,
+        p_mouse_touch: (*mouse).mouse_touch_events,
+        p_pen_touch: (*mouse).pen_touch_events,
+        p_touch_mouse: mouse_events,
+        p_window: !window.is_null(),
+    };
+    let bridge: rv_SdlTouchPointer = rv_sdl_touch_pointer(
+        RV_touch_owner,
+        input,
+        policy,
+        point,
+        (if !window.is_null() { (*window).w } else { 0i32 }) as i64,
+        (if !window.is_null() { (*window).h } else { 0i32 }) as i64,
+        down,
+        motion,
+    ) as rv_SdlTouchPointer;
+    if bridge.p_move_pointer {
+        SDL_SendMouseMotion(
+            timestamp,
+            window,
+            SDL_TOUCH_MOUSEID,
+            false,
+            bridge.p_position.p_x,
+            bridge.p_position.p_y,
+        );
+    }
+    if bridge.p_press as c_int != 0 || bridge.p_release as c_int != 0 {
+        SDL_SendMouseButton(
+            timestamp,
+            window,
+            SDL_TOUCH_MOUSEID,
+            SDL_BUTTON_LEFT as u8,
+            bridge.p_press,
+        );
+    }
+    if bridge.p_track {
+        RV_touch_owner = rv_sdl_touch_owner(RV_touch_owner, input, down);
+    }
+    return bridge.p_accept;
+}
+unsafe extern "C" fn RV_DeliverTouch(
+    mut int timestamp,
+    SDL_TouchID id,
+    SDL_FingerID fingerid,
+    *mut SDL_Window window,
+    mut SDL_EventType r#type,
+    mut c_float x,
+    mut c_float y,
+    mut c_float pressure,
+) {
+    let touch: *mut SDL_Touch = SDL_GetTouch(id);
+    let down: bool = r#type as c_uint == SDL_EVENT_FINGER_DOWN as c_int as c_uint;
+    let motion: bool = r#type as c_uint == SDL_EVENT_FINGER_MOTION as c_int as c_uint;
+    let sample: rv_SdlTouchSample = rv_SdlTouchSample {
+        p_position: rv_SdlPoint2 { p_x: x, p_y: y },
+        p_pressure: pressure,
+    };
+    if touch.is_null()
+        || !RV_TouchMouse(
+            timestamp,
+            id,
+            fingerid,
+            window,
+            sample.p_position,
+            down,
+            motion,
+        )
+    {
+        return;
+    }
+    let mut finger: *mut SDL_Finger = SDL_GetFinger(touch, fingerid);
+    let prior: rv_SdlTouchSample = rv_SdlTouchSample {
+        p_position: rv_SdlPoint2 {
+            p_x: if !finger.is_null() { (*finger).x } else { 0.0f32 },
+            p_y: if !finger.is_null() { (*finger).y } else { 0.0f32 },
+        },
+        p_pressure: if !finger.is_null() { (*finger).pressure } else { 0.0f32 },
+    };
+    let change: rv_SdlFingerChange = rv_sdl_touch_change(
+        prior,
+        sample,
+        !finger.is_null(),
+        down,
+        motion,
+    ) as rv_SdlFingerChange;
+    if !change.p_send {
+        return;
+    }
+    if change.p_cancel {
+        SDL_SendTouch(
+            timestamp,
+            id,
+            fingerid,
+            window,
+            SDL_EVENT_FINGER_CANCELED,
+            x,
+            y,
+            pressure,
+        );
+    }
+    if change.p_begin {
+        if motion {
+            SDL_SendTouch(
+                timestamp,
+                id,
+                fingerid,
+                window,
+                SDL_EVENT_FINGER_DOWN,
+                x,
+                y,
+                pressure,
+            );
+            return;
+        }
+        if !SDL_AddFinger(touch, fingerid, x, y, pressure) {
+            return;
+        }
+    } else if motion {
+        (*finger).x = change.p_sample.p_position.p_x;
+        (*finger).y = change.p_sample.p_position.p_y;
+        (*finger).pressure = change.p_sample.p_pressure;
+    }
+    if SDL_EventEnabled_REAL(r#type as u32) {
+        let mut event: SDL_Event = SDL_Event { r#type: 0 };
+        event.r#type = r#type as u32;
+        event.common.timestamp = timestamp;
+        event.tfinger.touchID = id;
+        event.tfinger.fingerID = fingerid;
+        event.tfinger.x = change.p_sample.p_position.p_x;
+        event.tfinger.y = change.p_sample.p_position.p_y;
+        event.tfinger.dx = change.p_delta.p_x;
+        event.tfinger.dy = change.p_delta.p_y;
+        event.tfinger.pressure = change.p_sample.p_pressure;
+        event.tfinger.windowID = if !window.is_null() {
+            SDL_GetWindowID_REAL(window)
+        } else {
+            0 as SDL_WindowID
+        };
+        SDL_PushEvent_REAL(&raw mut event);
+    }
+    if !change.p_begin && !motion {
+        SDL_DelFinger(touch, fingerid);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendTouch(
+    int timestamp,
+    SDL_TouchID id,
+    SDL_FingerID fingerid,
+    *mut SDL_Window window,
+    SDL_EventType r#type,
+    c_float x,
+    c_float y,
+    c_float pressure,
+) {
+    SDL_LockTouch();
+    RV_DeliverTouch(timestamp, id, fingerid, window, r#type, x, y, pressure);
+    SDL_UnlockTouch();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendTouchMotion(
+    int timestamp,
+    SDL_TouchID id,
+    SDL_FingerID fingerid,
+    *mut SDL_Window window,
+    c_float x,
+    c_float y,
+    c_float pressure,
+) {
+    SDL_SendTouch(
+        timestamp,
+        id,
+        fingerid,
+        window,
+        SDL_EVENT_FINGER_MOTION,
+        x,
+        y,
+        pressure,
+    );
+}
+
+// Checked against the consuming SDL headers in bridge_RustV_touch.h.
+const _: [(); 56] = [(); core::mem::size_of::<SDL_TouchFingerEvent>()];
+const _: [(); 8] = [(); core::mem::align_of::<SDL_TouchFingerEvent>()];
+const _: [(); 24] = [(); core::mem::offset_of!(SDL_TouchFingerEvent, fingerID)];

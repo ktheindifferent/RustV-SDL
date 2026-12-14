@@ -46,6 +46,8 @@ The [Linux platform modules](port/adapter/drivers.rv) handle properties, hints, 
 
 With matching desktop libraries, [video](port/adapter/video.rv), [Wayland](port/adapter/wayland.rv), [X11](port/adapter/x11.rv) and [KMS/DRM](port/adapter/kms.rv) run as RustV modules. This includes window and display management, input delivery and rendering through software, OpenGL ES, OpenGL, Vulkan and SDL's GPU API. See [Linux graphics](docs/linux.md#desktop-graphics) for configuration and display tests.
 
+The Linux desktop build also includes [GPU commands](port/adapter/SDL_gpu.rv), [Vulkan device support](port/adapter/SDL_gpu_vulkan.rv), Linux device input through evdev, four audio drivers, I/O, log and error handling, image codecs, CPU feature detection and event processing. [Desktop.cmake](port/cmake/Desktop.cmake) selects these modules according to SDL's active features. The [Linux notes](docs/linux.md#gpu-audio-and-io) explain how to test Vulkan readback and presentation.
+
 Run the [native ABI probe](tests/native_abi.c) through CTest. After building the original libraries below, compare exported symbol versions, static archive membership, numeric results and [dictionary behavior](tests/hash.c) and [fallback math](tests/fallback_math.c) with
 
 ```sh

@@ -1,0 +1,1122 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/events/SDL_keyboard.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_iscntrl_REAL(c_int x) -> c_int;
+    fn SDL_isdigit_REAL(c_int x) -> c_int;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_utf8strlcpy_REAL(
+        *mut c_char dst,
+        *const c_char src,
+        usize dst_bytes,
+    ) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_OutOfMemory_REAL() -> bool;
+    fn SDL_CreateHashTable(
+        c_int estimated_capacity,
+        bool threadsafe,
+        SDL_HashCallback hash,
+        SDL_HashKeyMatchCallback keymatch,
+        SDL_HashDestroyCallback destroy,
+        *mut c_void userdata,
+    ) -> *mut SDL_HashTable;
+    fn SDL_DestroyHashTable(*mut SDL_HashTable table);
+    fn SDL_InsertIntoHashTable(
+        *mut SDL_HashTable table,
+        *const c_void key,
+        *const c_void value,
+        bool replace,
+    ) -> bool;
+    fn SDL_FindInHashTable(
+        *const SDL_HashTable table,
+        *const c_void key,
+        *mut *const c_void value,
+    ) -> bool;
+    fn SDL_HashID(*mut c_void unused, *const c_void key) -> u32;
+    fn SDL_KeyMatchID(*mut c_void unused, *const c_void a, *const c_void b) -> bool;
+    fn SDL_DestroyHashValue(
+        *mut c_void unused,
+        *const c_void key,
+        *const c_void value,
+    );
+    fn SDL_MinimizeWindow_REAL(*mut SDL_Window window) -> bool;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_TextInputActive_REAL(*mut SDL_Window window) -> bool;
+    fn SDL_WarpMouseGlobal_REAL(c_float x, c_float y) -> bool;
+    fn SDL_GetMouse() -> *mut SDL_Mouse;
+    fn SDL_SetRelativeMouseMode(bool enabled) -> bool;
+    fn SDL_UpdateRelativeMouseMode() -> bool;
+    fn SDL_GetTicks_REAL() -> int;
+    fn SDL_FindObject(*mut c_void object, SDL_ObjectType r#type) -> bool;
+    static mut SDL_object_validation: bool;
+    fn SDL_CreateKeymap(bool auto_release) -> *mut SDL_Keymap;
+    fn SDL_SetKeymapEntry(
+        *mut SDL_Keymap keymap,
+        SDL_Scancode scancode,
+        SDL_Keymod modstate,
+        SDL_Keycode keycode,
+    );
+    fn SDL_GetKeymapKeycode(
+        *mut SDL_Keymap keymap,
+        SDL_Scancode scancode,
+        SDL_Keymod modstate,
+    ) -> SDL_Keycode;
+    fn SDL_GetKeymapScancode(
+        *mut SDL_Keymap keymap,
+        SDL_Keycode keycode,
+        *mut SDL_Keymod modstate,
+    ) -> SDL_Scancode;
+    fn SDL_GetKeymapNextReservedScancode(*mut SDL_Keymap keymap) -> SDL_Scancode;
+    fn SDL_DestroyKeymap(*mut SDL_Keymap keymap);
+    fn SDL_SendWindowEvent(
+        *mut SDL_Window window,
+        SDL_EventType windowevent,
+        c_int data1,
+        c_int data2,
+    ) -> bool;
+    fn SDL_SendKeymapChangedEvent();
+    fn SDL_AllocateTemporaryMemory(usize size) -> *mut c_void;
+    fn SDL_CreateTemporaryString(*const c_char string) -> *const c_char;
+    fn rv_sdl_key_event_modifiers(int p_code, bool p_french_numbers) -> int;
+    fn rv_sdl_key_numpad(int p_key, bool p_numlock) -> int;
+    fn rv_sdl_key_state(int p_modifiers, int p_key, bool p_down) -> int;
+    fn rv_sdl_key_transition(
+        int p_sources,
+        int p_source,
+        bool p_held,
+        bool p_down,
+    ) -> rv_SdlKeyChange;
+    fn SDL_PushEvent_REAL(*mut SDL_Event event) -> bool;
+    fn SDL_EventEnabled_REAL(u32 r#type) -> bool;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_AddHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+}
+pub const SDL_SCANCODE_LSHIFT: SDL_Scancode = 225;
+pub const SDL_SCANCODE_0: SDL_Scancode = 39;
+pub const SDL_SCANCODE_1: SDL_Scancode = 30;
+pub const SDL_SCANCODE_D: SDL_Scancode = 7;
+pub const SDL_SCANCODE_A: SDL_Scancode = 4;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Keyboard {
+    pub *mut SDL_Window focus,
+    pub SDL_Keymod modstate,
+    pub [u8; 512] keysource,
+    pub [bool; 512] keystate,
+    pub *mut SDL_Keymap keymap,
+    pub u32 keycode_options,
+    pub bool autorelease_pending,
+    pub int hardware_timestamp,
+}
+pub const SDL_EVENT_TEXT_EDITING_CANDIDATES: SDL_EventType = 775;
+pub const SDL_EVENT_KEYBOARD_REMOVED: SDL_EventType = 774;
+pub const SDL_EVENT_KEYBOARD_ADDED: SDL_EventType = 773;
+pub const SDL_EVENT_TEXT_INPUT: SDL_EventType = 771;
+pub const SDL_EVENT_TEXT_EDITING: SDL_EventType = 770;
+pub const SDL_EVENT_KEY_UP: SDL_EventType = 769;
+pub const SDL_EVENT_KEY_DOWN: SDL_EventType = 768;
+pub const SDL_EVENT_WINDOW_FOCUS_LOST: SDL_EventType = 527;
+pub const SDL_EVENT_WINDOW_FOCUS_GAINED: SDL_EventType = 526;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlKeyChange {
+    pub int p_sources,
+    pub bool p_repeat,
+    pub bool p_send,
+}
+pub const SDL_OBJECT_TYPE_WINDOW: SDL_ObjectType = 1;
+pub const SDLK_RETURN: c_uint = 0xdu32;
+pub const SDLK_TAB: c_uint = 0x9u32;
+pub const SDL_KMOD_LALT: c_uint = 0x100u32;
+pub const SDL_KMOD_RALT: c_uint = 0x200u32;
+pub const SDL_KMOD_NUM: c_uint = 0x1000u32;
+pub const SDL_KMOD_ALT: c_uint = SDL_KMOD_LALT | SDL_KMOD_RALT;
+pub const KEYBOARD_HARDWARE: c_int = 0x1i32;
+pub const KEYBOARD_VIRTUAL: c_int = 0x2i32;
+pub const KEYBOARD_AUTORELEASE: c_int = 0x4i32;
+pub const KEYBOARD_IGNOREMODIFIERS: c_int = 0x8i32;
+pub const KEYBOARD_SOURCE_MASK: c_int = KEYBOARD_HARDWARE | KEYBOARD_AUTORELEASE;
+pub const KEYCODE_OPTION_HIDE_NUMPAD: c_int = 0x1i32;
+pub const KEYCODE_OPTION_FRENCH_NUMBERS: c_int = 0x2i32;
+pub const KEYCODE_OPTION_LATIN_LETTERS: c_int = 0x4i32;
+pub const DEFAULT_KEYCODE_OPTIONS: c_int = KEYCODE_OPTION_FRENCH_NUMBERS
+    | KEYCODE_OPTION_LATIN_LETTERS;
+static mut SDL_keyboard: SDL_Keyboard = SDL_Keyboard {
+    focus: core::ptr::null::<SDL_Window>() as *mut SDL_Window,
+    modstate: 0,
+    keysource: [0; 512],
+    keystate: [false; 512],
+    keymap: core::ptr::null::<SDL_Keymap>() as *mut SDL_Keymap,
+    keycode_options: 0,
+    autorelease_pending: false,
+    hardware_timestamp: 0,
+};
+static mut SDL_keyboard_count: c_int = 0;
+static mut SDL_keyboards: *mut SDL_KeyboardID = core::ptr::null::<SDL_KeyboardID>()
+    as *mut SDL_KeyboardID;
+static mut SDL_keyboard_names: *mut SDL_HashTable = core::ptr::null::<SDL_HashTable>()
+    as *mut SDL_HashTable;
+static mut SDL_keyboard_quitting: bool = false;
+unsafe extern "C" fn SDL_KeycodeOptionsChanged(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char hint,
+) {
+    let mut keyboard: *mut SDL_Keyboard = userdata as *mut SDL_Keyboard;
+    if !hint.is_null() && *hint as c_int != 0 {
+        (*keyboard).keycode_options = 0u32;
+        if SDL_strstr_REAL(hint, c"none".as_ptr()).is_null() {
+            if !SDL_strstr_REAL(hint, c"hide_numpad".as_ptr()).is_null() {
+                (*keyboard).keycode_options |= KEYCODE_OPTION_HIDE_NUMPAD as u32;
+            }
+            if !SDL_strstr_REAL(hint, c"french_numbers".as_ptr()).is_null() {
+                (*keyboard).keycode_options |= KEYCODE_OPTION_FRENCH_NUMBERS as u32;
+            }
+            if !SDL_strstr_REAL(hint, c"latin_letters".as_ptr()).is_null() {
+                (*keyboard).keycode_options |= KEYCODE_OPTION_LATIN_LETTERS as u32;
+            }
+        }
+    } else {
+        (*keyboard).keycode_options = DEFAULT_KEYCODE_OPTIONS as u32;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitKeyboard() -> bool {
+    SDL_AddHintCallback_REAL(
+        SDL_HINT_KEYCODE_OPTIONS.as_ptr(),
+        some(
+            SDL_KeycodeOptionsChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        &raw mut SDL_keyboard as *mut c_void,
+    );
+    SDL_keyboard_names = SDL_CreateHashTable(
+        0i32,
+        true,
+        some(SDL_HashID as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32),
+        some(
+            SDL_KeyMatchID
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        some(
+            SDL_DestroyHashValue
+                as unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void),
+        ),
+        NULL,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsKeyboard(
+    u16 vendor,
+    u16 product,
+    c_int num_keys,
+) -> bool {
+    let REAL_KEYBOARD_KEY_COUNT: c_int = 50i32;
+    if num_keys > 0i32 && num_keys < REAL_KEYBOARD_KEY_COUNT {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn SDL_GetKeyboardIndex(SDL_KeyboardID keyboardID) -> c_int {
+    let mut i: c_int = 0i32;
+    while i < SDL_keyboard_count {
+        if keyboardID == *SDL_keyboards.offset(i as isize) {
+            return i;
+        }
+        i += 1;
+    }
+    return -(1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AddKeyboard(
+    SDL_KeyboardID keyboardID,
+    mut *const c_char name,
+) {
+    let keyboard_index: c_int = SDL_GetKeyboardIndex(keyboardID);
+    if keyboard_index >= 0i32 {
+        return;
+    }
+    let mut keyboards: *mut SDL_KeyboardID = SDL_realloc_REAL(
+        SDL_keyboards as *mut c_void,
+        ((SDL_keyboard_count + 1i32) as usize)
+            .wrapping_mul(core::mem::size_of::<SDL_KeyboardID>() as usize),
+    ) as *mut SDL_KeyboardID;
+    if keyboards.is_null() {
+        return;
+    }
+    *keyboards.offset(SDL_keyboard_count as isize) = keyboardID;
+    SDL_keyboards = keyboards;
+    SDL_keyboard_count += 1;
+    if name.is_null() {
+        name = c"Keyboard".as_ptr();
+    }
+    SDL_InsertIntoHashTable(
+        SDL_keyboard_names,
+        keyboardID as usize as *const c_void,
+        SDL_strdup_REAL(name) as *const c_void,
+        true,
+    );
+    let mut event: SDL_Event = SDL_Event { r#type: 0 };
+    memset(
+        &raw mut event as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_Event>() as usize,
+    );
+    event.r#type = SDL_EVENT_KEYBOARD_ADDED as c_int as u32;
+    event.kdevice.which = keyboardID;
+    SDL_PushEvent_REAL(&raw mut event);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RemoveKeyboard(SDL_KeyboardID keyboardID) {
+    let keyboard_index: c_int = SDL_GetKeyboardIndex(keyboardID);
+    if keyboard_index < 0i32 {
+        return;
+    }
+    if keyboard_index != SDL_keyboard_count - 1i32 {
+        memmove(
+            SDL_keyboards.offset(keyboard_index as isize) as *mut SDL_KeyboardID
+                as *mut c_void,
+            SDL_keyboards.offset((keyboard_index + 1i32) as isize) as *mut SDL_KeyboardID
+                as *const c_void,
+            ((SDL_keyboard_count - keyboard_index - 1i32) as usize)
+                .wrapping_mul(core::mem::size_of::<SDL_KeyboardID>() as usize),
+        );
+    }
+    SDL_keyboard_count -= 1;
+    if !SDL_keyboard_quitting {
+        let mut event: SDL_Event = SDL_Event { r#type: 0 };
+        memset(
+            &raw mut event as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_Event>() as usize,
+        );
+        event.r#type = SDL_EVENT_KEYBOARD_REMOVED as c_int as u32;
+        event.kdevice.which = keyboardID;
+        SDL_PushEvent_REAL(&raw mut event);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasKeyboard_REAL() -> bool {
+    return SDL_keyboard_count > 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeyboards_REAL(
+    mut *mut c_int count,
+) -> *mut SDL_KeyboardID {
+    let mut i: c_int = 0;
+    let mut keyboards: *mut SDL_KeyboardID = SDL_malloc_REAL(
+        ((SDL_keyboard_count + 1i32) as usize)
+            .wrapping_mul(core::mem::size_of::<SDL_KeyboardID>() as usize),
+    ) as *mut SDL_KeyboardID;
+    if !keyboards.is_null() {
+        if !count.is_null() {
+            *count = SDL_keyboard_count;
+        }
+        i = 0i32;
+        while i < SDL_keyboard_count {
+            *keyboards.offset(i as isize) = *SDL_keyboards.offset(i as isize);
+            i += 1;
+        }
+        *keyboards.offset(i as isize) = 0 as SDL_KeyboardID;
+    } else if !count.is_null() {
+        *count = 0i32;
+    }
+    return keyboards;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeyboardNameForID_REAL(
+    SDL_KeyboardID instance_id,
+) -> *const c_char {
+    let mut name: *const c_char = core::ptr::null::<c_char>();
+    match instance_id {
+        0 => {
+            name = c"Keyboard".as_ptr();
+        }
+        _ => {
+            if !SDL_FindInHashTable(
+                SDL_keyboard_names,
+                instance_id as usize as *const c_void,
+                &raw mut name as *mut *const c_void,
+            ) {
+                SDL_SetError_REAL(c"Keyboard %u not found".as_ptr(), instance_id);
+                return core::ptr::null::<c_char>();
+            }
+            if name.is_null() {
+                SDL_OutOfMemory_REAL();
+                return core::ptr::null::<c_char>();
+            }
+        }
+    }
+    return name;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ResetKeyboard_REAL() {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    let mut scancode: c_int = SDL_SCANCODE_UNKNOWN as c_int;
+    while scancode < SDL_SCANCODE_COUNT as c_int {
+        if (*keyboard).keystate[scancode as usize] {
+            SDL_SendKeyboardKey(
+                0u64,
+                SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+                0i32,
+                scancode as SDL_Scancode,
+                false,
+            );
+        }
+        scancode += 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetCurrentKeymap(bool ignore_options) -> *mut SDL_Keymap {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    let keymap: *mut SDL_Keymap = SDL_keyboard.keymap;
+    if !ignore_options {
+        if !keymap.is_null() && (*keymap).thai_keyboard as c_int != 0 {
+            return core::ptr::null_mut::<SDL_Keymap>();
+        }
+        if (*keyboard).keycode_options & KEYCODE_OPTION_LATIN_LETTERS as u32 != 0
+            && !keymap.is_null() && !(*keymap).latin_letters
+        {
+            return core::ptr::null_mut::<SDL_Keymap>();
+        }
+    }
+    return (*keyboard).keymap;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetKeymap(mut *mut SDL_Keymap keymap, bool send_event) {
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if !(*keyboard).keymap.is_null() && (*(*keyboard).keymap).auto_release as c_int != 0
+    {
+        SDL_DestroyKeymap((*keyboard).keymap);
+    }
+    (*keyboard).keymap = keymap;
+    if !keymap.is_null() && !(*keymap).layout_determined {
+        (*keymap).layout_determined = true;
+        (*keymap).french_numbers = true;
+        let mut i: c_int = SDL_SCANCODE_1 as c_int;
+        while i <= SDL_SCANCODE_0 as c_int {
+            if SDL_isdigit_REAL(
+                SDL_GetKeymapKeycode(
+                    keymap,
+                    i as SDL_Scancode,
+                    SDL_KMOD_NONE as SDL_Keymod,
+                ) as c_int,
+            ) != 0
+                || SDL_isdigit_REAL(
+                    SDL_GetKeymapKeycode(
+                        keymap,
+                        i as SDL_Scancode,
+                        SDL_KMOD_SHIFT as SDL_Keymod,
+                    ) as c_int,
+                ) == 0
+            {
+                (*keymap).french_numbers = false;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        (*keymap).thai_keyboard = false;
+        (*keymap).latin_letters = false;
+        let mut i_0: c_int = SDL_SCANCODE_A as c_int;
+        while i_0 <= SDL_SCANCODE_D as c_int {
+            let key: SDL_Keycode = SDL_GetKeymapKeycode(
+                keymap,
+                i_0 as SDL_Scancode,
+                SDL_KMOD_NONE as SDL_Keymod,
+            );
+            if key <= 0xff as SDL_Keycode {
+                (*keymap).latin_letters = true;
+                break;
+            } else if key >= 0xe00 as SDL_Keycode && key <= 0xe7f as SDL_Keycode {
+                (*keymap).thai_keyboard = true;
+                break;
+            } else {
+                i_0 += 1;
+            }
+        }
+    }
+    if send_event {
+        SDL_SendKeymapChangedEvent();
+    }
+}
+unsafe extern "C" fn GetNextReservedScancode() -> SDL_Scancode {
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if (*keyboard).keymap.is_null() {
+        (*keyboard).keymap = SDL_CreateKeymap(true);
+    }
+    return SDL_GetKeymapNextReservedScancode((*keyboard).keymap);
+}
+unsafe extern "C" fn SetKeymapEntry(
+    SDL_Scancode scancode,
+    SDL_Keymod modstate,
+    SDL_Keycode keycode,
+) {
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if (*keyboard).keymap.is_null() {
+        (*keyboard).keymap = SDL_CreateKeymap(true);
+    }
+    SDL_SetKeymapEntry((*keyboard).keymap, scancode, modstate, keycode);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeyboardFocus_REAL() -> *mut SDL_Window {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    return (*keyboard).focus;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetKeyboardFocus(*mut SDL_Window window) -> bool {
+    let video: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+    if !window.is_null() {
+        if !SDL_ObjectValid(window as *mut c_void, SDL_OBJECT_TYPE_WINDOW)
+            || (*window).is_destroying as c_int != 0
+        {
+            return SDL_SetError_REAL(c"Invalid window".as_ptr());
+        }
+    }
+    if !(*keyboard).focus.is_null() && window.is_null() {
+        SDL_ResetKeyboard_REAL();
+    }
+    if !(*keyboard).focus.is_null() && (*keyboard).focus != window {
+        SDL_SendWindowEvent((*keyboard).focus, SDL_EVENT_WINDOW_FOCUS_LOST, 0i32, 0i32);
+        if SDL_TextInputActive_REAL((*keyboard).focus) {
+            if !video.is_null() && is_some((*video).StopTextInput) {
+                (*video)
+                    .StopTextInput
+                    .unwrap_or_else(|| abort_process())(video, (*keyboard).focus);
+            }
+        }
+    }
+    if !(*keyboard).focus.is_null() && window.is_null() {
+        if (*mouse).relative_mode {
+            SDL_SetRelativeMouseMode(false);
+            let mut focus: *mut SDL_Window = (*keyboard).focus;
+            if (*focus).flags & 0x40 as SDL_WindowFlags != 0 as SDL_WindowFlags {
+                let x: c_float = (*focus).x as c_float + (*mouse).x;
+                let y: c_float = (*focus).y as c_float + (*mouse).y;
+                SDL_WarpMouseGlobal_REAL(x, y);
+            }
+        }
+    }
+    (*keyboard).focus = window;
+    if !(*keyboard).focus.is_null() {
+        SDL_SendWindowEvent(
+            (*keyboard).focus,
+            SDL_EVENT_WINDOW_FOCUS_GAINED,
+            0i32,
+            0i32,
+        );
+        if SDL_TextInputActive_REAL((*keyboard).focus) {
+            if !video.is_null() && is_some((*video).StartTextInput) {
+                (*video)
+                    .StartTextInput
+                    .unwrap_or_else(|| abort_process())(
+                    video,
+                    (*keyboard).focus,
+                    (*(*keyboard).focus).text_input_props,
+                );
+            }
+        }
+    }
+    SDL_UpdateRelativeMouseMode();
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetScancodeFromKey_REAL(
+    SDL_Keycode key,
+    *mut SDL_Keymod modstate,
+) -> SDL_Scancode {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    return SDL_GetKeymapScancode((*keyboard).keymap, key, modstate);
+}
+unsafe extern "C" fn SDL_SendKeyboardKeyInternal(
+    mut int timestamp,
+    u32 flags,
+    SDL_KeyboardID keyboardID,
+    c_int rawcode,
+    mut SDL_Scancode scancode,
+    mut bool down,
+) -> bool {
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    let mut posted: bool = false;
+    let mut keycode: SDL_Keycode = SDLK_UNKNOWN as SDL_Keycode;
+    let mut r#type: u32 = 0;
+    let mut repeat: bool = false;
+    let source: u8 = (flags & KEYBOARD_SOURCE_MASK as u32) as u8;
+    if down {
+        r#type = SDL_EVENT_KEY_DOWN as c_int as u32;
+    } else {
+        r#type = SDL_EVENT_KEY_UP as c_int as u32;
+    }
+    if scancode as c_uint > SDL_SCANCODE_UNKNOWN as c_int as c_uint
+        && (scancode as c_uint) < SDL_SCANCODE_COUNT as c_int as c_uint
+    {
+        if !RV_UpdateKeySource(keyboard, scancode, source, down, &raw mut repeat) {
+            return false;
+        }
+        keycode = SDL_GetKeyFromScancode_REAL(scancode, (*keyboard).modstate, true);
+    } else if rawcode == 0i32 {
+        return false
+    }
+    if source as c_int == KEYBOARD_HARDWARE {
+        (*keyboard).hardware_timestamp = SDL_GetTicks_REAL();
+    } else if source as c_int == KEYBOARD_AUTORELEASE {
+        (*keyboard).autorelease_pending = true;
+    }
+    if flags & KEYBOARD_IGNOREMODIFIERS as u32 == 0 && !repeat {
+        (*keyboard).modstate = rv_sdl_key_state(
+            (*keyboard).modstate as int,
+            keycode as int,
+            down,
+        ) as SDL_Keymod;
+    }
+    if SDL_EventEnabled_REAL(r#type) {
+        let mut event: SDL_Event = SDL_Event { r#type: 0 };
+        event.r#type = r#type;
+        event.common.timestamp = timestamp;
+        event.key.scancode = scancode;
+        event.key.key = keycode;
+        event.key.r#mod = (*keyboard).modstate;
+        event.key.raw = rawcode as u16;
+        event.key.down = down;
+        event.key.repeat = repeat;
+        event.key.windowID = if !(*keyboard).focus.is_null() {
+            (*(*keyboard).focus).id
+        } else {
+            0 as SDL_WindowID
+        };
+        event.key.which = keyboardID;
+        posted = SDL_PushEvent_REAL(&raw mut event);
+    }
+    if keycode == SDLK_TAB as SDL_Keycode && down as c_int != 0
+        && (*keyboard).modstate as c_uint & SDL_KMOD_ALT != 0
+        && !(*keyboard).focus.is_null()
+        && (*(*keyboard).focus).flags & 0x100000 as SDL_WindowFlags != 0
+        && (*(*keyboard).focus).flags & 0x1 as SDL_WindowFlags != 0
+        && SDL_GetHintBoolean_REAL(SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED.as_ptr(), true)
+            as c_int != 0
+    {
+        SDL_MinimizeWindow_REAL((*keyboard).focus);
+    }
+    return posted;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendKeyboardUnicodeKey(int timestamp, mut u32 ch) {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    let mut modstate: SDL_Keymod = SDL_KMOD_NONE as SDL_Keymod;
+    let mut scancode: SDL_Scancode = SDL_SCANCODE_UNKNOWN;
+    if ch == '\n' as i32 as u32 {
+        ch = SDLK_RETURN as u32;
+    }
+    scancode = SDL_GetKeymapScancode(
+        (*keyboard).keymap,
+        ch as SDL_Keycode,
+        &raw mut modstate,
+    );
+    if scancode as c_uint == SDL_SCANCODE_UNKNOWN as c_int as c_uint
+        && ch < SDLK_SCANCODE_MASK as u32
+    {
+        scancode = GetNextReservedScancode();
+        SetKeymapEntry(scancode, modstate, ch as SDL_Keycode);
+    }
+    if modstate as c_uint & SDL_KMOD_SHIFT != 0 {
+        SDL_SendKeyboardKeyInternal(
+            timestamp,
+            KEYBOARD_VIRTUAL as u32,
+            SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+            0i32,
+            SDL_SCANCODE_LSHIFT,
+            true,
+        );
+    }
+    SDL_SendKeyboardKeyInternal(
+        timestamp,
+        KEYBOARD_VIRTUAL as u32,
+        SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+        0i32,
+        scancode,
+        true,
+    );
+    SDL_SendKeyboardKeyInternal(
+        timestamp,
+        KEYBOARD_VIRTUAL as u32,
+        SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+        0i32,
+        scancode,
+        false,
+    );
+    if modstate as c_uint & SDL_KMOD_SHIFT != 0 {
+        SDL_SendKeyboardKeyInternal(
+            timestamp,
+            KEYBOARD_VIRTUAL as u32,
+            SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+            0i32,
+            SDL_SCANCODE_LSHIFT,
+            false,
+        );
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendKeyboardKey(
+    int timestamp,
+    SDL_KeyboardID keyboardID,
+    c_int rawcode,
+    SDL_Scancode scancode,
+    bool down,
+) -> bool {
+    return SDL_SendKeyboardKeyInternal(
+        timestamp,
+        KEYBOARD_HARDWARE as u32,
+        keyboardID,
+        rawcode,
+        scancode,
+        down,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendKeyboardKeyAndKeycode(
+    int timestamp,
+    SDL_KeyboardID keyboardID,
+    c_int rawcode,
+    SDL_Scancode scancode,
+    SDL_Keycode keycode,
+    bool down,
+) -> bool {
+    if down {
+        SetKeymapEntry(scancode, SDL_GetModState_REAL(), keycode);
+    }
+    return SDL_SendKeyboardKeyInternal(
+        timestamp,
+        KEYBOARD_HARDWARE as u32,
+        keyboardID,
+        rawcode,
+        scancode,
+        down,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendKeyboardKeyIgnoreModifiers(
+    int timestamp,
+    SDL_KeyboardID keyboardID,
+    c_int rawcode,
+    SDL_Scancode scancode,
+    bool down,
+) -> bool {
+    return SDL_SendKeyboardKeyInternal(
+        timestamp,
+        (KEYBOARD_HARDWARE | KEYBOARD_IGNOREMODIFIERS) as u32,
+        keyboardID,
+        rawcode,
+        scancode,
+        down,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendKeyboardKeyAutoRelease(
+    int timestamp,
+    SDL_Scancode scancode,
+) -> bool {
+    return SDL_SendKeyboardKeyInternal(
+        timestamp,
+        KEYBOARD_AUTORELEASE as u32,
+        SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+        0i32,
+        scancode,
+        true,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ReleaseAutoReleaseKeys() {
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    let mut scancode: c_int = 0;
+    if (*keyboard).autorelease_pending {
+        scancode = SDL_SCANCODE_UNKNOWN as c_int;
+        while scancode < SDL_SCANCODE_COUNT as c_int {
+            if (*keyboard).keysource[scancode as usize] as c_int == KEYBOARD_AUTORELEASE
+            {
+                SDL_SendKeyboardKeyInternal(
+                    0u64,
+                    KEYBOARD_AUTORELEASE as u32,
+                    SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+                    0i32,
+                    scancode as SDL_Scancode,
+                    false,
+                );
+            }
+            scancode += 1;
+        }
+        (*keyboard).autorelease_pending = false;
+    }
+    if (*keyboard).hardware_timestamp != 0 {
+        if SDL_GetTicks_REAL() >= (*keyboard).hardware_timestamp.wrapping_add(250u64) {
+            (*keyboard).hardware_timestamp = 0u64;
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HardwareKeyboardKeyPressed() -> bool {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    let mut scancode: c_int = SDL_SCANCODE_UNKNOWN as c_int;
+    while scancode < SDL_SCANCODE_COUNT as c_int {
+        if (*keyboard).keysource[scancode as usize] as c_int & KEYBOARD_HARDWARE != 0 {
+            return true;
+        }
+        scancode += 1;
+    }
+    return if (*keyboard).hardware_timestamp != 0 { true_0 } else { false_0 } != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendKeyboardText(mut *const c_char text) {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if (*keyboard).focus.is_null() || !SDL_TextInputActive_REAL((*keyboard).focus) {
+        return;
+    }
+    if text.is_null() || *text == 0 {
+        return;
+    }
+    if SDL_iscntrl_REAL(*text as c_uchar as c_int) != 0 {
+        return;
+    }
+    if SDL_EventEnabled_REAL(SDL_EVENT_TEXT_INPUT as c_int as u32) {
+        let mut event: SDL_Event = SDL_Event { r#type: 0 };
+        event.r#type = SDL_EVENT_TEXT_INPUT as c_int as u32;
+        event.common.timestamp = 0u64;
+        event.text.windowID = if !(*keyboard).focus.is_null() {
+            (*(*keyboard).focus).id
+        } else {
+            0 as SDL_WindowID
+        };
+        if SDL_GetHintBoolean_REAL(c"SDL2_COMPAT".as_ptr(), false) {
+            let mut pos: usize = 0usize;
+            let mut advance: usize = 0;
+            let length: usize = SDL_strlen_REAL(text);
+            while pos < length {
+                let mut trimmed_text: [c_char; 32] = [0; 32];
+                advance = SDL_utf8strlcpy_REAL(
+                    &raw mut trimmed_text as *mut c_char,
+                    text.offset(pos as isize),
+                    (core::mem::size_of::<[c_char; 32]>() as usize)
+                        .wrapping_div(core::mem::size_of::<c_char>() as usize),
+                );
+                if advance == 0 {
+                    break;
+                }
+                pos = pos.wrapping_add(advance);
+                event.text.text = SDL_CreateTemporaryString(
+                    &raw mut trimmed_text as *mut c_char,
+                );
+                if event.text.text.is_null() {
+                    return;
+                }
+                SDL_PushEvent_REAL(&raw mut event);
+            }
+        } else {
+            event.text.text = SDL_CreateTemporaryString(text);
+            if event.text.text.is_null() {
+                return;
+            }
+            SDL_PushEvent_REAL(&raw mut event);
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendEditingText(
+    mut *const c_char text,
+    mut c_int start,
+    mut c_int length,
+) {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if (*keyboard).focus.is_null() || !SDL_TextInputActive_REAL((*keyboard).focus) {
+        return;
+    }
+    if text.is_null() {
+        return;
+    }
+    if SDL_EventEnabled_REAL(SDL_EVENT_TEXT_EDITING as c_int as u32) {
+        let mut event: SDL_Event = SDL_Event { r#type: 0 };
+        event.r#type = SDL_EVENT_TEXT_EDITING as c_int as u32;
+        event.common.timestamp = 0u64;
+        event.edit.windowID = if !(*keyboard).focus.is_null() {
+            (*(*keyboard).focus).id
+        } else {
+            0 as SDL_WindowID
+        };
+        event.edit.start = start as i32;
+        event.edit.length = length as i32;
+        event.edit.text = SDL_CreateTemporaryString(text);
+        if event.edit.text.is_null() {
+            return;
+        }
+        SDL_PushEvent_REAL(&raw mut event);
+    }
+}
+unsafe extern "C" fn CreateCandidatesForEvent(
+    *mut *mut c_char candidates,
+    c_int num_candidates,
+) -> *const *const c_char {
+    let mut event_candidates: *mut *const c_char = core::ptr::null_mut::<
+        *const c_char,
+    >();
+    let mut i: c_int = 0;
+    let mut ptr: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut total_length: usize = ((num_candidates + 1i32) as usize)
+        .wrapping_mul(core::mem::size_of::<*const c_char>() as usize);
+    i = 0i32;
+    while i < num_candidates {
+        let length: usize = SDL_strlen_REAL(*candidates.offset(i as isize))
+            .wrapping_add(1usize);
+        total_length = total_length.wrapping_add(length);
+        i += 1;
+    }
+    event_candidates = SDL_AllocateTemporaryMemory(total_length) as *mut *const c_char;
+    if event_candidates.is_null() {
+        return core::ptr::null::<*const c_char>();
+    }
+    ptr = event_candidates.offset((num_candidates + 1i32) as isize) as *mut c_char;
+    i = 0i32;
+    while i < num_candidates {
+        let length_0: usize = SDL_strlen_REAL(*candidates.offset(i as isize))
+            .wrapping_add(1usize);
+        let ref mut fresh0 = *event_candidates.offset(i as isize);
+        *fresh0 = ptr;
+        memcpy(
+            ptr as *mut c_void,
+            *candidates.offset(i as isize) as *const c_void,
+            length_0,
+        );
+        ptr = ptr.offset(length_0 as isize);
+        i += 1;
+    }
+    let ref mut fresh1 = *event_candidates.offset(i as isize);
+    *fresh1 = core::ptr::null::<c_char>();
+    return event_candidates;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendEditingTextCandidates(
+    mut *mut *mut c_char candidates,
+    mut c_int num_candidates,
+    mut c_int selected_candidate,
+    mut bool horizontal,
+) {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if (*keyboard).focus.is_null() || !SDL_TextInputActive_REAL((*keyboard).focus) {
+        return;
+    }
+    if SDL_EventEnabled_REAL(SDL_EVENT_TEXT_EDITING_CANDIDATES as c_int as u32) {
+        let mut event: SDL_Event = SDL_Event { r#type: 0 };
+        event.r#type = SDL_EVENT_TEXT_EDITING_CANDIDATES as c_int as u32;
+        event.common.timestamp = 0u64;
+        event.edit.windowID = if !(*keyboard).focus.is_null() {
+            (*(*keyboard).focus).id
+        } else {
+            0 as SDL_WindowID
+        };
+        if num_candidates > 0i32 {
+            let event_candidates: *const *const c_char = CreateCandidatesForEvent(
+                candidates,
+                num_candidates,
+            );
+            if event_candidates.is_null() {
+                return;
+            }
+            event.edit_candidates.candidates = event_candidates;
+            event.edit_candidates.num_candidates = num_candidates as i32;
+            event.edit_candidates.selected_candidate = selected_candidate as i32;
+            event.edit_candidates.horizontal = horizontal;
+        } else {
+            event.edit_candidates.candidates = core::ptr::null::<*const c_char>();
+            event.edit_candidates.num_candidates = 0i32 as i32;
+            event.edit_candidates.selected_candidate = -(1i32) as i32;
+            event.edit_candidates.horizontal = false;
+        }
+        SDL_PushEvent_REAL(&raw mut event);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitKeyboard() {
+    SDL_keyboard_quitting = true;
+    let mut i: c_int = SDL_keyboard_count;
+    loop {
+        let fresh2 = i;
+        i = i - 1;
+        if !(fresh2 != 0) {
+            break;
+        }
+        SDL_RemoveKeyboard(*SDL_keyboards.offset(i as isize));
+    }
+    SDL_free_REAL(SDL_keyboards as *mut c_void);
+    SDL_keyboards = core::ptr::null_mut::<SDL_KeyboardID>();
+    SDL_DestroyHashTable(SDL_keyboard_names);
+    SDL_keyboard_names = core::ptr::null_mut::<SDL_HashTable>();
+    if !{ SDL_keyboard.keymap }.is_null()
+        && (*SDL_keyboard.keymap).auto_release as c_int != 0
+    {
+        SDL_DestroyKeymap(SDL_keyboard.keymap);
+        SDL_keyboard.keymap = core::ptr::null_mut::<SDL_Keymap>();
+    }
+    SDL_RemoveHintCallback_REAL(
+        SDL_HINT_KEYCODE_OPTIONS.as_ptr(),
+        some(
+            SDL_KeycodeOptionsChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        &raw mut SDL_keyboard as *mut c_void,
+    );
+    SDL_keyboard_quitting = false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeyboardState_REAL(
+    mut *mut c_int numkeys,
+) -> *const bool {
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if !numkeys.is_null() {
+        *numkeys = SDL_SCANCODE_COUNT as c_int;
+    }
+    return &raw mut (*keyboard).keystate as *mut bool;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetModState_REAL() -> SDL_Keymod {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    return (*keyboard).modstate;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetModState_REAL(mut SDL_Keymod modstate) {
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    (*keyboard).modstate = modstate;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ToggleModState(mut SDL_Keymod modstate, bool toggle) {
+    let mut keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if toggle {
+        (*keyboard).modstate = ((*keyboard).modstate as c_int | modstate as c_int)
+            as SDL_Keymod;
+    } else {
+        (*keyboard).modstate = ((*keyboard).modstate as c_int & !(modstate as c_int))
+            as SDL_Keymod;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeyFromScancode_REAL(
+    SDL_Scancode scancode,
+    SDL_Keymod modstate,
+    bool key_event,
+) -> SDL_Keycode {
+    let keyboard: *mut SDL_Keyboard = &raw mut SDL_keyboard;
+    if !key_event {
+        return SDL_GetKeymapKeycode((*keyboard).keymap, scancode, modstate);
+    }
+    let keymap: *mut SDL_Keymap = SDL_GetCurrentKeymap(false);
+    let french: bool = (*keyboard).keycode_options & KEYCODE_OPTION_FRENCH_NUMBERS as u32
+        != 0 && !keymap.is_null() && (*keymap).french_numbers as c_int != 0;
+    let lookup: SDL_Keymod = rv_sdl_key_event_modifiers(scancode as int, french)
+        as SDL_Keymod;
+    let mut key: SDL_Keycode = SDL_GetKeymapKeycode(keymap, scancode, lookup);
+    if (*keyboard).keycode_options & KEYCODE_OPTION_HIDE_NUMPAD as u32 != 0 {
+        key = rv_sdl_key_numpad(key as int, modstate as c_uint & SDL_KMOD_NUM != 0u32)
+            as SDL_Keycode;
+    }
+    return key;
+}
+unsafe extern "C" fn RV_UpdateKeySource(
+    mut *mut SDL_Keyboard keyboard,
+    mut SDL_Scancode scancode,
+    u8 source,
+    bool down,
+    mut *mut bool repeat,
+) -> bool {
+    let change: rv_SdlKeyChange = rv_sdl_key_transition(
+        (*keyboard).keysource[scancode as usize] as int,
+        source as int,
+        (*keyboard).keystate[scancode as usize],
+        down,
+    );
+    if down as c_int != 0 || change.p_send as c_int != 0 {
+        (*keyboard).keysource[scancode as usize] = change.p_sources as u8;
+    }
+    if change.p_send {
+        (*keyboard).keystate[scancode as usize] = down;
+        *repeat = change.p_repeat;
+    }
+    return change.p_send;
+}
+#[inline(always)]
+unsafe extern "C" fn SDL_ObjectValid(
+    *mut c_void object,
+    SDL_ObjectType r#type,
+) -> bool {
+    if object.is_null() {
+        return false;
+    }
+    if !SDL_object_validation {
+        return true;
+    }
+    return SDL_FindObject(object, r#type);
+}
+pub const SDL_GLOBAL_KEYBOARD_ID: c_int = 0i32;
+pub const SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"SDL_ALLOW_ALT_TAB_WHILE_GRABBED\0")
+};
+pub const SDL_HINT_KEYCODE_OPTIONS: [c_char; 20] = unsafe {
+    core::mem::transmute::<[u8; 20], [c_char; 20]>(*b"SDL_KEYCODE_OPTIONS\0")
+};
+
+// Checked against the consuming SDL headers in bridge_RustV_keyboard.h.
+const _: [(); 40] = [(); core::mem::size_of::<SDL_KeyboardEvent>()];
+const _: [(); 8] = [(); core::mem::align_of::<SDL_KeyboardEvent>()];
+const _: [(); 24] = [(); core::mem::offset_of!(SDL_KeyboardEvent, scancode)];

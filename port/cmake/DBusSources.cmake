@@ -1,0 +1,7 @@
+# The DBus RustV compilation unit provides these SDL implementations.
+rustv_linux_source(core/linux/SDL_dbus.c 24bb51ce9f1eb3151fc59afa8f3d3137b31f84a14d40f05fb6c894f500325f19)
+rustv_linux_source(core/linux/SDL_fcitx.c 3e198a27b4c7dae368952b3e971d7c05dcb3756f33a37519b6fbcd585fcef07f)
+rustv_linux_source(core/linux/SDL_ibus.c 0ad555b0026468c106c5508ed26e9215b8066da941d5ce3e4a378f548f54528f)
+rustv_linux_source(core/linux/SDL_ime.c 039935b7cbea83adf873bcab74901e2c147d8acfa587ad3b9bd0105cb5b1dcd4)
+rustv_linux_source(core/unix/SDL_gtk.c a652e5a825b8a562a010c5bb227587a4f8da0adce648a276899be0a907a70d11)
+rustv_linux_bridge(dbus)

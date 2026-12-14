@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import subprocess
 
-from software_records import ROOT, cc, run
+from software_records import ROOT, fallback, cc, run
 
 
 def main():
@@ -35,7 +35,7 @@ def main():
         # The unchanged SDL watch-list loops compare int with SDL_arraysize.
         flags = ["-Wno-sign-compare", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
                  "-I", ROOT / "upstream/src/events", "-I", ROOT / "port/adapter",
-                 ROOT / "port/adapter/rv_categories.c", port / "rustv/RustV_windowevents.c"]
+                 ROOT / "port/adapter/rv_categories.c", *fallback(port, "streams", port / "rustv/RustV_windowevents.c")]
     with tempfile.TemporaryDirectory() as d:
         stock, trial = Path(d) / "stock", Path(d) / "port"
         run(stock, base, "events", ["-DREFERENCE"])

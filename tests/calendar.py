@@ -9,7 +9,7 @@ import tempfile
 import time
 from zoneinfo import ZoneInfo
 
-from software_records import ROOT, run
+from software_records import ROOT, fallback, run
 
 
 class Date(Structure):
@@ -67,7 +67,7 @@ def main():
         flags = ["-D_GNU_SOURCE", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                  "-fno-omit-frame-pointer", "-I", ROOT / "upstream/src/time/unix",
                  "-I", ROOT / "port/adapter", ROOT / "port/adapter/rv_time.c",
-                 port / "rustv/RustV_systime.c"]
+                 *fallback(port, "streams", port / "rustv/RustV_systime.c")]
     with tempfile.TemporaryDirectory() as d:
         a, b = Path(d) / "ref", Path(d) / "rv"
         run(a, base, "calendar", ["-DREFERENCE"])

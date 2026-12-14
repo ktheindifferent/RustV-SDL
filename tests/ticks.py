@@ -3,7 +3,7 @@ from pathlib import Path
 import argparse
 import os
 import tempfile
-from software_records import ROOT, run
+from software_records import ROOT, run, uses_native
 
 
 def main():
@@ -25,10 +25,13 @@ def main():
         stock, trial = Path(d) / "ref", Path(d) / "rv"
         for fixed in (False, True):
             extra = ["-DUSE_128BIT_MATH"] if fixed else []
-            # Normally link the actual static binding. Build the alternate
-            # scale mode explicitly from the pinned and overlaid C sources.
+            # In the RustV implementation the scale mode is an argument to
+            # the rate calculation. Exercise both modes on the linked object.
             original = [ROOT / "upstream/src/timer/SDL_timer.c"] if fixed else []
-            modified = [port / "rustv/RustV_timer.c"] if fixed or sanitize else []
+            if uses_native(port, "streams"):
+                modified = ["-DTEST_FIXED_RATE", "-Wl,--wrap=rv_sdl_tick_rate"] if fixed else []
+            else:
+                modified = [port / "rustv/RustV_timer.c"] if fixed or sanitize else []
             # The stock SDL timer hint callback has unused parameters on Unix.
             if original or modified:
                 extra.append("-Wno-unused-parameter")

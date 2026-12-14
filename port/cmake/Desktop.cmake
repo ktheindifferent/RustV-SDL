@@ -30,8 +30,16 @@ function(rustv_config_matches result)
     set(${result} TRUE PARENT_SCOPE)
 endfunction()
 
-# SDL's callers use the C ABI for variadic functions. Only compile the
-# bridge here. Overlay.cmake has already validated the exact source digest.
+# Compile only the C calling-convention boundary and interface checks.
+function(rustv_linux_bridge name)
+    set(output "${rustv_gen}/abi/RustV_${name}.c")
+    configure_file("${rustv_port}/adapter/bridge_${name}.h" "${output}" COPYONLY)
+    list(APPEND rustv_adapters "${output}")
+    set(rustv_adapters "${rustv_adapters}" PARENT_SCOPE)
+endfunction()
+
+# Overlay.cmake has already validated the source digest. Keep the translation
+# unit at the API boundary, using the same private headers as the SDL build.
 function(rustv_linux_overlay name relative)
     set(old "${rustv_gen}/${name}.c")
     if(NOT old IN_LIST rustv_overlays)
@@ -88,5 +96,56 @@ if(rv_desktop_video)
     rustv_linux_group(Wayland)
     rustv_linux_group(Kms)
     rustv_linux_group(Video)
+endif()
+rustv_config_matches(rv_linux_input
+    HAVE_LINUX_INPUT_H HAVE_INOTIFY HAVE_INOTIFY_INIT1 HAVE_DBUS_DBUS_H
+    SDL_INPUT_LINUXEV SDL_INPUT_LINUXKD SDL_UDEV_DYNAMIC=libudev.so.1)
+rustv_config_matches(rv_linux_dbus HAVE_DBUS_DBUS_H HAVE_IBUS_IBUS_H HAVE_FCITX SDL_USE_IME)
+rustv_config_matches(rv_desktop_sound
+    SDL_AUDIO_DRIVER_ALSA SDL_AUDIO_DRIVER_ALSA_DYNAMIC=libasound.so.2
+    SDL_AUDIO_DRIVER_PIPEWIRE SDL_AUDIO_DRIVER_PIPEWIRE_DYNAMIC=libpipewire-0.3.so.0
+    SDL_AUDIO_DRIVER_PULSEAUDIO SDL_AUDIO_DRIVER_PULSEAUDIO_DYNAMIC=libpulse.so.0
+    SDL_AUDIO_DRIVER_SNDIO SDL_AUDIO_DRIVER_SNDIO_DYNAMIC=libsndio.so.7)
+rustv_config_matches(rv_linux_cpu
+    HAVE_SYSCONF !SDL_DISABLE_CPUINFO !SDL_DISABLE_SSE !SDL_DISABLE_SSE2
+    !SDL_DISABLE_SSE3 !SDL_DISABLE_SSE4_1 !SDL_DISABLE_SSE4_2
+    !SDL_DISABLE_AVX !SDL_DISABLE_AVX2 !SDL_DISABLE_AVX512F)
+rustv_config_matches(rv_desktop_api !SDL_AUDIO_DISABLED !SDL_VIDEO_DISABLED
+    !SDL_JOYSTICK_DISABLED SDL_JOYSTICK_LINUX !SDL_DISABLE_STB)
+
+if(rv_linux_cpu)
+    rustv_linux_group(Cpu)
+endif()
+if(rv_linux_input)
+    rustv_linux_group(Input)
+endif()
+if(rv_linux_dbus AND rv_desktop_video)
+    rustv_linux_group(DBus)
+endif()
+if(rv_desktop_sound)
+    rustv_linux_group(Alsa)
+    rustv_linux_group(Pulse)
+    rustv_linux_group(Sndio)
+    rustv_linux_group(PipeWire)
+endif()
+if(rv_desktop_video AND rv_desktop_api)
+    rustv_linux_group(Images)
+    rustv_linux_group(Surface)
+    rustv_linux_group(Gpu)
+    rustv_linux_group(Vulkan)
+    rustv_linux_group(Logging)
+    rustv_linux_group(Io)
+    if(rv_desktop_sound AND rv_linux_input AND rv_linux_dbus)
+        set(stream_flags)
+        rustv_config_matches(rv_no_sensor SDL_SENSOR_DISABLED)
+        rustv_config_matches(rv_no_camera SDL_CAMERA_DISABLED)
+        if(rv_no_sensor)
+            list(APPEND stream_flags --cfg rv_no_sensor)
+        endif()
+        if(rv_no_camera)
+            list(APPEND stream_flags --cfg rv_no_camera)
+        endif()
+        rustv_linux_group(Streams ${stream_flags})
+    endif()
 endif()
 message(STATUS "RustV-SDL Linux subsystems ${rv_groups}")

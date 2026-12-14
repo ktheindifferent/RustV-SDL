@@ -1,0 +1,375 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/events/SDL_windowevents.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_GetWindowFromID_REAL(SDL_WindowID id) -> *mut SDL_Window;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_OnWindowShown(*mut SDL_Window window);
+    fn SDL_OnWindowHidden(*mut SDL_Window window);
+    fn SDL_OnWindowMoved(*mut SDL_Window window);
+    fn SDL_OnWindowResized(*mut SDL_Window window);
+    fn SDL_CheckWindowPixelSizeChanged(*mut SDL_Window window);
+    fn SDL_OnWindowPixelSizeChanged(*mut SDL_Window window);
+    fn SDL_OnWindowMinimized(*mut SDL_Window window);
+    fn SDL_OnWindowMaximized(*mut SDL_Window window);
+    fn SDL_OnWindowRestored(*mut SDL_Window window);
+    fn SDL_OnWindowEnter(*mut SDL_Window window);
+    fn SDL_OnWindowLeave(*mut SDL_Window window);
+    fn SDL_OnWindowFocusGained(*mut SDL_Window window);
+    fn SDL_OnWindowFocusLost(*mut SDL_Window window);
+    fn SDL_OnWindowDisplayChanged(*mut SDL_Window window);
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_FindObject(*mut c_void object, SDL_ObjectType r#type) -> bool;
+    static mut SDL_object_validation: bool;
+    fn SDL_SendQuit();
+    fn SDL_InitEventWatchList(*mut SDL_EventWatchList list) -> bool;
+    fn SDL_QuitEventWatchList(*mut SDL_EventWatchList list);
+    fn SDL_DispatchEventWatchList(
+        *mut SDL_EventWatchList list,
+        *mut SDL_Event event,
+    ) -> bool;
+    fn SDL_AddEventWatchList(
+        *mut SDL_EventWatchList list,
+        SDL_EventFilter filter,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveEventWatchList(
+        *mut SDL_EventWatchList list,
+        SDL_EventFilter filter,
+        *mut c_void userdata,
+    );
+    fn SDL_HasActiveTrays() -> bool;
+    fn rv_sdl_window_change(
+        rv_SdlWindowState p_state,
+        int p_kind,
+        int p_a,
+        int p_b,
+    ) -> rv_SdlWindowChange;
+    fn SDL_PushEvent_REAL(*mut SDL_Event event) -> bool;
+    fn SDL_FilterEvents_REAL(SDL_EventFilter filter, *mut c_void userdata);
+    fn SDL_EventEnabled_REAL(u32 r#type) -> bool;
+}
+pub const SDL_EVENT_WINDOW_CLOSE_REQUESTED: SDL_EventType = 528;
+pub type SDL_WindowEventWatchPriority = c_uint;
+pub const SDL_WINDOW_EVENT_WATCH_NORMAL: SDL_WindowEventWatchPriority = 1;
+pub const SDL_WINDOW_EVENT_WATCH_EARLY: SDL_WindowEventWatchPriority = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlWindowChange {
+    pub int p_flags,
+    pub bool p_dispatch,
+    pub bool p_replace,
+    pub bool p_refresh,
+    pub bool p_position,
+    pub bool p_size,
+    pub bool p_pixels,
+    pub bool p_display,
+    pub bool p_windowed,
+    pub bool p_floating,
+    pub bool p_clear_display,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlWindowState {
+    pub int p_flags,
+    pub int p_x,
+    pub int p_y,
+    pub int p_width,
+    pub int p_height,
+    pub int p_pixel_width,
+    pub int p_pixel_height,
+    pub int p_display,
+    pub bool p_pending_position,
+    pub int p_pending_flags,
+    pub bool p_tiled,
+    pub bool p_destroying,
+}
+pub const SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"SDL_QUIT_ON_LAST_WINDOW_CLOSE\0")
+};
+#[inline(always)]
+unsafe extern "C" fn SDL_ObjectValid(
+    *mut c_void object,
+    SDL_ObjectType r#type,
+) -> bool {
+    if object.is_null() {
+        return false;
+    }
+    if !SDL_object_validation {
+        return true;
+    }
+    return SDL_FindObject(object, r#type);
+}
+static mut SDL_window_event_watchers: [SDL_EventWatchList; 2] = [SDL_EventWatchList {
+    lock: core::ptr::null::<SDL_Mutex>() as *mut SDL_Mutex,
+    filter: SDL_EventWatcher {
+        callback: none(),
+        userdata: core::ptr::null::<c_void>() as *mut c_void,
+        removed: false,
+    },
+    watchers: core::ptr::null::<SDL_EventWatcher>() as *mut SDL_EventWatcher,
+    count: 0,
+    dispatching: false,
+    removed: false,
+}; 2];
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitWindowEventWatch() {
+    let mut i: c_int = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_EventWatchList; 2]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_EventWatchList>() as usize)
+    {
+        SDL_InitEventWatchList(
+            (&raw mut SDL_window_event_watchers as *mut SDL_EventWatchList)
+                .offset(i as isize) as *mut SDL_EventWatchList,
+        );
+        i += 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitWindowEventWatch() {
+    let mut i: c_int = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_EventWatchList; 2]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_EventWatchList>() as usize)
+    {
+        SDL_QuitEventWatchList(
+            (&raw mut SDL_window_event_watchers as *mut SDL_EventWatchList)
+                .offset(i as isize) as *mut SDL_EventWatchList,
+        );
+        i += 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AddWindowEventWatch(
+    SDL_WindowEventWatchPriority priority,
+    SDL_EventFilter filter,
+    *mut c_void userdata,
+) {
+    SDL_AddEventWatchList(
+        (&raw mut SDL_window_event_watchers as *mut SDL_EventWatchList)
+            .offset(priority as isize) as *mut SDL_EventWatchList,
+        filter,
+        userdata,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RemoveWindowEventWatch(
+    SDL_WindowEventWatchPriority priority,
+    SDL_EventFilter filter,
+    *mut c_void userdata,
+) {
+    SDL_RemoveEventWatchList(
+        (&raw mut SDL_window_event_watchers as *mut SDL_EventWatchList)
+            .offset(priority as isize) as *mut SDL_EventWatchList,
+        filter,
+        userdata,
+    );
+}
+unsafe extern "C" fn RemoveSupersededWindowEvents(
+    *mut c_void userdata,
+    *mut SDL_Event event,
+) -> bool {
+    let latest: *const SDL_Event = userdata as *const SDL_Event;
+    return (*event).r#type != (*latest).r#type
+        || (*event).window.windowID != (*latest).window.windowID;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendWindowEvent(
+    mut *mut SDL_Window window,
+    SDL_EventType windowevent,
+    mut c_int data1,
+    mut c_int data2,
+) -> bool {
+    if window.is_null() {
+        return false;
+    }
+    let state: rv_SdlWindowState = rv_SdlWindowState {
+        p_flags: (*window).flags as int,
+        p_x: (*window).x as u32 as int,
+        p_y: (*window).y as u32 as int,
+        p_width: (*window).w as u32 as int,
+        p_height: (*window).h as u32 as int,
+        p_pixel_width: (*window).last_pixel_w as u32 as int,
+        p_pixel_height: (*window).last_pixel_h as u32 as int,
+        p_display: (*window).displayID as int,
+        p_pending_position: (*window).last_position_pending,
+        p_pending_flags: (*window).pending_flags as int,
+        p_tiled: (*window).tiled,
+        p_destroying: (*window).is_destroying,
+    };
+    let change: rv_SdlWindowChange = rv_sdl_window_change(
+        state,
+        windowevent as int,
+        data1 as u32 as int,
+        data2 as u32 as int,
+    ) as rv_SdlWindowChange;
+    (*window).flags = change.p_flags as SDL_WindowFlags;
+    if change.p_position {
+        (*window).undefined_y = false;
+        (*window).undefined_x = (*window).undefined_y;
+        if change.p_clear_display {
+            (*window).pending_displayID = 0 as SDL_DisplayID;
+        }
+        (*window).last_position_pending = false;
+        if change.p_windowed {
+            (*window).windowed.x = data1;
+            (*window).windowed.y = data2;
+        }
+        if change.p_floating {
+            (*window).floating.x = data1;
+            (*window).floating.y = data2;
+        }
+        (*window).x = data1;
+        (*window).y = data2;
+    } else if change.p_size {
+        (*window).last_size_pending = false;
+        if change.p_windowed {
+            (*window).windowed.w = data1;
+            (*window).windowed.h = data2;
+        }
+        if change.p_floating {
+            (*window).floating.w = data1;
+            (*window).floating.h = data2;
+        }
+        (*window).w = data1;
+        (*window).h = data2;
+        if change.p_refresh {
+            SDL_CheckWindowPixelSizeChanged(window);
+        }
+    } else if change.p_pixels {
+        (*window).last_pixel_w = data1;
+        (*window).last_pixel_h = data2;
+    } else if change.p_display {
+        (*window).update_fullscreen_on_display_changed = true;
+        (*window).displayID = data1 as SDL_DisplayID;
+    }
+    if !change.p_dispatch {
+        return false;
+    }
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let post: bool = !_this.is_null() && !(*_this).is_quitting;
+    let window_is_topmost: bool = (*window).parent.is_null();
+    let mut posted: bool = false;
+    let mut event: SDL_Event = SDL_Event { r#type: 0i32 as u32 };
+    event.r#type = windowevent as u32;
+    event.window.windowID = (*window).id;
+    event.window.data1 = data1 as i32;
+    event.window.data2 = data2 as i32;
+    SDL_DispatchEventWatchList(
+        (&raw mut SDL_window_event_watchers as *mut SDL_EventWatchList)
+            .offset(SDL_WINDOW_EVENT_WATCH_EARLY as c_int as isize)
+            as *mut SDL_EventWatchList,
+        &raw mut event,
+    );
+    SDL_DispatchEventWatchList(
+        (&raw mut SDL_window_event_watchers as *mut SDL_EventWatchList)
+            .offset(SDL_WINDOW_EVENT_WATCH_NORMAL as c_int as isize)
+            as *mut SDL_EventWatchList,
+        &raw mut event,
+    );
+    if post as c_int != 0 && SDL_EventEnabled_REAL(windowevent as u32) as c_int != 0 {
+        if change.p_replace {
+            SDL_FilterEvents_REAL(
+                some(
+                    RemoveSupersededWindowEvents
+                        as unsafe extern "C" fn(*mut c_void, *mut SDL_Event) -> bool,
+                ),
+                &raw mut event as *mut c_void,
+            );
+        }
+        posted = SDL_PushEvent_REAL(&raw mut event);
+    }
+    window = SDL_GetWindowFromID_REAL(event.window.windowID);
+    if !window.is_null() {
+        match windowevent as c_uint {
+            514 => {
+                SDL_OnWindowShown(window);
+            }
+            515 => {
+                SDL_OnWindowHidden(window);
+            }
+            517 => {
+                SDL_OnWindowMoved(window);
+            }
+            518 => {
+                SDL_OnWindowResized(window);
+            }
+            519 => {
+                SDL_OnWindowPixelSizeChanged(window);
+            }
+            521 => {
+                SDL_OnWindowMinimized(window);
+            }
+            522 => {
+                SDL_OnWindowMaximized(window);
+            }
+            523 => {
+                SDL_OnWindowRestored(window);
+            }
+            524 => {
+                SDL_OnWindowEnter(window);
+            }
+            525 => {
+                SDL_OnWindowLeave(window);
+            }
+            526 => {
+                SDL_OnWindowFocusGained(window);
+            }
+            527 => {
+                SDL_OnWindowFocusLost(window);
+            }
+            531 => {
+                SDL_OnWindowDisplayChanged(window);
+            }
+            _ => {}
+        }
+    }
+    if windowevent as c_uint == SDL_EVENT_WINDOW_CLOSE_REQUESTED as c_int as c_uint
+        && window_is_topmost as c_int != 0 && !SDL_HasActiveTrays()
+    {
+        let mut count: c_int = if !window.is_null() { 0i32 } else { 1i32 };
+        let mut n: *mut SDL_Window = (*_this).windows;
+        while !n.is_null() {
+            if (*n).parent.is_null() && (*n).flags & 0x8 as SDL_WindowFlags == 0 {
+                count += 1;
+            }
+            n = (*n).next;
+        }
+        if count <= 1i32 {
+            if SDL_GetHintBoolean_REAL(
+                SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE.as_ptr(),
+                true,
+            ) {
+                SDL_SendQuit();
+            }
+        }
+    }
+    return posted;
+}
+
+// Checked against the consuming SDL headers in bridge_RustV_windowevents.h.
+const _: [(); 32] = [(); core::mem::size_of::<SDL_WindowEvent>()];
+const _: [(); 8] = [(); core::mem::align_of::<SDL_WindowEvent>()];
+const _: [(); 24] = [(); core::mem::offset_of!(SDL_WindowEvent, data2)];

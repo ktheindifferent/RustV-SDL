@@ -1,0 +1,2279 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/linux/SDL_dbus.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strncasecmp_REAL(
+        *const c_char str1,
+        *const c_char str2,
+        usize maxlen,
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_OutOfMemory_REAL() -> bool;
+    fn SDL_ShouldInit_REAL(*mut SDL_InitState state) -> bool;
+    fn SDL_ShouldQuit_REAL(*mut SDL_InitState state) -> bool;
+    fn SDL_SetInitialized_REAL(*mut SDL_InitState state, bool initialized);
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_GetAppMetadataProperty_REAL(*const c_char name) -> *const c_char;
+    fn SDL_LoadObject_REAL(*const c_char sofile) -> *mut SDL_SharedObject;
+    fn SDL_LoadFunction_REAL(
+        *mut SDL_SharedObject handle,
+        *const c_char name,
+    ) -> SDL_FunctionPointer;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+    fn SDL_GetSandbox_REAL() -> SDL_Sandbox;
+    fn SDL_DelayNS_REAL(int ns);
+    fn SDL_URIToLocal(*const c_char src, *mut c_char dst) -> c_int;
+    fn SDL_IsURI(*const c_char uri) -> bool;
+    fn open(*const c_char __file, c_int __oflag, ...) -> c_int;
+    fn close(c_int __fd) -> c_int;
+}
+pub type SDL_Sandbox = c_uint;
+pub const SDL_SANDBOX_NONE: SDL_Sandbox = 0;
+pub const DBUS_BUS_SYSTEM: DBusBusType = 1;
+pub const DBUS_BUS_SESSION: DBusBusType = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_DBus_CameraPortalMessageHandlerData {
+    pub u32 response,
+    pub *mut c_char path,
+    pub *mut DBusError err,
+    pub bool done,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_dbus_Layout {
+    pub SDL_dbus_Layout_Nhdr nhdr,
+    pub [c_char; 4] name,
+    pub [c_char; 120] dlopen_json,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_dbus_Layout_Nhdr {
+    pub u32 n_namesz,
+    pub u32 n_descsz,
+    pub u32 n_type,
+}
+pub const SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME: [c_char; 38] = unsafe {
+    core::mem::transmute::<
+        [u8; 38],
+        [c_char; 38],
+    >(*b"SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME\0")
+};
+pub const SDL_HINT_SHUTDOWN_DBUS_ON_QUIT: [c_char; 26] = unsafe {
+    core::mem::transmute::<[u8; 26], [c_char; 26]>(*b"SDL_SHUTDOWN_DBUS_ON_QUIT\0")
+};
+pub const SDL_PROP_APP_METADATA_NAME_STRING: [c_char; 22] = unsafe {
+    core::mem::transmute::<[u8; 22], [c_char; 22]>(*b"SDL.app.metadata.name\0")
+};
+pub const SDL_NS_PER_US: c_int = 1000i32;
+pub const DBUS_TIMEOUT_USE_DEFAULT: c_int = -(1i32);
+pub const SDL_DRIVER_DBUS_DYNAMIC: [c_char; 15] = unsafe {
+    core::mem::transmute::<[u8; 15], [c_char; 15]>(*b"libdbus-1.so.3\0")
+};
+static mut dbus_library: *const c_char = SDL_DRIVER_DBUS_DYNAMIC.as_ptr();
+static mut dbus_handle: *mut SDL_SharedObject = core::ptr::null::<SDL_SharedObject>()
+    as *mut SDL_SharedObject;
+static mut inhibit_handle: *mut c_char = core::ptr::null::<c_char>() as *mut c_char;
+static mut screensaver_cookie: c_uint = 0u32;
+static mut dbus: SDL_DBusContext = SDL_DBusContext {
+    session_conn: core::ptr::null::<DBusConnection>() as *mut DBusConnection,
+    system_conn: core::ptr::null::<DBusConnection>() as *mut DBusConnection,
+    bus_get_private: none(),
+    bus_register: none(),
+    bus_add_match: none(),
+    bus_remove_match: none(),
+    bus_get_unique_name: none(),
+    connection_open_private: none(),
+    connection_set_exit_on_disconnect: none(),
+    connection_get_is_connected: none(),
+    connection_add_filter: none(),
+    connection_remove_filter: none(),
+    connection_try_register_object_path: none(),
+    connection_send: none(),
+    connection_send_with_reply_and_block: none(),
+    connection_close: none(),
+    connection_ref: none(),
+    connection_unref: none(),
+    connection_flush: none(),
+    connection_read_write: none(),
+    connection_read_write_dispatch: none(),
+    connection_dispatch: none(),
+    type_is_fixed: none(),
+    message_is_signal: none(),
+    message_has_path: none(),
+    message_new_method_call: none(),
+    message_new_signal: none(),
+    message_set_no_reply: none(),
+    message_append_args: none(),
+    message_append_args_valist: none(),
+    message_iter_init_append: none(),
+    message_iter_open_container: none(),
+    message_iter_append_basic: none(),
+    message_iter_close_container: none(),
+    message_get_args: none(),
+    message_get_args_valist: none(),
+    message_iter_init: none(),
+    message_iter_next: none(),
+    message_iter_get_basic: none(),
+    message_iter_get_arg_type: none(),
+    message_iter_recurse: none(),
+    message_unref: none(),
+    threads_init_default: none(),
+    error_init: none(),
+    error_is_set: none(),
+    error_has_name: none(),
+    error_free: none(),
+    get_local_machine_id: none(),
+    try_get_local_machine_id: none(),
+    free: none(),
+    free_string_array: none(),
+    shutdown: none(),
+};
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static mut s_SDL_dlopen_note_42: SDL_dbus_Layout = unsafe {
+    SDL_dbus_Layout {
+        nhdr: SDL_dbus_Layout_Nhdr {
+            n_namesz: core::mem::size_of::<[c_char; 4]>() as u32,
+            n_descsz: core::mem::size_of::<[c_char; 120]>() as u32,
+            n_type: SDL_ELF_NOTE_DLOPEN_TYPE as u32,
+        },
+        name: SDL_ELF_NOTE_DLOPEN_VENDOR,
+        dlopen_json: core::mem::transmute::<
+            [u8; 120],
+            [c_char; 120],
+        >(
+            *b"[{\"feature\":\"core-libdbus\",\"description\":\"Support for D-Bus IPC\",\"priority\":\"recommended\",\"soname\":[\"libdbus-1.so.3\"]}]\0",
+        ),
+    }
+};
+unsafe extern "C" fn LoadDBUSSyms() -> bool {
+    dbus.bus_get_private = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(DBusBusType, *mut DBusError) -> *mut DBusConnection>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_bus_get_private".as_ptr()));
+    if is_none({ dbus.bus_get_private }) {
+        return false;
+    }
+    dbus.bus_register = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection, *mut DBusError) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_bus_register".as_ptr()));
+    if is_none({ dbus.bus_register }) {
+        return false;
+    }
+    dbus.bus_add_match = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection, *const c_char, *mut DBusError)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_bus_add_match".as_ptr()));
+    if is_none({ dbus.bus_add_match }) {
+        return false;
+    }
+    dbus.bus_remove_match = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection, *const c_char, *mut DBusError)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_bus_remove_match".as_ptr()));
+    if is_none({ dbus.bus_remove_match }) {
+        return false;
+    }
+    dbus.bus_get_unique_name = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection) -> *const c_char>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_bus_get_unique_name".as_ptr()));
+    if is_none({ dbus.bus_get_unique_name }) {
+        return false;
+    }
+    dbus.connection_open_private = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(*const c_char, *mut DBusError) -> *mut DBusConnection,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_open_private".as_ptr()));
+    if is_none({ dbus.connection_open_private }) {
+        return false;
+    }
+    dbus.connection_set_exit_on_disconnect = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection, dbus_bool_t)>,
+    >(
+        SDL_LoadFunction_REAL(
+            dbus_handle,
+            c"dbus_connection_set_exit_on_disconnect".as_ptr(),
+        ),
+    );
+    if is_none({ dbus.connection_set_exit_on_disconnect }) {
+        return false;
+    }
+    dbus.connection_get_is_connected = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_get_is_connected".as_ptr()));
+    if is_none({ dbus.connection_get_is_connected }) {
+        return false;
+    }
+    dbus.connection_add_filter = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusConnection,
+                DBusHandleMessageFunction,
+                *mut c_void,
+                DBusFreeFunction,
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_add_filter".as_ptr()));
+    if is_none({ dbus.connection_add_filter }) {
+        return false;
+    }
+    dbus.connection_remove_filter = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusConnection,
+                DBusHandleMessageFunction,
+                *mut c_void,
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_remove_filter".as_ptr()));
+    if is_none({ dbus.connection_remove_filter }) {
+        return false;
+    }
+    dbus.connection_try_register_object_path = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusConnection,
+                *const c_char,
+                *const DBusObjectPathVTable,
+                *mut c_void,
+                *mut DBusError,
+            ) -> dbus_bool_t,
+        >,
+    >(
+        SDL_LoadFunction_REAL(
+            dbus_handle,
+            c"dbus_connection_try_register_object_path".as_ptr(),
+        ),
+    );
+    if is_none({ dbus.connection_try_register_object_path }) {
+        return false;
+    }
+    dbus.connection_send = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusConnection,
+                *mut DBusMessage,
+                *mut dbus_uint32_t,
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_send".as_ptr()));
+    if is_none({ dbus.connection_send }) {
+        return false;
+    }
+    dbus.connection_send_with_reply_and_block = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusConnection,
+                *mut DBusMessage,
+                c_int,
+                *mut DBusError,
+            ) -> *mut DBusMessage,
+        >,
+    >(
+        SDL_LoadFunction_REAL(
+            dbus_handle,
+            c"dbus_connection_send_with_reply_and_block".as_ptr(),
+        ),
+    );
+    if is_none({ dbus.connection_send_with_reply_and_block }) {
+        return false;
+    }
+    dbus.connection_close = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_close".as_ptr()));
+    if is_none({ dbus.connection_close }) {
+        return false;
+    }
+    dbus.connection_ref = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_ref".as_ptr()));
+    if is_none({ dbus.connection_ref }) {
+        return false;
+    }
+    dbus.connection_unref = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_unref".as_ptr()));
+    if is_none({ dbus.connection_unref }) {
+        return false;
+    }
+    dbus.connection_flush = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_flush".as_ptr()));
+    if is_none({ dbus.connection_flush }) {
+        return false;
+    }
+    dbus.connection_read_write = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection, c_int) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_read_write".as_ptr()));
+    if is_none({ dbus.connection_read_write }) {
+        return false;
+    }
+    dbus.connection_read_write_dispatch = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection, c_int) -> dbus_bool_t>,
+    >(
+        SDL_LoadFunction_REAL(
+            dbus_handle,
+            c"dbus_connection_read_write_dispatch".as_ptr(),
+        ),
+    );
+    if is_none({ dbus.connection_read_write_dispatch }) {
+        return false;
+    }
+    dbus.connection_dispatch = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusConnection) -> DBusDispatchStatus>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_connection_dispatch".as_ptr()));
+    if is_none({ dbus.connection_dispatch }) {
+        return false;
+    }
+    dbus.type_is_fixed = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(c_int) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_type_is_fixed".as_ptr()));
+    if is_none({ dbus.type_is_fixed }) {
+        return false;
+    }
+    dbus.message_is_signal = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusMessage,
+                *const c_char,
+                *const c_char,
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_is_signal".as_ptr()));
+    if is_none({ dbus.message_is_signal }) {
+        return false;
+    }
+    dbus.message_has_path = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessage, *const c_char) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_has_path".as_ptr()));
+    if is_none({ dbus.message_has_path }) {
+        return false;
+    }
+    dbus.message_new_method_call = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *const c_char,
+                *const c_char,
+                *const c_char,
+                *const c_char,
+            ) -> *mut DBusMessage,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_new_method_call".as_ptr()));
+    if is_none({ dbus.message_new_method_call }) {
+        return false;
+    }
+    dbus.message_new_signal = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *const c_char,
+                *const c_char,
+                *const c_char,
+            ) -> *mut DBusMessage,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_new_signal".as_ptr()));
+    if is_none({ dbus.message_new_signal }) {
+        return false;
+    }
+    dbus.message_set_no_reply = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessage, dbus_bool_t)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_set_no_reply".as_ptr()));
+    if is_none({ dbus.message_set_no_reply }) {
+        return false;
+    }
+    dbus.message_append_args = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessage, c_int, ...) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_append_args".as_ptr()));
+    if is_none({ dbus.message_append_args }) {
+        return false;
+    }
+    dbus.message_append_args_valist = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(*mut DBusMessage, c_int, *mut SdlVaList) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_append_args_valist".as_ptr()));
+    if is_none({ dbus.message_append_args_valist }) {
+        return false;
+    }
+    dbus.message_iter_init_append = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessage, *mut DBusMessageIter)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_init_append".as_ptr()));
+    if is_none({ dbus.message_iter_init_append }) {
+        return false;
+    }
+    dbus.message_iter_open_container = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusMessageIter,
+                c_int,
+                *const c_char,
+                *mut DBusMessageIter,
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_open_container".as_ptr()));
+    if is_none({ dbus.message_iter_open_container }) {
+        return false;
+    }
+    dbus.message_iter_append_basic = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusMessageIter,
+                c_int,
+                *const c_void,
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_append_basic".as_ptr()));
+    if is_none({ dbus.message_iter_append_basic }) {
+        return false;
+    }
+    dbus.message_iter_close_container = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusMessageIter,
+                *mut DBusMessageIter,
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_close_container".as_ptr()));
+    if is_none({ dbus.message_iter_close_container }) {
+        return false;
+    }
+    dbus.message_get_args = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusMessage,
+                *mut DBusError,
+                c_int,
+                ...
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_get_args".as_ptr()));
+    if is_none({ dbus.message_get_args }) {
+        return false;
+    }
+    dbus.message_get_args_valist = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(
+                *mut DBusMessage,
+                *mut DBusError,
+                c_int,
+                *mut SdlVaList,
+            ) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_get_args_valist".as_ptr()));
+    if is_none({ dbus.message_get_args_valist }) {
+        return false;
+    }
+    dbus.message_iter_init = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<
+            unsafe extern "C" fn(*mut DBusMessage, *mut DBusMessageIter) -> dbus_bool_t,
+        >,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_init".as_ptr()));
+    if is_none({ dbus.message_iter_init }) {
+        return false;
+    }
+    dbus.message_iter_next = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessageIter) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_next".as_ptr()));
+    if is_none({ dbus.message_iter_next }) {
+        return false;
+    }
+    dbus.message_iter_get_basic = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessageIter, *mut c_void)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_get_basic".as_ptr()));
+    if is_none({ dbus.message_iter_get_basic }) {
+        return false;
+    }
+    dbus.message_iter_get_arg_type = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessageIter) -> c_int>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_get_arg_type".as_ptr()));
+    if is_none({ dbus.message_iter_get_arg_type }) {
+        return false;
+    }
+    dbus.message_iter_recurse = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessageIter, *mut DBusMessageIter)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_iter_recurse".as_ptr()));
+    if is_none({ dbus.message_iter_recurse }) {
+        return false;
+    }
+    dbus.message_unref = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusMessage)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_message_unref".as_ptr()));
+    if is_none({ dbus.message_unref }) {
+        return false;
+    }
+    dbus.threads_init_default = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn() -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_threads_init_default".as_ptr()));
+    if is_none({ dbus.threads_init_default }) {
+        return false;
+    }
+    dbus.error_init = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusError)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_error_init".as_ptr()));
+    if is_none({ dbus.error_init }) {
+        return false;
+    }
+    dbus.error_is_set = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*const DBusError) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_error_is_set".as_ptr()));
+    if is_none({ dbus.error_is_set }) {
+        return false;
+    }
+    dbus.error_has_name = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*const DBusError, *const c_char) -> dbus_bool_t>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_error_has_name".as_ptr()));
+    if is_none({ dbus.error_has_name }) {
+        return false;
+    }
+    dbus.error_free = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusError)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_error_free".as_ptr()));
+    if is_none({ dbus.error_free }) {
+        return false;
+    }
+    dbus.get_local_machine_id = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn() -> *mut c_char>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_get_local_machine_id".as_ptr()));
+    if is_none({ dbus.get_local_machine_id }) {
+        return false;
+    }
+    dbus.try_get_local_machine_id = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut DBusError) -> *mut c_char>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_try_get_local_machine_id".as_ptr()));
+    dbus.free = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut c_void)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_free".as_ptr()));
+    if is_none({ dbus.free }) {
+        return false;
+    }
+    dbus.free_string_array = core::mem::transmute::<
+        SDL_FunctionPointer,
+        option<unsafe extern "C" fn(*mut *mut c_char)>,
+    >(SDL_LoadFunction_REAL(dbus_handle, c"dbus_free_string_array".as_ptr()));
+    if is_none({ dbus.free_string_array }) {
+        return false;
+    }
+    dbus.shutdown = SDL_LoadFunction_REAL(dbus_handle, c"dbus_shutdown".as_ptr());
+    if is_none({ dbus.shutdown }) {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn UnloadDBUSLibrary() {
+    if !{ dbus_handle }.is_null() {
+        SDL_UnloadObject_REAL(dbus_handle);
+        dbus_handle = core::ptr::null_mut::<SDL_SharedObject>();
+    }
+}
+unsafe extern "C" fn LoadDBUSLibrary() -> bool {
+    let mut result: bool = true;
+    if { dbus_handle }.is_null() {
+        dbus_handle = SDL_LoadObject_REAL(dbus_library);
+        if { dbus_handle }.is_null() {
+            result = false;
+        } else {
+            result = LoadDBUSSyms();
+            if !result {
+                UnloadDBUSLibrary();
+            }
+        }
+    }
+    return result;
+}
+static mut dbus_init: SDL_InitState = SDL_InitState {
+    status: SDL_AtomicInt { value: 0 },
+    thread: 0,
+    reserved: core::ptr::null::<c_void>() as *mut c_void,
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_Init() {
+    let mut err: DBusError = DBusError {
+        name: core::ptr::null::<c_char>(),
+        message: core::ptr::null::<c_char>(),
+        dummy1_dummy2_dummy3_dummy4_dummy5: [0; 1],
+        c2rust_padding: [0; 7],
+        padding1: core::ptr::null_mut::<c_void>(),
+    };
+    static mut is_dbus_available: bool = true;
+    if !is_dbus_available {
+        return;
+    }
+    if !SDL_ShouldInit_REAL(&raw mut dbus_init) {
+        return;
+    }
+    if LoadDBUSLibrary() {
+        if !(dbus.threads_init_default.unwrap_or_else(|| abort_process())() == 0) {
+            err = DBusError {
+                name: core::ptr::null::<c_char>(),
+                message: core::ptr::null::<c_char>(),
+                dummy1_dummy2_dummy3_dummy4_dummy5: [0; 1],
+                c2rust_padding: [0; 7],
+                padding1: core::ptr::null_mut::<c_void>(),
+            };
+            dbus.error_init.unwrap_or_else(|| abort_process())(&raw mut err);
+            dbus.session_conn = dbus
+                .bus_get_private
+                .unwrap_or_else(|| abort_process())(DBUS_BUS_SESSION, &raw mut err);
+            if dbus.error_is_set.unwrap_or_else(|| abort_process())(&raw mut err)
+                != 0
+            {
+                dbus.error_free.unwrap_or_else(|| abort_process())(&raw mut err);
+            } else {
+                dbus
+                    .connection_set_exit_on_disconnect
+                    .unwrap_or_else(|| abort_process())(
+                    dbus.session_conn,
+                    0 as dbus_bool_t,
+                );
+                dbus.system_conn = dbus
+                    .bus_get_private
+                    .unwrap_or_else(|| abort_process())(
+                    DBUS_BUS_SYSTEM,
+                    &raw mut err,
+                );
+                if dbus.error_is_set.unwrap_or_else(|| abort_process())(&raw mut err)
+                    == 0
+                {
+                    dbus
+                        .connection_set_exit_on_disconnect
+                        .unwrap_or_else(|| abort_process())(
+                        dbus.system_conn,
+                        0 as dbus_bool_t,
+                    );
+                }
+                dbus.error_free.unwrap_or_else(|| abort_process())(&raw mut err);
+                SDL_SetInitialized_REAL(&raw mut dbus_init, true);
+                return;
+            }
+        }
+    }
+    is_dbus_available = false;
+    SDL_SetInitialized_REAL(&raw mut dbus_init, true);
+    SDL_DBus_Quit();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_Quit() {
+    if !SDL_ShouldQuit_REAL(&raw mut dbus_init) {
+        return;
+    }
+    if !{ dbus.system_conn }.is_null() {
+        dbus.connection_close.unwrap_or_else(|| abort_process())(dbus.system_conn);
+        dbus.connection_unref.unwrap_or_else(|| abort_process())(dbus.system_conn);
+    }
+    if !{ dbus.session_conn }.is_null() {
+        dbus.connection_close.unwrap_or_else(|| abort_process())(dbus.session_conn);
+        dbus.connection_unref.unwrap_or_else(|| abort_process())(dbus.session_conn);
+    }
+    if SDL_GetHintBoolean_REAL(SDL_HINT_SHUTDOWN_DBUS_ON_QUIT.as_ptr(), false) {
+        if is_some({ dbus.shutdown }) {
+            dbus.shutdown.unwrap_or_else(|| abort_process())();
+        }
+        UnloadDBUSLibrary();
+    } else {
+        dbus_handle = core::ptr::null_mut::<SDL_SharedObject>();
+    }
+    memset(
+        &raw mut dbus as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_DBusContext>() as usize,
+    );
+    if !{ inhibit_handle }.is_null() {
+        SDL_free_REAL(inhibit_handle as *mut c_void);
+        inhibit_handle = core::ptr::null_mut::<c_char>();
+    }
+    SDL_SetInitialized_REAL(&raw mut dbus_init, false);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_GetContext() -> *mut SDL_DBusContext {
+    if { dbus_handle }.is_null() || { dbus.session_conn }.is_null() {
+        SDL_DBus_Init();
+    }
+    return if !{ dbus_handle }.is_null() && !{ dbus.session_conn }.is_null() {
+        &raw mut dbus
+    } else {
+        core::ptr::null_mut::<SDL_DBusContext>()
+    };
+}
+unsafe extern "C" fn SDL_DBus_CallMethodInternal(
+    *mut DBusConnection conn,
+    mut *mut *mut DBusMessage save_reply,
+    *const c_char node,
+    *const c_char path,
+    *const c_char interface,
+    *const c_char method,
+    *mut SdlVaList ap,
+) -> bool {
+    let mut result: bool = false;
+    if !conn.is_null() {
+        let msg: *mut DBusMessage = dbus
+            .message_new_method_call
+            .unwrap_or_else(|| abort_process())(node, path, interface, method);
+        if !msg.is_null() {
+            let mut firstarg: c_int = 0;
+            let mut ap_reply: SdlVaList;
+            ap_reply = *ap;
+            firstarg = RustV_NextInt(ap);
+            if firstarg == DBUS_TYPE_INVALID
+                || dbus
+                    .message_append_args_valist
+                    .unwrap_or_else(|| abort_process())(msg, firstarg, ap) != 0
+            {
+                let reply: *mut DBusMessage = dbus
+                    .connection_send_with_reply_and_block
+                    .unwrap_or_else(|| abort_process())(
+                    conn,
+                    msg,
+                    300i32,
+                    core::ptr::null_mut::<DBusError>(),
+                );
+                if !reply.is_null() {
+                    loop {
+                        firstarg = RustV_NextInt(&raw mut ap_reply);
+                        if !(firstarg != DBUS_TYPE_INVALID) {
+                            break;
+                        }
+                        let dumpptr: *mut c_void = RustV_NextPointer(&raw mut ap_reply);
+                        if firstarg == DBUS_TYPE_ARRAY {
+                            let dumpint: c_int = RustV_NextInt(&raw mut ap_reply);
+                        }
+                    }
+                    firstarg = RustV_NextInt(&raw mut ap_reply);
+                    if firstarg == DBUS_TYPE_INVALID
+                        || dbus
+                            .message_get_args_valist
+                            .unwrap_or_else(|| abort_process())(
+                            reply,
+                            core::ptr::null_mut::<DBusError>(),
+                            firstarg,
+                            &raw mut ap_reply,
+                        ) != 0
+                    {
+                        result = true;
+                    }
+                    if !save_reply.is_null() {
+                        *save_reply = reply;
+                    } else {
+                        dbus.message_unref.unwrap_or_else(|| abort_process())(reply);
+                    }
+                }
+            }
+            dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RustV_v_SDL_DBus_CallMethodOnConnection(
+    *mut DBusConnection conn,
+    *mut *mut DBusMessage save_reply,
+    *const c_char node,
+    *const c_char path,
+    *const c_char interface,
+    *const c_char method,
+    *mut SdlVaList args,
+) -> bool {
+    let mut result: bool = false;
+    let mut ap: SdlVaList;
+    ap = *args;
+    result = SDL_DBus_CallMethodInternal(
+        conn,
+        save_reply,
+        node,
+        path,
+        interface,
+        method,
+        &raw mut ap,
+    );
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RustV_v_SDL_DBus_CallMethod(
+    *mut *mut DBusMessage save_reply,
+    *const c_char node,
+    *const c_char path,
+    *const c_char interface,
+    *const c_char method,
+    *mut SdlVaList args,
+) -> bool {
+    let mut result: bool = false;
+    let mut ap: SdlVaList;
+    ap = *args;
+    result = SDL_DBus_CallMethodInternal(
+        dbus.session_conn,
+        save_reply,
+        node,
+        path,
+        interface,
+        method,
+        &raw mut ap,
+    );
+    return result;
+}
+unsafe extern "C" fn SDL_DBus_CallVoidMethodInternal(
+    *mut DBusConnection conn,
+    *const c_char node,
+    *const c_char path,
+    *const c_char interface,
+    *const c_char method,
+    *mut SdlVaList ap,
+) -> bool {
+    let mut result: bool = false;
+    if !conn.is_null() {
+        let msg: *mut DBusMessage = dbus
+            .message_new_method_call
+            .unwrap_or_else(|| abort_process())(node, path, interface, method);
+        if !msg.is_null() {
+            let firstarg: c_int = RustV_NextInt(ap);
+            if firstarg == DBUS_TYPE_INVALID
+                || dbus
+                    .message_append_args_valist
+                    .unwrap_or_else(|| abort_process())(msg, firstarg, ap) != 0
+            {
+                dbus
+                    .message_set_no_reply
+                    .unwrap_or_else(|| abort_process())(msg, true_0 as dbus_bool_t);
+                if dbus
+                    .connection_send
+                    .unwrap_or_else(|| abort_process())(
+                    conn,
+                    msg,
+                    core::ptr::null_mut::<dbus_uint32_t>(),
+                ) != 0
+                {
+                    dbus.connection_flush.unwrap_or_else(|| abort_process())(conn);
+                    result = true;
+                }
+            }
+            dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RustV_v_SDL_DBus_CallVoidMethodOnConnection(
+    *mut DBusConnection conn,
+    *const c_char node,
+    *const c_char path,
+    *const c_char interface,
+    *const c_char method,
+    *mut SdlVaList args,
+) -> bool {
+    let mut result: bool = false;
+    let mut ap: SdlVaList;
+    ap = *args;
+    result = SDL_DBus_CallVoidMethodInternal(
+        conn,
+        node,
+        path,
+        interface,
+        method,
+        &raw mut ap,
+    );
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RustV_v_SDL_DBus_CallVoidMethod(
+    *const c_char node,
+    *const c_char path,
+    *const c_char interface,
+    *const c_char method,
+    *mut SdlVaList args,
+) -> bool {
+    let mut result: bool = false;
+    let mut ap: SdlVaList;
+    ap = *args;
+    result = SDL_DBus_CallVoidMethodInternal(
+        dbus.session_conn,
+        node,
+        path,
+        interface,
+        method,
+        &raw mut ap,
+    );
+    return result;
+}
+unsafe extern "C" fn SDL_DBus_CallWithBasicReply(
+    *mut DBusConnection conn,
+    mut *mut *mut DBusMessage save_reply,
+    *mut DBusMessage msg,
+    c_int expectedtype,
+    *mut c_void result,
+) -> bool {
+    let mut retval: bool = false;
+    let reply: *mut DBusMessage = dbus
+        .connection_send_with_reply_and_block
+        .unwrap_or_else(|| abort_process())(
+        conn,
+        msg,
+        300i32,
+        core::ptr::null_mut::<DBusError>(),
+    );
+    if !reply.is_null() {
+        let mut iter: DBusMessageIter = DBusMessageIter {
+            dummy1: core::ptr::null_mut::<c_void>(),
+            dummy2: core::ptr::null_mut::<c_void>(),
+            dummy3: 0,
+            dummy4: 0,
+            dummy5: 0,
+            dummy6: 0,
+            dummy7: 0,
+            dummy8: 0,
+            dummy9: 0,
+            dummy10: 0,
+            dummy11: 0,
+            pad1: 0,
+            pad2: core::ptr::null_mut::<c_void>(),
+            pad3: core::ptr::null_mut::<c_void>(),
+        };
+        let mut actual_iter: DBusMessageIter = DBusMessageIter {
+            dummy1: core::ptr::null_mut::<c_void>(),
+            dummy2: core::ptr::null_mut::<c_void>(),
+            dummy3: 0,
+            dummy4: 0,
+            dummy5: 0,
+            dummy6: 0,
+            dummy7: 0,
+            dummy8: 0,
+            dummy9: 0,
+            dummy10: 0,
+            dummy11: 0,
+            pad1: 0,
+            pad2: core::ptr::null_mut::<c_void>(),
+            pad3: core::ptr::null_mut::<c_void>(),
+        };
+        dbus
+            .message_iter_init
+            .unwrap_or_else(|| abort_process())(reply, &raw mut iter);
+        if dbus
+            .message_iter_get_arg_type
+            .unwrap_or_else(|| abort_process())(&raw mut iter) == DBUS_TYPE_VARIANT
+        {
+            dbus
+                .message_iter_recurse
+                .unwrap_or_else(|| abort_process())(
+                &raw mut iter,
+                &raw mut actual_iter,
+            );
+        } else {
+            actual_iter = iter;
+        }
+        if dbus
+            .message_iter_get_arg_type
+            .unwrap_or_else(|| abort_process())(&raw mut actual_iter) == expectedtype
+        {
+            dbus
+                .message_iter_get_basic
+                .unwrap_or_else(|| abort_process())(&raw mut actual_iter, result);
+            retval = true;
+        }
+        if !save_reply.is_null() {
+            *save_reply = reply;
+        } else {
+            dbus.message_unref.unwrap_or_else(|| abort_process())(reply);
+        }
+    }
+    return retval;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_QueryPropertyOnConnection(
+    *mut DBusConnection conn,
+    *mut *mut DBusMessage save_reply,
+    *const c_char node,
+    *const c_char path,
+    mut *const c_char interface,
+    mut *const c_char property,
+    c_int expectedtype,
+    *mut c_void result,
+) -> bool {
+    let mut retval: bool = false;
+    if !conn.is_null() {
+        let msg: *mut DBusMessage = dbus
+            .message_new_method_call
+            .unwrap_or_else(|| abort_process())(
+            node,
+            path,
+            c"org.freedesktop.DBus.Properties".as_ptr(),
+            c"Get".as_ptr(),
+        );
+        if !msg.is_null() {
+            if dbus
+                .message_append_args
+                .unwrap_or_else(|| abort_process())(
+                msg,
+                DBUS_TYPE_STRING,
+                &raw mut interface,
+                DBUS_TYPE_STRING,
+                &raw mut property,
+                DBUS_TYPE_INVALID,
+            ) != 0
+            {
+                retval = SDL_DBus_CallWithBasicReply(
+                    conn,
+                    save_reply,
+                    msg,
+                    expectedtype,
+                    result,
+                );
+            }
+            dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+        }
+    }
+    return retval;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_QueryProperty(
+    *mut *mut DBusMessage save_reply,
+    *const c_char node,
+    *const c_char path,
+    *const c_char interface,
+    *const c_char property,
+    c_int expectedtype,
+    *mut c_void result,
+) -> bool {
+    return SDL_DBus_QueryPropertyOnConnection(
+        dbus.session_conn,
+        save_reply,
+        node,
+        path,
+        interface,
+        property,
+        expectedtype,
+        result,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_FreeReply(mut *mut *mut DBusMessage saved_reply) {
+    let reply: *mut DBusMessage = *saved_reply;
+    if !reply.is_null() {
+        dbus.message_unref.unwrap_or_else(|| abort_process())(reply);
+        *saved_reply = core::ptr::null_mut::<DBusMessage>();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_ScreensaverTickle() {
+    if screensaver_cookie == 0u32 && { inhibit_handle }.is_null() {
+        SDL_DBus_CallVoidMethod(
+            c"org.gnome.ScreenSaver".as_ptr(),
+            c"/org/gnome/ScreenSaver".as_ptr(),
+            c"org.gnome.ScreenSaver".as_ptr(),
+            c"SimulateUserActivity".as_ptr(),
+            DBUS_TYPE_INVALID,
+        );
+        SDL_DBus_CallVoidMethod(
+            c"org.freedesktop.ScreenSaver".as_ptr(),
+            c"/org/freedesktop/ScreenSaver".as_ptr(),
+            c"org.freedesktop.ScreenSaver".as_ptr(),
+            c"SimulateUserActivity".as_ptr(),
+            DBUS_TYPE_INVALID,
+        );
+    }
+}
+unsafe extern "C" fn SDL_DBus_AppendDictWithKeysAndValues(
+    *mut DBusMessageIter iterInit,
+    *mut *const c_char keys,
+    *mut *const c_char values,
+    c_int count,
+) -> bool {
+    let mut current_block: int;
+    let mut iterDict: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    if !(dbus
+        .message_iter_open_container
+        .unwrap_or_else(|| abort_process())(
+        iterInit,
+        DBUS_TYPE_ARRAY,
+        c"{sv}".as_ptr(),
+        &raw mut iterDict,
+    ) == 0)
+    {
+        let mut i: c_int = 0i32;
+        loop {
+            if !(i < count) {
+                current_block = 5399440093318478209;
+                break;
+            }
+            let mut iterEntry: DBusMessageIter = DBusMessageIter {
+                dummy1: core::ptr::null_mut::<c_void>(),
+                dummy2: core::ptr::null_mut::<c_void>(),
+                dummy3: 0,
+                dummy4: 0,
+                dummy5: 0,
+                dummy6: 0,
+                dummy7: 0,
+                dummy8: 0,
+                dummy9: 0,
+                dummy10: 0,
+                dummy11: 0,
+                pad1: 0,
+                pad2: core::ptr::null_mut::<c_void>(),
+                pad3: core::ptr::null_mut::<c_void>(),
+            };
+            let mut iterValue: DBusMessageIter = DBusMessageIter {
+                dummy1: core::ptr::null_mut::<c_void>(),
+                dummy2: core::ptr::null_mut::<c_void>(),
+                dummy3: 0,
+                dummy4: 0,
+                dummy5: 0,
+                dummy6: 0,
+                dummy7: 0,
+                dummy8: 0,
+                dummy9: 0,
+                dummy10: 0,
+                dummy11: 0,
+                pad1: 0,
+                pad2: core::ptr::null_mut::<c_void>(),
+                pad3: core::ptr::null_mut::<c_void>(),
+            };
+            let mut key: *const c_char = *keys.offset(i as isize);
+            let mut value: *const c_char = *values.offset(i as isize);
+            if dbus
+                .message_iter_open_container
+                .unwrap_or_else(|| abort_process())(
+                &raw mut iterDict,
+                DBUS_TYPE_DICT_ENTRY,
+                core::ptr::null::<c_char>(),
+                &raw mut iterEntry,
+            ) == 0
+            {
+                current_block = 15653000737576172773;
+                break;
+            }
+            if dbus
+                .message_iter_append_basic
+                .unwrap_or_else(|| abort_process())(
+                &raw mut iterEntry,
+                DBUS_TYPE_STRING,
+                &raw mut key as *const c_void,
+            ) == 0
+            {
+                current_block = 15653000737576172773;
+                break;
+            }
+            if dbus
+                .message_iter_open_container
+                .unwrap_or_else(|| abort_process())(
+                &raw mut iterEntry,
+                DBUS_TYPE_VARIANT,
+                DBUS_TYPE_STRING_AS_STRING.as_ptr(),
+                &raw mut iterValue,
+            ) == 0
+            {
+                current_block = 15653000737576172773;
+                break;
+            }
+            if dbus
+                .message_iter_append_basic
+                .unwrap_or_else(|| abort_process())(
+                &raw mut iterValue,
+                DBUS_TYPE_STRING,
+                &raw mut value as *const c_void,
+            ) == 0
+            {
+                current_block = 15653000737576172773;
+                break;
+            }
+            if dbus
+                .message_iter_close_container
+                .unwrap_or_else(|| abort_process())(
+                &raw mut iterEntry,
+                &raw mut iterValue,
+            ) == 0
+                || dbus
+                    .message_iter_close_container
+                    .unwrap_or_else(|| abort_process())(
+                    &raw mut iterDict,
+                    &raw mut iterEntry,
+                ) == 0
+            {
+                current_block = 15653000737576172773;
+                break;
+            }
+            i += 1;
+        }
+        match current_block {
+            15653000737576172773 => {}
+            _ => {
+                if !(dbus
+                    .message_iter_close_container
+                    .unwrap_or_else(|| abort_process())(iterInit, &raw mut iterDict)
+                    == 0)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+unsafe extern "C" fn SDL_DBus_AppendDictWithKeyValue(
+    *mut DBusMessageIter iterInit,
+    *const c_char key,
+    *const c_char value,
+) -> bool {
+    let mut keys: [*const c_char; 1] = [core::ptr::null::<c_char>(); 1];
+    let mut values: [*const c_char; 1] = [core::ptr::null::<c_char>(); 1];
+    keys[0i32 as usize] = key;
+    values[0i32 as usize] = value;
+    return SDL_DBus_AppendDictWithKeysAndValues(
+        iterInit,
+        &raw mut keys as *mut *const c_char,
+        &raw mut values as *mut *const c_char,
+        1i32,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_OpenURI(
+    mut *const c_char uri,
+    mut *const c_char window_id,
+    *const c_char activation_token,
+) -> bool {
+    let mut current_block: int;
+    static mut bus_name: *const c_char = c"org.freedesktop.portal.Desktop".as_ptr();
+    static mut path: *const c_char = c"/org/freedesktop/portal/desktop".as_ptr();
+    static mut interface: *const c_char = c"org.freedesktop.portal.OpenURI".as_ptr();
+    if { dbus.session_conn }.is_null() {
+        return false;
+    }
+    let mut iterInit: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    let mut msg: *mut DBusMessage = core::ptr::null_mut::<DBusMessage>();
+    let mut fd: c_int = -(1i32);
+    let mut ret: bool = false;
+    let has_file_scheme: bool = SDL_strncasecmp_REAL(uri, c"file:/".as_ptr(), 6usize)
+        == 0i32;
+    if has_file_scheme as c_int != 0 || !SDL_IsURI(uri) {
+        let mut decoded_path: *mut c_char = core::ptr::null_mut::<c_char>();
+        if has_file_scheme {
+            let len: usize = (SDL_strlen_REAL(uri) as usize).wrapping_add(1usize);
+            decoded_path = SDL_malloc_REAL(len) as *mut c_char;
+            if decoded_path.is_null() {
+                current_block = 12951114957816212348;
+            } else if SDL_URIToLocal(uri, decoded_path) < 0i32 {
+                SDL_free_REAL(decoded_path as *mut c_void);
+                current_block = 12951114957816212348;
+            } else {
+                uri = decoded_path;
+                current_block = 1856101646708284338;
+            }
+        } else {
+            current_block = 1856101646708284338;
+        }
+        match current_block {
+            12951114957816212348 => {}
+            _ => {
+                fd = open(uri, O_RDWR | O_CLOEXEC);
+                SDL_free_REAL(decoded_path as *mut c_void);
+                if fd >= 0i32 {
+                    msg = dbus
+                        .message_new_method_call
+                        .unwrap_or_else(|| abort_process())(
+                        bus_name,
+                        path,
+                        interface,
+                        c"OpenFile".as_ptr(),
+                    );
+                }
+                current_block = 5948590327928692120;
+            }
+        }
+    } else {
+        msg = dbus
+            .message_new_method_call
+            .unwrap_or_else(|| abort_process())(
+            bus_name,
+            path,
+            interface,
+            c"OpenURI".as_ptr(),
+        );
+        current_block = 5948590327928692120;
+    }
+    match current_block {
+        5948590327928692120 => {
+            if !msg.is_null() {
+                dbus
+                    .message_iter_init_append
+                    .unwrap_or_else(|| abort_process())(msg, &raw mut iterInit);
+                if window_id.is_null() {
+                    window_id = c"".as_ptr();
+                }
+                if !(dbus
+                    .message_iter_append_basic
+                    .unwrap_or_else(|| abort_process())(
+                    &raw mut iterInit,
+                    DBUS_TYPE_STRING,
+                    &raw mut window_id as *const c_void,
+                ) == 0)
+                {
+                    if fd >= 0i32 {
+                        if dbus
+                            .message_iter_append_basic
+                            .unwrap_or_else(|| abort_process())(
+                            &raw mut iterInit,
+                            DBUS_TYPE_UNIX_FD,
+                            &raw mut fd as *const c_void,
+                        ) == 0
+                        {
+                            current_block = 12951114957816212348;
+                        } else {
+                            current_block = 4775909272756257391;
+                        }
+                    } else if dbus
+                        .message_iter_append_basic
+                        .unwrap_or_else(|| abort_process())(
+                        &raw mut iterInit,
+                        DBUS_TYPE_STRING,
+                        &raw mut uri as *const c_void,
+                    ) == 0
+                    {
+                        current_block = 12951114957816212348;
+                    } else {
+                        current_block = 4775909272756257391;
+                    }
+                    match current_block {
+                        12951114957816212348 => {}
+                        _ => {
+                            if !activation_token.is_null() {
+                                if !SDL_DBus_AppendDictWithKeyValue(
+                                    &raw mut iterInit,
+                                    c"activation_token".as_ptr(),
+                                    activation_token,
+                                ) {
+                                    current_block = 12951114957816212348;
+                                } else {
+                                    current_block = 2604890879466389055;
+                                }
+                            } else {
+                                let mut iterArray: DBusMessageIter = DBusMessageIter {
+                                    dummy1: core::ptr::null_mut::<c_void>(),
+                                    dummy2: core::ptr::null_mut::<c_void>(),
+                                    dummy3: 0,
+                                    dummy4: 0,
+                                    dummy5: 0,
+                                    dummy6: 0,
+                                    dummy7: 0,
+                                    dummy8: 0,
+                                    dummy9: 0,
+                                    dummy10: 0,
+                                    dummy11: 0,
+                                    pad1: 0,
+                                    pad2: core::ptr::null_mut::<c_void>(),
+                                    pad3: core::ptr::null_mut::<c_void>(),
+                                };
+                                if dbus
+                                    .message_iter_open_container
+                                    .unwrap_or_else(|| abort_process())(
+                                    &raw mut iterInit,
+                                    DBUS_TYPE_ARRAY,
+                                    c"{sv}".as_ptr(),
+                                    &raw mut iterArray,
+                                ) == 0
+                                {
+                                    current_block = 12951114957816212348;
+                                } else if dbus
+                                    .message_iter_close_container
+                                    .unwrap_or_else(|| abort_process())(
+                                    &raw mut iterInit,
+                                    &raw mut iterArray,
+                                ) == 0
+                                {
+                                    current_block = 12951114957816212348;
+                                } else {
+                                    current_block = 2604890879466389055;
+                                }
+                            }
+                            match current_block {
+                                12951114957816212348 => {}
+                                _ => {
+                                    let reply: *mut DBusMessage = dbus
+                                        .connection_send_with_reply_and_block
+                                        .unwrap_or_else(|| abort_process())(
+                                        dbus.session_conn,
+                                        msg,
+                                        -(1i32),
+                                        core::ptr::null_mut::<DBusError>(),
+                                    );
+                                    if !reply.is_null() {
+                                        ret = true;
+                                        dbus
+                                            .message_unref
+                                            .unwrap_or_else(|| abort_process())(reply);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if !msg.is_null() {
+        dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+    }
+    if fd >= 0i32 {
+        close(fd);
+    }
+    return ret;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_ScreensaverInhibit(bool inhibit) -> bool {
+    static mut interface_unavailable: bool = false;
+    let default_inhibit_reason: *const c_char = c"Playing a game".as_ptr();
+    if interface_unavailable {
+        return false;
+    }
+    if inhibit as c_int != 0
+        && (screensaver_cookie != 0u32 || !{ inhibit_handle }.is_null())
+        || !inhibit && (screensaver_cookie == 0u32 && { inhibit_handle }.is_null())
+    {
+        return true;
+    }
+    if { dbus.session_conn }.is_null() {
+        return false;
+    }
+    if SDL_GetSandbox_REAL() as c_uint != SDL_SANDBOX_NONE as c_int as c_uint {
+        let bus_name: *const c_char = c"org.freedesktop.portal.Desktop".as_ptr();
+        let path: *const c_char = c"/org/freedesktop/portal/desktop".as_ptr();
+        let interface: *const c_char = c"org.freedesktop.portal.Inhibit".as_ptr();
+        let mut window: *const c_char = c"".as_ptr();
+        static mut INHIBIT_IDLE: c_uint = 8u32;
+        let mut iterInit: DBusMessageIter = DBusMessageIter {
+            dummy1: core::ptr::null_mut::<c_void>(),
+            dummy2: core::ptr::null_mut::<c_void>(),
+            dummy3: 0,
+            dummy4: 0,
+            dummy5: 0,
+            dummy6: 0,
+            dummy7: 0,
+            dummy8: 0,
+            dummy9: 0,
+            dummy10: 0,
+            dummy11: 0,
+            pad1: 0,
+            pad2: core::ptr::null_mut::<c_void>(),
+            pad3: core::ptr::null_mut::<c_void>(),
+        };
+        if inhibit {
+            let mut msg: *mut DBusMessage = core::ptr::null_mut::<DBusMessage>();
+            let mut result: bool = false;
+            let key: *const c_char = c"reason".as_ptr();
+            let mut reply_path: *const c_char = core::ptr::null::<c_char>();
+            let mut reason: *const c_char = SDL_GetHint_REAL(
+                SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME.as_ptr(),
+            );
+            if reason.is_null() || *reason.offset(0i32 as isize) == 0 {
+                reason = default_inhibit_reason;
+            }
+            msg = dbus
+                .message_new_method_call
+                .unwrap_or_else(|| abort_process())(
+                bus_name,
+                path,
+                interface,
+                c"Inhibit".as_ptr(),
+            );
+            if msg.is_null() {
+                return false;
+            }
+            if dbus
+                .message_append_args
+                .unwrap_or_else(|| abort_process())(
+                msg,
+                DBUS_TYPE_STRING,
+                &raw mut window,
+                DBUS_TYPE_UINT32,
+                &raw const INHIBIT_IDLE,
+                DBUS_TYPE_INVALID,
+            ) == 0
+            {
+                dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+                return false;
+            }
+            dbus
+                .message_iter_init_append
+                .unwrap_or_else(|| abort_process())(msg, &raw mut iterInit);
+            if !SDL_DBus_AppendDictWithKeyValue(&raw mut iterInit, key, reason) {
+                dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+                return false;
+            }
+            let mut reply: *mut DBusMessage = core::ptr::null_mut::<DBusMessage>();
+            if SDL_DBus_CallWithBasicReply(
+                dbus.session_conn,
+                &raw mut reply,
+                msg,
+                DBUS_TYPE_OBJECT_PATH,
+                &raw mut reply_path as *mut c_void,
+            ) {
+                inhibit_handle = SDL_strdup_REAL(reply_path);
+                result = true;
+            } else {
+                interface_unavailable = true;
+            }
+            SDL_DBus_FreeReply(&raw mut reply);
+            dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+            return result;
+        } else {
+            if !SDL_DBus_CallVoidMethod(
+                bus_name,
+                inhibit_handle,
+                c"org.freedesktop.portal.Request".as_ptr(),
+                c"Close".as_ptr(),
+                DBUS_TYPE_INVALID,
+            ) {
+                return false;
+            }
+            SDL_free_REAL(inhibit_handle as *mut c_void);
+            inhibit_handle = core::ptr::null_mut::<c_char>();
+        }
+    } else {
+        let bus_name_0: *const c_char = c"org.freedesktop.ScreenSaver".as_ptr();
+        let path_0: *const c_char = c"/org/freedesktop/ScreenSaver".as_ptr();
+        let interface_0: *const c_char = c"org.freedesktop.ScreenSaver".as_ptr();
+        if inhibit {
+            let mut app: *const c_char = SDL_GetAppMetadataProperty_REAL(
+                SDL_PROP_APP_METADATA_NAME_STRING.as_ptr(),
+            );
+            let mut reason_0: *const c_char = SDL_GetHint_REAL(
+                SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME.as_ptr(),
+            );
+            if reason_0.is_null() || *reason_0.offset(0i32 as isize) == 0 {
+                reason_0 = default_inhibit_reason;
+            }
+            if !SDL_DBus_CallMethod(
+                core::ptr::null_mut::<*mut DBusMessage>(),
+                bus_name_0,
+                path_0,
+                interface_0,
+                c"Inhibit".as_ptr(),
+                DBUS_TYPE_STRING,
+                &raw mut app,
+                DBUS_TYPE_STRING,
+                &raw mut reason_0,
+                DBUS_TYPE_INVALID,
+                DBUS_TYPE_UINT32,
+                &raw mut screensaver_cookie,
+                DBUS_TYPE_INVALID,
+            ) {
+                interface_unavailable = true;
+                return false;
+            }
+            return screensaver_cookie != 0u32;
+        } else {
+            if !SDL_DBus_CallVoidMethod(
+                bus_name_0,
+                path_0,
+                interface_0,
+                c"UnInhibit".as_ptr(),
+                DBUS_TYPE_UINT32,
+                &raw mut screensaver_cookie,
+                DBUS_TYPE_INVALID,
+            ) {
+                return false;
+            }
+            screensaver_cookie = 0u32;
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_PumpEvents() {
+    if !{ dbus.session_conn }.is_null() {
+        dbus
+            .connection_read_write
+            .unwrap_or_else(|| abort_process())(dbus.session_conn, 0i32);
+        while dbus
+            .connection_dispatch
+            .unwrap_or_else(|| abort_process())(dbus.session_conn) as c_uint
+            == DBUS_DISPATCH_DATA_REMAINS as c_int as c_uint
+        {
+            SDL_DelayNS_REAL((10i32 as int).wrapping_mul(SDL_NS_PER_US as int));
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_GetLocalMachineId() -> *mut c_char {
+    let mut err: DBusError = DBusError {
+        name: core::ptr::null::<c_char>(),
+        message: core::ptr::null::<c_char>(),
+        dummy1_dummy2_dummy3_dummy4_dummy5: [0; 1],
+        c2rust_padding: [0; 7],
+        padding1: core::ptr::null_mut::<c_void>(),
+    };
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    dbus.error_init.unwrap_or_else(|| abort_process())(&raw mut err);
+    if is_some({ dbus.try_get_local_machine_id }) {
+        result = dbus
+            .try_get_local_machine_id
+            .unwrap_or_else(|| abort_process())(&raw mut err);
+    } else {
+        result = dbus.get_local_machine_id.unwrap_or_else(|| abort_process())();
+    }
+    if !result.is_null() {
+        return result;
+    }
+    if dbus.error_is_set.unwrap_or_else(|| abort_process())(&raw mut err) != 0 {
+        SDL_SetError_REAL(c"%s: %s".as_ptr(), err.name, err.message);
+        dbus.error_free.unwrap_or_else(|| abort_process())(&raw mut err);
+    } else {
+        SDL_SetError_REAL(c"Error getting D-Bus machine ID".as_ptr());
+    }
+    return core::ptr::null_mut::<c_char>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_DocumentsPortalRetrieveFiles(
+    mut *const c_char key,
+    *mut c_int path_count,
+) -> *mut *mut c_char {
+    let mut err: DBusError = DBusError {
+        name: core::ptr::null::<c_char>(),
+        message: core::ptr::null::<c_char>(),
+        dummy1_dummy2_dummy3_dummy4_dummy5: [0; 1],
+        c2rust_padding: [0; 7],
+        padding1: core::ptr::null_mut::<c_void>(),
+    };
+    let mut iter: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    let mut iterDict: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    let mut paths: *mut *mut c_char = core::ptr::null_mut::<*mut c_char>();
+    let mut reply: *mut DBusMessage = core::ptr::null_mut::<DBusMessage>();
+    let msg: *mut DBusMessage = dbus
+        .message_new_method_call
+        .unwrap_or_else(|| abort_process())(
+        c"org.freedesktop.portal.Documents".as_ptr(),
+        c"/org/freedesktop/portal/documents".as_ptr(),
+        c"org.freedesktop.portal.FileTransfer".as_ptr(),
+        c"RetrieveFiles".as_ptr(),
+    );
+    if SDL_DBus_GetContext().is_null() || { dbus.session_conn }.is_null() {
+        return core::ptr::null_mut::<*mut c_char>();
+    }
+    dbus.error_init.unwrap_or_else(|| abort_process())(&raw mut err);
+    if dbus
+        .message_append_args
+        .unwrap_or_else(|| abort_process())(
+        msg,
+        DBUS_TYPE_STRING,
+        &raw mut key,
+        DBUS_TYPE_INVALID,
+    ) == 0
+    {
+        SDL_OutOfMemory_REAL();
+        dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+    } else {
+        dbus
+            .message_iter_init_append
+            .unwrap_or_else(|| abort_process())(msg, &raw mut iter);
+        if dbus
+            .message_iter_open_container
+            .unwrap_or_else(|| abort_process())(
+            &raw mut iter,
+            DBUS_TYPE_ARRAY,
+            c"{sv}".as_ptr(),
+            &raw mut iterDict,
+        ) == 0
+            || dbus
+                .message_iter_close_container
+                .unwrap_or_else(|| abort_process())(&raw mut iter, &raw mut iterDict)
+                == 0
+        {
+            SDL_OutOfMemory_REAL();
+            dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+        } else {
+            reply = dbus
+                .connection_send_with_reply_and_block
+                .unwrap_or_else(|| abort_process())(
+                dbus.session_conn,
+                msg,
+                DBUS_TIMEOUT_USE_DEFAULT,
+                &raw mut err,
+            );
+            dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+            if !reply.is_null() {
+                dbus
+                    .message_get_args
+                    .unwrap_or_else(|| abort_process())(
+                    reply,
+                    &raw mut err,
+                    DBUS_TYPE_ARRAY,
+                    DBUS_TYPE_STRING,
+                    &raw mut paths,
+                    path_count,
+                    DBUS_TYPE_INVALID,
+                );
+                dbus.message_unref.unwrap_or_else(|| abort_process())(reply);
+            }
+            if !paths.is_null() {
+                return paths;
+            }
+        }
+    }
+    if dbus.error_is_set.unwrap_or_else(|| abort_process())(&raw mut err) != 0 {
+        SDL_SetError_REAL(c"%s: %s".as_ptr(), err.name, err.message);
+        dbus.error_free.unwrap_or_else(|| abort_process())(&raw mut err);
+    } else {
+        SDL_SetError_REAL(
+            b"Error retrieving paths for documents portal \"%s\"\0" as *const u8
+                as *const c_char,
+            key,
+        );
+    }
+    return core::ptr::null_mut::<*mut c_char>();
+}
+unsafe extern "C" fn SDL_DBus_CameraPortalMessageHandler(
+    *mut DBusConnection conn,
+    *mut DBusMessage msg,
+    *mut c_void v,
+) -> DBusHandlerResult {
+    let mut data: *mut SDL_DBus_CameraPortalMessageHandlerData = v
+        as *mut SDL_DBus_CameraPortalMessageHandlerData;
+    let mut name: *const c_char = core::ptr::null::<c_char>();
+    let mut old: *const c_char = core::ptr::null::<c_char>();
+    let mut new: *const c_char = core::ptr::null::<c_char>();
+    if dbus
+        .message_is_signal
+        .unwrap_or_else(|| abort_process())(
+        msg,
+        c"org.freedesktop.DBus".as_ptr(),
+        c"NameOwnerChanged".as_ptr(),
+    ) != 0
+    {
+        if dbus
+            .message_get_args
+            .unwrap_or_else(|| abort_process())(
+            msg,
+            (*data).err,
+            DBUS_TYPE_STRING,
+            &raw mut name,
+            DBUS_TYPE_STRING,
+            &raw mut old,
+            DBUS_TYPE_STRING,
+            &raw mut new,
+            DBUS_TYPE_INVALID,
+        ) == 0
+        {
+            (*data).done = true;
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+        if SDL_strcmp_REAL(name, c"org.freedesktop.portal.Desktop".as_ptr()) != 0i32
+            || SDL_strcmp_REAL(new, c"".as_ptr()) != 0i32
+        {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+        (*data).done = true;
+        (*data).response = -(1i32) as u32;
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    if dbus.message_has_path.unwrap_or_else(|| abort_process())(msg, (*data).path)
+        == 0
+        || dbus
+            .message_is_signal
+            .unwrap_or_else(|| abort_process())(
+            msg,
+            c"org.freedesktop.portal.Request".as_ptr(),
+            c"Response".as_ptr(),
+        ) == 0
+    {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+    dbus
+        .message_get_args
+        .unwrap_or_else(|| abort_process())(
+        msg,
+        (*data).err,
+        DBUS_TYPE_UINT32,
+        &raw mut (*data).response,
+        DBUS_TYPE_INVALID,
+    );
+    (*data).done = true;
+    return DBUS_HANDLER_RESULT_HANDLED;
+}
+pub const SIGNAL_NAMEOWNERCHANGED: [c_char; 189] = unsafe {
+    core::mem::transmute::<
+        [u8; 189],
+        [c_char; 189],
+    >(
+        *b"type='signal',        sender='org.freedesktop.DBus',        interface='org.freedesktop.DBus',        member='NameOwnerChanged',        arg0='org.freedesktop.portal.Desktop',        arg2=''\0",
+    )
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DBus_CameraPortalRequestAccess() -> c_int {
+    let mut data: SDL_DBus_CameraPortalMessageHandlerData = SDL_DBus_CameraPortalMessageHandlerData {
+        response: 0,
+        path: core::ptr::null_mut::<c_char>(),
+        err: core::ptr::null_mut::<DBusError>(),
+        done: false,
+    };
+    let mut err: DBusError = DBusError {
+        name: core::ptr::null::<c_char>(),
+        message: core::ptr::null::<c_char>(),
+        dummy1_dummy2_dummy3_dummy4_dummy5: [0; 1],
+        c2rust_padding: [0; 7],
+        padding1: core::ptr::null_mut::<c_void>(),
+    };
+    let mut iter: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    let mut iterDict: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    let mut reply: *mut DBusMessage = core::ptr::null_mut::<DBusMessage>();
+    let mut msg: *mut DBusMessage = core::ptr::null_mut::<DBusMessage>();
+    let mut fd: c_int = 0;
+    if SDL_GetSandbox_REAL() as c_uint == SDL_SANDBOX_NONE as c_int as c_uint {
+        return -(2i32);
+    }
+    if SDL_DBus_GetContext().is_null() {
+        return -(2i32);
+    }
+    dbus.error_init.unwrap_or_else(|| abort_process())(&raw mut err);
+    msg = dbus
+        .message_new_method_call
+        .unwrap_or_else(|| abort_process())(
+        c"org.freedesktop.portal.Desktop".as_ptr(),
+        c"/org/freedesktop/portal/desktop".as_ptr(),
+        c"org.freedesktop.portal.Camera".as_ptr(),
+        c"AccessCamera".as_ptr(),
+    );
+    dbus
+        .message_iter_init_append
+        .unwrap_or_else(|| abort_process())(msg, &raw mut iter);
+    if dbus
+        .message_iter_open_container
+        .unwrap_or_else(|| abort_process())(
+        &raw mut iter,
+        DBUS_TYPE_ARRAY,
+        c"{sv}".as_ptr(),
+        &raw mut iterDict,
+    ) == 0
+        || dbus
+            .message_iter_close_container
+            .unwrap_or_else(|| abort_process())(&raw mut iter, &raw mut iterDict)
+            == 0
+    {
+        SDL_OutOfMemory_REAL();
+        dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+    } else {
+        reply = dbus
+            .connection_send_with_reply_and_block
+            .unwrap_or_else(|| abort_process())(
+            dbus.session_conn,
+            msg,
+            DBUS_TIMEOUT_USE_DEFAULT,
+            &raw mut err,
+        );
+        dbus.message_unref.unwrap_or_else(|| abort_process())(msg);
+        if !reply.is_null() {
+            dbus
+                .message_get_args
+                .unwrap_or_else(|| abort_process())(
+                reply,
+                &raw mut err,
+                DBUS_TYPE_OBJECT_PATH,
+                &raw mut data.path,
+                DBUS_TYPE_INVALID,
+            );
+            if dbus.error_is_set.unwrap_or_else(|| abort_process())(&raw mut err)
+                != 0
+            {
+                dbus.message_unref.unwrap_or_else(|| abort_process())(reply);
+            } else {
+                data.path = SDL_strdup_REAL(data.path);
+                if data.path.is_null() {
+                    dbus.message_unref.unwrap_or_else(|| abort_process())(reply);
+                    SDL_OutOfMemory_REAL();
+                } else {
+                    dbus.message_unref.unwrap_or_else(|| abort_process())(reply);
+                    dbus
+                        .bus_add_match
+                        .unwrap_or_else(|| abort_process())(
+                        dbus.session_conn,
+                        SIGNAL_NAMEOWNERCHANGED.as_ptr(),
+                        &raw mut err,
+                    );
+                    if dbus
+                        .error_is_set
+                        .unwrap_or_else(|| abort_process())(&raw mut err) != 0
+                    {
+                        SDL_free_REAL(data.path as *mut c_void);
+                    } else {
+                        data.err = &raw mut err;
+                        data.done = false;
+                        if dbus
+                            .connection_add_filter
+                            .unwrap_or_else(|| abort_process())(
+                            dbus.session_conn,
+                            some(
+                                SDL_DBus_CameraPortalMessageHandler
+                                    as unsafe extern "C" fn(
+                                        *mut DBusConnection,
+                                        *mut DBusMessage,
+                                        *mut c_void,
+                                    ) -> DBusHandlerResult,
+                            ),
+                            &raw mut data as *mut c_void,
+                            none(),
+                        ) == 0
+                        {
+                            SDL_free_REAL(data.path as *mut c_void);
+                            SDL_OutOfMemory_REAL();
+                        } else {
+                            while !data.done
+                                && dbus
+                                    .connection_read_write_dispatch
+                                    .unwrap_or_else(|| abort_process())(
+                                    dbus.session_conn,
+                                    -(1i32),
+                                ) != 0
+                            {}
+                            dbus
+                                .bus_remove_match
+                                .unwrap_or_else(|| abort_process())(
+                                dbus.session_conn,
+                                SIGNAL_NAMEOWNERCHANGED.as_ptr(),
+                                &raw mut err,
+                            );
+                            if dbus
+                                .error_is_set
+                                .unwrap_or_else(|| abort_process())(&raw mut err) != 0
+                            {
+                                SDL_free_REAL(data.path as *mut c_void);
+                            } else {
+                                dbus
+                                    .connection_remove_filter
+                                    .unwrap_or_else(|| abort_process())(
+                                    dbus.session_conn,
+                                    some(
+                                        SDL_DBus_CameraPortalMessageHandler
+                                            as unsafe extern "C" fn(
+                                                *mut DBusConnection,
+                                                *mut DBusMessage,
+                                                *mut c_void,
+                                            ) -> DBusHandlerResult,
+                                    ),
+                                    &raw mut data as *mut c_void,
+                                );
+                                SDL_free_REAL(data.path as *mut c_void);
+                                if data.done {
+                                    if !(dbus
+                                        .error_is_set
+                                        .unwrap_or_else(|| abort_process())(&raw mut err) != 0)
+                                    {
+                                        if data.response == 1u32 || data.response == 2u32 {
+                                            return -(2i32)
+                                        } else if !(data.response != 0u32) {
+                                            msg = dbus
+                                                .message_new_method_call
+                                                .unwrap_or_else(|| abort_process())(
+                                                c"org.freedesktop.portal.Desktop".as_ptr(),
+                                                c"/org/freedesktop/portal/desktop".as_ptr(),
+                                                c"org.freedesktop.portal.Camera".as_ptr(),
+                                                c"OpenPipeWireRemote".as_ptr(),
+                                            );
+                                            dbus
+                                                .message_iter_init_append
+                                                .unwrap_or_else(|| abort_process())(msg, &raw mut iter);
+                                            if dbus
+                                                .message_iter_open_container
+                                                .unwrap_or_else(|| abort_process())(
+                                                &raw mut iter,
+                                                DBUS_TYPE_ARRAY,
+                                                c"{sv}".as_ptr(),
+                                                &raw mut iterDict,
+                                            ) == 0
+                                                || dbus
+                                                    .message_iter_close_container
+                                                    .unwrap_or_else(|| abort_process())(
+                                                    &raw mut iter,
+                                                    &raw mut iterDict,
+                                                ) == 0
+                                            {
+                                                SDL_OutOfMemory_REAL();
+                                                dbus
+                                                    .message_unref
+                                                    .unwrap_or_else(|| abort_process())(msg);
+                                            } else {
+                                                reply = dbus
+                                                    .connection_send_with_reply_and_block
+                                                    .unwrap_or_else(|| abort_process())(
+                                                    dbus.session_conn,
+                                                    msg,
+                                                    DBUS_TIMEOUT_USE_DEFAULT,
+                                                    &raw mut err,
+                                                );
+                                                dbus
+                                                    .message_unref
+                                                    .unwrap_or_else(|| abort_process())(msg);
+                                                if !reply.is_null() {
+                                                    dbus
+                                                        .message_get_args
+                                                        .unwrap_or_else(|| abort_process())(
+                                                        reply,
+                                                        &raw mut err,
+                                                        DBUS_TYPE_UNIX_FD,
+                                                        &raw mut fd,
+                                                        DBUS_TYPE_INVALID,
+                                                    );
+                                                    dbus
+                                                        .message_unref
+                                                        .unwrap_or_else(|| abort_process())(reply);
+                                                    if !(dbus
+                                                        .error_is_set
+                                                        .unwrap_or_else(|| abort_process())(&raw mut err) != 0)
+                                                    {
+                                                        return fd;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if dbus
+            .error_has_name
+            .unwrap_or_else(|| abort_process())(
+            &raw mut err,
+            DBUS_ERROR_NAME_HAS_NO_OWNER.as_ptr(),
+        ) != 0
+        {
+            return -(2i32)
+        }
+    }
+    if dbus.error_is_set.unwrap_or_else(|| abort_process())(&raw mut err) != 0 {
+        if dbus
+            .error_has_name
+            .unwrap_or_else(|| abort_process())(
+            &raw mut err,
+            DBUS_ERROR_NO_MEMORY.as_ptr(),
+        ) != 0
+        {
+            SDL_OutOfMemory_REAL();
+        }
+        SDL_SetError_REAL(c"%s: %s".as_ptr(), err.name, err.message);
+        dbus.error_free.unwrap_or_else(|| abort_process())(&raw mut err);
+    } else {
+        SDL_SetError_REAL(c"Error requesting access for the camera".as_ptr());
+    }
+    return -(1i32);
+}
+pub const O_RDWR: c_int = 0o2i32;
+pub const O_CLOEXEC: c_int = __O_CLOEXEC;
+pub const SDL_ELF_NOTE_DLOPEN_VENDOR: [c_char; 4] = unsafe {
+    core::mem::transmute::<[u8; 4], [c_char; 4]>(*b"FDO\0")
+};
+pub const SDL_ELF_NOTE_DLOPEN_TYPE: c_uint = 0x407c0c0au32;
+pub const DBUS_TYPE_STRING_AS_STRING: [c_char; 2] = unsafe {
+    core::mem::transmute::<[u8; 2], [c_char; 2]>(*b"s\0")
+};
+pub const DBUS_TYPE_UNIX_FD: c_int = 'h' as i32;
+pub const DBUS_TYPE_DICT_ENTRY: c_int = 'e' as i32;
+pub const DBUS_ERROR_NO_MEMORY: [c_char; 36] = unsafe {
+    core::mem::transmute::<
+        [u8; 36],
+        [c_char; 36],
+    >(*b"org.freedesktop.DBus.Error.NoMemory\0")
+};
+pub const DBUS_ERROR_NAME_HAS_NO_OWNER: [c_char; 42] = unsafe {
+    core::mem::transmute::<
+        [u8; 42],
+        [c_char; 42],
+    >(*b"org.freedesktop.DBus.Error.NameHasNoOwner\0")
+};
+pub const __O_CLOEXEC: c_int = 0o2000000i32;
+unsafe extern "C" {
+    fn SDL_DBus_CallMethodOnConnection(
+        *mut DBusConnection conn,
+        *mut *mut DBusMessage save_reply,
+        *const c_char node,
+        *const c_char path,
+        *const c_char interface,
+        *const c_char method,
+        ...
+    ) -> bool;
+    fn SDL_DBus_CallMethod(
+        *mut *mut DBusMessage save_reply,
+        *const c_char node,
+        *const c_char path,
+        *const c_char interface,
+        *const c_char method,
+        ...
+    ) -> bool;
+    fn SDL_DBus_CallVoidMethodOnConnection(
+        *mut DBusConnection conn,
+        *const c_char node,
+        *const c_char path,
+        *const c_char interface,
+        *const c_char method,
+        ...
+    ) -> bool;
+    fn SDL_DBus_CallVoidMethod(
+        *const c_char node,
+        *const c_char path,
+        *const c_char interface,
+        *const c_char method,
+        ...
+    ) -> bool;
+    fn RustV_NextInt(*mut SdlVaList values) -> c_int;
+    fn RustV_NextPointer(*mut SdlVaList values) -> *mut c_void;
+}

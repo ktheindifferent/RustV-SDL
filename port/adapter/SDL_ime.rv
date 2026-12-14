@@ -1,0 +1,168 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/linux/SDL_ime.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_IBus_Init() -> bool;
+    fn SDL_IBus_Quit();
+    fn SDL_IBus_SetFocus(bool focused);
+    fn SDL_IBus_Reset();
+    fn SDL_IBus_ProcessKeyEvent(u32 keysym, u32 keycode, bool down) -> bool;
+    fn SDL_IBus_UpdateTextInputArea(*mut SDL_Window window);
+    fn SDL_IBus_PumpEvents();
+    fn SDL_Fcitx_Init() -> bool;
+    fn SDL_Fcitx_Quit();
+    fn SDL_Fcitx_SetFocus(bool focused);
+    fn SDL_Fcitx_Reset();
+    fn SDL_Fcitx_ProcessKeyEvent(u32 keysym, u32 keycode, bool down) -> bool;
+    fn SDL_Fcitx_UpdateTextInputArea(*mut SDL_Window window);
+    fn SDL_Fcitx_PumpEvents();
+}
+pub type SDL_IME_PumpEvents_t = option<unsafe extern "C" fn()>;
+pub type SDL_IME_UpdateTextInputArea_t = option<unsafe extern "C" fn(*mut SDL_Window)>;
+pub type SDL_IME_ProcessKeyEvent_t = option<
+    unsafe extern "C" fn(u32, u32, bool) -> bool,
+>;
+pub type SDL_IME_Reset_t = option<unsafe extern "C" fn()>;
+pub type SDL_IME_SetFocus_t = option<unsafe extern "C" fn(bool)>;
+pub type SDL_IME_Quit_t = option<unsafe extern "C" fn()>;
+pub type SDL_IME_Init_t = option<unsafe extern "C" fn() -> bool>;
+static mut SDL_IME_Init_Real: SDL_IME_Init_t = none();
+static mut SDL_IME_Quit_Real: SDL_IME_Quit_t = none();
+static mut SDL_IME_SetFocus_Real: SDL_IME_SetFocus_t = none();
+static mut SDL_IME_Reset_Real: SDL_IME_Reset_t = none();
+static mut SDL_IME_ProcessKeyEvent_Real: SDL_IME_ProcessKeyEvent_t = none();
+static mut SDL_IME_UpdateTextInputArea_Real: SDL_IME_UpdateTextInputArea_t = none();
+static mut SDL_IME_PumpEvents_Real: SDL_IME_PumpEvents_t = none();
+unsafe extern "C" fn InitIME() {
+    static mut inited: bool = false;
+    let im_module: *const c_char = SDL_getenv_REAL(c"SDL_IM_MODULE".as_ptr());
+    let xmodifiers: *const c_char = SDL_getenv_REAL(c"XMODIFIERS".as_ptr());
+    if inited as c_int == true_0 {
+        return;
+    }
+    inited = true;
+    if is_none({ SDL_IME_Init_Real })
+        && (!im_module.is_null() && SDL_strcmp_REAL(im_module, c"fcitx".as_ptr()) == 0i32
+            || im_module.is_null() && !xmodifiers.is_null()
+                && !SDL_strstr_REAL(xmodifiers, c"@im=fcitx".as_ptr()).is_null())
+    {
+        SDL_IME_Init_Real = some(SDL_Fcitx_Init as unsafe extern "C" fn() -> bool)
+            as SDL_IME_Init_t;
+        SDL_IME_Quit_Real = some(SDL_Fcitx_Quit as unsafe extern "C" fn())
+            as SDL_IME_Quit_t;
+        SDL_IME_SetFocus_Real = some(SDL_Fcitx_SetFocus as unsafe extern "C" fn(bool))
+            as SDL_IME_SetFocus_t;
+        SDL_IME_Reset_Real = some(SDL_Fcitx_Reset as unsafe extern "C" fn())
+            as SDL_IME_Reset_t;
+        SDL_IME_ProcessKeyEvent_Real = some(
+            SDL_Fcitx_ProcessKeyEvent as unsafe extern "C" fn(u32, u32, bool) -> bool,
+        ) as SDL_IME_ProcessKeyEvent_t;
+        SDL_IME_UpdateTextInputArea_Real = some(
+            SDL_Fcitx_UpdateTextInputArea as unsafe extern "C" fn(*mut SDL_Window),
+        ) as SDL_IME_UpdateTextInputArea_t;
+        SDL_IME_PumpEvents_Real = some(SDL_Fcitx_PumpEvents as unsafe extern "C" fn())
+            as SDL_IME_PumpEvents_t;
+    }
+    if is_none({ SDL_IME_Init_Real }) {
+        SDL_IME_Init_Real = some(SDL_IBus_Init as unsafe extern "C" fn() -> bool)
+            as SDL_IME_Init_t;
+        SDL_IME_Quit_Real = some(SDL_IBus_Quit as unsafe extern "C" fn())
+            as SDL_IME_Quit_t;
+        SDL_IME_SetFocus_Real = some(SDL_IBus_SetFocus as unsafe extern "C" fn(bool))
+            as SDL_IME_SetFocus_t;
+        SDL_IME_Reset_Real = some(SDL_IBus_Reset as unsafe extern "C" fn())
+            as SDL_IME_Reset_t;
+        SDL_IME_ProcessKeyEvent_Real = some(
+            SDL_IBus_ProcessKeyEvent as unsafe extern "C" fn(u32, u32, bool) -> bool,
+        ) as SDL_IME_ProcessKeyEvent_t;
+        SDL_IME_UpdateTextInputArea_Real = some(
+            SDL_IBus_UpdateTextInputArea as unsafe extern "C" fn(*mut SDL_Window),
+        ) as SDL_IME_UpdateTextInputArea_t;
+        SDL_IME_PumpEvents_Real = some(SDL_IBus_PumpEvents as unsafe extern "C" fn())
+            as SDL_IME_PumpEvents_t;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IME_Init() -> bool {
+    InitIME();
+    if is_some({ SDL_IME_Init_Real }) {
+        if SDL_IME_Init_Real.unwrap_or_else(|| abort_process())() {
+            return true;
+        }
+        SDL_IME_Init_Real = none();
+        SDL_IME_Quit_Real = none();
+        SDL_IME_SetFocus_Real = none();
+        SDL_IME_Reset_Real = none();
+        SDL_IME_ProcessKeyEvent_Real = none();
+        SDL_IME_UpdateTextInputArea_Real = none();
+        SDL_IME_PumpEvents_Real = none();
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IME_Quit() {
+    if is_some({ SDL_IME_Quit_Real }) {
+        SDL_IME_Quit_Real.unwrap_or_else(|| abort_process())();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IME_SetFocus(bool focused) {
+    if is_some({ SDL_IME_SetFocus_Real }) {
+        SDL_IME_SetFocus_Real.unwrap_or_else(|| abort_process())(focused);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IME_Reset() {
+    if is_some({ SDL_IME_Reset_Real }) {
+        SDL_IME_Reset_Real.unwrap_or_else(|| abort_process())();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IME_ProcessKeyEvent(
+    u32 keysym,
+    u32 keycode,
+    bool down,
+) -> bool {
+    if is_some({ SDL_IME_ProcessKeyEvent_Real }) {
+        return SDL_IME_ProcessKeyEvent_Real
+            .unwrap_or_else(|| abort_process())(keysym, keycode, down);
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IME_UpdateTextInputArea(*mut SDL_Window window) {
+    if is_some({ SDL_IME_UpdateTextInputArea_Real }) {
+        SDL_IME_UpdateTextInputArea_Real.unwrap_or_else(|| abort_process())(window);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IME_PumpEvents() {
+    if is_some({ SDL_IME_PumpEvents_Real }) {
+        SDL_IME_PumpEvents_Real.unwrap_or_else(|| abort_process())();
+    }
+}

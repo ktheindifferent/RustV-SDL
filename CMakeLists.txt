@@ -18,6 +18,12 @@ if(SDL_TESTS AND TARGET SDL3-static)
         target_link_libraries(rustv-sdl-native-abi PRIVATE SDL3::SDL3-static)
         add_test(NAME native-abi COMMAND rustv-sdl-native-abi)
     endif()
+    # Run explicitly on hosts with a Vulkan driver. The default CTest suite
+    # must also work on headless builders without graphics support.
+    if(TARGET rustv_sdl_vulkan)
+        add_executable(rustv-sdl-gpu tests/gpu.c)
+        target_link_libraries(rustv-sdl-gpu PRIVATE SDL3::SDL3-static)
+    endif()
     if(TARGET rustv_sdl_platform)
         add_executable(rustv-sdl-platform tests/platform.c)
         target_link_libraries(rustv-sdl-platform PRIVATE SDL3::SDL3-static)

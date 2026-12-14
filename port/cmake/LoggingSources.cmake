@@ -1,0 +1,5 @@
+# The Logging RustV compilation unit provides these SDL implementations.
+rustv_linux_source(SDL_assert.c 8088036bb52238b28a94bb6e86d82eddf945e76063a4a540f191c1660238d496)
+rustv_linux_source(SDL_error.c 70936d6902a9b81bb346f77825a93d2f1b670ea94ce7b9b08ce74f7afb2fd247)
+rustv_linux_source(SDL_log.c 32c1b5ef4704534ea6f4f98a4c2d2fef3c89b76782341fe00725625832e3f40a)
+rustv_linux_bridge(logging)

@@ -12,7 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from audio import compile_probe
-from binding import DESKTOP, RUSTV_OBJECTS, linux_members, overlay_members
+from binding import DESKTOP, RUSTV_OBJECTS, bridge_members, linux_members, overlay_members
 
 
 def symbols(library, *options):
@@ -56,7 +56,17 @@ def check_link(reference, port):
                 raise AssertionError(f"unexpected archive membership for {name}")
             expected.update(old[name])
         supplied = new[member].copy()
-        for bridge in bridges.values():
+        if group == "Streams":
+            # These three routines moved from SDL_audiocvt to the channel mapper.
+            mapper = {"ConvertAudio", "SDL_ChannelMapIsBogus", "SDL_ChannelMapIsDefault"}
+            supplied.update(mapper & new["rv_audio_convert.c.o"])
+        for bridge in set(bridges.values()) | bridge_members(group):
+            # The record layout contracts for these two groups must have
+            # no runtime implementation. Every other bridge passes varargs.
+            if group in ("Streams", "Surface"):
+                if new[bridge]:
+                    raise AssertionError(f"unexpected C implementation in {bridge}")
+                continue
             if not new[bridge]:
                 raise AssertionError(f"missing ABI bridge {bridge}")
             supplied.update(new[bridge])
@@ -67,7 +77,18 @@ def check_link(reference, port):
 
     platform = check_group("Linux", "rustv_platform.o")
     math_count = check_group("Math", "rustv_math.o")
-    extra = {"Video": ("RustV_RenderDebugTextV", "RustV_NextString")}
+    extra = {
+        "Video": ("RustV_RenderDebugTextV", "RustV_NextString"),
+        "PipeWire": ("RustV_PodAdd", "RustV_PodGet"),
+        "Io": tuple("RustV_v_SDL_" + name for name in
+                    ("IOprintf", "asprintf", "snprintf", "sscanf", "swprintf")),
+        "Logging": ("RustV_v_debug_print", "RustV_debug_print", "RustV_v_SDL_SetError",
+                    *("RustV_v_SDL_Log" + suffix for suffix in
+                      ("", "Critical", "Debug", "Error", "Info", "Message", "Trace", "Verbose", "Warn"))),
+        "DBus": ("RustV_NextInt", "RustV_NextPointer",
+                 *("RustV_v_SDL_DBus_Call" + name for name in
+                   ("Method", "MethodOnConnection", "VoidMethod", "VoidMethodOnConnection"))),
+    }
     desktop = sum(check_group(group, f"rustv_{group.lower()}.o", extra.get(group, ()))
                   for group in DESKTOP)
     for line in symbols(port / "libSDL3.a", "-A", "-u"):
@@ -153,6 +174,41 @@ def compare_fallback_math(reference, port):
     print("Matched all 728,024 fallback math values bit for bit")
 
 
+def compare_desktop(reference, port):
+    with TemporaryDirectory() as temp:
+        def capture(path):
+            binary = compile_probe(path, Path(temp) / "desktop", "desktop.c")
+            env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
+            env.pop("SDL_DYNAMIC_API", None)
+            env.pop("SDL_CPU_FEATURE_MASK", None)
+            data = subprocess.check_output([binary], env=env, timeout=30)
+            for mask in ("-all", "-avx,-avx2,-avx512f", "-sse,-sse2,-sse3,-sse41,-sse42", "-all,+sse2"):
+                env["SDL_CPU_FEATURE_MASK"] = mask
+                data += subprocess.check_output([binary, "--cpu"], env=env, timeout=15)
+            return data.splitlines()
+
+        old, new = capture(reference), capture(port)
+        if len(old) != 17 or len(new) != len(old):
+            raise AssertionError("incomplete CPU or PNG transcript")
+        for original, current in zip(old, new):
+            if original != current:
+                raise AssertionError(f"desktop expected {original!r}, got {current!r}")
+        print("Matched five CPU masks and 12 PNG streams through both loader APIs")
+
+
+def compare_variadic(reference, port):
+    with TemporaryDirectory() as temp:
+        probe = Path(temp) / "variadic"
+        env = dict(os.environ, SDL_RENDER_DRIVER="software", SDL_VIDEO_DRIVER="dummy",
+                   SDL_AUDIO_DRIVER="dummy")
+        env.pop("SDL_DYNAMIC_API", None)
+        old, new = (subprocess.check_output([compile_probe(path, probe, "variadic.c")],
+                                             env=env, timeout=30) for path in (reference, port))
+        if not old.startswith(b"Debug text ") or old != new:
+            raise AssertionError(f"mismatched formatting results {old!r}, {new!r}")
+        print("Matched formatted I/O, errors, nine log routes and debug text pixels")
+
+
 def compare_wayland_loader(reference, port):
     # Isolate the driver from SDL's real loader so the test controls every
     # missing symbol. Section collection discards unrelated Wayland calls.
@@ -182,6 +238,8 @@ def main():
     args = parser.parse_args()
     check_link(args.reference, args.port)
     compare_wayland_loader(args.reference, args.port)
+    compare_variadic(args.reference, args.port)
+    compare_desktop(args.reference, args.port)
     compare_hash_tables(args.reference, args.port)
     compare_fallback_math(args.reference, args.port)
     compare([c.CDLL(str((path / "libSDL3.so").resolve())) for path in (args.reference, args.port)])

@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from software_records import ROOT, run
+from software_records import ROOT, fallback, run
 
 
 def main():
@@ -25,7 +25,7 @@ def main():
     if args.sanitize:
         # SDL's original hint callbacks ignore parameters, and its timer constants are unsigned.
         flags = ["-Wno-unused-parameter", "-Wno-sign-compare", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
-                 "-I", ROOT / "upstream/src/events", "-I", ROOT / "port/adapter", port / "rustv/RustV_events.c"]
+                 "-I", ROOT / "upstream/src/events", "-I", ROOT / "port/adapter", *fallback(port, "streams", port / "rustv/RustV_events.c")]
         config, = port.glob("include-config-*/build_config/SDL_build_config.h")
         if "#define HAVE_DBUS_DBUS_H 1" in config.read_text():
             flags += shlex.split(subprocess.check_output(["pkg-config", "--cflags", "dbus-1"], text=True))

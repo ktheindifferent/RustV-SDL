@@ -28,13 +28,28 @@ SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy \
   build/port/upstream/test/testautomation --seed RVSDL3414 --filter Render
 ```
 
+## GPU, audio and I/O
+
+[Gpu](../port/adapter/gpu.rv) provides the public GPU API and [Vulkan](../port/adapter/SDL_gpu_vulkan.rv) records commands and manages resources. The Vulkan driver keeps small temporary arrays inline and releases larger allocations through SDL's allocator. Run [the GPU probe](../tests/gpu.c) on a Vulkan-capable host to check offscreen readback, padded rows, fence waits and presentation. Use `--headless` to omit the presentation stage when the chosen SDL video driver supports Vulkan without a window.
+
+```sh
+cmake --build build/port --target rustv-sdl-gpu
+SDL_VIDEO_DRIVER=x11 build/port/rustv-sdl-gpu
+```
+
+The Linux audio drivers are separate RustV compilation units for [ALSA](../port/adapter/alsa.rv), [PulseAudio](../port/adapter/pulse.rv), [sndio](../port/adapter/sndio.rv) and [PipeWire](../port/adapter/pipewire.rv). The PipeWire driver retains the notices for the inline PipeWire and SPA routines. The [image implementation](../port/adapter/SDL_stb.rv) includes SDL's adaptations of stb_image and miniz. The [CPU probe](../port/adapter/SDL_cpuinfo.rv) uses x86-64 intrinsics and honors `SDL_CPU_FEATURE_MASK`.
+
+[Streams](../port/adapter/streams.rv) and [Surface](../port/adapter/surface.rv) replace all the executable code in their earlier partial overlays. Their C translation units verify function types and record layouts at compile time against the real headers. The [C contracts](../port/adapter/rv_contract.h) pair with RustV size, alignment and offset checks. [I/O](../port/adapter/io.rv), [logging](../port/adapter/logging.rv), [D-Bus](../port/adapter/dbus.rv) and rendering retain small C bridges for the variadic calling convention. The tests compare mixed integer and floating-point calls, wide strings, log output and rendered text.
+
 ## Editing the drivers
 
 The files under `port/adapter` are the maintained source. RustV's native profile preserves FFI declarations, representation attributes and unsafe pointer operations. The initial migration used Clang and C2Rust 0.22.1 to translate the selected SDL 3.4.14 Linux code paths, consolidated shared declarations, replaced unsupported stack allocation and signal handling, and converted the result with `rustv1 project translate`. Each module records its upstream source. Original notices, including the XDG and keysym table notices, are preserved. Building this repository requires no C2Rust installation.
 
 The [source list](../port/cmake/LinuxSources.cmake) pins every replaced input by SHA-256. [Linux.cmake](../port/cmake/Linux.cmake) excludes these C files and includes the RustV object in both SDL libraries. It forwards SDL's choices for Wayland, D-Bus, text shaping, system calls and device backends. The RustV module and its original C source change together for each optional group. The released SDK imports the same flat `port/adapter` and `port/cmake` directories. Keep new native modules there and keep `port/src` for portable RustV.
 
-On a different ABI or an unsupported configuration, CMake retains the corresponding upstream drivers. The public dynamic dispatch table, system libraries, platform backends outside the source list and portions of the files listed in [Overlay.cmake](../port/cmake/Overlay.cmake) still use C. Check the build log for `RustV-SDL Linux drivers enabled` to confirm that this target was selected.
+[Inputs.cmake](../port/cmake/Inputs.cmake) translates the backend's dependency list to the RustV sources it used. The next build lowers a changed tree and recompiles the affected subsystems. CMake keeps the other objects when their sources and flags stay the same.
+
+On a different ABI or an unsupported configuration, CMake retains the corresponding upstream drivers. [Overlay.cmake](../port/cmake/Overlay.cmake) provides the fallback implementations. The public dynamic dispatch table, external system libraries and platform backends outside these source lists still use C. Check the build log for `RustV-SDL Linux drivers enabled` and `RustV-SDL Linux subsystems` to see which targets were selected.
 
 ## Verification
 

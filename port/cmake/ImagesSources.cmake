@@ -1,0 +1,4 @@
+# The Images RustV compilation unit provides these SDL implementations.
+rustv_linux_source(video/SDL_stb.c 6da4f5ec26aa755954da266847043a690177dc455ad6f6ef67781f2f8bdd5b74)
+rustv_linux_source(video/stb_image.h 6741ecbd17740f45aa2fac0c9dc82d3079fe28860630a2755fe001827cc06ba5)
+rustv_linux_source(video/miniz.h caedfea041a85a868245f044cb9c17b3d3c69e3d92242e62757f6c120bb2d3fc)

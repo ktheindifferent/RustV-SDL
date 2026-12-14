@@ -1,0 +1,121 @@
+/* System V vararg forwarding through SDL's public API and internal bridges.
+   SPDX-License-Identifier: Zlib */
+#undef NDEBUG
+#include <SDL3/SDL.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+
+/* Use more than six integer and eight floating-point arguments. The callee
+   must correctly consume register arguments and the overflow area. */
+#define FORMAT "%d:%s:%lld:%08x:%d:%d:%d:%s:%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f"
+#define VALUES -71, "text", 8589934595LL, 0xcafeu, 9, 1, 22, "end", \
+    0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5
+static const char expected[] =
+    "-71:text:8589934595:0000cafe:9:1:22:end:0.5/1.5/2.5/3.5/4.5/5.5/6.5/7.5/8.5/9.5";
+static int logs;
+static SDL_LogPriority level;
+
+static void SDLCALL capture(void *user, int category, SDL_LogPriority priority, const char *message)
+{
+    assert(user == &logs);
+    assert(category == SDL_LOG_CATEGORY_APPLICATION);
+    assert(priority == level);
+    assert(strcmp(message, expected) == 0);
+    ++logs;
+}
+
+static void log_messages(void)
+{
+    SDL_LogOutputFunction saved;
+    void *user = NULL;
+    SDL_GetLogOutputFunction(&saved, &user);
+    SDL_SetLogOutputFunction(capture, &logs);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_TRACE);
+    level = SDL_LOG_PRIORITY_INFO;
+    SDL_Log(FORMAT, VALUES);
+    SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION, level, FORMAT, VALUES);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, FORMAT, VALUES);
+    level = SDL_LOG_PRIORITY_TRACE;
+    SDL_LogTrace(SDL_LOG_CATEGORY_APPLICATION, FORMAT, VALUES);
+    level = SDL_LOG_PRIORITY_VERBOSE;
+    SDL_LogVerbose(SDL_LOG_CATEGORY_APPLICATION, FORMAT, VALUES);
+    level = SDL_LOG_PRIORITY_DEBUG;
+    SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, FORMAT, VALUES);
+    level = SDL_LOG_PRIORITY_WARN;
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, FORMAT, VALUES);
+    level = SDL_LOG_PRIORITY_ERROR;
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, FORMAT, VALUES);
+    level = SDL_LOG_PRIORITY_CRITICAL;
+    SDL_LogCritical(SDL_LOG_CATEGORY_APPLICATION, FORMAT, VALUES);
+    SDL_SetLogOutputFunction(saved, user);
+    assert(logs == 9);
+}
+
+static void debug_text(void)
+{
+    SDL_Surface *surface = SDL_CreateSurface(720, 16, SDL_PIXELFORMAT_RGBA32);
+    assert(surface);
+    SDL_Renderer *renderer = SDL_CreateSoftwareRenderer(surface);
+    assert(renderer);
+    const size_t bytes = (size_t)surface->h * surface->pitch;
+    void *pixels = SDL_malloc(bytes);
+    assert(pixels);
+    assert(SDL_SetRenderDrawColor(renderer, 220, 180, 96, 255));
+    assert(SDL_RenderDebugText(renderer, 3, 2, expected));
+    assert(SDL_RenderPresent(renderer));
+    SDL_memcpy(pixels, surface->pixels, bytes);
+    for (int i = 0; i < 2; i++) {
+        SDL_memset(surface->pixels, 0, bytes);
+        if (i == 0) {
+            assert(SDL_RenderDebugTextFormat(renderer, 3, 2, "%s", expected));
+        } else {
+            assert(SDL_RenderDebugTextFormat(renderer, 3, 2, FORMAT, VALUES));
+        }
+        assert(SDL_RenderPresent(renderer));
+        assert(!SDL_memcmp(pixels, surface->pixels, bytes));
+    }
+    printf("Debug text %08x\n", SDL_crc32(0, pixels, bytes));
+    SDL_free(pixels);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroySurface(surface);
+}
+
+int main(void)
+{
+    char output[192], partial[12], *allocated = NULL;
+    wchar_t wide[64];
+    const int length = (int)sizeof(expected) - 1;
+    assert(SDL_Init(0));
+    assert(SDL_snprintf(output, sizeof(output), FORMAT, VALUES) == length);
+    assert(!strcmp(output, expected));
+    assert(SDL_snprintf(partial, sizeof(partial), FORMAT, VALUES) == length);
+    assert(!strncmp(partial, expected, sizeof(partial) - 1) && !partial[sizeof(partial) - 1]);
+    assert(SDL_asprintf(&allocated, FORMAT, VALUES) == length);
+    assert(allocated && !strcmp(allocated, expected));
+    SDL_free(allocated);
+    assert(SDL_swprintf(wide, 64, L"%d-%d-%d-%d-%d-%d-%d-%d", 1,2,3,4,5,6,7,8) == 15);
+    assert(!wcscmp(wide, L"1-2-3-4-5-6-7-8"));
+    int n[8] = { 0 };
+    assert(SDL_sscanf("1 2 3 4 5 6 7 8", "%d %d %d %d %d %d %d %d",
+                      n, n+1, n+2, n+3, n+4, n+5, n+6, n+7) == 8);
+    for (int i = 0; i < 8; ++i) {
+        assert(n[i] == i + 1);
+    }
+    assert(!SDL_SetError(FORMAT, VALUES));
+    assert(!strcmp(SDL_GetError(), expected));
+    assert(SDL_ClearError());
+    SDL_IOStream *stream = SDL_IOFromDynamicMem();
+    assert(stream && SDL_IOprintf(stream, FORMAT, VALUES) == (size_t)length);
+    assert(SDL_SeekIO(stream, 0, SDL_IO_SEEK_SET) == 0);
+    SDL_memset(output, 0, sizeof(output));
+    assert(SDL_ReadIO(stream, output, sizeof(output)) == (size_t)length);
+    assert(!strcmp(output, expected));
+    assert(SDL_CloseIO(stream));
+    log_messages();
+    debug_text();
+    printf("%d log routes, %d formatted bytes\n", logs, length);
+    SDL_Quit();
+    return 0;
+}

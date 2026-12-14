@@ -6,6 +6,17 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#ifdef TEST_FIXED_RATE
+#include "rustv_sdl.h"
+
+extern rv_SdlTickRate __real_rv_sdl_tick_rate(uint64_t, bool, bool);
+rv_SdlTickRate __wrap_rv_sdl_tick_rate(uint64_t hz, bool milliseconds, bool fixed)
+{
+    (void)fixed;
+    return __real_rv_sdl_tick_rate(hz, milliseconds, true);
+}
+#endif
+
 extern void SDL_InitTicks(void);
 extern void SDL_QuitTicks(void);
 extern Uint64 SDL_GetTicks_REAL(void);

@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 
-from software_records import ROOT, run
+from software_records import ROOT, fallback, run
 
 FIELDS = struct.Struct("=6Q")
 
@@ -35,7 +35,7 @@ def main():
         # This translation unit also contains SDL's original fd callbacks.
         flags = ["-Wno-error=sign-compare", "-Wno-error=unused-parameter",
                  "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
-                 "-I", ROOT / "upstream/src/io", "-I", ROOT / "port/adapter", port / "rustv/RustV_iostream.c"]
+                 "-I", ROOT / "upstream/src/io", "-I", ROOT / "port/adapter", *fallback(port, "io", port / "rustv/RustV_iostream.c")]
     with tempfile.TemporaryDirectory() as temp:
         a, b = Path(temp) / "original", Path(temp) / "downstream"
         run(a, reference, "io_stream")

@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from software_records import ROOT, cc
+from software_records import ROOT, fallback, cc
 
 
 def build_probe(build, source, path, flags):
@@ -24,7 +24,7 @@ def run(directory, reference, port, sanitize, compiler):
         # Stock SDL has an unused callback length and compares int with sizeof(float).
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
                  "-Wno-unused-parameter", "-Wno-sign-compare", "-I", ROOT / "upstream/src/audio", "-I", ROOT / "port/adapter",
-                 port / "rustv/RustV_audioqueue.c", port / "rustv/RustV_audiocvt.c"]
+                 *fallback(port, "streams", port / "rustv/RustV_audioqueue.c", port / "rustv/RustV_audiocvt.c")]
     for name, build in [("SDL", reference), ("RustV-SDL", port)]:
         probe = directory / "route"
         extra = ["-DREFERENCE"] if build == reference else flags
