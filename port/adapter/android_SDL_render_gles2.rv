@@ -1361,6 +1361,9 @@ unsafe extern "C" fn GLES2_LoadFunctions(mut *mut GLES2_RenderData data) -> bool
 }
 unsafe extern "C" fn GLES2_ActivateRenderer(*mut SDL_Renderer renderer) -> bool {
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
+    if (*data).context.is_null() {
+        return SDL_SetError(c"OpenGL ES renderer has no context".as_ptr());
+    }
     if SDL_GL_GetCurrentContext() != (*data).context {
         (*data).drawstate.program = core::ptr::null_mut::<GLES2_ProgramCacheEntry>();
         if !SDL_GL_MakeCurrent((*renderer).window, (*data).context) {
@@ -1375,7 +1378,9 @@ unsafe extern "C" fn GLES2_WindowEvent(
     *const SDL_WindowEvent event,
 ) {
     let data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
-    if (*event).r#type as c_uint == SDL_EVENT_WINDOW_MINIMIZED as c_int as c_uint {
+    if (*event).r#type as c_uint == SDL_EVENT_WINDOW_MINIMIZED as c_int as c_uint
+        && !(*data).context.is_null() && SDL_GL_GetCurrentContext() == (*data).context
+    {
         (*data).glFinish.unwrap_or_else(|| abort_process())();
     }
 }
@@ -3255,9 +3260,12 @@ unsafe extern "C" fn GLES2_RunCommandQueue(
 unsafe extern "C" fn GLES2_DestroyRenderer(*mut SDL_Renderer renderer) {
     let data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     if !data.is_null() {
-        GLES2_ActivateRenderer(renderer);
+        // An Activity can be destroyed after the Java surface and before
+        // the next resume. Free CPU allocations and destroy the EGL context
+        // even when no surface remains for individual GL deletion calls.
+        let active = !(*data).context.is_null() && GLES2_ActivateRenderer(renderer);
         let mut i: c_int = 0i32;
-        while i < GLES2_SHADER_COUNT as c_int {
+        while active && i < GLES2_SHADER_COUNT as c_int {
             let id: GLuint = (*data).shader_id_cache[i as usize];
             if id != 0 {
                 (*data).glDeleteShader.unwrap_or_else(|| abort_process())(id);
@@ -3273,7 +3281,9 @@ unsafe extern "C" fn GLES2_DestroyRenderer(*mut SDL_Renderer renderer) {
         entry = (*data).program_cache.head;
         while !entry.is_null() {
             next = (*entry).next as *mut GLES2_ProgramCacheEntry;
-            (*data).glDeleteProgram.unwrap_or_else(|| abort_process())((*entry).id);
+            if active {
+                (*data).glDeleteProgram.unwrap_or_else(|| abort_process())((*entry).id);
+            }
             SDL_free((*entry).shader_params as *mut c_void);
             SDL_free(entry as *mut c_void);
             entry = next;
@@ -3289,6 +3299,9 @@ unsafe extern "C" fn GLES2_CreatePalette(
     mut *mut SDL_TexturePalette palette,
 ) -> bool {
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
+    if !GLES2_ActivateRenderer(renderer) {
+        return false;
+    }
     let mut palettedata: *mut GLES2_PaletteData = SDL_calloc(
         1usize,
         core::mem::size_of::<GLES2_PaletteData>() as usize,
@@ -3364,7 +3377,9 @@ unsafe extern "C" fn GLES2_UpdatePalette(
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let palettedata: *mut GLES2_PaletteData = (*palette).internal
         as *mut GLES2_PaletteData;
-    GLES2_ActivateRenderer(renderer);
+    if !GLES2_ActivateRenderer(renderer) {
+        return false;
+    }
     (*data).drawstate.texture = core::ptr::null_mut::<SDL_Texture>();
     (*data)
         .glBindTexture
@@ -3401,12 +3416,12 @@ unsafe extern "C" fn GLES2_DestroyPalette(
     let mut palettedata: *mut GLES2_PaletteData = (*palette).internal
         as *mut GLES2_PaletteData;
     if !palettedata.is_null() {
-        (*data)
-            .glDeleteTextures
-            .unwrap_or_else(|| abort_process())(
-            1 as GLsizei,
-            &raw mut (*palettedata).texture,
-        );
+        if GLES2_ActivateRenderer(renderer) {
+            (*data).glDeleteTextures.unwrap_or_else(|| abort_process())(
+                1 as GLsizei,
+                &raw mut (*palettedata).texture,
+            );
+        }
         SDL_free(palettedata as *mut c_void);
     }
 }
@@ -3420,7 +3435,9 @@ unsafe extern "C" fn GLES2_CreateTexture(
     let mut data: *mut GLES2_TextureData = core::ptr::null_mut::<GLES2_TextureData>();
     let mut format: GLenum = 0;
     let mut r#type: GLenum = 0;
-    GLES2_ActivateRenderer(renderer);
+    if !GLES2_ActivateRenderer(renderer) {
+        return false;
+    }
     (*renderdata).drawstate.texture = core::ptr::null_mut::<SDL_Texture>();
     let mut current_block_9: int;
     match (*texture).format as c_uint {
@@ -4003,7 +4020,9 @@ unsafe extern "C" fn GLES2_UpdateTexture(
 ) -> bool {
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let tdata: *mut GLES2_TextureData = (*texture).internal as *mut GLES2_TextureData;
-    GLES2_ActivateRenderer(renderer);
+    if !GLES2_ActivateRenderer(renderer) {
+        return false;
+    }
     if (*rect).w <= 0i32 || (*rect).h <= 0i32 {
         return true;
     }
@@ -4144,7 +4163,9 @@ unsafe extern "C" fn GLES2_UpdateTextureYUV(
 ) -> bool {
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let tdata: *mut GLES2_TextureData = (*texture).internal as *mut GLES2_TextureData;
-    GLES2_ActivateRenderer(renderer);
+    if !GLES2_ActivateRenderer(renderer) {
+        return false;
+    }
     if (*rect).w <= 0i32 || (*rect).h <= 0i32 {
         return true;
     }
@@ -4222,7 +4243,9 @@ unsafe extern "C" fn GLES2_UpdateTextureNV(
 ) -> bool {
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let tdata: *mut GLES2_TextureData = (*texture).internal as *mut GLES2_TextureData;
-    GLES2_ActivateRenderer(renderer);
+    if !GLES2_ActivateRenderer(renderer) {
+        return false;
+    }
     if (*rect).w <= 0i32 || (*rect).h <= 0i32 {
         return true;
     }
@@ -4350,7 +4373,7 @@ unsafe extern "C" fn GLES2_DestroyTexture(
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let mut tdata: *mut GLES2_TextureData = (*texture).internal
         as *mut GLES2_TextureData;
-    GLES2_ActivateRenderer(renderer);
+    let active = GLES2_ActivateRenderer(renderer);
     if (*data).drawstate.texture == texture {
         (*data).drawstate.texture = core::ptr::null_mut::<SDL_Texture>();
         (*data).drawstate.shader_params = core::ptr::null::<c_float>();
@@ -4359,7 +4382,7 @@ unsafe extern "C" fn GLES2_DestroyTexture(
         (*data).drawstate.target = core::ptr::null_mut::<SDL_Texture>();
     }
     if !tdata.is_null() {
-        if (*tdata).fbo != 0 {
+        if active && (*tdata).fbo != 0 {
             (*data)
                 .glDeleteFramebuffers
                 .unwrap_or_else(|| abort_process())(
@@ -4367,7 +4390,7 @@ unsafe extern "C" fn GLES2_DestroyTexture(
                 &raw mut (*tdata).fbo,
             );
         }
-        if (*tdata).texture != 0 && !(*tdata).texture_external {
+        if active && (*tdata).texture != 0 && !(*tdata).texture_external {
             (*data)
                 .glDeleteTextures
                 .unwrap_or_else(|| abort_process())(
@@ -4375,7 +4398,7 @@ unsafe extern "C" fn GLES2_DestroyTexture(
                 &raw mut (*tdata).texture,
             );
         }
-        if (*tdata).texture_v != 0 && (*tdata).texture_v_external == 0 {
+        if active && (*tdata).texture_v != 0 && (*tdata).texture_v_external == 0 {
             (*data)
                 .glDeleteTextures
                 .unwrap_or_else(|| abort_process())(
@@ -4383,7 +4406,7 @@ unsafe extern "C" fn GLES2_DestroyTexture(
                 &raw mut (*tdata).texture_v,
             );
         }
-        if (*tdata).texture_u != 0 && (*tdata).texture_u_external == 0 {
+        if active && (*tdata).texture_u != 0 && (*tdata).texture_u_external == 0 {
             (*data)
                 .glDeleteTextures
                 .unwrap_or_else(|| abort_process())(

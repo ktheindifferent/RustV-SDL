@@ -190,6 +190,17 @@ def probes(reference, port, runner, compare_math):
         print(f"Matched 67 native methods and 41 callback lookups on Android {architecture(library)}")
         compare_math(work / "original.bin", work / "ported.bin")
 
+        # These probes assert intentional fixes to Android's wait loop and
+        # EGL handling. Test them only against the RustV library.
+        for name in ("android_callbacks", "android_egl"):
+            binary = work / name
+            subprocess.run([cc, "-O1", "-static", "-DSDL_STATIC_LIB", "-I", SOURCE / "include",
+                            "-I", SOURCE / "include/build_config", "-I", SOURCE / "src",
+                            TEST / (name + ".c"), *objects, port, "-ldl", "-lm",
+                            "-o", binary], check=True)
+            print(run(work, runner, binary, timeout=30).splitlines()[-1])
+
+
 def automation(build, runner, reference, test_build):
     """Exercise the same 376 cases as the desktop builds without an Android display."""
     library = build / "libSDL3.so"

@@ -51,6 +51,12 @@ static mut SDL_main_iteration_callback: SDL_AppIterate_func = none();
 static mut SDL_main_quit_callback: SDL_AppQuit_func = none();
 static mut apprc: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
 static mut SDL_main_appstate: *mut c_void = NULL;
+static NOTIFIED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn take_notification() -> bool {
+    NOTIFIED.swap(false, core::sync::atomic::Ordering::Acquire)
+}
+
 unsafe extern "C" fn ShouldDispatchImmediately(*mut SDL_Event event) -> bool {
     match (*event).r#type {
         257 | 258 | 259 | 260 | 261 | 262 => return true,
@@ -107,6 +113,9 @@ unsafe extern "C" fn SDL_MainCallbackEventWatcher(
                 SDL_APP_SUCCESS as c_int,
             );
         }
+        // Wake an idle callback driver even when no queued event survives.
+        NOTIFIED.store(true, core::sync::atomic::Ordering::Release);
+        super::android_RustV_events::SDL_SendWakeupEvent();
     }
     return true;
 }
@@ -126,6 +135,7 @@ pub unsafe extern "C" fn SDL_InitMainCallbacks(
     SDL_AppEvent_func appevent,
     SDL_AppQuit_func appquit,
 ) -> SDL_AppResult {
+    NOTIFIED.store(false, core::sync::atomic::Ordering::Release);
     SDL_main_iteration_callback = appiter;
     SDL_main_event_callback = appevent;
     SDL_main_quit_callback = appquit;

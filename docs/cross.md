@@ -193,6 +193,36 @@ The [formatting probe](../tests/variadic.c) exhausts register arguments,
 forces buffer growth and checks callbacks. The [CPU and PNG probe](../tests/desktop.c)
 compares processor features, alignment and twelve encoded images.
 
+The [callback wait test](../tests/android_callbacks.c) runs on each RustV
+Android archive. It checks 128 idle polls directly against the lifecycle
+semaphore and then queues a batch with one real event between two poll
+markers. Only real work should wake a blocked thread. The test runs
+`SDL_EnterAppMainCallbacks` without a window and requires resume and
+low-memory notifications to reach the next iteration. Termination must
+leave the loop even when the immediate callback has drained the quit event.
+
+SDL's Android event pump can deliver lifecycle callbacks without adding
+events to the queue. The RustV callback driver remembers those deliveries
+across a wait. A public `SDL_WaitEvent` call continues to require an event
+in the queue. An internal poll marker never wakes the Android pump by itself.
+Before sleeping, the pump checks for work posted with `SDL_RunOnMainThread`.
+The test queues two callbacks from workers so the second arrives while
+the main thread is running the first.
+
+The [EGL test](../tests/android_egl.c) replaces the EGL binding function
+with a recorder. It checks window binding, surface loss, binding without
+a surface on a capable driver and unbinding. When an activity is already
+losing its surface, the OpenGL ES renderer releases CPU allocations and
+destroys its context even if individual GL deletion calls are unavailable.
+
+On an API 35 x86-64 emulator the [palette client](../bindings/examples/palette.rv)
+ran as both x86-64 and translated ARM64. The SDL thread accumulated no
+measurable CPU time across three idle samples at startup, after resume
+and after two density changes. Both packages restored the selected color
+without input and accepted another tap. The window receives an expose event
+when Android restores focus, so an event-driven renderer can redraw after
+its replacement surface becomes visible.
+
 For a Cargo app using `sdl3-sys` with `build-from-source`, point the target
 linker at the NDK. Run the wrapper from the application directory.
 

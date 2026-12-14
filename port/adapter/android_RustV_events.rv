@@ -2796,7 +2796,7 @@ unsafe extern "C" fn SDL_CutEvent(mut *mut SDL_EventEntry entry) {
     SDL_EventQ.free = entry;
     SDL_AddAtomicInt(&raw mut SDL_EventQ.count, -(1i32));
 }
-unsafe extern "C" fn SDL_SendWakeupEvent() {
+pub(super) unsafe extern "C" fn SDL_SendWakeupEvent() {
     Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
 }
 unsafe extern "C" fn SDL_PeepEventsInternal(
@@ -2808,6 +2808,7 @@ unsafe extern "C" fn SDL_PeepEventsInternal(
     bool include_sentinel,
 ) -> c_int {
     let mut used: c_int = 0i32;
+    let mut wake = false;
     SDL_LockMutex(SDL_EventQ.lock);
     if !SDL_EventQ.active {
         if action as c_uint == SDL_GETEVENT as c_int as c_uint {
@@ -2824,7 +2825,13 @@ unsafe extern "C" fn SDL_PeepEventsInternal(
         }
         let mut i: c_int = 0i32;
         while i < numevents {
-            used += SDL_AddEvent(events.offset(i as isize) as *mut SDL_Event);
+            let event = events.add(i as usize);
+            let added = SDL_AddEvent(event);
+            // Each poll cycle posts its own sentinel. Signalling the Android
+            // semaphore for it wakes the same waiter forever. A batch can
+            // still contain real events on either side of that marker.
+            wake |= added > 0 && (*event).r#type != SDL_EVENT_POLL_SENTINEL as u32;
+            used += added;
             i += 1;
         }
     } else {
@@ -2871,7 +2878,7 @@ unsafe extern "C" fn SDL_PeepEventsInternal(
         }
     }
     SDL_UnlockMutex(SDL_EventQ.lock);
-    if used != 0 && action as c_uint == SDL_ADDEVENT as c_int as c_uint {
+    if wake {
         SDL_SendWakeupEvent();
     }
     return used;
@@ -3156,6 +3163,37 @@ pub unsafe extern "C" fn SDL_WaitEventTimeout(
     }
     return SDL_WaitEventTimeoutNS(event, timeoutNS);
 }
+// A worker can post main-thread work after SDL_RunMainThreadCallbacks took
+// its list but before Android_PumpEvents(0) drained the wake. Check the list
+// immediately before blocking. Work queued after the check posts a new wake.
+unsafe fn wait_for_android_event(i64 timeout) {
+    SDL_LockMutex(SDL_main_callbacks_lock);
+    let idle = { SDL_main_callbacks_head }.is_null();
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
+    if idle {
+        Android_PumpEvents(timeout);
+    }
+}
+
+// SDL_AppEvent receives lifecycle notifications synchronously. The watcher
+// can drain the queue, including QUIT, before the Android pump returns.
+// Only the main callback driver may count these notifications as work.
+// SDL_WaitEvent must keep waiting for a real event for its caller.
+pub(super) unsafe fn wait_for_main_callbacks() {
+    loop {
+        SDL_PumpEventsInternal(false);
+        if super::android_SDL_main_callbacks::take_notification()
+            || SDL_PeepEvents(
+                core::ptr::null_mut(), 1, SDL_GETEVENT,
+                SDL_EVENT_FIRST as u32, SDL_EVENT_LAST as u32,
+            ) != 0
+        {
+            return;
+        }
+        wait_for_android_event(-1);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_WaitEventTimeoutNS(
     *mut SDL_Event event,
@@ -3241,7 +3279,7 @@ pub unsafe extern "C" fn SDL_WaitEventTimeoutNS(
             }
             delay = expiration.wrapping_sub(now);
         }
-        Android_PumpEvents(delay as i64);
+        wait_for_android_event(delay as i64);
     };
 }
 unsafe extern "C" fn SDL_CallEventWatchers(*mut SDL_Event event) -> bool {
