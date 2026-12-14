@@ -424,6 +424,28 @@ event with zero displacement. When the browser reports a new position
 on release, SDL sends that last displacement at the previous pressure,
 then an up event at zero pressure. A cancellation ends just that finger.
 A later leave or release for that ID cannot create a new press.
+
+The pen driver reads the [DOM button mask](https://www.w3.org/TR/pointerevents3/#the-buttons-property).
+A normal tip release produces `SDL_EVENT_PEN_UP`. When the browser
+interrupts a held pen, the driver releases the barrel buttons and resets
+the axes. It sends `SDL_EVENT_PEN_PROXIMITY_OUT` before releasing the tip.
+Use that event to cancel a stroke in progress. The pen can reenter with
+the same pressure and tilt and start a fresh stroke.
+
+[Browser timers](../port/adapter/web_RustV_timer.rv) run on the event loop.
+Returning zero ends a timer. A new interval includes time spent inside the
+callback, as specified by [SDL_AddTimer](https://wiki.libsdl.org/SDL3/SDL_AddTimer)
+and [SDL_AddTimerNS](https://wiki.libsdl.org/SDL3/SDL_AddTimerNS). Timer IDs
+remain stable while the browser schedules the next wakeup. Long delays
+are split to stay within the browser's signed 32-bit millisecond range.
+A nanosecond interval is preserved for the callback, but the browser
+schedules whole milliseconds and can delay a background tab further.
+
+The [callback loop](../port/adapter/web_SDL_sysmain_callbacks.rv) finishes
+SDL cleanup and cancels the main loop before delivering the exit status
+on the next turn. The [client helper](../tools/client.py) builds with
+`EXIT_RUNTIME=1` so the page can receive the final status.
+
 The [browser example and probes](direct.md#run-the-same-app-in-a-browser)
 cover these paths in Chromium and Firefox.
 

@@ -1,0 +1,123 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise public timer callbacks on the single-threaded browser target.
+use sdl3_sys::everything::*;
+use std::ffi::{c_char, c_void};
+use std::ptr::null_mut;
+
+#[derive(Default)]
+struct Report {
+    u32 repeated,
+    u32 short,
+    u32 removed,
+    u32 child,
+    u32 parent,
+    u32 peer,
+    u32 nanos,
+    u32 once,
+}
+
+unsafe extern "C" fn unexpected(*mut c_void _data, SDL_TimerID _id, u32 _ms) -> u32 {
+    panic!("a canceled or long-delay timer fired");
+}
+
+unsafe extern "C" fn unexpected_ns(*mut c_void _data, SDL_TimerID _id, int _ns) -> int {
+    panic!("a long nanosecond delay wrapped");
+}
+
+unsafe extern "C" fn repeat(*mut c_void ptr, SDL_TimerID id, u32 ms) -> u32 {
+    let report = unsafe { &mut *ptr.cast::<Report>() };
+    assert_eq!(report.parent, id.0);
+    report.repeated += 1;
+    match report.repeated {
+        1 => { assert_eq!(ms, 6); 11 }
+        2 => { assert_eq!(ms, 11); 0 }
+        _ => panic!("completed timer repeated"),
+    }
+}
+
+unsafe extern "C" fn short(*mut c_void ptr, SDL_TimerID id, int ns) -> int {
+    let report = unsafe { &mut *ptr.cast::<Report>() };
+    assert_eq!(report.nanos, id.0);
+    report.short += 1;
+    match report.short {
+        1 => { assert_eq!(ns, 1_625_003); 2_000_007 }
+        2 => { assert_eq!(ns, 2_000_007); 0 }
+        _ => panic!("completed nanosecond timer repeated"),
+    }
+}
+
+unsafe extern "C" fn child(*mut c_void ptr, SDL_TimerID _id, u32 ms) -> u32 {
+    assert_eq!(ms, 20);
+    unsafe { (*ptr.cast::<Report>()).child += 1; }
+    0
+}
+
+unsafe extern "C" fn remove_self(*mut c_void ptr, SDL_TimerID id, u32 _ms) -> u32 {
+    let report = unsafe { &mut *ptr.cast::<Report>() };
+    report.removed += 1;
+    assert_eq!(report.removed, 1);
+    unsafe {
+        assert!(SDL_RemoveTimer(SDL_TimerID(report.peer)));
+        assert!(SDL_RemoveTimer(id));
+        report.once = SDL_AddTimer(20, some(child), ptr).0;
+        assert_ne!(report.once, 0);
+    }
+    // Explicit removal wins even if a new timer reuses this allocation.
+    1
+}
+
+unsafe extern "C" fn start(
+    *mut *mut c_void state, i32 _argc, *mut *mut c_char _argv,
+) -> SDL_AppResult {
+    unsafe {
+        if !SDL_Init(SDL_INIT_EVENTS) { return SDL_APP_FAILURE; }
+        let ptr = Box::into_raw(Box::new(Report::default())).cast::<c_void>();
+        *state = ptr;
+        let report = &mut *ptr.cast::<Report>();
+        let canceled = SDL_AddTimer(25, some(unexpected), null_mut());
+        assert!(SDL_RemoveTimer(canceled));
+        assert!(!SDL_RemoveTimer(canceled));
+        report.parent = SDL_AddTimer(6, some(repeat), ptr).0;
+        report.nanos = SDL_AddTimerNS(1_625_003, some(short), ptr).0;
+        report.peer = SDL_AddTimer(30_000, some(unexpected), null_mut()).0;
+        let first = SDL_AddTimer(1, some(remove_self), ptr);
+        // Both timers must remain pending until SDL_Quit. The browser
+        // driver splits delays above the signed millisecond limit.
+        let long_ms = SDL_AddTimer(u32::MAX, some(unexpected), null_mut());
+        let long_ns = SDL_AddTimerNS(u64::MAX, some(unexpected_ns), null_mut());
+        for id in [report.parent, report.nanos, report.peer, first.0, long_ms.0, long_ns.0] {
+            assert_ne!(id, 0);
+        }
+    }
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn iterate(*mut c_void state) -> SDL_AppResult {
+    let report = unsafe { &*state.cast::<Report>() };
+    if report.repeated != 2 || report.short != 2 || report.child != 1 {
+        return SDL_APP_CONTINUE;
+    }
+    for id in [report.parent, report.nanos, report.peer, report.once] {
+        assert!(!unsafe { SDL_RemoveTimer(SDL_TimerID(id)) });
+    }
+    println!("Timer callbacks passed");
+    SDL_APP_SUCCESS
+}
+
+unsafe extern "C" fn event(*mut c_void _state, *mut SDL_Event _data) -> SDL_AppResult {
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn finish(*mut c_void state, SDL_AppResult _status) {
+    if !state.is_null() {
+        unsafe { drop(Box::from_raw(state.cast::<Report>())); }
+    }
+}
+
+fn main() {
+    let status = unsafe {
+        SDL_EnterAppMainCallbacks(0, null_mut(), some(start), some(iterate), some(event), some(finish))
+    };
+    assert_eq!(status, 0);
+}

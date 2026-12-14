@@ -50,6 +50,11 @@ unsafe extern "C" {
     );
     fn emscripten_set_main_loop_timing(c_int mode, c_int value) -> c_int;
     fn emscripten_cancel_main_loop();
+    fn emscripten_set_timeout(
+        unsafe extern "C" fn(*mut c_void) callback,
+        c_double milliseconds,
+        *mut c_void userdata,
+    ) -> c_int;
 }
 pub const SDL_APP_FAILURE: SDL_AppResult = 2;
 pub const SDL_APP_CONTINUE: SDL_AppResult = 0;
@@ -100,6 +105,10 @@ unsafe extern "C" fn EmscriptenMainCallbackEventWatcher(
     saw_new_event = 1i32 != 0;
     return 1i32 != 0;
 }
+unsafe extern "C" fn finish_callback_app(*mut c_void status) {
+    exit(status as usize as c_int);
+}
+
 unsafe extern "C" fn EmscriptenInternalMainloop() {
     if callback_rate_changed {
         callback_rate_changed = 0i32 != 0;
@@ -124,9 +133,10 @@ unsafe extern "C" fn EmscriptenInternalMainloop() {
     if rc as c_uint != SDL_APP_CONTINUE as c_int as c_uint {
         SDL_QuitMainCallbacks(rc);
         emscripten_cancel_main_loop();
-        exit(
-            if rc as c_uint == SDL_APP_FAILURE as c_int as c_uint { 1i32 } else { 0i32 },
-        );
+        // Emscripten drops the main loop's keepalive only after this
+        // callback returns. Deliver the exit status on the next turn.
+        let status = usize::from(rc == SDL_APP_FAILURE);
+        emscripten_set_timeout(finish_callback_app, 0.0, status as *mut c_void);
     }
 }
 #[unsafe(no_mangle)]

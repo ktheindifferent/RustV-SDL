@@ -2270,81 +2270,60 @@ unsafe fn Emscripten_UpdateTouchFromEvent(
         }
     }
 }
-unsafe extern "C" fn Emscripten_UpdatePenFromEvent(
+// SDL_pen.h input flags. One browser stylus keeps its SDL instance
+// across proximity changes, including an interrupted stroke.
+const PEN_DOWN: u32 = 1;
+const PEN_ERASER: u32 = 1 << 30;
+const PEN_IN_RANGE: u32 = 1 << 31;
+
+unsafe fn browser_pen() -> option<(SDL_PenID, u32)> {
+    let pen = SDL_FindPenByHandle(1usize as *mut c_void);
+    if pen == 0 { return none(); }
+    let flags = super::web_RustV_pen::SDL_GetPenStatus(pen, core::ptr::null_mut(), 0);
+    if flags & PEN_IN_RANGE == 0 { return none(); }
+    some((pen, flags))
+}
+
+unsafe fn Emscripten_UpdatePenFromEvent(
     *mut SDL_WindowData window_data,
     *const Emscripten_PointerEvent event,
 ) {
-    let pen: SDL_PenID = SDL_FindPenByHandle(1i32 as usize as *mut c_void) as SDL_PenID;
-    if pen != 0 {
-        let mut client_w: c_double = 0.;
-        let mut client_h: c_double = 0.;
-        emscripten_get_element_css_size(
-            (*window_data).canvas_id,
-            &raw mut client_w,
-            &raw mut client_h,
-        );
-        let xscale: c_double = (*(*window_data).window).w as c_double / client_w;
-        let yscale: c_double = (*(*window_data).window).h as c_double / client_h;
-        let isPointerLocked: bool = (*window_data).has_pointer_lock;
-        let mut mx: c_float = 0.;
-        let mut my: c_float = 0.;
-        if isPointerLocked {
-            mx = ((*event).movementX as c_double * xscale) as c_float;
-            my = ((*event).movementY as c_double * yscale) as c_float;
+    let some((pen, flags)) = browser_pen() else { return; };
+    let window = (*window_data).window;
+    let mut w = 0.0;
+    let mut h = 0.0;
+    emscripten_get_element_css_size((*window_data).canvas_id, &raw mut w, &raw mut h);
+    if w > 0.0 && h > 0.0 {
+        let (x, y) = if (*window_data).has_pointer_lock {
+            ((*event).movementX, (*event).movementY)
         } else {
-            mx = ((*event).targetX as c_double * xscale) as c_float;
-            my = ((*event).targetY as c_double * yscale) as c_float;
-        }
-        SDL_SendPenMotion(0u64, pen, (*window_data).window, mx, my);
-        if (*event).button == 0i32 {
-            let down: bool = (*event).buttons & 1i32 != 0i32;
-            SDL_SendPenTouch(0u64, pen, (*window_data).window, 0i32 != 0, down);
-        } else if (*event).button == 5i32 {
-            let down_0: bool = (*event).buttons & 32i32 != 0i32;
-            SDL_SendPenTouch(0u64, pen, (*window_data).window, 1i32 != 0, down_0);
-        } else if (*event).button == 1i32 {
-            let down_1: bool = (*event).buttons & 4i32 != 0i32;
-            SDL_SendPenButton(0u64, pen, (*window_data).window, 2u8, down_1);
-        } else if (*event).button == 2i32 {
-            let down_2: bool = (*event).buttons & 2i32 != 0i32;
-            SDL_SendPenButton(0u64, pen, (*window_data).window, 1u8, down_2);
-        }
-        SDL_SendPenAxis(
-            0u64,
-            pen,
-            (*window_data).window,
-            SDL_PEN_AXIS_PRESSURE,
-            (*event).pressure,
-        );
-        SDL_SendPenAxis(
-            0u64,
-            pen,
-            (*window_data).window,
-            SDL_PEN_AXIS_TANGENTIAL_PRESSURE,
-            (*event).tangential_pressure,
-        );
-        SDL_SendPenAxis(
-            0u64,
-            pen,
-            (*window_data).window,
-            SDL_PEN_AXIS_XTILT,
-            (*event).tiltx,
-        );
-        SDL_SendPenAxis(
-            0u64,
-            pen,
-            (*window_data).window,
-            SDL_PEN_AXIS_YTILT,
-            (*event).tilty,
-        );
-        SDL_SendPenAxis(
-            0u64,
-            pen,
-            (*window_data).window,
-            SDL_PEN_AXIS_ROTATION,
-            (*event).rotation,
-        );
+            ((*event).targetX, (*event).targetY)
+        };
+        let mx = (x as c_double * ((*window).w as c_double / w)) as c_float;
+        let my = (y as c_double * ((*window).h as c_double / h)) as c_float;
+        SDL_SendPenMotion(0, pen, window, mx, my);
     }
+
+    // The changed button may be -1. Read the complete state, including
+    // chorded buttons, from the DOM buttons mask. The eraser is bit 5.
+    let buttons = (*event).buttons;
+    let down = buttons & (1 | 32) != 0;
+    let eraser = buttons & 32 != 0;
+    let prior_eraser = flags & PEN_ERASER != 0;
+    if down != (flags & PEN_DOWN != 0) || (down && prior_eraser != eraser) {
+        SDL_SendPenTouch(0, pen, window, if down { eraser } else { prior_eraser }, down);
+    }
+    for index in [1u8, 2] {
+        let pressed = buttons & (1 << index) != 0;
+        if pressed != (flags & (1 << index) != 0) {
+            SDL_SendPenButton(0, pen, window, index, pressed);
+        }
+    }
+    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_PRESSURE, (*event).pressure);
+    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_TANGENTIAL_PRESSURE, (*event).tangential_pressure);
+    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_XTILT, (*event).tiltx);
+    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_YTILT, (*event).tilty);
+    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_ROTATION, (*event).rotation);
 }
 unsafe extern "C" fn Emscripten_UpdatePointerFromEvent(
     *mut SDL_WindowData window_data,
@@ -2453,14 +2432,30 @@ pub unsafe extern "C" fn Emscripten_HandlePointerEnter(
         Emscripten_HandlePenEnter(window_data, event);
     }
 }
-unsafe extern "C" fn Emscripten_HandlePenLeave(
-    *mut SDL_WindowData window_data,
-    *const Emscripten_PointerEvent event,
-) {
-    let pen: SDL_PenID = SDL_FindPenByHandle(1i32 as usize as *mut c_void) as SDL_PenID;
-    if pen != 0 {
-        Emscripten_UpdatePointerFromEvent(window_data, event);
-        SDL_SendPenProximity(0u64, pen, (*window_data).window, 0i32 != 0, 0i32 != 0);
+unsafe fn Emscripten_HandlePenLeave(*mut SDL_WindowData data) {
+    // pointercancel can carry the previous pressure and be followed by
+    // pointerleave. Do not translate either into a new sample or contact.
+    let some((pen, flags)) = browser_pen() else { return; };
+    let window = (*data).window;
+    for index in [1u8, 2] {
+        if flags & (1 << index) != 0 {
+            SDL_SendPenButton(0, pen, window, index, false);
+        }
+    }
+    // Clear the stored axes so an identical first sample on reentry
+    // produces fresh events for clients which dropped their pen state.
+    for axis in [
+        SDL_PEN_AXIS_PRESSURE, SDL_PEN_AXIS_TANGENTIAL_PRESSURE,
+        SDL_PEN_AXIS_XTILT, SDL_PEN_AXIS_YTILT, SDL_PEN_AXIS_ROTATION,
+    ] {
+        SDL_SendPenAxis(0, pen, window, axis, 0.0);
+    }
+    // Report the interruption before releasing the SDL tip. An ordinary
+    // pointerup already released it, so only interrupted strokes take
+    // this path. Pen-to-mouse and pen-to-touch owners also release here.
+    SDL_SendPenProximity(0, pen, window, false, true);
+    if flags & PEN_DOWN != 0 {
+        SDL_SendPenTouch(0, pen, window, flags & PEN_ERASER != 0, false);
     }
 }
 #[unsafe(no_mangle)]
@@ -2471,7 +2466,7 @@ pub unsafe extern "C" fn Emscripten_HandlePointerLeave(
     if (*event).pointer_type == PTRTYPE_MOUSE {
         Emscripten_HandleMouseFocus(window_data, event, 0i32 != 0);
     } else if (*event).pointer_type == PTRTYPE_PEN {
-        Emscripten_HandlePenLeave(window_data, event);
+        Emscripten_HandlePenLeave(window_data);
     } else if (*event).pointer_type == PTRTYPE_TOUCH {
         Emscripten_UpdateTouchFromEvent(window_data, event, true);
     }

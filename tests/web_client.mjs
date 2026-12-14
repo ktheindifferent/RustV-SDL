@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Zlib
-// Run the built palette or input probes on a synthetic origin. No web server,
+// Run the built palette or browser probes on a synthetic origin. No web server,
 // credentials, controller or physical display is needed.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -10,7 +10,11 @@ import { setTimeout as delay } from "node:timers/promises";
 const html = process.argv[2];
 const focus = process.argv[3] === "--focus";
 const contacts = process.argv[3] === "--contacts";
-if (!html) throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts]");
+const failure = process.argv[3] === "--failure";
+const timers = process.argv[3] === "--timers";
+if (!html || (process.argv[3] && !(focus || contacts || failure || timers))) {
+  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers]");
+}
 const stem = basename(html, extname(html));
 const origin = "https://sdl.test";
 const files = new Map();
@@ -37,10 +41,30 @@ try {
   const problems = [];
   let ranProbe = false;
   const trace = [];
+  if (timers) await page.addInitScript(() => {
+    const start = window.setInterval.bind(window);
+    const cancel = window.clearInterval.bind(window);
+    const pending = new Set();
+    let scheduled = 0;
+    window.setInterval = (cb, ms, ...args) => {
+      const id = start(cb, ms, ...args);
+      if (ms === 2147483647) {
+        pending.add(id);
+        scheduled++;
+      }
+      return id;
+    };
+    window.clearInterval = id => {
+      pending.delete(id);
+      cancel(id);
+    };
+    window.timerCounts = () => [scheduled, pending.size];
+  });
   page.on("pageerror", error => problems.push(error.message));
   page.on("console", message => {
-    if (contacts && /^(Contact |Pressure |Tilt )/.test(message.text())) trace.push(message.text());
+    if (contacts && /^(Contact |Pressure |Tilt |Pen )/.test(message.text())) trace.push(message.text());
     if (message.text() === "Relative mouse focus passed") ranProbe = true;
+    if (message.text() === "Timer callbacks passed") ranProbe = true;
     if (message.type() === "error") problems.push(message.text());
   });
   await page.route("**/*", route => {
@@ -76,7 +100,11 @@ try {
     } while (Date.now() < end);
     assert.deepEqual(color, expected);
   }
-  if (contacts) {
+  if (failure) {
+    await page.waitForFunction(() => typeof document.querySelector("#canvas")
+      .sdlEventHandlerPointerGeneric === "function");
+    await page.keyboard.press("f");
+  } else if (contacts) {
     await page.waitForFunction(() => typeof document.querySelector("#canvas")
       .sdlEventHandlerPointerGeneric === "function");
     await canvas.evaluate(element => {
@@ -108,9 +136,38 @@ try {
       send("pointerdown", 31, 0.1, 0.4, 0.375, true);
       send("pointerup", 31, 0.1, 0.4, 0, true);
       send("pointerleave", 31, 0.1, 0.4, 0, true);
+
+      // A platform gesture can interrupt a stroke while the tip and a
+      // barrel button are held. There is no matching pointerup. A second
+      // leave can follow the cancel, even before SDL pumps events.
+      const stylus = (type, button, buttons, pressure = 0) => {
+        element.dispatchEvent(new PointerEvent(type, {
+          pointerId: 31, pointerType: "pen", button, buttons, pressure,
+          tiltX: pressure ? 27 : 0, bubbles: true,
+          clientX: rect.left + 42, clientY: rect.top + 16,
+        }));
+      };
+      stylus("pointerenter", -1, 0);
+      stylus("pointerdown", 0, 1, 0.625);
+      stylus("pointermove", 2, 3, 0.625);
+      stylus("pointercancel", -1, 0, 0.625);
+      stylus("pointerleave", -1, 0);
+      stylus("pointerup", 0, 0); // a delayed release must not reenter
+      stylus("pointerenter", -1, 0);
+      stylus("pointerdown", 0, 1, 0.625);
+      stylus("pointerup", 0, 0);
+      stylus("pointerleave", -1, 0);
+      // Losing the eraser outside the canvas can leave all button bits set.
+      stylus("pointerenter", -1, 0);
+      stylus("pointerdown", 5, 32, 0.875);
+      stylus("pointerleave", -1, 32, 0.875);
+      stylus("pointerenter", -1, 0);
+      stylus("pointerdown", 5, 32, 0.875);
+      stylus("pointerup", 5, 0);
+      stylus("pointerleave", -1, 0);
     });
     await page.keyboard.press("Escape");
-  } else if (!focus) {
+  } else if (!focus && !timers) {
     await check([48, 208, 191]);
     await canvas.click();
     await check([255, 168, 91]);
@@ -121,8 +178,10 @@ try {
     await page.keyboard.press("Escape");
   }
   await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Application "));
+  if (contacts) console.log(trace.join("\n"));
   assert.deepEqual(problems, []);
-  assert.equal(await page.locator("#status").textContent(), "Application closed.");
+  assert.equal(await page.locator("#status").textContent(),
+    failure ? "Application stopped with an error." : "Application closed.");
   if (focus) assert.equal(ranProbe, true, "Expected the relative mouse focus probe");
   if (contacts) {
     const expected = [
@@ -138,7 +197,6 @@ try {
       ["up", 2147483648, 0.75, 0.5, 0, 0, 0],
       ["up", 4294967296, 0.5, 0.5, 0, 0, 0],
     ];
-    console.log(trace.join("\n"));
     const touches = trace.filter(text => text.startsWith("Contact "));
     assert.equal(touches.length, expected.length);
     for (const [row, line] of touches.entries()) {
@@ -153,9 +211,27 @@ try {
         assert.ok(Math.abs(Number(fields[i]) - value) <= tolerance, line);
       }
     }
-    assert.ok(trace.includes("Pressure 0.375"));
+    assert.deepEqual(trace.filter(text => text.startsWith("Pen ")), [
+      "Pen in", "Pen tip down", "Pen tip up", "Pen out",
+      "Pen in", "Pen tip down", "Pen button 1 down", "Pen button 1 up", "Pen out", "Pen tip up",
+      "Pen in", "Pen tip down", "Pen tip up", "Pen out",
+      "Pen in", "Pen eraser down", "Pen out", "Pen eraser up",
+      "Pen in", "Pen eraser down", "Pen eraser up", "Pen out",
+    ]);
+    assert.deepEqual(trace.filter(text => text.startsWith("Pressure ")), [
+      "Pressure 0.375", "Pressure 0", "Pressure 0.625", "Pressure 0",
+      "Pressure 0.625", "Pressure 0", "Pressure 0.875", "Pressure 0",
+      "Pressure 0.875", "Pressure 0",
+    ]);
     assert.ok(trace.includes("Tilt -23"));
-    console.log("Independent fingers, pressure changes, cancellation and pen axes passed");
+    assert.equal(trace.filter(text => text === "Tilt 27").length, 4);
+    console.log("Independent fingers, pressure, cancellation, pen reentry and eraser passed");
+  } else if (timers) {
+    assert.equal(ranProbe, true, "Expected the timer callbacks to complete");
+    assert.deepEqual(await page.evaluate(() => window.timerCounts()), [2, 0]);
+    console.log("Timer rescheduling, removal, long delays and shutdown passed");
+  } else if (failure) {
+    console.log("The callback returned SDL_APP_FAILURE and the application exited with an error");
   } else {
     console.log(focus ? "Canvas focus and recapture passed" : "Mouse, keyboard, touch and clean shutdown passed");
   }

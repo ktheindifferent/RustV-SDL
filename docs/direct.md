@@ -190,10 +190,18 @@ when it is allowed to grant pointer lock.
 The [contact probe](../tests/web_contacts.rv) receives public SDL events
 from synthetic pointer events on the canvas. The test checks independent
 finger IDs, movement and pressure, a late release after cancellation,
-the last position on release, and pen pressure and tilt. Use
+the last position on release, pen pressure and tilt, a held barrel button
+and the next stroke after the browser interrupts the tip or eraser. Use
 `SDL_EVENT_FINGER_MOTION` to read changes in `tfinger.pressure` even
 when `tfinger.dx` and `tfinger.dy` are both zero. A browser or device
 without a pressure sensor can still report a constant value.
+
+The [timer probe](../tests/web_timers.rv) runs inside the browser callback
+loop. It tests rescheduling, cancellation inside a callback, a timer that
+starts a second timer and long delays that must still be pending at shutdown.
+Build the probes without `-O` as well to keep Emscripten's runtime assertions.
+Use `--failure` with the contact probe to check an intentional application
+error. The page should report it and the test should pass.
 
 ```sh
 node tests/web_client.mjs build/browser/palette.html
@@ -201,6 +209,9 @@ python3 tools/client.py build/browser tests/web_focus.rv -O -o build/browser/foc
 node tests/web_client.mjs build/browser/focus.html --focus
 python3 tools/client.py build/browser tests/web_contacts.rv -O -o build/browser/contacts.html
 node tests/web_client.mjs build/browser/contacts.html --contacts
+node tests/web_client.mjs build/browser/contacts.html --failure
+python3 tools/client.py build/browser tests/web_timers.rv -o build/browser/timers.html
+node tests/web_client.mjs build/browser/timers.html --timers
 ```
 
 ## Build a local Android app
