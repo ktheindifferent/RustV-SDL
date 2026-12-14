@@ -35,7 +35,7 @@ selects its own target packs.
 | --- | --- | --- | --- |
 | `linux` | `x86_64-unknown-linux-gnu` | glibc, `ar` and `cc` | `libSDL3.so.0.4.14` and symlinks |
 | [`linux-arm64`](linux-arm64.md) | `aarch64-unknown-linux-gnu` | ARM64 glibc, cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
-| `windows` | `x86_64-pc-windows-gnu` | MinGW-w64 GCC and binutils | `SDL3.dll` and `libSDL3.dll.a` |
+| `windows` | `x86_64-pc-windows-gnu` | MinGW-w64 GCC and binutils | `SDL3.dll`, `libSDL3.dll.a` and optional `SDL3.lib` |
 | `android` | `aarch64-linux-android` | NDK r27, `ANDROID_NDK_HOME` | `libSDL3.so` for arm64-v8a, API 21 |
 | `wasm` | `wasm32-unknown-emscripten` | active Emscripten SDK and Python 3 | static library only |
 
@@ -61,6 +61,40 @@ variadic functions. Linux ARM64 shares its AAPCS64 variadic entry points
 with Android. Both architectures build the full API in RustV. For custom SDL
 options and compile-time header comparisons see the [Linux](linux.md)
 and [cross-build](cross.md) guides.
+
+## Win64 clients
+
+Install MinGW-w64 with `x86_64-w64-mingw32-windres`. The DLL includes
+the SDL version and a RustV-SDL description from the [version resource](../port/cmake/Version.rc.in).
+Install `llvm-dlltool` before configuring to also build `SDL3.lib` for
+64-bit MSVC clients. Both import libraries describe the same API in
+`SDL3.dll`. The DLL itself uses the GNU Windows target.
+
+```sh
+cmake -S port/cmake -B build/win64 -G Ninja \
+  -DRUSTV_SDL_TARGET=windows -DRUSTV_SDL_PROFILE=engine
+cmake --build build/win64 --parallel 4
+cmake --install build/win64 --prefix "$PWD/build/win64-prefix"
+```
+
+Give the application linker the installed `lib` directory. Ship the DLL
+from `bin` beside the executable. Use `libSDL3.dll.a` for MinGW and
+`SDL3.lib` for MSVC. LanternEngine accepts the build directory through
+`LANTERN_SDL3_LIB_DIR`.
+
+The [MSVC test](../tests/msvc.py) checks the DLL version resource and
+all 1,271 import names, then links a [RustV client](../tests/msvc.rv)
+against `SDL3.lib` using `lld-link`. It uses the backend's additional
+`x86_64-pc-windows-msvc` target, `llvm-nm`, `llvm-readobj` and MinGW
+`objdump`. The client has no CRT dependency. To exercise startup and a
+variadic call with mixed argument types, pass a Wine runner that accepts
+the executable path as its first argument.
+
+```sh
+python3 tests/msvc.py build/win64 --runner /absolute/path/to/wine-wrapper
+```
+
+Omit `--runner` to check the imports and link without execution.
 
 ## Use the library in Cargo
 

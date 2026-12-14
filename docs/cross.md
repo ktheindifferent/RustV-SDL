@@ -81,6 +81,8 @@ python3 tests/cross.py windows build/windows-original/libSDL3.a build/windows/li
 ```
 
 The build produces a static library, `SDL3.dll` and `libSDL3.dll.a`.
+Use the [direct Windows build](direct.md#win64-clients) with LLVM's
+`llvm-dlltool` for an MSVC import library as well.
 Point a LanternEngine cross-build at this directory with
 `LANTERN_SDL3_LIB_DIR`. Place the matching DLL next to the executable.
 To check GPU transfers and presentation on a Vulkan-capable Windows system,

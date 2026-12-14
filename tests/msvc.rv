@@ -1,0 +1,55 @@
+use rust native;
+#![no_std]
+#![no_main]
+// SPDX-License-Identifier: Zlib
+// This client uses the MSVC ABI with a normal SDL3.lib import library.
+// Keep it independent of a C runtime and the Windows SDK.
+use core::ffi::c_char;
+
+// The MSVC object uses this marker for its floating-point call. A
+// freestanding client has no CRT startup object to provide it.
+#[unsafe(no_mangle)]
+pub static _fltused: i32 = 0x9875;
+
+#[link(name = "SDL3")]
+unsafe extern "C" {
+    fn SDL_GetVersion() -> i32;
+    fn SDL_GetPlatform() -> *const c_char;
+    fn SDL_Init(u32 flags) -> bool;
+    fn SDL_Quit();
+    fn SDL_strcmp(*const c_char a, *const c_char b) -> i32;
+    fn SDL_snprintf(*mut c_char dst, usize capacity, *const c_char fmt, ...) -> i32;
+}
+
+#[panic_handler]
+fn panic(&core::panic::PanicInfo<'_> _info) -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn mainCRTStartup() -> i32 {
+    let mut label = [0_i8; 32];
+    unsafe {
+        if SDL_GetVersion() != 3_004_014 {
+            return 1;
+        }
+        let name = SDL_GetPlatform();
+        if name.is_null() || SDL_strcmp(name, c"Windows".as_ptr()) != 0 {
+            return 2;
+        }
+        if !SDL_Init(0) {
+            return 3;
+        }
+        let count = SDL_snprintf(
+            label.as_mut_ptr(), len(label), c"%s %d %.2f".as_ptr(), name, 64_i32, 1.25_f64,
+        );
+        let correct = count == 15 && SDL_strcmp(label.as_ptr(), c"Windows 64 1.25".as_ptr()) == 0;
+        SDL_Quit();
+        if !correct {
+            return 4;
+        }
+    }
+    0
+}

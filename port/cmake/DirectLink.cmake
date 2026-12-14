@@ -58,15 +58,40 @@ if(RUSTV_SDL_TARGET STREQUAL "windows")
     list(JOIN exports "\n  " names)
     set(def "${rustv_gen}/SDL3.def")
     file(GENERATE OUTPUT "${def}" CONTENT "EXPORTS\n  ${names}\n")
+    # RustV-SDL adaptation of SDL 3.4.14 src/core/windows/version.rc (Zlib).
+    # Version.rc.in contains only resource data. No preprocessor or Windows
+    # headers are needed. The static archive remains the six RustV objects.
+    find_program(rv_windres NAMES x86_64-w64-mingw32-windres REQUIRED)
+    configure_file(Version.rc.in "${rustv_gen}/version.rc" @ONLY)
+    set(resource "${rustv_gen}/version.res")
+    add_custom_command(OUTPUT "${resource}"
+        COMMAND "${rv_windres}" --preprocessor=cat -J rc -O coff
+            -i version.rc -o version.res
+        WORKING_DIRECTORY "${rustv_gen}"
+        DEPENDS "${rustv_gen}/version.rc" VERBATIM)
     set(outputs "${folder}/SDL3.dll" "${folder}/libSDL3.dll.a")
     add_custom_command(OUTPUT ${outputs}
         COMMAND "${rv_link}" -shared -static-libgcc -Wl,--no-undefined
-            -o SDL3.dll -Wl,--out-implib,libSDL3.dll.a "${def}" ${objects}
+            -o SDL3.dll -Wl,--out-implib,libSDL3.dll.a "${def}" ${objects} "${resource}"
             -lm -lkernel32 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32
             -lversion -luuid -ladvapi32 -lsetupapi -lshell32 -ldinput8
-        DEPENDS ${objects} "${def}" "${CMAKE_CURRENT_LIST_FILE}" VERBATIM)
+        DEPENDS ${objects} "${resource}" "${def}" "${CMAKE_CURRENT_LIST_FILE}" VERBATIM)
     install(FILES "${folder}/SDL3.dll" DESTINATION bin)
     install(FILES "${folder}/libSDL3.dll.a" DESTINATION lib)
+
+    # MSVC clients share the DLL. Produce a native COFF import library from
+    # the same export list instead of renaming a GNU archive.
+    find_program(rv_msvc_import NAMES llvm-dlltool)
+    if(rv_msvc_import)
+        set(msvc "${folder}/SDL3.lib")
+        add_custom_command(OUTPUT "${msvc}"
+            COMMAND "${rv_msvc_import}" -m i386:x86-64 -D SDL3.dll -d "${def}" -l "${msvc}"
+            DEPENDS "${def}" "${CMAKE_CURRENT_LIST_FILE}" VERBATIM)
+        list(APPEND outputs "${msvc}")
+        install(FILES "${msvc}" DESTINATION lib)
+    else()
+        message(STATUS "Install llvm-dlltool for the optional x64 MSVC import library.")
+    endif()
 else()
     list(JOIN exports ";\n    " names)
     set(map "${rustv_gen}/SDL3.sym")
