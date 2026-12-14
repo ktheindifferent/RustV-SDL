@@ -1,0 +1,353 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/wayland/SDL_waylandclipboard.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn Wayland_data_source_create(
+        *mut SDL_VideoDevice _this,
+    ) -> *mut SDL_WaylandDataSource;
+    fn Wayland_primary_selection_source_create(
+        *mut SDL_VideoDevice _this,
+    ) -> *mut SDL_WaylandPrimarySelectionSource;
+    fn Wayland_data_source_set_callback(
+        *mut SDL_WaylandDataSource source,
+        SDL_ClipboardDataCallback callback,
+        *mut c_void userdata,
+        u32 sequence,
+    );
+    fn Wayland_primary_selection_source_set_callback(
+        *mut SDL_WaylandPrimarySelectionSource source,
+        SDL_ClipboardDataCallback callback,
+        *mut c_void userdata,
+    );
+    fn Wayland_primary_selection_source_get_data(
+        *mut SDL_WaylandPrimarySelectionSource source,
+        *const c_char mime_type,
+        *mut usize length,
+    ) -> *mut c_void;
+    fn Wayland_data_source_destroy(*mut SDL_WaylandDataSource source);
+    fn Wayland_primary_selection_source_destroy(
+        *mut SDL_WaylandPrimarySelectionSource source,
+    );
+    fn Wayland_data_offer_receive(
+        *mut SDL_WaylandDataOffer offer,
+        *const c_char mime_type,
+        *mut usize length,
+        bool extended_timeout,
+    ) -> *mut c_void;
+    fn Wayland_primary_selection_offer_receive(
+        *mut SDL_WaylandPrimarySelectionOffer offer,
+        *const c_char mime_type,
+        *mut usize length,
+    ) -> *mut c_void;
+    fn Wayland_data_offer_has_mime(
+        *mut SDL_WaylandDataOffer offer,
+        *const c_char mime_type,
+    ) -> bool;
+    fn Wayland_primary_selection_offer_has_mime(
+        *mut SDL_WaylandPrimarySelectionOffer offer,
+        *const c_char mime_type,
+    ) -> bool;
+    fn Wayland_data_device_clear_selection(*mut SDL_WaylandDataDevice device) -> bool;
+    fn Wayland_primary_selection_device_clear_selection(
+        *mut SDL_WaylandPrimarySelectionDevice device,
+    ) -> bool;
+    fn Wayland_data_device_set_selection(
+        *mut SDL_WaylandDataDevice device,
+        *mut SDL_WaylandDataSource source,
+        *mut *const c_char mime_types,
+        usize mime_count,
+    ) -> bool;
+    fn Wayland_primary_selection_device_set_selection(
+        *mut SDL_WaylandPrimarySelectionDevice device,
+        *mut SDL_WaylandPrimarySelectionSource source,
+        *const *const c_char mime_types,
+        usize mime_count,
+    ) -> bool;
+    static mut WAYLAND_wl_list_empty: SDL_DYNWAYLANDFN_wl_list_empty;
+    fn SDL_GetInternalClipboardData(
+        *mut SDL_VideoDevice _this,
+        *const c_char mime_type,
+        *mut usize size,
+    ) -> *mut c_void;
+    fn SDL_HasInternalClipboardData(
+        *mut SDL_VideoDevice _this,
+        *const c_char mime_type,
+    ) -> bool;
+    fn SDL_ClipboardTextCallback(
+        *mut c_void userdata,
+        *const c_char mime_type,
+        *mut usize size,
+    ) -> *const c_void;
+}
+pub const TEXT_MIME: [c_char; 25] = unsafe {
+    core::mem::transmute::<[u8; 25], [c_char; 25]>(*b"text/plain;charset=utf-8\0")
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_SetClipboardData(*mut SDL_VideoDevice _this) -> bool {
+    let mut video_data: *mut SDL_VideoData = (*_this).internal;
+    let mut seat: *mut SDL_WaylandSeat = (*video_data).last_implicit_grab_seat
+        as *mut SDL_WaylandSeat;
+    let mut result: bool = false;
+    if seat.is_null()
+        && WAYLAND_wl_list_empty
+            .unwrap_or_else(|| abort_process())(&raw mut (*video_data).seat_list)
+            == 0
+    {
+        seat = ((*video_data).seat_list.next as *mut c_char).offset(-(40u64 as isize))
+            as *mut SDL_WaylandSeat;
+    }
+    (*video_data).last_incoming_data_offer_seat = seat as *mut SDL_WaylandSeat;
+    if !seat.is_null() && !(*seat).data_device.is_null() {
+        let data_device: *mut SDL_WaylandDataDevice = (*seat).data_device;
+        if is_some((*_this).clipboard_callback)
+            && !(*_this).clipboard_mime_types.is_null()
+        {
+            let source: *mut SDL_WaylandDataSource = Wayland_data_source_create(_this);
+            Wayland_data_source_set_callback(
+                source,
+                (*_this).clipboard_callback,
+                (*_this).clipboard_userdata,
+                (*_this).clipboard_sequence,
+            );
+            result = Wayland_data_device_set_selection(
+                data_device,
+                source,
+                (*_this).clipboard_mime_types as *mut *const c_char,
+                (*_this).num_clipboard_mime_types,
+            );
+            if !result {
+                Wayland_data_source_destroy(source);
+            }
+        } else {
+            result = Wayland_data_device_clear_selection(data_device);
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GetClipboardData(
+    *mut SDL_VideoDevice _this,
+    *const c_char mime_type,
+    *mut usize length,
+) -> *mut c_void {
+    let video_data: *mut SDL_VideoData = (*_this).internal;
+    let seat: *mut SDL_WaylandSeat = (*video_data).last_incoming_data_offer_seat
+        as *mut SDL_WaylandSeat;
+    let mut buffer: *mut c_void = NULL;
+    if !seat.is_null() && !(*seat).data_device.is_null() {
+        let data_device: *mut SDL_WaylandDataDevice = (*seat).data_device;
+        if !(*data_device).selection_source.is_null() {
+            buffer = SDL_GetInternalClipboardData(_this, mime_type, length);
+        } else if Wayland_data_offer_has_mime(
+            (*data_device).selection_offer,
+            mime_type,
+        ) {
+            buffer = Wayland_data_offer_receive(
+                (*data_device).selection_offer,
+                mime_type,
+                length,
+                true,
+            );
+        }
+    }
+    return buffer;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_HasClipboardData(
+    *mut SDL_VideoDevice _this,
+    *const c_char mime_type,
+) -> bool {
+    let video_data: *mut SDL_VideoData = (*_this).internal;
+    let seat: *mut SDL_WaylandSeat = (*video_data).last_incoming_data_offer_seat
+        as *mut SDL_WaylandSeat;
+    let mut result: bool = false;
+    if !seat.is_null() && !(*seat).data_device.is_null() {
+        let data_device: *mut SDL_WaylandDataDevice = (*seat).data_device;
+        if !(*data_device).selection_source.is_null() {
+            result = SDL_HasInternalClipboardData(_this, mime_type);
+        } else {
+            result = Wayland_data_offer_has_mime(
+                (*data_device).selection_offer,
+                mime_type,
+            );
+        }
+    }
+    return result;
+}
+static mut text_mime_types: [*const c_char; 5] = [
+    TEXT_MIME.as_ptr(),
+    c"text/plain".as_ptr(),
+    c"TEXT".as_ptr(),
+    c"UTF8_STRING".as_ptr(),
+    c"STRING".as_ptr(),
+];
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GetTextMimeTypes(
+    *mut SDL_VideoDevice _this,
+    mut *mut usize num_mime_types,
+) -> *const *const c_char {
+    *num_mime_types = (core::mem::size_of::<[*const c_char; 5]>() as usize)
+        .wrapping_div(core::mem::size_of::<*const c_char>() as usize) as usize;
+    return &raw const text_mime_types as *const *const c_char;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_SetPrimarySelectionText(
+    *mut SDL_VideoDevice _this,
+    *const c_char text,
+) -> bool {
+    let mut video_data: *mut SDL_VideoData = (*_this).internal;
+    let mut seat: *mut SDL_WaylandSeat = (*video_data).last_implicit_grab_seat
+        as *mut SDL_WaylandSeat;
+    let mut result: bool = false;
+    if seat.is_null()
+        && WAYLAND_wl_list_empty
+            .unwrap_or_else(|| abort_process())(&raw mut (*video_data).seat_list)
+            == 0
+    {
+        seat = ((*video_data).seat_list.next as *mut c_char).offset(-(40u64 as isize))
+            as *mut SDL_WaylandSeat;
+    }
+    (*video_data).last_incoming_primary_selection_seat = seat as *mut SDL_WaylandSeat;
+    if !seat.is_null() && !(*seat).primary_selection_device.is_null() {
+        let primary_selection_device: *mut SDL_WaylandPrimarySelectionDevice = (*seat)
+            .primary_selection_device;
+        if *text.offset(0i32 as isize) as c_int != '\0' as i32 {
+            let source: *mut SDL_WaylandPrimarySelectionSource = Wayland_primary_selection_source_create(
+                _this,
+            );
+            Wayland_primary_selection_source_set_callback(
+                source,
+                some(
+                    SDL_ClipboardTextCallback
+                        as unsafe extern "C" fn(
+                            *mut c_void,
+                            *const c_char,
+                            *mut usize,
+                        ) -> *const c_void,
+                ),
+                SDL_strdup_REAL(text) as *mut c_void,
+            );
+            result = Wayland_primary_selection_device_set_selection(
+                primary_selection_device,
+                source,
+                &raw const text_mime_types as *const *const c_char,
+                (core::mem::size_of::<[*const c_char; 5]>() as usize)
+                    .wrapping_div(core::mem::size_of::<*const c_char>() as usize),
+            );
+            if !result {
+                Wayland_primary_selection_source_destroy(source);
+            }
+        } else {
+            result = Wayland_primary_selection_device_clear_selection(
+                primary_selection_device,
+            );
+        }
+    } else {
+        result = SDL_SetError_REAL(c"Primary selection not supported".as_ptr());
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GetPrimarySelectionText(
+    *mut SDL_VideoDevice _this,
+) -> *mut c_char {
+    let video_data: *mut SDL_VideoData = (*_this).internal;
+    let seat: *mut SDL_WaylandSeat = (*video_data).last_incoming_primary_selection_seat
+        as *mut SDL_WaylandSeat;
+    let mut text: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut length: usize = 0usize;
+    if !seat.is_null() && !(*seat).primary_selection_device.is_null() {
+        let primary_selection_device: *mut SDL_WaylandPrimarySelectionDevice = (*seat)
+            .primary_selection_device;
+        if !(*primary_selection_device).selection_source.is_null() {
+            text = Wayland_primary_selection_source_get_data(
+                (*primary_selection_device).selection_source,
+                TEXT_MIME.as_ptr(),
+                &raw mut length,
+            ) as *mut c_char;
+        } else {
+            let mut i: usize = 0usize;
+            while i
+                < (core::mem::size_of::<[*const c_char; 5]>() as usize)
+                    .wrapping_div(core::mem::size_of::<*const c_char>() as usize)
+            {
+                if Wayland_primary_selection_offer_has_mime(
+                    (*primary_selection_device).selection_offer,
+                    text_mime_types[i as usize],
+                ) {
+                    text = Wayland_primary_selection_offer_receive(
+                        (*primary_selection_device).selection_offer,
+                        text_mime_types[i as usize],
+                        &raw mut length,
+                    ) as *mut c_char;
+                    break;
+                } else {
+                    i = i.wrapping_add(1);
+                }
+            }
+        }
+    }
+    if text.is_null() {
+        text = SDL_strdup_REAL(c"".as_ptr());
+    }
+    return text;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_HasPrimarySelectionText(
+    *mut SDL_VideoDevice _this,
+) -> bool {
+    let video_data: *mut SDL_VideoData = (*_this).internal;
+    let seat: *mut SDL_WaylandSeat = (*video_data).last_incoming_primary_selection_seat
+        as *mut SDL_WaylandSeat;
+    let mut result: bool = false;
+    if !seat.is_null() && !(*seat).primary_selection_device.is_null() {
+        let primary_selection_device: *mut SDL_WaylandPrimarySelectionDevice = (*seat)
+            .primary_selection_device;
+        if !(*primary_selection_device).selection_source.is_null() {
+            result = true;
+        } else {
+            let mut mime_count: usize = 0usize;
+            let mime_types: *const *const c_char = Wayland_GetTextMimeTypes(
+                _this,
+                &raw mut mime_count,
+            );
+            let mut i: usize = 0usize;
+            while i < mime_count {
+                if Wayland_primary_selection_offer_has_mime(
+                    (*primary_selection_device).selection_offer,
+                    *mime_types.offset(i as isize),
+                ) {
+                    result = true;
+                    break;
+                } else {
+                    i = i.wrapping_add(1);
+                }
+            }
+        }
+    }
+    return result;
+}

@@ -1,0 +1,164 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11xsync.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    static mut X11_XChangeProperty: SDL_DYNX11FN_XChangeProperty;
+    static mut X11_XDeleteProperty: SDL_DYNX11FN_XDeleteProperty;
+    static mut X11_XQueryExtension: SDL_DYNX11FN_XQueryExtension;
+    static mut X11_XSyncInitialize: SDL_DYNX11FN_XSyncInitialize;
+    static mut X11_XSyncCreateCounter: SDL_DYNX11FN_XSyncCreateCounter;
+    static mut X11_XSyncDestroyCounter: SDL_DYNX11FN_XSyncDestroyCounter;
+    static mut X11_XSyncSetCounter: SDL_DYNX11FN_XSyncSetCounter;
+    static mut SDL_X11_HAVE_XSYNC: c_int;
+}
+static mut xsync_initialized: bool = false;
+unsafe extern "C" fn query_xsync_version(
+    *mut Display display,
+    mut c_int major,
+    mut c_int minor,
+) -> c_int {
+    X11_XSyncInitialize
+        .unwrap_or_else(|| abort_process())(display, &raw mut major, &raw mut minor);
+    return major * 1000i32 + minor;
+}
+unsafe extern "C" fn xsync_version_atleast(
+    c_int version,
+    c_int wantmajor,
+    c_int wantminor,
+) -> bool {
+    return version >= wantmajor * 1000i32 + wantminor;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitXsync(*mut SDL_VideoDevice _this) {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let mut version: c_int = 0i32;
+    let mut event: c_int = 0;
+    let mut error: c_int = 0;
+    let mut sync_opcode: c_int = 0;
+    if SDL_X11_HAVE_XSYNC == 0
+        || X11_XQueryExtension
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            c"SYNC".as_ptr(),
+            &raw mut sync_opcode,
+            &raw mut event,
+            &raw mut error,
+        ) == 0
+    {
+        return;
+    }
+    version = query_xsync_version((*data).display, 5i32, 0i32);
+    if !xsync_version_atleast(version, 3i32, 0i32) {
+        return;
+    }
+    xsync_initialized = true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_XsyncIsInitialized() -> bool {
+    return xsync_initialized;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitResizeSync(*mut SDL_Window window) -> bool {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let display: *mut Display = (*(*data).videodata).display;
+    let counter_prop: Atom = (*(*data).videodata).atoms._NET_WM_SYNC_REQUEST_COUNTER;
+    let mut counter: XSyncCounter = 0;
+    let mut counter_id: CARD32 = 0;
+    if !X11_XsyncIsInitialized() {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    counter = X11_XSyncCreateCounter
+        .unwrap_or_else(|| abort_process())(
+        display,
+        _XSyncValue { hi: 0i32, lo: 0u32 },
+    );
+    (*data).resize_counter = counter;
+    (*data).resize_id.lo = 0u32;
+    (*data).resize_id.hi = 0i32;
+    (*data).resize_in_progress = false;
+    if counter == None_0 as XSyncCounter {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    counter_id = counter as CARD32;
+    X11_XChangeProperty
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*data).xwindow,
+        counter_prop,
+        XA_CARDINAL,
+        32i32,
+        PropModeReplace,
+        &raw mut counter_id as *mut c_uchar,
+        1i32,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_TermResizeSync(*mut SDL_Window window) {
+    let data: *mut SDL_WindowData = (*window).internal;
+    let display: *mut Display = (*(*data).videodata).display;
+    let counter_prop: Atom = (*(*data).videodata).atoms._NET_WM_SYNC_REQUEST_COUNTER;
+    let counter: XSyncCounter = (*data).resize_counter;
+    X11_XDeleteProperty
+        .unwrap_or_else(|| abort_process())(display, (*data).xwindow, counter_prop);
+    if counter != None_0 as XSyncCounter {
+        X11_XSyncDestroyCounter.unwrap_or_else(|| abort_process())(display, counter);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandleSyncRequest(
+    *mut SDL_Window window,
+    *mut XClientMessageEvent event,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    (*data).resize_id.lo = (*event).data.l[2i32 as usize] as c_uint;
+    (*data).resize_id.hi = (*event).data.l[3i32 as usize] as c_int;
+    (*data).resize_in_progress = false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandleConfigure(
+    *mut SDL_Window window,
+    *mut XConfigureEvent event,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    if (*data).resize_id.lo != 0 || (*data).resize_id.hi != 0 {
+        (*data).resize_in_progress = true;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandlePresent(*mut SDL_Window window) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let display: *mut Display = (*(*data).videodata).display;
+    let counter: XSyncCounter = (*data).resize_counter;
+    if counter == None_0 as XSyncCounter || !(*data).resize_in_progress {
+        return;
+    }
+    X11_XSyncSetCounter
+        .unwrap_or_else(|| abort_process())(display, counter, (*data).resize_id);
+    (*data).resize_id.lo = 0u32;
+    (*data).resize_id.hi = 0i32;
+    (*data).resize_in_progress = false;
+}

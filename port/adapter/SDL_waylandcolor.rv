@@ -1,0 +1,739 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/wayland/SDL_waylandcolor.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_SetDisplayHDRProperties(
+        *mut SDL_VideoDisplay display,
+        *const SDL_HDROutputProperties HDR,
+    );
+    fn SDL_GetVideoDisplay(SDL_DisplayID display) -> *mut SDL_VideoDisplay;
+    fn SDL_SetWindowHDRProperties(
+        *mut SDL_Window window,
+        *const SDL_HDROutputProperties HDR,
+        bool send_event,
+    );
+    fn Wayland_DisplayCreateQueue(
+        *mut wl_display display,
+        *const c_char name,
+    ) -> *mut wl_event_queue;
+    static wp_image_description_v1_interface: wl_interface;
+    static wp_image_description_info_v1_interface: wl_interface;
+    static mut WAYLAND_wl_proxy_destroy: SDL_DYNWAYLANDFN_wl_proxy_destroy;
+    static mut WAYLAND_wl_proxy_add_listener: SDL_DYNWAYLANDFN_wl_proxy_add_listener;
+    static mut WAYLAND_wl_proxy_get_version: SDL_DYNWAYLANDFN_wl_proxy_get_version;
+    static mut WAYLAND_wl_proxy_set_queue: SDL_DYNWAYLANDFN_wl_proxy_set_queue;
+    static mut WAYLAND_wl_proxy_create_wrapper: SDL_DYNWAYLANDFN_wl_proxy_create_wrapper;
+    static mut WAYLAND_wl_proxy_wrapper_destroy: SDL_DYNWAYLANDFN_wl_proxy_wrapper_destroy;
+    static mut WAYLAND_wl_display_dispatch_queue: SDL_DYNWAYLANDFN_wl_display_dispatch_queue;
+    static mut WAYLAND_wl_event_queue_destroy: SDL_DYNWAYLANDFN_wl_event_queue_destroy;
+    static mut WAYLAND_wl_proxy_marshal_flags: SDL_DYNWAYLANDFN_wl_proxy_marshal_flags;
+    fn SDL_SendWindowEvent(
+        *mut SDL_Window window,
+        SDL_EventType windowevent,
+        c_int data1,
+        c_int data2,
+    ) -> bool;
+}
+pub const WAYLAND_COLOR_OBJECT_TYPE_DISPLAY: Wayland_ColorInfoState_ObjectType = 1;
+pub const WAYLAND_COLOR_OBJECT_TYPE_WINDOW: Wayland_ColorInfoState_ObjectType = 0;
+pub const SDL_EVENT_WINDOW_ICCPROF_CHANGED: SDL_EventType = 530;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct wp_image_description_v1_listener {
+    pub option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *mut wp_image_description_v1,
+            u32,
+            *const c_char,
+        ),
+    > failed,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_v1, u32),
+    > ready,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_v1, u32, u32),
+    > ready2,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct wp_image_description_info_v1_listener {
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1),
+    > done,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1, i32, u32),
+    > icc_file,
+    pub option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *mut wp_image_description_info_v1,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+        ),
+    > primaries,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1, u32),
+    > primaries_named,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1, u32),
+    > tf_power,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1, u32),
+    > tf_named,
+    pub option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *mut wp_image_description_info_v1,
+            u32,
+            u32,
+            u32,
+        ),
+    > luminances,
+    pub option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *mut wp_image_description_info_v1,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+        ),
+    > target_primaries,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1, u32, u32),
+    > target_luminance,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1, u32),
+    > target_max_cll,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1, u32),
+    > target_max_fall,
+}
+unsafe extern "C" fn Wayland_CancelColorInfoRequest(
+    mut *mut Wayland_ColorInfoState state,
+) {
+    if !state.is_null() {
+        if !(*state).wp_image_description_info.is_null() {
+            wp_image_description_info_v1_destroy((*state).wp_image_description_info);
+            (*state).wp_image_description_info = core::ptr::null_mut::<
+                wp_image_description_info_v1,
+            >();
+        }
+        if !(*state).wp_image_description.is_null() {
+            wp_image_description_v1_destroy((*state).wp_image_description);
+            (*state).wp_image_description = core::ptr::null_mut::<
+                wp_image_description_v1,
+            >();
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_FreeColorInfoState(
+    mut *mut Wayland_ColorInfoState state,
+) {
+    if !state.is_null() {
+        Wayland_CancelColorInfoRequest(state);
+        if !(*state).queue.is_null() {
+            WAYLAND_wl_event_queue_destroy
+                .unwrap_or_else(|| abort_process())((*state).queue);
+        }
+        match (*state).object_type as c_uint {
+            0 => {
+                (*(*state).c2rust_unnamed.window_data).color_info_state = core::ptr::null_mut::<
+                    Wayland_ColorInfoState,
+                >();
+            }
+            1 => {
+                (*(*state).c2rust_unnamed.display_data).color_info_state = core::ptr::null_mut::<
+                    Wayland_ColorInfoState,
+                >();
+            }
+            _ => {}
+        }
+        SDL_free_REAL(state as *mut c_void);
+    }
+}
+unsafe extern "C" fn image_description_info_handle_done(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+) {
+    let mut state: *mut Wayland_ColorInfoState = data as *mut Wayland_ColorInfoState;
+    Wayland_CancelColorInfoRequest(state);
+    match (*state).object_type as c_uint {
+        0 => {
+            SDL_SetWindowHDRProperties(
+                (*(*state).c2rust_unnamed.window_data).sdlwindow,
+                &raw mut (*state).HDR,
+                true,
+            );
+            if (*state).icc_size != 0 {
+                (*(*state).c2rust_unnamed.window_data).icc_fd = (*state).icc_fd;
+                (*(*state).c2rust_unnamed.window_data).icc_size = (*state).icc_size;
+                SDL_SendWindowEvent(
+                    (*(*state).c2rust_unnamed.window_data).sdlwindow,
+                    SDL_EVENT_WINDOW_ICCPROF_CHANGED,
+                    0i32,
+                    0i32,
+                );
+            }
+        }
+        1 => {
+            memcpy(
+                &raw mut (*(*state).c2rust_unnamed.display_data).HDR as *mut c_void,
+                &raw mut (*state).HDR as *const c_void,
+                core::mem::size_of::<SDL_HDROutputProperties>() as usize,
+            );
+            if (*(*state).c2rust_unnamed.display_data).display != 0 {
+                let disp: *mut SDL_VideoDisplay = SDL_GetVideoDisplay(
+                    (*(*state).c2rust_unnamed.display_data).display,
+                );
+                if !disp.is_null() {
+                    SDL_SetDisplayHDRProperties(disp, &raw mut (*state).HDR);
+                }
+            } else {
+                memcpy(
+                    &raw mut (*(*state).c2rust_unnamed.display_data).placeholder.HDR
+                        as *mut c_void,
+                    &raw mut (*state).HDR as *const c_void,
+                    core::mem::size_of::<SDL_HDROutputProperties>() as usize,
+                );
+            }
+        }
+        _ => {}
+    };
+}
+unsafe extern "C" fn image_description_info_handle_icc_file(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    i32 icc,
+    mut u32 icc_size,
+) {
+    let mut state: *mut Wayland_ColorInfoState = data as *mut Wayland_ColorInfoState;
+    (*state).icc_fd = icc as c_int;
+    (*state).icc_size = icc_size as u32;
+}
+unsafe extern "C" fn image_description_info_handle_primaries(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    i32 r_x,
+    i32 r_y,
+    i32 g_x,
+    i32 g_y,
+    i32 b_x,
+    i32 b_y,
+    i32 w_x,
+    i32 w_y,
+) {}
+unsafe extern "C" fn image_description_info_handle_primaries_named(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    u32 primaries,
+) {}
+unsafe extern "C" fn image_description_info_handle_tf_power(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    u32 eexp,
+) {}
+unsafe extern "C" fn image_description_info_handle_tf_named(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    u32 tf,
+) {}
+unsafe extern "C" fn image_description_info_handle_luminances(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    u32 min_lum,
+    u32 max_lum,
+    u32 reference_lum,
+) {
+    let mut state: *mut Wayland_ColorInfoState = data as *mut Wayland_ColorInfoState;
+    (*state).HDR.HDR_headroom = max_lum as c_float / reference_lum as c_float;
+}
+unsafe extern "C" fn image_description_info_handle_target_primaries(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    i32 r_x,
+    i32 r_y,
+    i32 g_x,
+    i32 g_y,
+    i32 b_x,
+    i32 b_y,
+    i32 w_x,
+    i32 w_y,
+) {}
+unsafe extern "C" fn image_description_info_handle_target_luminance(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    u32 min_lum,
+    u32 max_lum,
+) {}
+unsafe extern "C" fn image_description_info_handle_target_max_cll(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    u32 max_cll,
+) {}
+unsafe extern "C" fn image_description_info_handle_target_max_fall(
+    *mut c_void data,
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    u32 max_fall,
+) {}
+static mut image_description_info_listener: wp_image_description_info_v1_listener = unsafe {
+    wp_image_description_info_v1_listener {
+        done: some(
+            image_description_info_handle_done
+                as unsafe extern "C" fn(*mut c_void, *mut wp_image_description_info_v1),
+        ),
+        icc_file: some(
+            image_description_info_handle_icc_file
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    i32,
+                    u32,
+                ),
+        ),
+        primaries: some(
+            image_description_info_handle_primaries
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                ),
+        ),
+        primaries_named: some(
+            image_description_info_handle_primaries_named
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    u32,
+                ),
+        ),
+        tf_power: some(
+            image_description_info_handle_tf_power
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    u32,
+                ),
+        ),
+        tf_named: some(
+            image_description_info_handle_tf_named
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    u32,
+                ),
+        ),
+        luminances: some(
+            image_description_info_handle_luminances
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    u32,
+                    u32,
+                    u32,
+                ),
+        ),
+        target_primaries: some(
+            image_description_info_handle_target_primaries
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                ),
+        ),
+        target_luminance: some(
+            image_description_info_handle_target_luminance
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    u32,
+                    u32,
+                ),
+        ),
+        target_max_cll: some(
+            image_description_info_handle_target_max_cll
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    u32,
+                ),
+        ),
+        target_max_fall: some(
+            image_description_info_handle_target_max_fall
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_info_v1,
+                    u32,
+                ),
+        ),
+    }
+};
+unsafe extern "C" fn PumpColorspaceEvents(*mut Wayland_ColorInfoState state) {
+    let vid: *mut SDL_VideoData = (*SDL_GetVideoDevice()).internal;
+    while !(*state).wp_image_description.is_null() {
+        WAYLAND_wl_display_dispatch_queue
+            .unwrap_or_else(|| abort_process())(
+            (*vid).display as *mut wl_display,
+            (*state).queue,
+        );
+    }
+    Wayland_FreeColorInfoState(state);
+}
+unsafe extern "C" fn image_description_handle_failed(
+    *mut c_void data,
+    *mut wp_image_description_v1 wp_image_description_v1,
+    u32 cause,
+    *const c_char msg,
+) {
+    let state: *mut Wayland_ColorInfoState = data as *mut Wayland_ColorInfoState;
+    Wayland_CancelColorInfoRequest(state);
+    if (*state).deferred_event_processing {
+        Wayland_FreeColorInfoState(state);
+    }
+}
+unsafe extern "C" fn image_description_handle_ready2(
+    *mut c_void data,
+    *mut wp_image_description_v1 wp_image_description_v1,
+    u32 identity_hi,
+    u32 identity_lo,
+) {
+    let mut state: *mut Wayland_ColorInfoState = data as *mut Wayland_ColorInfoState;
+    if (*state).deferred_event_processing {
+        let vid: *mut SDL_VideoData = (*SDL_GetVideoDevice()).internal;
+        (*state).queue = Wayland_DisplayCreateQueue(
+            (*vid).display as *mut wl_display,
+            c"SDL Color Management Queue".as_ptr(),
+        );
+        let image_desc_wrapper: *mut wl_proxy = WAYLAND_wl_proxy_create_wrapper
+            .unwrap_or_else(|| abort_process())(
+            (*state).wp_image_description as *mut c_void,
+        ) as *mut wl_proxy;
+        WAYLAND_wl_proxy_set_queue
+            .unwrap_or_else(|| abort_process())(image_desc_wrapper, (*state).queue);
+        (*state).wp_image_description_info = wp_image_description_v1_get_information(
+            image_desc_wrapper as *mut wp_image_description_v1,
+        );
+        WAYLAND_wl_proxy_wrapper_destroy
+            .unwrap_or_else(|| abort_process())(image_desc_wrapper as *mut c_void);
+    } else {
+        (*state).wp_image_description_info = wp_image_description_v1_get_information(
+            (*state).wp_image_description,
+        );
+    }
+    wp_image_description_info_v1_add_listener(
+        (*state).wp_image_description_info,
+        &raw const image_description_info_listener,
+        data,
+    );
+    if (*state).deferred_event_processing {
+        PumpColorspaceEvents(state);
+    }
+}
+unsafe extern "C" fn image_description_handle_ready(
+    *mut c_void data,
+    *mut wp_image_description_v1 wp_image_description_v1,
+    u32 identity,
+) {
+    image_description_handle_ready2(data, wp_image_description_v1, 0u32, identity);
+}
+static mut image_description_listener: wp_image_description_v1_listener = unsafe {
+    wp_image_description_v1_listener {
+        failed: some(
+            image_description_handle_failed
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_v1,
+                    u32,
+                    *const c_char,
+                ),
+        ),
+        ready: some(
+            image_description_handle_ready
+                as unsafe extern "C" fn(*mut c_void, *mut wp_image_description_v1, u32),
+        ),
+        ready2: some(
+            image_description_handle_ready2
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wp_image_description_v1,
+                    u32,
+                    u32,
+                ),
+        ),
+    }
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GetColorInfoForWindow(
+    mut *mut SDL_WindowData window_data,
+    bool defer_event_processing,
+) {
+    Wayland_FreeColorInfoState(
+        (*window_data).color_info_state as *mut Wayland_ColorInfoState,
+    );
+    let mut state: *mut Wayland_ColorInfoState = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<Wayland_ColorInfoState>() as usize,
+    ) as *mut Wayland_ColorInfoState;
+    if !state.is_null() {
+        (*window_data).color_info_state = state as *mut Wayland_ColorInfoState;
+        (*state).c2rust_unnamed.window_data = window_data;
+        (*state).object_type = WAYLAND_COLOR_OBJECT_TYPE_WINDOW;
+        (*state).deferred_event_processing = defer_event_processing;
+        if !defer_event_processing {
+            (*state).queue = Wayland_DisplayCreateQueue(
+                (*(*window_data).waylandData).display as *mut wl_display,
+                c"SDL Color Management Queue".as_ptr(),
+            );
+            let surface_feedback_wrapper: *mut wl_proxy = WAYLAND_wl_proxy_create_wrapper
+                .unwrap_or_else(|| abort_process())(
+                (*window_data).wp_color_management_surface_feedback as *mut c_void,
+            ) as *mut wl_proxy;
+            WAYLAND_wl_proxy_set_queue
+                .unwrap_or_else(|| abort_process())(
+                surface_feedback_wrapper,
+                (*state).queue,
+            );
+            (*state).wp_image_description = wp_color_management_surface_feedback_v1_get_preferred(
+                surface_feedback_wrapper as *mut wp_color_management_surface_feedback_v1,
+            );
+            WAYLAND_wl_proxy_wrapper_destroy
+                .unwrap_or_else(|| abort_process())(
+                surface_feedback_wrapper as *mut c_void,
+            );
+        } else {
+            (*state).wp_image_description = wp_color_management_surface_feedback_v1_get_preferred(
+                (*window_data).wp_color_management_surface_feedback
+                    as *mut wp_color_management_surface_feedback_v1,
+            );
+        }
+        wp_image_description_v1_add_listener(
+            (*state).wp_image_description,
+            &raw const image_description_listener,
+            state as *mut c_void,
+        );
+        if !defer_event_processing {
+            PumpColorspaceEvents(state);
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GetColorInfoForOutput(
+    mut *mut SDL_DisplayData display_data,
+    bool defer_event_processing,
+) {
+    Wayland_FreeColorInfoState(
+        (*display_data).color_info_state as *mut Wayland_ColorInfoState,
+    );
+    let mut state: *mut Wayland_ColorInfoState = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<Wayland_ColorInfoState>() as usize,
+    ) as *mut Wayland_ColorInfoState;
+    if !state.is_null() {
+        (*display_data).color_info_state = state as *mut Wayland_ColorInfoState;
+        (*state).c2rust_unnamed.display_data = display_data;
+        (*state).object_type = WAYLAND_COLOR_OBJECT_TYPE_DISPLAY;
+        (*state).deferred_event_processing = defer_event_processing;
+        if !defer_event_processing {
+            (*state).queue = Wayland_DisplayCreateQueue(
+                (*(*display_data).videodata).display as *mut wl_display,
+                c"SDL Color Management Queue".as_ptr(),
+            );
+            let output_feedback_wrapper: *mut wl_proxy = WAYLAND_wl_proxy_create_wrapper
+                .unwrap_or_else(|| abort_process())(
+                (*display_data).wp_color_management_output as *mut c_void,
+            ) as *mut wl_proxy;
+            WAYLAND_wl_proxy_set_queue
+                .unwrap_or_else(|| abort_process())(
+                output_feedback_wrapper,
+                (*state).queue,
+            );
+            (*state).wp_image_description = wp_color_management_output_v1_get_image_description(
+                output_feedback_wrapper as *mut wp_color_management_output_v1,
+            );
+            WAYLAND_wl_proxy_wrapper_destroy
+                .unwrap_or_else(|| abort_process())(
+                output_feedback_wrapper as *mut c_void,
+            );
+        } else {
+            (*state).wp_image_description = wp_color_management_output_v1_get_image_description(
+                (*display_data).wp_color_management_output
+                    as *mut wp_color_management_output_v1,
+            );
+        }
+        wp_image_description_v1_add_listener(
+            (*state).wp_image_description,
+            &raw const image_description_listener,
+            state as *mut c_void,
+        );
+        if !defer_event_processing {
+            PumpColorspaceEvents(state);
+        }
+    }
+}
+pub const WP_COLOR_MANAGEMENT_OUTPUT_V1_GET_IMAGE_DESCRIPTION: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn wp_color_management_output_v1_get_image_description(
+    *mut wp_color_management_output_v1 wp_color_management_output_v1,
+) -> *mut wp_image_description_v1 {
+    let mut image_description: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wp_color_management_output_v1 as *mut wl_proxy,
+        WP_COLOR_MANAGEMENT_OUTPUT_V1_GET_IMAGE_DESCRIPTION as u32,
+        &raw const wp_image_description_v1_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_color_management_output_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        NULL,
+    );
+    return image_description as *mut wp_image_description_v1;
+}
+pub const WP_COLOR_MANAGEMENT_SURFACE_FEEDBACK_V1_GET_PREFERRED: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn wp_color_management_surface_feedback_v1_get_preferred(
+    *mut wp_color_management_surface_feedback_v1 wp_color_management_surface_feedback_v1,
+) -> *mut wp_image_description_v1 {
+    let mut image_description: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wp_color_management_surface_feedback_v1 as *mut wl_proxy,
+        WP_COLOR_MANAGEMENT_SURFACE_FEEDBACK_V1_GET_PREFERRED as u32,
+        &raw const wp_image_description_v1_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_color_management_surface_feedback_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        NULL,
+    );
+    return image_description as *mut wp_image_description_v1;
+}
+#[inline]
+unsafe extern "C" fn wp_image_description_v1_add_listener(
+    *mut wp_image_description_v1 wp_image_description_v1,
+    *const wp_image_description_v1_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_image_description_v1 as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+pub const WP_IMAGE_DESCRIPTION_V1_DESTROY: c_int = 0i32;
+pub const WP_IMAGE_DESCRIPTION_V1_GET_INFORMATION: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn wp_image_description_v1_destroy(
+    *mut wp_image_description_v1 wp_image_description_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_image_description_v1 as *mut wl_proxy,
+        WP_IMAGE_DESCRIPTION_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_image_description_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+#[inline]
+unsafe extern "C" fn wp_image_description_v1_get_information(
+    *mut wp_image_description_v1 wp_image_description_v1,
+) -> *mut wp_image_description_info_v1 {
+    let mut information: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wp_image_description_v1 as *mut wl_proxy,
+        WP_IMAGE_DESCRIPTION_V1_GET_INFORMATION as u32,
+        &raw const wp_image_description_info_v1_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_image_description_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        NULL,
+    );
+    return information as *mut wp_image_description_info_v1;
+}
+#[inline]
+unsafe extern "C" fn wp_image_description_info_v1_add_listener(
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+    *const wp_image_description_info_v1_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_image_description_info_v1 as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+#[inline]
+unsafe extern "C" fn wp_image_description_info_v1_destroy(
+    *mut wp_image_description_info_v1 wp_image_description_info_v1,
+) {
+    some(WAYLAND_wl_proxy_destroy.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_image_description_info_v1 as *mut wl_proxy,
+    );
+}

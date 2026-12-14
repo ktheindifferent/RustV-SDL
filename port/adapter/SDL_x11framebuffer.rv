@@ -1,0 +1,399 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11framebuffer.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetWindowSizeInPixels_REAL(
+        *mut SDL_Window window,
+        *mut c_int w,
+        *mut c_int h,
+    ) -> bool;
+    fn X11_GetVisualInfoFromVisual(
+        *mut Display display,
+        *mut Visual visual,
+        *mut XVisualInfo vinfo,
+    ) -> bool;
+    fn X11_GetPixelFormatFromVisualInfo(
+        *mut Display display,
+        *mut XVisualInfo vinfo,
+    ) -> SDL_PixelFormat;
+    fn shmctl(c_int __shmid, c_int __cmd, *mut shmid_ds __buf) -> c_int;
+    fn shmget(key_t __key, usize __size, c_int __shmflg) -> c_int;
+    fn shmat(c_int __shmid, *const c_void __shmaddr, c_int __shmflg) -> *mut c_void;
+    fn shmdt(*const c_void __shmaddr) -> c_int;
+    static mut X11_XCreateGC: SDL_DYNX11FN_XCreateGC;
+    static mut X11_XCreateImage: SDL_DYNX11FN_XCreateImage;
+    static mut X11_XFreeGC: SDL_DYNX11FN_XFreeGC;
+    static mut X11_XPutImage: SDL_DYNX11FN_XPutImage;
+    static mut X11_XSetErrorHandler: SDL_DYNX11FN_XSetErrorHandler;
+    static mut X11_XSync: SDL_DYNX11FN_XSync;
+    static mut X11_XShmAttach: SDL_DYNX11FN_XShmAttach;
+    static mut X11_XShmDetach: SDL_DYNX11FN_XShmDetach;
+    static mut X11_XShmPutImage: SDL_DYNX11FN_XShmPutImage;
+    static mut X11_XShmCreateImage: SDL_DYNX11FN_XShmCreateImage;
+    static mut X11_XShmQueryExtension: SDL_DYNX11FN_XShmQueryExtension;
+    static mut SDL_X11_HAVE_SHM: c_int;
+    fn X11_HandlePresent(*mut SDL_Window window);
+}
+pub const SDL_BIG_ENDIAN: c_int = 4321i32;
+pub const SDL_BYTEORDER: c_int = __BYTE_ORDER;
+pub const GCGraphicsExposures: c_long = (1i64) << 16i32;
+static mut shm_error: c_int = 0;
+static mut X_handler: option<
+    unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
+> = none();
+unsafe extern "C" fn shm_errhandler(*mut Display d, *mut XErrorEvent e) -> c_int {
+    if (*e).error_code as c_int == BadAccess || (*e).error_code as c_int == BadRequest {
+        shm_error = True;
+        return 0i32;
+    }
+    return X_handler.unwrap_or_else(|| abort_process())(d, e);
+}
+unsafe extern "C" fn have_mitshm(*mut Display dpy) -> bool {
+    return if X11_XShmQueryExtension.unwrap_or_else(|| abort_process())(dpy) != 0 {
+        SDL_X11_HAVE_SHM
+    } else {
+        false_0
+    } != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_CreateWindowFramebuffer(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    mut *mut SDL_PixelFormat format,
+    mut *mut *mut c_void pixels,
+    mut *mut c_int pitch,
+) -> bool {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let display: *mut Display = (*(*data).videodata).display;
+    let mut gcv: XGCValues = XGCValues {
+        function: 0,
+        plane_mask: 0,
+        foreground: 0,
+        background: 0,
+        line_width: 0,
+        line_style: 0,
+        cap_style: 0,
+        join_style: 0,
+        fill_style: 0,
+        fill_rule: 0,
+        arc_mode: 0,
+        tile: 0,
+        stipple: 0,
+        ts_x_origin: 0,
+        ts_y_origin: 0,
+        font: 0,
+        subwindow_mode: 0,
+        graphics_exposures: 0,
+        clip_x_origin: 0,
+        clip_y_origin: 0,
+        clip_mask: 0,
+        dash_offset: 0,
+        dashes: 0,
+    };
+    let mut vinfo: XVisualInfo = XVisualInfo {
+        visual: core::ptr::null_mut::<Visual>(),
+        visualid: 0,
+        screen: 0,
+        depth: 0,
+        class: 0,
+        red_mask: 0,
+        green_mask: 0,
+        blue_mask: 0,
+        colormap_size: 0,
+        bits_per_rgb: 0,
+    };
+    let mut w: c_int = 0;
+    let mut h: c_int = 0;
+    SDL_GetWindowSizeInPixels_REAL(window, &raw mut w, &raw mut h);
+    X11_DestroyWindowFramebuffer(_this, window);
+    gcv.graphics_exposures = False;
+    (*data).gc = X11_XCreateGC
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*data).xwindow as Drawable,
+        GCGraphicsExposures as c_ulong,
+        &raw mut gcv,
+    );
+    if (*data).gc.is_null() {
+        return SDL_SetError_REAL(c"Couldn't create graphics context".as_ptr());
+    }
+    if !X11_GetVisualInfoFromVisual(display, (*data).visual, &raw mut vinfo) {
+        return SDL_SetError_REAL(c"Couldn't get window visual information".as_ptr());
+    }
+    *format = X11_GetPixelFormatFromVisualInfo(display, &raw mut vinfo);
+    if *format as c_uint == SDL_PIXELFORMAT_UNKNOWN as c_int as c_uint {
+        return SDL_SetError_REAL(c"Unknown window pixel format".as_ptr());
+    }
+    *pitch = ((w as c_uint)
+        .wrapping_mul(
+            (if *format as c_uint != 0 && *format as c_uint >> 28i32 & 0xfu32 != 1u32 {
+                (if *format as c_uint == SDL_PIXELFORMAT_YUY2 as c_int as c_uint
+                    || *format as c_uint == SDL_PIXELFORMAT_UYVY as c_int as c_uint
+                    || *format as c_uint == SDL_PIXELFORMAT_YVYU as c_int as c_uint
+                    || *format as c_uint == SDL_PIXELFORMAT_P010 as c_int as c_uint
+                {
+                    2i32
+                } else {
+                    1i32
+                }) as c_uint
+            } else {
+                *format as c_uint >> 0i32 & 0xffu32
+            }),
+        )
+        .wrapping_add(3u32) & !(3i32) as c_uint) as c_int;
+    if have_mitshm(display) {
+        let mut shminfo: *mut XShmSegmentInfo = &raw mut (*data).shminfo;
+        (*shminfo).shmid = shmget(
+            IPC_PRIVATE,
+            (h as usize).wrapping_mul(*pitch as usize),
+            IPC_CREAT | 0o777i32,
+        );
+        if (*shminfo).shmid >= 0i32 {
+            (*shminfo).shmaddr = shmat(
+                (*shminfo).shmid,
+                core::ptr::null::<c_void>(),
+                0i32,
+            ) as *mut c_char;
+            (*shminfo).readOnly = False;
+            if (*shminfo).shmaddr != -(1i32) as *mut c_char {
+                shm_error = False;
+                X_handler = X11_XSetErrorHandler
+                    .unwrap_or_else(|| abort_process())(
+                    some(
+                        shm_errhandler
+                            as unsafe extern "C" fn(
+                                *mut Display,
+                                *mut XErrorEvent,
+                            ) -> c_int,
+                    ),
+                )
+                    as option<
+                        unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
+                    >;
+                X11_XShmAttach.unwrap_or_else(|| abort_process())(display, shminfo);
+                X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+                X11_XSetErrorHandler
+                    .unwrap_or_else(|| abort_process())(X_handler as XErrorHandler);
+                if shm_error != 0 {
+                    shmdt((*shminfo).shmaddr as *const c_void);
+                }
+            } else {
+                shm_error = True;
+            }
+            shmctl((*shminfo).shmid, IPC_RMID, core::ptr::null_mut::<shmid_ds>());
+        } else {
+            shm_error = True;
+        }
+        if shm_error == 0 {
+            (*data).ximage = X11_XShmCreateImage
+                .unwrap_or_else(|| abort_process())(
+                display,
+                (*data).visual,
+                vinfo.depth as c_uint,
+                ZPixmap,
+                (*shminfo).shmaddr,
+                shminfo,
+                w as c_uint,
+                h as c_uint,
+            );
+            if (*data).ximage.is_null() {
+                X11_XShmDetach.unwrap_or_else(|| abort_process())(display, shminfo);
+                X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+                shmdt((*shminfo).shmaddr as *const c_void);
+            } else {
+                (*(*data).ximage).byte_order = if SDL_BYTEORDER == SDL_BIG_ENDIAN {
+                    MSBFirst
+                } else {
+                    LSBFirst
+                };
+                (*data).use_mitshm = true;
+                *pixels = (*shminfo).shmaddr as *mut c_void;
+                return true;
+            }
+        }
+    }
+    *pixels = SDL_malloc_REAL((h as usize).wrapping_mul(*pitch as usize));
+    if (*pixels).is_null() {
+        return false;
+    }
+    (*data).ximage = X11_XCreateImage
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*data).visual,
+        vinfo.depth as c_uint,
+        ZPixmap,
+        0i32,
+        *pixels as *mut c_char,
+        w as c_uint,
+        h as c_uint,
+        32i32,
+        0i32,
+    );
+    if (*data).ximage.is_null() {
+        SDL_free_REAL(*pixels);
+        return SDL_SetError_REAL(c"Couldn't create XImage".as_ptr());
+    }
+    (*(*data).ximage).byte_order = if SDL_BYTEORDER == SDL_BIG_ENDIAN {
+        MSBFirst
+    } else {
+        LSBFirst
+    };
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_UpdateWindowFramebuffer(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    *const SDL_Rect rects,
+    c_int numrects,
+) -> bool {
+    let data: *mut SDL_WindowData = (*window).internal;
+    let display: *mut Display = (*(*data).videodata).display;
+    let mut i: c_int = 0;
+    let mut x: c_int = 0;
+    let mut y: c_int = 0;
+    let mut w: c_int = 0;
+    let mut h: c_int = 0;
+    let mut window_w: c_int = 0;
+    let mut window_h: c_int = 0;
+    SDL_GetWindowSizeInPixels_REAL(window, &raw mut window_w, &raw mut window_h);
+    if (*data).use_mitshm {
+        i = 0i32;
+        while i < numrects {
+            x = (*rects.offset(i as isize)).x;
+            y = (*rects.offset(i as isize)).y;
+            w = (*rects.offset(i as isize)).w;
+            h = (*rects.offset(i as isize)).h;
+            if !(w <= 0i32 || h <= 0i32 || x + w <= 0i32 || y + h <= 0i32) {
+                if x < 0i32 {
+                    x += w;
+                    w += (*rects.offset(i as isize)).x;
+                }
+                if y < 0i32 {
+                    y += h;
+                    h += (*rects.offset(i as isize)).y;
+                }
+                if x + w > window_w {
+                    w = window_w - x;
+                }
+                if y + h > window_h {
+                    h = window_h - y;
+                }
+                X11_XShmPutImage
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*data).xwindow as Drawable,
+                    (*data).gc,
+                    (*data).ximage,
+                    x,
+                    y,
+                    x,
+                    y,
+                    w as c_uint,
+                    h as c_uint,
+                    False,
+                );
+            }
+            i += 1;
+        }
+    } else {
+        i = 0i32;
+        while i < numrects {
+            x = (*rects.offset(i as isize)).x;
+            y = (*rects.offset(i as isize)).y;
+            w = (*rects.offset(i as isize)).w;
+            h = (*rects.offset(i as isize)).h;
+            if !(w <= 0i32 || h <= 0i32 || x + w <= 0i32 || y + h <= 0i32) {
+                if x < 0i32 {
+                    x += w;
+                    w += (*rects.offset(i as isize)).x;
+                }
+                if y < 0i32 {
+                    y += h;
+                    h += (*rects.offset(i as isize)).y;
+                }
+                if x + w > window_w {
+                    w = window_w - x;
+                }
+                if y + h > window_h {
+                    h = window_h - y;
+                }
+                X11_XPutImage
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*data).xwindow as Drawable,
+                    (*data).gc,
+                    (*data).ximage,
+                    x,
+                    y,
+                    x,
+                    y,
+                    w as c_uint,
+                    h as c_uint,
+                );
+            }
+            i += 1;
+        }
+    }
+    X11_HandlePresent((*data).window);
+    X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_DestroyWindowFramebuffer(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let mut display: *mut Display = core::ptr::null_mut::<Display>();
+    if data.is_null() {
+        return;
+    }
+    display = (*(*data).videodata).display;
+    if !(*data).ximage.is_null() {
+        some((*(*data).ximage).f.destroy_image.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())((*data).ximage as *mut _XImage);
+        if (*data).use_mitshm {
+            X11_XShmDetach
+                .unwrap_or_else(|| abort_process())(
+                display,
+                &raw mut (*data).shminfo,
+            );
+            X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+            shmdt((*data).shminfo.shmaddr as *const c_void);
+            (*data).use_mitshm = false;
+        }
+        (*data).ximage = core::ptr::null_mut::<XImage>();
+    }
+    if !(*data).gc.is_null() {
+        X11_XFreeGC.unwrap_or_else(|| abort_process())(display, (*data).gc);
+        (*data).gc = core::ptr::null_mut::<_XGC>();
+    }
+}
+pub const __LITTLE_ENDIAN: c_int = 1234i32;
+pub const __BYTE_ORDER: c_int = __LITTLE_ENDIAN;

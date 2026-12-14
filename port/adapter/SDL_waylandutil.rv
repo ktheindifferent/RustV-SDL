@@ -1,0 +1,317 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/wayland/SDL_waylandutil.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_unsetenv_unsafe_REAL(*const c_char name) -> c_int;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strlcat_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_GetStringProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *const c_char default_value,
+    ) -> *const c_char;
+    fn Wayland_DisplayCreateQueue(
+        *mut wl_display display,
+        *const c_char name,
+    ) -> *mut wl_event_queue;
+    static mut WAYLAND_wl_proxy_add_listener: SDL_DYNWAYLANDFN_wl_proxy_add_listener;
+    static mut WAYLAND_wl_proxy_get_version: SDL_DYNWAYLANDFN_wl_proxy_get_version;
+    static mut WAYLAND_wl_proxy_set_queue: SDL_DYNWAYLANDFN_wl_proxy_set_queue;
+    static mut WAYLAND_wl_proxy_create_wrapper: SDL_DYNWAYLANDFN_wl_proxy_create_wrapper;
+    static mut WAYLAND_wl_proxy_wrapper_destroy: SDL_DYNWAYLANDFN_wl_proxy_wrapper_destroy;
+    static mut WAYLAND_wl_display_dispatch_queue: SDL_DYNWAYLANDFN_wl_display_dispatch_queue;
+    static mut WAYLAND_wl_event_queue_destroy: SDL_DYNWAYLANDFN_wl_event_queue_destroy;
+    static mut WAYLAND_wl_proxy_marshal_flags: SDL_DYNWAYLANDFN_wl_proxy_marshal_flags;
+    static xdg_activation_token_v1_interface: wl_interface;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Wayland_ActivationParams {
+    pub *mut *mut c_char token,
+    pub bool done,
+}
+pub const WAYLAND_HANDLE_PREFIX: [c_char; 9] = unsafe {
+    core::mem::transmute::<[u8; 9], [c_char; 9]>(*b"wayland:\0")
+};
+unsafe extern "C" fn handle_xdg_activation_done(
+    *mut c_void data,
+    *mut xdg_activation_token_v1 xdg_activation_token_v1,
+    mut *const c_char token,
+) {
+    let mut activation_params: *mut Wayland_ActivationParams = data
+        as *mut Wayland_ActivationParams;
+    *(*activation_params).token = SDL_strdup_REAL(token);
+    (*activation_params).done = true;
+    xdg_activation_token_v1_destroy(xdg_activation_token_v1);
+}
+static mut xdg_activation_listener: xdg_activation_token_v1_listener = unsafe {
+    xdg_activation_token_v1_listener {
+        done: some(
+            handle_xdg_activation_done
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut xdg_activation_token_v1,
+                    *const c_char,
+                ),
+        ),
+    }
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GetActivationTokenForExport(
+    *mut SDL_VideoDevice _this,
+    mut *mut *mut c_char token,
+    mut *mut *mut c_char window_id,
+) -> bool {
+    if _this.is_null() || token.is_null() {
+        return false;
+    }
+    let viddata: *mut SDL_VideoData = (*_this).internal;
+    let seat: *mut SDL_WaylandSeat = (*viddata).last_implicit_grab_seat
+        as *mut SDL_WaylandSeat;
+    let mut focus: *mut SDL_WindowData = core::ptr::null_mut::<SDL_WindowData>();
+    if !seat.is_null() {
+        focus = (*seat).keyboard.focus;
+        if focus.is_null() {
+            focus = (*seat).pointer.focus;
+        }
+    }
+    let xdg_activation_token: *const c_char = SDL_getenv_REAL(
+        c"XDG_ACTIVATION_TOKEN".as_ptr(),
+    );
+    if !xdg_activation_token.is_null() {
+        *token = SDL_strdup_REAL(xdg_activation_token);
+        if (*token).is_null() {
+            return false;
+        }
+        SDL_unsetenv_unsafe_REAL(c"XDG_ACTIVATION_TOKEN".as_ptr());
+    } else if !(*viddata).activation_manager.is_null() {
+        let requesting_surface: *mut wl_surface = if !focus.is_null() {
+            (*focus).surface
+        } else {
+            core::ptr::null_mut::<wl_surface>()
+        };
+        let mut params: Wayland_ActivationParams = Wayland_ActivationParams {
+            token: token,
+            done: false,
+        };
+        let activation_token_queue: *mut wl_event_queue = Wayland_DisplayCreateQueue(
+            (*viddata).display as *mut wl_display,
+            c"SDL Activation Token Generation Queue".as_ptr(),
+        );
+        let activation_manager_wrapper: *mut wl_proxy = WAYLAND_wl_proxy_create_wrapper
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).activation_manager as *mut c_void,
+        ) as *mut wl_proxy;
+        WAYLAND_wl_proxy_set_queue
+            .unwrap_or_else(|| abort_process())(
+            activation_manager_wrapper,
+            activation_token_queue,
+        );
+        let activation_token: *mut xdg_activation_token_v1 = xdg_activation_v1_get_activation_token(
+            activation_manager_wrapper as *mut xdg_activation_v1,
+        );
+        xdg_activation_token_v1_add_listener(
+            activation_token,
+            &raw const xdg_activation_listener,
+            &raw mut params as *mut c_void,
+        );
+        if !requesting_surface.is_null() {
+            xdg_activation_token_v1_set_surface(activation_token, requesting_surface);
+        }
+        if !seat.is_null() && !(*seat).wl_seat.is_null() {
+            xdg_activation_token_v1_set_serial(
+                activation_token,
+                (*seat).last_implicit_grab_serial as u32,
+                (*seat).wl_seat,
+            );
+        }
+        if !focus.is_null() && !(*focus).app_id.is_null() {
+            xdg_activation_token_v1_set_app_id(activation_token, (*focus).app_id);
+        }
+        xdg_activation_token_v1_commit(activation_token);
+        while !params.done {
+            WAYLAND_wl_display_dispatch_queue
+                .unwrap_or_else(|| abort_process())(
+                (*viddata).display as *mut wl_display,
+                activation_token_queue,
+            );
+        }
+        WAYLAND_wl_proxy_wrapper_destroy
+            .unwrap_or_else(|| abort_process())(
+            activation_manager_wrapper as *mut c_void,
+        );
+        WAYLAND_wl_event_queue_destroy
+            .unwrap_or_else(|| abort_process())(activation_token_queue);
+        if (*token).is_null() {
+            return false;
+        }
+    }
+    if !focus.is_null() && !window_id.is_null() {
+        let id: *const c_char = SDL_GetStringProperty_REAL(
+            (*(*focus).sdlwindow).props,
+            SDL_PROP_WINDOW_WAYLAND_XDG_TOPLEVEL_EXPORT_HANDLE_STRING.as_ptr(),
+            core::ptr::null::<c_char>(),
+        );
+        if !id.is_null() {
+            let len: usize = (SDL_strlen_REAL(id) as usize)
+                .wrapping_add(core::mem::size_of::<[c_char; 9]>() as usize)
+                .wrapping_add(1usize);
+            *window_id = SDL_malloc_REAL(len) as *mut c_char;
+            if (*window_id).is_null() {
+                SDL_free_REAL(*token as *mut c_void);
+                *token = core::ptr::null_mut::<c_char>();
+                return false;
+            }
+            SDL_strlcpy_REAL(*window_id, WAYLAND_HANDLE_PREFIX.as_ptr(), len);
+            SDL_strlcat_REAL(*window_id, id, len);
+        }
+    }
+    return true;
+}
+#[inline]
+unsafe extern "C" fn xdg_activation_v1_get_activation_token(
+    *mut xdg_activation_v1 xdg_activation_v1,
+) -> *mut xdg_activation_token_v1 {
+    let mut id: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        xdg_activation_v1 as *mut wl_proxy,
+        XDG_ACTIVATION_V1_GET_ACTIVATION_TOKEN as u32,
+        &raw const xdg_activation_token_v1_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(xdg_activation_v1 as *mut wl_proxy),
+        0u32,
+        NULL,
+    );
+    return id as *mut xdg_activation_token_v1;
+}
+#[inline]
+unsafe extern "C" fn xdg_activation_token_v1_add_listener(
+    *mut xdg_activation_token_v1 xdg_activation_token_v1,
+    *const xdg_activation_token_v1_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_activation_token_v1 as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+pub const XDG_ACTIVATION_TOKEN_V1_SET_APP_ID: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn xdg_activation_token_v1_set_serial(
+    *mut xdg_activation_token_v1 xdg_activation_token_v1,
+    u32 serial,
+    *mut wl_seat seat,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_activation_token_v1 as *mut wl_proxy,
+        XDG_ACTIVATION_TOKEN_V1_SET_SERIAL as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            xdg_activation_token_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        serial,
+        seat,
+    );
+}
+#[inline]
+unsafe extern "C" fn xdg_activation_token_v1_set_app_id(
+    *mut xdg_activation_token_v1 xdg_activation_token_v1,
+    *const c_char app_id,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_activation_token_v1 as *mut wl_proxy,
+        XDG_ACTIVATION_TOKEN_V1_SET_APP_ID as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            xdg_activation_token_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        app_id,
+    );
+}
+#[inline]
+unsafe extern "C" fn xdg_activation_token_v1_set_surface(
+    *mut xdg_activation_token_v1 xdg_activation_token_v1,
+    *mut wl_surface surface,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_activation_token_v1 as *mut wl_proxy,
+        XDG_ACTIVATION_TOKEN_V1_SET_SURFACE as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            xdg_activation_token_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        surface,
+    );
+}
+#[inline]
+unsafe extern "C" fn xdg_activation_token_v1_commit(
+    *mut xdg_activation_token_v1 xdg_activation_token_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_activation_token_v1 as *mut wl_proxy,
+        XDG_ACTIVATION_TOKEN_V1_COMMIT as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            xdg_activation_token_v1 as *mut wl_proxy,
+        ),
+        0u32,
+    );
+}
+#[inline]
+unsafe extern "C" fn xdg_activation_token_v1_destroy(
+    *mut xdg_activation_token_v1 xdg_activation_token_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_activation_token_v1 as *mut wl_proxy,
+        XDG_ACTIVATION_TOKEN_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            xdg_activation_token_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}

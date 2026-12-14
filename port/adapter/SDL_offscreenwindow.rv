@@ -1,0 +1,108 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/offscreen/SDL_offscreenwindow.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_EGL_DestroySurface(*mut SDL_VideoDevice _this, EGLSurface egl_surface);
+    fn SDL_EGL_CreateOffscreenSurface(
+        *mut SDL_VideoDevice _this,
+        c_int width,
+        c_int height,
+    ) -> EGLSurface;
+    fn SDL_SendWindowEvent(
+        *mut SDL_Window window,
+        SDL_EventType windowevent,
+        c_int data1,
+        c_int data2,
+    ) -> bool;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OFFSCREEN_CreateWindow(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+    SDL_PropertiesID create_props,
+) -> bool {
+    let mut offscreen_window: *mut SDL_WindowData = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_WindowData>() as usize,
+    ) as *mut SDL_WindowData;
+    if offscreen_window.is_null() {
+        return false;
+    }
+    (*window).internal = offscreen_window;
+    if (*window).x as c_uint == SDL_WINDOWPOS_UNDEFINED {
+        (*window).x = 0i32;
+    }
+    if (*window).y as c_uint == SDL_WINDOWPOS_UNDEFINED {
+        (*window).y = 0i32;
+    }
+    (*offscreen_window).sdl_window = window;
+    if (*window).flags & 0x2 as SDL_WindowFlags != 0 {
+        if (*_this).egl_data.is_null() {
+            return SDL_SetError_REAL(
+                c"Cannot create an OPENGL window invalid egl_data".as_ptr(),
+            );
+        }
+        (*offscreen_window).egl_surface = SDL_EGL_CreateOffscreenSurface(
+            _this,
+            (*window).w,
+            (*window).h,
+        );
+        if (*offscreen_window).egl_surface.is_null() {
+            return SDL_SetError_REAL(
+                c"Failed to created an offscreen surface (EGL display: %p)".as_ptr(),
+                (*(*_this).egl_data).egl_display,
+            );
+        }
+    } else {
+        (*offscreen_window).egl_surface = EGL_NO_SURFACE;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OFFSCREEN_DestroyWindow(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_Window window,
+) {
+    let offscreen_window: *mut SDL_WindowData = (*window).internal;
+    if !offscreen_window.is_null() {
+        SDL_EGL_DestroySurface(_this, (*offscreen_window).egl_surface);
+        SDL_free_REAL(offscreen_window as *mut c_void);
+    }
+    (*window).internal = core::ptr::null_mut::<SDL_WindowData>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OFFSCREEN_SetWindowSize(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    SDL_SendWindowEvent(
+        window,
+        SDL_EVENT_WINDOW_RESIZED,
+        (*window).pending.w,
+        (*window).pending.h,
+    );
+}

@@ -1,0 +1,368 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11opengles.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn X11_GetPixelFormatFromVisualInfo(
+        *mut Display display,
+        *mut XVisualInfo vinfo,
+    ) -> SDL_PixelFormat;
+    fn X11_GL_LoadLibrary(*mut SDL_VideoDevice _this, *const c_char path) -> bool;
+    fn X11_GL_GetProcAddress(
+        *mut SDL_VideoDevice _this,
+        *const c_char proc_0,
+    ) -> SDL_FunctionPointer;
+    fn X11_GL_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn X11_GL_CreateContext(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> SDL_GLContext;
+    fn X11_GL_MakeCurrent(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_GLContext context,
+    ) -> bool;
+    fn X11_GL_SetSwapInterval(*mut SDL_VideoDevice _this, c_int interval) -> bool;
+    fn X11_GL_GetSwapInterval(*mut SDL_VideoDevice _this, *mut c_int interval) -> bool;
+    fn X11_GL_SwapWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window) -> bool;
+    fn X11_GL_DestroyContext(
+        *mut SDL_VideoDevice _this,
+        SDL_GLContext context,
+    ) -> bool;
+    fn SDL_EGL_LoadLibrary(
+        *mut SDL_VideoDevice _this,
+        *const c_char path,
+        NativeDisplayType native_display,
+        EGLenum platform,
+    ) -> bool;
+    fn SDL_EGL_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn SDL_EGL_CreateContext(
+        *mut SDL_VideoDevice _this,
+        EGLSurface egl_surface,
+    ) -> SDL_GLContext;
+    fn SDL_EGL_MakeCurrent(
+        *mut SDL_VideoDevice _this,
+        EGLSurface egl_surface,
+        SDL_GLContext context,
+    ) -> bool;
+    fn SDL_EGL_SwapBuffers(*mut SDL_VideoDevice _this, EGLSurface egl_surface) -> bool;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    static mut X11_XFree: SDL_DYNX11FN_XFree;
+    static mut X11_XGetVisualInfo: SDL_DYNX11FN_XGetVisualInfo;
+    static mut X11_XSync: SDL_DYNX11FN_XSync;
+    fn X11_HandlePresent(*mut SDL_Window window);
+}
+pub type NativeDisplayType = EGLNativeDisplayType;
+pub const EGL_PLATFORM_X11_KHR: c_int = 0x31d5i32;
+pub const EGL_FALSE: c_int = 0i32;
+pub const EGL_NATIVE_VISUAL_ID: c_int = 0x302ei32;
+pub const EGL_NO_SURFACE: EGLSurface = core::ptr::null_mut::<c_void>();
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GLES_LoadLibrary(
+    mut *mut SDL_VideoDevice _this,
+    *const c_char path,
+) -> bool {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    if (*_this).gl_config.profile_mask != SDL_GL_CONTEXT_PROFILE_ES
+        && !SDL_GetHintBoolean_REAL(SDL_HINT_VIDEO_FORCE_EGL.as_ptr(), false)
+    {
+        SDL_EGL_UnloadLibrary(_this);
+        (*_this).GL_LoadLibrary = some(
+            X11_GL_LoadLibrary
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+        (*_this).GL_GetProcAddress = some(
+            X11_GL_GetProcAddress
+                as unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *const c_char,
+                ) -> SDL_FunctionPointer,
+        )
+            as option<
+                unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *const c_char,
+                ) -> SDL_FunctionPointer,
+            >;
+        (*_this).GL_UnloadLibrary = some(
+            X11_GL_UnloadLibrary as unsafe extern "C" fn(*mut SDL_VideoDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+        (*_this).GL_CreateContext = some(
+            X11_GL_CreateContext
+                as unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                ) -> SDL_GLContext,
+        )
+            as option<
+                unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                ) -> SDL_GLContext,
+            >;
+        (*_this).GL_MakeCurrent = some(
+            X11_GL_MakeCurrent
+                as unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                    SDL_GLContext,
+                ) -> bool,
+        )
+            as option<
+                unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                    SDL_GLContext,
+                ) -> bool,
+            >;
+        (*_this).GL_SetSwapInterval = some(
+            X11_GL_SetSwapInterval
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool>;
+        (*_this).GL_GetSwapInterval = some(
+            X11_GL_GetSwapInterval
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool>;
+        (*_this).GL_SwapWindow = some(
+            X11_GL_SwapWindow
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+        (*_this).GL_DestroyContext = some(
+            X11_GL_DestroyContext
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool>;
+        return X11_GL_LoadLibrary(_this, path);
+    }
+    if (*_this).gl_config.egl_platform == 0 {
+        (*_this).gl_config.egl_platform = EGL_PLATFORM_X11_KHR;
+    }
+    return SDL_EGL_LoadLibrary(
+        _this,
+        path,
+        (*data).display as NativeDisplayType,
+        (*_this).gl_config.egl_platform as EGLenum,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GLES_GetVisual(
+    *mut SDL_VideoDevice _this,
+    *mut Display display,
+    mut c_int screen,
+    bool transparent,
+) -> *mut XVisualInfo {
+    let mut egl_visualinfo: *mut XVisualInfo = core::ptr::null_mut::<XVisualInfo>();
+    let mut visual_id: EGLint = 0 as EGLint;
+    let mut vi_in: XVisualInfo = XVisualInfo {
+        visual: core::ptr::null_mut::<Visual>(),
+        visualid: 0,
+        screen: 0,
+        depth: 0,
+        class: 0,
+        red_mask: 0,
+        green_mask: 0,
+        blue_mask: 0,
+        colormap_size: 0,
+        bits_per_rgb: 0,
+    };
+    let mut out_count: c_int = 0i32;
+    if (*_this).egl_data.is_null() {
+        return core::ptr::null_mut::<XVisualInfo>();
+    }
+    if (*(*_this).egl_data)
+        .eglGetConfigAttrib
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*(*_this).egl_data).egl_config,
+        EGL_NATIVE_VISUAL_ID as EGLint,
+        &raw mut visual_id,
+    ) == EGL_FALSE as EGLBoolean
+    {
+        visual_id = 0i32 as EGLint;
+    }
+    if visual_id != 0 as EGLint {
+        vi_in.screen = screen;
+        vi_in.visualid = visual_id as VisualID;
+        egl_visualinfo = X11_XGetVisualInfo
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (VisualScreenMask | VisualIDMask) as c_long,
+            &raw mut vi_in,
+            &raw mut out_count,
+        );
+        if transparent as c_int != 0 && !egl_visualinfo.is_null() {
+            let format: u32 = X11_GetPixelFormatFromVisualInfo(display, egl_visualinfo)
+                as u32;
+            if !(!(format != 0 && format >> 28i32 & 0xfu32 != 1u32)
+                && (format >> 24i32 & 0xfu32 == SDL_PIXELTYPE_PACKED8 as c_int as u32
+                    || format >> 24i32 & 0xfu32 == SDL_PIXELTYPE_PACKED16 as c_int as u32
+                    || format >> 24i32 & 0xfu32
+                        == SDL_PIXELTYPE_PACKED32 as c_int as u32)
+                && (format >> 20i32 & 0xfu32 == SDL_PACKEDORDER_ARGB as c_int as u32
+                    || format >> 20i32 & 0xfu32 == SDL_PACKEDORDER_RGBA as c_int as u32
+                    || format >> 20i32 & 0xfu32 == SDL_PACKEDORDER_ABGR as c_int as u32
+                    || format >> 20i32 & 0xfu32 == SDL_PACKEDORDER_BGRA as c_int as u32)
+                || !(format != 0 && format >> 28i32 & 0xfu32 != 1u32)
+                    && (format >> 24i32 & 0xfu32 == SDL_PIXELTYPE_ARRAYU8 as c_int as u32
+                        || format >> 24i32 & 0xfu32
+                            == SDL_PIXELTYPE_ARRAYU16 as c_int as u32
+                        || format >> 24i32 & 0xfu32
+                            == SDL_PIXELTYPE_ARRAYU32 as c_int as u32
+                        || format >> 24i32 & 0xfu32
+                            == SDL_PIXELTYPE_ARRAYF16 as c_int as u32
+                        || format >> 24i32 & 0xfu32
+                            == SDL_PIXELTYPE_ARRAYF32 as c_int as u32)
+                    && (format >> 20i32 & 0xfu32 == SDL_ARRAYORDER_ARGB as c_int as u32
+                        || format >> 20i32 & 0xfu32
+                            == SDL_ARRAYORDER_RGBA as c_int as u32
+                        || format >> 20i32 & 0xfu32
+                            == SDL_ARRAYORDER_ABGR as c_int as u32
+                        || format >> 20i32 & 0xfu32
+                            == SDL_ARRAYORDER_BGRA as c_int as u32))
+            {
+                X11_XFree
+                    .unwrap_or_else(|| abort_process())(
+                    egl_visualinfo as *mut c_void,
+                );
+                egl_visualinfo = core::ptr::null_mut::<XVisualInfo>();
+            }
+        }
+    }
+    if egl_visualinfo.is_null() {
+        vi_in.screen = screen;
+        egl_visualinfo = X11_XGetVisualInfo
+            .unwrap_or_else(|| abort_process())(
+            display,
+            VisualScreenMask as c_long,
+            &raw mut vi_in,
+            &raw mut out_count,
+        );
+        if transparent {
+            let mut i: c_int = 0i32;
+            while i < out_count {
+                let v: *mut XVisualInfo = egl_visualinfo.offset(i as isize)
+                    as *mut XVisualInfo;
+                let format_0: u32 = X11_GetPixelFormatFromVisualInfo(display, v) as u32;
+                if !(format_0 != 0 && format_0 >> 28i32 & 0xfu32 != 1u32)
+                    && (format_0 >> 24i32 & 0xfu32
+                        == SDL_PIXELTYPE_PACKED8 as c_int as u32
+                        || format_0 >> 24i32 & 0xfu32
+                            == SDL_PIXELTYPE_PACKED16 as c_int as u32
+                        || format_0 >> 24i32 & 0xfu32
+                            == SDL_PIXELTYPE_PACKED32 as c_int as u32)
+                    && (format_0 >> 20i32 & 0xfu32
+                        == SDL_PACKEDORDER_ARGB as c_int as u32
+                        || format_0 >> 20i32 & 0xfu32
+                            == SDL_PACKEDORDER_RGBA as c_int as u32
+                        || format_0 >> 20i32 & 0xfu32
+                            == SDL_PACKEDORDER_ABGR as c_int as u32
+                        || format_0 >> 20i32 & 0xfu32
+                            == SDL_PACKEDORDER_BGRA as c_int as u32)
+                    || !(format_0 != 0 && format_0 >> 28i32 & 0xfu32 != 1u32)
+                        && (format_0 >> 24i32 & 0xfu32
+                            == SDL_PIXELTYPE_ARRAYU8 as c_int as u32
+                            || format_0 >> 24i32 & 0xfu32
+                                == SDL_PIXELTYPE_ARRAYU16 as c_int as u32
+                            || format_0 >> 24i32 & 0xfu32
+                                == SDL_PIXELTYPE_ARRAYU32 as c_int as u32
+                            || format_0 >> 24i32 & 0xfu32
+                                == SDL_PIXELTYPE_ARRAYF16 as c_int as u32
+                            || format_0 >> 24i32 & 0xfu32
+                                == SDL_PIXELTYPE_ARRAYF32 as c_int as u32)
+                        && (format_0 >> 20i32 & 0xfu32
+                            == SDL_ARRAYORDER_ARGB as c_int as u32
+                            || format_0 >> 20i32 & 0xfu32
+                                == SDL_ARRAYORDER_RGBA as c_int as u32
+                            || format_0 >> 20i32 & 0xfu32
+                                == SDL_ARRAYORDER_ABGR as c_int as u32
+                            || format_0 >> 20i32 & 0xfu32
+                                == SDL_ARRAYORDER_BGRA as c_int as u32)
+                {
+                    vi_in.screen = screen;
+                    vi_in.visualid = (*v).visualid;
+                    X11_XFree
+                        .unwrap_or_else(|| abort_process())(
+                        egl_visualinfo as *mut c_void,
+                    );
+                    egl_visualinfo = X11_XGetVisualInfo
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        (VisualScreenMask | VisualIDMask) as c_long,
+                        &raw mut vi_in,
+                        &raw mut out_count,
+                    );
+                    return egl_visualinfo;
+                }
+                i += 1;
+            }
+        }
+    }
+    return egl_visualinfo;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GLES_CreateContext(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> SDL_GLContext {
+    let mut context: SDL_GLContext = core::ptr::null_mut::<SDL_GLContextState>();
+    let data: *mut SDL_WindowData = (*window).internal;
+    let display: *mut Display = (*(*data).videodata).display;
+    X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+    context = SDL_EGL_CreateContext(_this, (*data).egl_surface);
+    X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+    return context;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GLES_GetEGLSurface(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> SDL_EGLSurface {
+    let data: *mut SDL_WindowData = (*window).internal;
+    return (*data).egl_surface as SDL_EGLSurface;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GLES_SwapWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let ret: bool = SDL_EGL_SwapBuffers(_this, (*(*window).internal).egl_surface)
+        as bool;
+    X11_HandlePresent(window);
+    return ret;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GLES_MakeCurrent(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    SDL_GLContext context,
+) -> bool {
+    return SDL_EGL_MakeCurrent(
+        _this,
+        if !window.is_null() {
+            (*(*window).internal).egl_surface
+        } else {
+            EGL_NO_SURFACE
+        },
+        context,
+    );
+}

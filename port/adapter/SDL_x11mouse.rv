@@ -1,0 +1,1016 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11mouse.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_OutOfMemory_REAL() -> bool;
+    fn SDL_GetDisplays_REAL(*mut c_int count) -> *mut SDL_DisplayID;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_GetDisplayDriverData(SDL_DisplayID display) -> *mut SDL_DisplayData;
+    fn SDL_UpdateWindowGrab(*mut SDL_Window window);
+    fn SDL_GetMouseFocus_REAL() -> *mut SDL_Window;
+    fn SDL_GetMouseState_REAL(*mut c_float x, *mut c_float y) -> SDL_MouseButtonFlags;
+    fn SDL_GetCursor_REAL() -> *mut SDL_Cursor;
+    static mut X11_XCreateBitmapFromData: SDL_DYNX11FN_XCreateBitmapFromData;
+    static mut X11_XCreatePixmapCursor: SDL_DYNX11FN_XCreatePixmapCursor;
+    static mut X11_XCreateFontCursor: SDL_DYNX11FN_XCreateFontCursor;
+    static mut X11_XDefineCursor: SDL_DYNX11FN_XDefineCursor;
+    static mut X11_XFlush: SDL_DYNX11FN_XFlush;
+    static mut X11_XFreeCursor: SDL_DYNX11FN_XFreeCursor;
+    static mut X11_XFreePixmap: SDL_DYNX11FN_XFreePixmap;
+    static mut X11_XGetWindowAttributes: SDL_DYNX11FN_XGetWindowAttributes;
+    static mut X11_XGrabPointer: SDL_DYNX11FN_XGrabPointer;
+    static mut X11_XQueryPointer: SDL_DYNX11FN_XQueryPointer;
+    static mut X11_XSync: SDL_DYNX11FN_XSync;
+    static mut X11_XUndefineCursor: SDL_DYNX11FN_XUndefineCursor;
+    static mut X11_XUngrabPointer: SDL_DYNX11FN_XUngrabPointer;
+    static mut X11_XWarpPointer: SDL_DYNX11FN_XWarpPointer;
+    static mut X11_XcursorImageCreate: SDL_DYNX11FN_XcursorImageCreate;
+    static mut X11_XcursorImagesCreate: SDL_DYNX11FN_XcursorImagesCreate;
+    static mut X11_XcursorImageDestroy: SDL_DYNX11FN_XcursorImageDestroy;
+    static mut X11_XcursorImagesDestroy: SDL_DYNX11FN_XcursorImagesDestroy;
+    static mut X11_XcursorImageLoadCursor: SDL_DYNX11FN_XcursorImageLoadCursor;
+    static mut X11_XcursorImagesLoadCursor: SDL_DYNX11FN_XcursorImagesLoadCursor;
+    static mut X11_XcursorLibraryLoadCursor: SDL_DYNX11FN_XcursorLibraryLoadCursor;
+    static mut X11_XIGetClientPointer: SDL_DYNX11FN_XIGetClientPointer;
+    static mut X11_XIWarpPointer: SDL_DYNX11FN_XIWarpPointer;
+    static mut SDL_X11_HAVE_XCURSOR: c_int;
+    static mut SDL_X11_HAVE_XINPUT2: c_int;
+    fn X11_Xinput2IsInitialized() -> bool;
+    fn SDL_GetCSSCursorName(
+        SDL_SystemCursor id,
+        *mut *const c_char fallback_name,
+    ) -> *const c_char;
+    fn X11_WarpMouseXTest(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        c_float x,
+        c_float y,
+    ) -> bool;
+    fn SDL_GetMouse() -> *mut SDL_Mouse;
+    fn SDL_RedrawCursor();
+    fn SDL_SetDefaultCursor(*mut SDL_Cursor cursor);
+    fn SDL_GetDefaultSystemCursor() -> SDL_SystemCursor;
+}
+pub const SDL_HITTEST_RESIZE_LEFT: SDL_HitTestResult = 9;
+pub const SDL_HITTEST_DRAGGABLE: SDL_HitTestResult = 1;
+pub const SDL_SYSTEM_CURSOR_W_RESIZE: SDL_SystemCursor = 19;
+pub const SDL_SYSTEM_CURSOR_SW_RESIZE: SDL_SystemCursor = 18;
+pub const SDL_SYSTEM_CURSOR_S_RESIZE: SDL_SystemCursor = 17;
+pub const SDL_SYSTEM_CURSOR_SE_RESIZE: SDL_SystemCursor = 16;
+pub const SDL_SYSTEM_CURSOR_E_RESIZE: SDL_SystemCursor = 15;
+pub const SDL_SYSTEM_CURSOR_NE_RESIZE: SDL_SystemCursor = 14;
+pub const SDL_SYSTEM_CURSOR_N_RESIZE: SDL_SystemCursor = 13;
+pub const SDL_SYSTEM_CURSOR_NW_RESIZE: SDL_SystemCursor = 12;
+pub const SDL_SYSTEM_CURSOR_DEFAULT: SDL_SystemCursor = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11mouse_Layout_42 {
+    pub *mut XExtData ext_data,
+    pub *mut _XPrivate private1,
+    pub c_int fd,
+    pub c_int private2,
+    pub c_int proto_major_version,
+    pub c_int proto_minor_version,
+    pub *mut c_char vendor,
+    pub XID private3,
+    pub XID private4,
+    pub XID private5,
+    pub c_int private6,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> XID> resource_alloc,
+    pub c_int byte_order,
+    pub c_int bitmap_unit,
+    pub c_int bitmap_pad,
+    pub c_int bitmap_bit_order,
+    pub c_int nformats,
+    pub *mut ScreenFormat pixmap_format,
+    pub c_int private8,
+    pub c_int release,
+    pub *mut _XPrivate private9,
+    pub *mut _XPrivate private10,
+    pub c_int qlen,
+    pub c_ulong last_request_read,
+    pub c_ulong request,
+    pub XPointer private11,
+    pub XPointer private12,
+    pub XPointer private13,
+    pub XPointer private14,
+    pub c_uint max_request_size,
+    pub *mut _XrmHashBucketRec db,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> c_int> private15,
+    pub *mut c_char display_name,
+    pub c_int default_screen,
+    pub c_int nscreens,
+    pub *mut Screen screens,
+    pub c_ulong motion_buffer,
+    pub c_ulong private16,
+    pub c_int min_keycode,
+    pub c_int max_keycode,
+    pub XPointer private17,
+    pub XPointer private18,
+    pub c_int private19,
+    pub *mut c_char xdefaults,
+}
+pub type _XPrivDisplay = *mut SDL_x11mouse_Layout_42;
+pub const Button1Mask: c_int = (1i32) << 8i32;
+pub const Button2Mask: c_int = (1i32) << 9i32;
+pub const Button3Mask: c_int = (1i32) << 10i32;
+pub const SDL_BUTTON_LMASK: c_uint = (1u32) << 1i32 - 1i32;
+pub const SDL_BUTTON_MMASK: c_uint = (1u32) << 2i32 - 1i32;
+pub const SDL_BUTTON_RMASK: c_uint = (1u32) << 3i32 - 1i32;
+pub const SDL_BUTTON_X1MASK: c_uint = (1u32) << 4i32 - 1i32;
+pub const SDL_BUTTON_X2MASK: c_uint = (1u32) << 5i32 - 1i32;
+pub const XC_bottom_left_corner: c_int = 12i32;
+pub const XC_bottom_right_corner: c_int = 14i32;
+pub const XC_bottom_side: c_int = 16i32;
+pub const XC_fleur: c_int = 52i32;
+pub const XC_hand2: c_int = 60i32;
+pub const XC_left_ptr: c_int = 68i32;
+pub const XC_left_side: c_int = 70i32;
+pub const XC_pirate: c_int = 88i32;
+pub const XC_right_side: c_int = 96i32;
+pub const XC_sb_h_double_arrow: c_int = 108i32;
+pub const XC_sb_v_double_arrow: c_int = 116i32;
+pub const XC_tcross: c_int = 130i32;
+pub const XC_top_left_corner: c_int = 134i32;
+pub const XC_top_right_corner: c_int = 136i32;
+pub const XC_top_side: c_int = 138i32;
+pub const XC_watch: c_int = 150i32;
+pub const XC_xterm: c_int = 152i32;
+static mut x11_empty_cursor: Cursor = None_0 as Cursor;
+static mut x11_cursor_visible: bool = true;
+static mut sys_cursors: [*mut SDL_Cursor; 10] = [core::ptr::null::<SDL_Cursor>()
+    as *mut SDL_Cursor; 10];
+unsafe extern "C" fn GetDisplay() -> *mut Display {
+    return (*(*SDL_GetVideoDevice()).internal).display;
+}
+unsafe extern "C" fn X11_CreateEmptyCursor() -> Cursor {
+    if x11_empty_cursor == None_0 as Cursor {
+        let display: *mut Display = GetDisplay();
+        let mut data: [c_char; 1] = [0; 1];
+        let mut color: XColor = XColor {
+            pixel: 0,
+            red: 0,
+            green: 0,
+            blue: 0,
+            flags: 0,
+            pad: 0,
+        };
+        let mut pixmap: Pixmap = 0;
+        memset(
+            &raw mut data as *mut c_char as *mut c_void,
+            0i32,
+            core::mem::size_of::<[c_char; 1]>() as usize,
+        );
+        color.blue = 0u16;
+        color.green = color.blue;
+        color.red = color.green;
+        pixmap = X11_XCreateBitmapFromData
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*(*(display as _XPrivDisplay))
+                .screens
+                .offset((*(display as _XPrivDisplay)).default_screen as isize))
+                .root as Drawable,
+            &raw mut data as *mut c_char,
+            1u32,
+            1u32,
+        );
+        if pixmap != 0 {
+            x11_empty_cursor = X11_XCreatePixmapCursor
+                .unwrap_or_else(|| abort_process())(
+                display,
+                pixmap,
+                pixmap,
+                &raw mut color,
+                &raw mut color,
+                0u32,
+                0u32,
+            );
+            X11_XFreePixmap.unwrap_or_else(|| abort_process())(display, pixmap);
+        }
+    }
+    return x11_empty_cursor;
+}
+unsafe extern "C" fn X11_DestroyEmptyCursor() {
+    if x11_empty_cursor != None_0 as Cursor {
+        X11_XFreeCursor
+            .unwrap_or_else(|| abort_process())(GetDisplay(), x11_empty_cursor);
+        x11_empty_cursor = None_0 as Cursor;
+    }
+}
+unsafe extern "C" fn X11_CreateCursorAndData(Cursor x11_cursor) -> *mut SDL_Cursor {
+    let mut cursor: *mut SDL_Cursor = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_Cursor>() as usize,
+    ) as *mut SDL_Cursor;
+    if !cursor.is_null() {
+        let mut data: *mut SDL_CursorData = SDL_calloc_REAL(
+            1usize,
+            core::mem::size_of::<SDL_CursorData>() as usize,
+        ) as *mut SDL_CursorData;
+        if data.is_null() {
+            SDL_free_REAL(cursor as *mut c_void);
+            return core::ptr::null_mut::<SDL_Cursor>();
+        }
+        (*data).cursor = x11_cursor;
+        (*cursor).internal = data;
+    }
+    return cursor;
+}
+unsafe extern "C" fn X11_CreateXCursorCursor(
+    *mut SDL_Surface surface,
+    c_int hot_x,
+    c_int hot_y,
+) -> Cursor {
+    let display: *mut Display = GetDisplay();
+    let mut cursor: Cursor = None_0 as Cursor;
+    let mut image: *mut XcursorImage = X11_XcursorImageCreate
+        .unwrap_or_else(|| abort_process())((*surface).w, (*surface).h);
+    if image.is_null() {
+        SDL_OutOfMemory_REAL();
+        return None_0 as Cursor;
+    }
+    (*image).xhot = hot_x as XcursorDim;
+    (*image).yhot = hot_y as XcursorDim;
+    (*image).delay = 0 as XcursorUInt;
+    memcpy(
+        (*image).pixels as *mut c_void,
+        (*surface).pixels,
+        ((*surface).h as usize).wrapping_mul((*surface).pitch as usize),
+    );
+    cursor = X11_XcursorImageLoadCursor
+        .unwrap_or_else(|| abort_process())(display, image);
+    X11_XcursorImageDestroy.unwrap_or_else(|| abort_process())(image);
+    return cursor;
+}
+unsafe extern "C" fn X11_CreateAnimatedXCursorCursor(
+    *mut SDL_CursorFrameInfo frames,
+    c_int num_frames,
+    c_int hot_x,
+    c_int hot_y,
+) -> Cursor {
+    let mut current_block: int;
+    let display: *mut Display = GetDisplay();
+    let mut cursor: Cursor = None_0 as Cursor;
+    let mut image: *mut XcursorImage = core::ptr::null_mut::<XcursorImage>();
+    let mut images: *mut XcursorImages = X11_XcursorImagesCreate
+        .unwrap_or_else(|| abort_process())(num_frames);
+    if images.is_null() {
+        SDL_OutOfMemory_REAL();
+        return None_0 as Cursor;
+    }
+    let mut i: c_int = 0i32;
+    loop {
+        if !(i < num_frames) {
+            current_block = 5948590327928692120;
+            break;
+        }
+        image = X11_XcursorImageCreate
+            .unwrap_or_else(|| abort_process())(
+            (*(*frames.offset(i as isize)).surface).w,
+            (*(*frames.offset(i as isize)).surface).h,
+        );
+        if image.is_null() {
+            SDL_OutOfMemory_REAL();
+            current_block = 7030275666516328750;
+            break;
+        } else {
+            (*image).xhot = hot_x as XcursorDim;
+            (*image).yhot = hot_y as XcursorDim;
+            (*image).delay = (*frames.offset(i as isize)).duration as XcursorUInt;
+            memcpy(
+                (*image).pixels as *mut c_void,
+                (*(*frames.offset(i as isize)).surface).pixels,
+                ((*(*frames.offset(i as isize)).surface).h as usize)
+                    .wrapping_mul((*(*frames.offset(i as isize)).surface).pitch as usize),
+            );
+            let ref mut fresh2 = *(*images).images.offset(i as isize);
+            *fresh2 = image;
+            (*images).nimage += 1;
+            i += 1;
+        }
+    }
+    match current_block {
+        5948590327928692120 => {
+            cursor = X11_XcursorImagesLoadCursor
+                .unwrap_or_else(|| abort_process())(display, images);
+        }
+        _ => {}
+    }
+    X11_XcursorImagesDestroy.unwrap_or_else(|| abort_process())(images);
+    return cursor;
+}
+unsafe extern "C" fn X11_CreatePixmapCursor(
+    *mut SDL_Surface surface,
+    c_int hot_x,
+    c_int hot_y,
+) -> Cursor {
+    let display: *mut Display = GetDisplay();
+    let mut fg: XColor = XColor {
+        pixel: 0,
+        red: 0,
+        green: 0,
+        blue: 0,
+        flags: 0,
+        pad: 0,
+    };
+    let mut bg: XColor = XColor {
+        pixel: 0,
+        red: 0,
+        green: 0,
+        blue: 0,
+        flags: 0,
+        pad: 0,
+    };
+    let mut cursor: Cursor = None_0 as Cursor;
+    let mut ptr: *mut u32 = core::ptr::null_mut::<u32>();
+    let mut data_bits: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut mask_bits: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut data_pixmap: Pixmap = 0;
+    let mut mask_pixmap: Pixmap = 0;
+    let mut x: c_int = 0;
+    let mut y: c_int = 0;
+    let mut rfg: c_uint = 0;
+    let mut gfg: c_uint = 0;
+    let mut bfg: c_uint = 0;
+    let mut rbg: c_uint = 0;
+    let mut gbg: c_uint = 0;
+    let mut bbg: c_uint = 0;
+    let mut fgBits: c_uint = 0;
+    let mut bgBits: c_uint = 0;
+    let width_bytes: usize = (((*surface).w + 7i32) as usize & !(7i32 as usize))
+        .wrapping_div(8usize);
+    data_bits = SDL_calloc_REAL(
+        1usize,
+        ((*surface).h as usize).wrapping_mul(width_bytes),
+    ) as *mut u8;
+    if data_bits.is_null() {
+        return None_0 as Cursor;
+    }
+    mask_bits = SDL_calloc_REAL(
+        1usize,
+        ((*surface).h as usize).wrapping_mul(width_bytes),
+    ) as *mut u8;
+    if mask_bits.is_null() {
+        SDL_free_REAL(data_bits as *mut c_void);
+        return None_0 as Cursor;
+    }
+    bgBits = 0u32;
+    fgBits = bgBits;
+    bbg = fgBits;
+    gbg = bbg;
+    rbg = gbg;
+    bfg = rbg;
+    gfg = bfg;
+    rfg = gfg;
+    y = 0i32;
+    while y < (*surface).h {
+        ptr = ((*surface).pixels as *mut u8).offset((y * (*surface).pitch) as isize)
+            as *mut u32;
+        x = 0i32;
+        while x < (*surface).w {
+            let alpha: c_int = (*ptr >> 24i32 & 0xffu32) as c_int;
+            let mut red: c_int = (*ptr >> 16i32 & 0xffu32) as c_int;
+            let mut green: c_int = (*ptr >> 8i32 & 0xffu32) as c_int;
+            let mut blue: c_int = (*ptr >> 0i32 & 0xffu32) as c_int;
+            if alpha > 25i32 {
+                let ref mut fresh0 = *mask_bits
+                    .offset(
+                        (y as usize)
+                            .wrapping_mul(width_bytes)
+                            .wrapping_add((x / 8i32) as usize) as isize,
+                    );
+                *fresh0 = (*fresh0 as c_int | (0x1i32) << x % 8i32) as u8;
+                if red + green + blue > 0x40i32 {
+                    fgBits = fgBits.wrapping_add(1);
+                    rfg = rfg.wrapping_add(red as c_uint);
+                    gfg = gfg.wrapping_add(green as c_uint);
+                    bfg = bfg.wrapping_add(blue as c_uint);
+                    let ref mut fresh1 = *data_bits
+                        .offset(
+                            (y as usize)
+                                .wrapping_mul(width_bytes)
+                                .wrapping_add((x / 8i32) as usize) as isize,
+                        );
+                    *fresh1 = (*fresh1 as c_int | (0x1i32) << x % 8i32) as u8;
+                } else {
+                    bgBits = bgBits.wrapping_add(1);
+                    rbg = rbg.wrapping_add(red as c_uint);
+                    gbg = gbg.wrapping_add(green as c_uint);
+                    bbg = bbg.wrapping_add(blue as c_uint);
+                }
+            }
+            ptr = ptr.offset(1);
+            x += 1;
+        }
+        y += 1;
+    }
+    if fgBits != 0 {
+        fg.red = rfg.wrapping_mul(257u32).wrapping_div(fgBits) as c_ushort;
+        fg.green = gfg.wrapping_mul(257u32).wrapping_div(fgBits) as c_ushort;
+        fg.blue = bfg.wrapping_mul(257u32).wrapping_div(fgBits) as c_ushort;
+    } else {
+        fg.blue = 0u16;
+        fg.green = fg.blue;
+        fg.red = fg.green;
+    }
+    if bgBits != 0 {
+        bg.red = rbg.wrapping_mul(257u32).wrapping_div(bgBits) as c_ushort;
+        bg.green = gbg.wrapping_mul(257u32).wrapping_div(bgBits) as c_ushort;
+        bg.blue = bbg.wrapping_mul(257u32).wrapping_div(bgBits) as c_ushort;
+    } else {
+        bg.blue = 0u16;
+        bg.green = bg.blue;
+        bg.red = bg.green;
+    }
+    data_pixmap = X11_XCreateBitmapFromData
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*(*(display as _XPrivDisplay))
+            .screens
+            .offset((*(display as _XPrivDisplay)).default_screen as isize))
+            .root as Drawable,
+        data_bits as *mut c_char,
+        (*surface).w as c_uint,
+        (*surface).h as c_uint,
+    );
+    mask_pixmap = X11_XCreateBitmapFromData
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*(*(display as _XPrivDisplay))
+            .screens
+            .offset((*(display as _XPrivDisplay)).default_screen as isize))
+            .root as Drawable,
+        mask_bits as *mut c_char,
+        (*surface).w as c_uint,
+        (*surface).h as c_uint,
+    );
+    cursor = X11_XCreatePixmapCursor
+        .unwrap_or_else(|| abort_process())(
+        display,
+        data_pixmap,
+        mask_pixmap,
+        &raw mut fg,
+        &raw mut bg,
+        hot_x as c_uint,
+        hot_y as c_uint,
+    );
+    X11_XFreePixmap.unwrap_or_else(|| abort_process())(display, data_pixmap);
+    X11_XFreePixmap.unwrap_or_else(|| abort_process())(display, mask_pixmap);
+    SDL_free_REAL(data_bits as *mut c_void);
+    SDL_free_REAL(mask_bits as *mut c_void);
+    return cursor;
+}
+unsafe extern "C" fn X11_CreateCursor(
+    *mut SDL_Surface surface,
+    c_int hot_x,
+    c_int hot_y,
+) -> *mut SDL_Cursor {
+    let mut x11_cursor: Cursor = None_0 as Cursor;
+    if SDL_X11_HAVE_XCURSOR != 0 {
+        x11_cursor = X11_CreateXCursorCursor(surface, hot_x, hot_y);
+    }
+    if x11_cursor == None_0 as Cursor {
+        x11_cursor = X11_CreatePixmapCursor(surface, hot_x, hot_y);
+    }
+    return X11_CreateCursorAndData(x11_cursor);
+}
+unsafe extern "C" fn X11_CreateAnimatedCursor(
+    *mut SDL_CursorFrameInfo frames,
+    c_int num_frames,
+    c_int hot_x,
+    c_int hot_y,
+) -> *mut SDL_Cursor {
+    let mut x11_cursor: Cursor = None_0 as Cursor;
+    if SDL_X11_HAVE_XCURSOR != 0 {
+        x11_cursor = X11_CreateAnimatedXCursorCursor(frames, num_frames, hot_x, hot_y);
+    }
+    if x11_cursor == None_0 as Cursor {
+        x11_cursor = X11_CreatePixmapCursor(
+            (*frames.offset(0i32 as isize)).surface,
+            hot_x,
+            hot_y,
+        );
+    }
+    return X11_CreateCursorAndData(x11_cursor);
+}
+unsafe extern "C" fn GetLegacySystemCursorShape(SDL_SystemCursor id) -> c_uint {
+    match id as c_uint {
+        0 => return XC_left_ptr as c_uint,
+        1 => return XC_xterm as c_uint,
+        2 => return XC_watch as c_uint,
+        3 => return XC_tcross as c_uint,
+        4 => return XC_watch as c_uint,
+        5 => return XC_top_left_corner as c_uint,
+        6 => return XC_top_right_corner as c_uint,
+        7 => return XC_sb_h_double_arrow as c_uint,
+        8 => return XC_sb_v_double_arrow as c_uint,
+        9 => return XC_fleur as c_uint,
+        10 => return XC_pirate as c_uint,
+        11 => return XC_hand2 as c_uint,
+        12 => return XC_top_left_corner as c_uint,
+        13 => return XC_top_side as c_uint,
+        14 => return XC_top_right_corner as c_uint,
+        15 => return XC_right_side as c_uint,
+        16 => return XC_bottom_right_corner as c_uint,
+        17 => return XC_bottom_side as c_uint,
+        18 => return XC_bottom_left_corner as c_uint,
+        19 => return XC_left_side as c_uint,
+        20 | _ => {}
+    }
+    return 0u32;
+}
+unsafe extern "C" fn X11_CreateSystemCursor(SDL_SystemCursor id) -> *mut SDL_Cursor {
+    let mut cursor: *mut SDL_Cursor = core::ptr::null_mut::<SDL_Cursor>();
+    let dpy: *mut Display = GetDisplay();
+    let mut x11_cursor: Cursor = None_0 as Cursor;
+    if SDL_X11_HAVE_XCURSOR != 0 {
+        x11_cursor = X11_XcursorLibraryLoadCursor
+            .unwrap_or_else(|| abort_process())(
+            dpy,
+            SDL_GetCSSCursorName(id, core::ptr::null_mut::<*const c_char>()),
+        );
+    }
+    if x11_cursor == None_0 as Cursor {
+        x11_cursor = X11_XCreateFontCursor
+            .unwrap_or_else(|| abort_process())(dpy, GetLegacySystemCursorShape(id));
+    }
+    if x11_cursor != None_0 as Cursor {
+        cursor = X11_CreateCursorAndData(x11_cursor);
+    }
+    return cursor;
+}
+unsafe extern "C" fn X11_CreateDefaultCursor() -> *mut SDL_Cursor {
+    let id: SDL_SystemCursor = SDL_GetDefaultSystemCursor();
+    return X11_CreateSystemCursor(id);
+}
+unsafe extern "C" fn X11_FreeCursor(*mut SDL_Cursor cursor) {
+    let x11_cursor: Cursor = (*(*cursor).internal).cursor;
+    if x11_cursor != None_0 as Cursor {
+        X11_XFreeCursor.unwrap_or_else(|| abort_process())(GetDisplay(), x11_cursor);
+    }
+    SDL_free_REAL((*cursor).internal as *mut c_void);
+    SDL_free_REAL(cursor as *mut c_void);
+}
+unsafe extern "C" fn X11_ShowCursor(*mut SDL_Cursor cursor) -> bool {
+    let mut x11_cursor: Cursor = 0 as Cursor;
+    if !cursor.is_null() {
+        x11_cursor = (*(*cursor).internal).cursor;
+    } else {
+        x11_cursor = X11_CreateEmptyCursor();
+    }
+    let video: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let display: *mut Display = GetDisplay();
+    let mut window: *mut SDL_Window = core::ptr::null_mut::<SDL_Window>();
+    x11_cursor_visible = !cursor.is_null();
+    window = (*video).windows;
+    while !window.is_null() {
+        let data: *mut SDL_WindowData = (*window).internal;
+        if !data.is_null() {
+            if x11_cursor != None_0 as Cursor {
+                X11_XDefineCursor
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*data).xwindow,
+                    x11_cursor,
+                );
+            } else {
+                X11_XUndefineCursor
+                    .unwrap_or_else(|| abort_process())(display, (*data).xwindow);
+            }
+        }
+        window = (*window).next;
+    }
+    X11_XFlush.unwrap_or_else(|| abort_process())(display);
+    return true;
+}
+unsafe extern "C" fn X11_WarpMouseInternal(Window xwindow, c_float x, c_float y) {
+    let mut videodata: *mut SDL_VideoData = (*SDL_GetVideoDevice()).internal;
+    let display: *mut Display = (*videodata).display;
+    let mut warp_hack: bool = false;
+    if (*videodata).is_xwayland as c_int != 0 && x11_cursor_visible as c_int != 0 {
+        warp_hack = true;
+    }
+    if warp_hack {
+        X11_ShowCursor(core::ptr::null_mut::<SDL_Cursor>());
+    }
+    let mut deviceid: c_int = 0i32;
+    if X11_Xinput2IsInitialized() {
+        if (*(display as _XPrivDisplay)).nscreens == 1i32 {
+            X11_XIGetClientPointer
+                .unwrap_or_else(|| abort_process())(
+                display,
+                None_0 as Window,
+                &raw mut deviceid,
+            );
+        }
+    }
+    if deviceid != 0i32 {
+        X11_XIWarpPointer
+            .unwrap_or_else(|| abort_process())(
+            display,
+            deviceid,
+            None_0 as Window,
+            xwindow,
+            0.0f64,
+            0.0f64,
+            0i32,
+            0i32,
+            x as c_double,
+            y as c_double,
+        );
+    } else {
+        X11_XWarpPointer
+            .unwrap_or_else(|| abort_process())(
+            display,
+            None_0 as Window,
+            xwindow,
+            0i32,
+            0i32,
+            0u32,
+            0u32,
+            x as c_int,
+            y as c_int,
+        );
+    }
+    if warp_hack {
+        X11_ShowCursor(SDL_GetCursor_REAL());
+    }
+    X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+    (*videodata).global_mouse_changed = true;
+}
+unsafe extern "C" fn X11_WarpMouse(
+    *mut SDL_Window window,
+    c_float x,
+    c_float y,
+) -> bool {
+    let data: *mut SDL_WindowData = (*window).internal;
+    if X11_WarpMouseXTest(SDL_GetVideoDevice(), window, x, y) {
+        return true;
+    }
+    if (*data).pointer_barrier_active as c_int == false_0 {
+        X11_WarpMouseInternal((*data).xwindow, x, y);
+    }
+    return true;
+}
+unsafe extern "C" fn X11_WarpMouseGlobal(c_float x, c_float y) -> bool {
+    if X11_WarpMouseXTest(
+        SDL_GetVideoDevice(),
+        core::ptr::null_mut::<SDL_Window>(),
+        x,
+        y,
+    ) {
+        return true;
+    }
+    X11_WarpMouseInternal(
+        (*(*(GetDisplay() as _XPrivDisplay))
+            .screens
+            .offset((*(GetDisplay() as _XPrivDisplay)).default_screen as isize))
+            .root,
+        x,
+        y,
+    );
+    return true;
+}
+unsafe extern "C" fn X11_SetRelativeMouseMode(bool enabled) -> bool {
+    if !X11_Xinput2IsInitialized() {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    return true;
+}
+unsafe extern "C" fn X11_CaptureMouse(*mut SDL_Window window) -> bool {
+    let display: *mut Display = GetDisplay();
+    let mouse_focus: *mut SDL_Window = SDL_GetMouseFocus_REAL();
+    if !window.is_null() {
+        let mut data: *mut SDL_WindowData = (*window).internal;
+        if !(*data).xinput2_mouse_enabled || (*data).mouse_grabbed as c_int != 0 {
+            let mask: c_uint = (ButtonPressMask | ButtonReleaseMask | PointerMotionMask
+                | FocusChangeMask) as c_uint;
+            let confined: Window = if (*data).mouse_grabbed as c_int != 0 {
+                (*data).xwindow
+            } else {
+                None_0 as Window
+            };
+            let rc: c_int = X11_XGrabPointer
+                .unwrap_or_else(|| abort_process())(
+                display,
+                (*data).xwindow,
+                False,
+                mask,
+                GrabModeAsync,
+                GrabModeAsync,
+                confined,
+                None_0 as Cursor,
+                CurrentTime as Time,
+            ) as c_int;
+            if rc != GrabSuccess {
+                return SDL_SetError_REAL(c"X server refused mouse capture".as_ptr());
+            }
+            if (*data).mouse_grabbed {
+                (*(*data).videodata).global_mouse_changed = true;
+            }
+        }
+    } else if !mouse_focus.is_null() {
+        SDL_UpdateWindowGrab(mouse_focus);
+    } else {
+        X11_XUngrabPointer
+            .unwrap_or_else(|| abort_process())(display, CurrentTime as Time);
+    }
+    X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+    return true;
+}
+unsafe extern "C" fn X11_GetGlobalMouseState(
+    mut *mut c_float x,
+    mut *mut c_float y,
+) -> SDL_MouseButtonFlags {
+    let mut videodata: *mut SDL_VideoData = (*SDL_GetVideoDevice()).internal;
+    let mut displays: *mut SDL_DisplayID = core::ptr::null_mut::<SDL_DisplayID>();
+    let display: *mut Display = GetDisplay();
+    let mut i: c_int = 0;
+    if !X11_Xinput2IsInitialized() {
+        (*videodata).global_mouse_changed = true;
+    }
+    if (*videodata).global_mouse_changed {
+        displays = SDL_GetDisplays_REAL(core::ptr::null_mut::<c_int>());
+        if !displays.is_null() {
+            i = 0i32;
+            while *displays.offset(i as isize) != 0 {
+                let data: *mut SDL_DisplayData = SDL_GetDisplayDriverData(
+                    *displays.offset(i as isize),
+                );
+                if !data.is_null() {
+                    let mut root: Window = 0;
+                    let mut child: Window = 0;
+                    let mut rootx: c_int = 0;
+                    let mut rooty: c_int = 0;
+                    let mut winx: c_int = 0;
+                    let mut winy: c_int = 0;
+                    let mut mask: c_uint = 0;
+                    if X11_XQueryPointer
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        (*(*(display as _XPrivDisplay))
+                            .screens
+                            .offset((*data).screen as isize))
+                            .root,
+                        &raw mut root,
+                        &raw mut child,
+                        &raw mut rootx,
+                        &raw mut rooty,
+                        &raw mut winx,
+                        &raw mut winy,
+                        &raw mut mask,
+                    ) != 0
+                    {
+                        let mut root_attrs: XWindowAttributes = XWindowAttributes {
+                            x: 0,
+                            y: 0,
+                            width: 0,
+                            height: 0,
+                            border_width: 0,
+                            depth: 0,
+                            visual: core::ptr::null_mut::<Visual>(),
+                            root: 0,
+                            class: 0,
+                            bit_gravity: 0,
+                            win_gravity: 0,
+                            backing_store: 0,
+                            backing_planes: 0,
+                            backing_pixel: 0,
+                            save_under: 0,
+                            colormap: 0,
+                            map_installed: 0,
+                            map_state: 0,
+                            all_event_masks: 0,
+                            your_event_mask: 0,
+                            do_not_propagate_mask: 0,
+                            override_redirect: 0,
+                            screen: core::ptr::null_mut::<Screen>(),
+                        };
+                        let mut buttons: SDL_MouseButtonFlags = 0
+                            as SDL_MouseButtonFlags;
+                        buttons = (buttons as c_uint
+                            | if mask & Button1Mask as c_uint != 0 {
+                                SDL_BUTTON_LMASK
+                            } else {
+                                0u32
+                            }) as SDL_MouseButtonFlags;
+                        buttons = (buttons as c_uint
+                            | if mask & Button2Mask as c_uint != 0 {
+                                SDL_BUTTON_MMASK
+                            } else {
+                                0u32
+                            }) as SDL_MouseButtonFlags;
+                        buttons = (buttons as c_uint
+                            | if mask & Button3Mask as c_uint != 0 {
+                                SDL_BUTTON_RMASK
+                            } else {
+                                0u32
+                            }) as SDL_MouseButtonFlags;
+                        buttons = (buttons as c_uint
+                            | (SDL_GetMouseState_REAL(
+                                core::ptr::null_mut::<c_float>(),
+                                core::ptr::null_mut::<c_float>(),
+                            )
+                                & (SDL_BUTTON_X1MASK as SDL_MouseButtonFlags
+                                    | SDL_BUTTON_X2MASK as SDL_MouseButtonFlags)) as c_uint)
+                            as SDL_MouseButtonFlags;
+                        X11_XGetWindowAttributes
+                            .unwrap_or_else(|| abort_process())(
+                            display,
+                            root,
+                            &raw mut root_attrs,
+                        );
+                        (*videodata).global_mouse_position.x = root_attrs.x + rootx;
+                        (*videodata).global_mouse_position.y = root_attrs.y + rooty;
+                        (*videodata).global_mouse_buttons = buttons as u32;
+                        (*videodata).global_mouse_changed = false;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            SDL_free_REAL(displays as *mut c_void);
+        }
+    }
+    *x = (*videodata).global_mouse_position.x as c_float;
+    *y = (*videodata).global_mouse_position.y as c_float;
+    return (*videodata).global_mouse_buttons as SDL_MouseButtonFlags;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitMouse(*mut SDL_VideoDevice _this) {
+    let mut mouse: *mut SDL_Mouse = SDL_GetMouse();
+    (*mouse).CreateCursor = some(
+        X11_CreateCursor
+            as unsafe extern "C" fn(*mut SDL_Surface, c_int, c_int) -> *mut SDL_Cursor,
+    ) as option<unsafe extern "C" fn(*mut SDL_Surface, c_int, c_int) -> *mut SDL_Cursor>;
+    (*mouse).CreateAnimatedCursor = some(
+        X11_CreateAnimatedCursor
+            as unsafe extern "C" fn(
+                *mut SDL_CursorFrameInfo,
+                c_int,
+                c_int,
+                c_int,
+            ) -> *mut SDL_Cursor,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_CursorFrameInfo,
+                c_int,
+                c_int,
+                c_int,
+            ) -> *mut SDL_Cursor,
+        >;
+    (*mouse).CreateSystemCursor = some(
+        X11_CreateSystemCursor
+            as unsafe extern "C" fn(SDL_SystemCursor) -> *mut SDL_Cursor,
+    ) as option<unsafe extern "C" fn(SDL_SystemCursor) -> *mut SDL_Cursor>;
+    (*mouse).ShowCursor = some(
+        X11_ShowCursor as unsafe extern "C" fn(*mut SDL_Cursor) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Cursor) -> bool>;
+    (*mouse).FreeCursor = some(X11_FreeCursor as unsafe extern "C" fn(*mut SDL_Cursor))
+        as option<unsafe extern "C" fn(*mut SDL_Cursor)>;
+    (*mouse).WarpMouse = some(
+        X11_WarpMouse as unsafe extern "C" fn(*mut SDL_Window, c_float, c_float) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Window, c_float, c_float) -> bool>;
+    (*mouse).WarpMouseGlobal = some(
+        X11_WarpMouseGlobal as unsafe extern "C" fn(c_float, c_float) -> bool,
+    ) as option<unsafe extern "C" fn(c_float, c_float) -> bool>;
+    (*mouse).SetRelativeMouseMode = some(
+        X11_SetRelativeMouseMode as unsafe extern "C" fn(bool) -> bool,
+    ) as option<unsafe extern "C" fn(bool) -> bool>;
+    (*mouse).CaptureMouse = some(
+        X11_CaptureMouse as unsafe extern "C" fn(*mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Window) -> bool>;
+    (*mouse).GetGlobalMouseState = some(
+        X11_GetGlobalMouseState
+            as unsafe extern "C" fn(*mut c_float, *mut c_float) -> SDL_MouseButtonFlags,
+    )
+        as option<
+            unsafe extern "C" fn(*mut c_float, *mut c_float) -> SDL_MouseButtonFlags,
+        >;
+    let mut r: SDL_HitTestResult = SDL_HITTEST_NORMAL;
+    while r as c_uint <= SDL_HITTEST_RESIZE_LEFT as c_int as c_uint {
+        match r as c_uint {
+            0 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_DEFAULT,
+                );
+            }
+            1 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_DEFAULT,
+                );
+            }
+            2 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_NW_RESIZE,
+                );
+            }
+            3 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_N_RESIZE,
+                );
+            }
+            4 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_NE_RESIZE,
+                );
+            }
+            5 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_E_RESIZE,
+                );
+            }
+            6 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_SE_RESIZE,
+                );
+            }
+            7 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_S_RESIZE,
+                );
+            }
+            8 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_SW_RESIZE,
+                );
+            }
+            9 => {
+                sys_cursors[r as usize] = X11_CreateSystemCursor(
+                    SDL_SYSTEM_CURSOR_W_RESIZE,
+                );
+            }
+            _ => {}
+        }
+        r += 1;
+    }
+    SDL_SetDefaultCursor(X11_CreateDefaultCursor());
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_QuitMouse(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let mut i: *mut SDL_XInput2DeviceInfo = core::ptr::null_mut::<
+        SDL_XInput2DeviceInfo,
+    >();
+    let mut next: *mut SDL_XInput2DeviceInfo = core::ptr::null_mut::<
+        SDL_XInput2DeviceInfo,
+    >();
+    let mut j: c_int = 0i32;
+    while (j as usize)
+        < (core::mem::size_of::<[*mut SDL_Cursor; 10]>() as usize)
+            .wrapping_div(core::mem::size_of::<*mut SDL_Cursor>() as usize)
+    {
+        if !{ sys_cursors[j as usize] }.is_null() {
+            X11_FreeCursor(sys_cursors[j as usize]);
+            sys_cursors[j as usize] = core::ptr::null_mut::<SDL_Cursor>();
+        }
+        j += 1;
+    }
+    i = (*data).mouse_device_info;
+    while !i.is_null() {
+        next = (*i).next as *mut SDL_XInput2DeviceInfo;
+        SDL_free_REAL(i as *mut c_void);
+        i = next;
+    }
+    (*data).mouse_device_info = core::ptr::null_mut::<SDL_XInput2DeviceInfo>();
+    X11_DestroyEmptyCursor();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_SetHitTestCursor(SDL_HitTestResult rc) {
+    if rc as c_uint == SDL_HITTEST_NORMAL as c_int as c_uint
+        || rc as c_uint == SDL_HITTEST_DRAGGABLE as c_int as c_uint
+    {
+        SDL_RedrawCursor();
+    } else {
+        X11_ShowCursor(sys_cursors[rc as usize]);
+    };
+}

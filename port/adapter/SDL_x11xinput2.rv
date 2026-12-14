@@ -1,0 +1,1846 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11xinput2.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_fabs_REAL(c_double x) -> c_double;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_GetKeyboards_REAL(*mut c_int count) -> *mut SDL_KeyboardID;
+    fn SDL_GetKeyboardFocus_REAL() -> *mut SDL_Window;
+    fn SDL_GetMice_REAL(*mut c_int count) -> *mut SDL_MouseID;
+    fn SDL_GetMouseFocus_REAL() -> *mut SDL_Window;
+    fn X11_HandleKeyEvent(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_WindowData windowdata,
+        SDL_KeyboardID keyboardID,
+        *mut XEvent xevent,
+    );
+    fn X11_HandleButtonPress(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_WindowData windowdata,
+        SDL_MouseID mouseID,
+        c_int button,
+        c_float x,
+        c_float y,
+        c_ulong time,
+        c_ulong serial,
+    );
+    fn X11_HandleButtonRelease(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_WindowData windowdata,
+        SDL_MouseID mouseID,
+        c_int button,
+        c_ulong time,
+    );
+    fn X11_FindWindow(
+        *mut SDL_VideoData videodata,
+        Window window,
+    ) -> *mut SDL_WindowData;
+    fn X11_ProcessHitTest(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_WindowData data,
+        c_float x,
+        c_float y,
+        bool force_new_result,
+    ) -> bool;
+    fn X11_IsWheelEvent(c_int button, *mut c_int xticks, *mut c_int yticks) -> bool;
+    static mut X11_XInternAtom: SDL_DYNX11FN_XInternAtom;
+    static mut X11_XQueryExtension: SDL_DYNX11FN_XQueryExtension;
+    static mut X11_XGetPointerMapping: SDL_DYNX11FN_XGetPointerMapping;
+    static mut X11_XIQueryDevice: SDL_DYNX11FN_XIQueryDevice;
+    static mut X11_XIFreeDeviceInfo: SDL_DYNX11FN_XIFreeDeviceInfo;
+    static mut X11_XISelectEvents: SDL_DYNX11FN_XISelectEvents;
+    static mut X11_XIGrabTouchBegin: SDL_DYNX11FN_XIGrabTouchBegin;
+    static mut X11_XIUngrabTouchBegin: SDL_DYNX11FN_XIUngrabTouchBegin;
+    static mut X11_XIQueryVersion: SDL_DYNX11FN_XIQueryVersion;
+    static mut SDL_X11_HAVE_XINPUT2: c_int;
+    fn SDL_SendPenTouch(
+        int timestamp,
+        SDL_PenID instance_id,
+        *mut SDL_Window window,
+        bool eraser,
+        bool down,
+    );
+    fn SDL_SendPenMotion(
+        int timestamp,
+        SDL_PenID instance_id,
+        *mut SDL_Window window,
+        c_float x,
+        c_float y,
+    );
+    fn SDL_SendPenAxis(
+        int timestamp,
+        SDL_PenID instance_id,
+        *mut SDL_Window window,
+        SDL_PenAxis axis,
+        c_float value,
+    );
+    fn SDL_SendPenButton(
+        int timestamp,
+        SDL_PenID instance_id,
+        *mut SDL_Window window,
+        u8 button,
+        bool down,
+    );
+    fn X11_PenAxesFromValuators(
+        *const X11_PenHandle pen,
+        *const c_double input_values,
+        *const c_uchar mask,
+        c_int mask_len,
+        *mut c_float axis_values,
+    );
+    fn X11_MaybeAddPenByDeviceID(
+        *mut SDL_VideoDevice _this,
+        c_int deviceid,
+    ) -> *mut X11_PenHandle;
+    fn X11_RemovePenByDeviceID(c_int deviceid);
+    fn X11_FindPenByDeviceID(c_int deviceid) -> *mut X11_PenHandle;
+    fn X11_NotifyPenProximityChange(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        c_int deviceid,
+    );
+    fn SDL_AddKeyboard(SDL_KeyboardID keyboardID, *const c_char name);
+    fn SDL_RemoveKeyboard(SDL_KeyboardID keyboardID);
+    fn SDL_AddTouch(
+        SDL_TouchID id,
+        SDL_TouchDeviceType r#type,
+        *const c_char name,
+    ) -> c_int;
+    fn SDL_SendTouch(
+        int timestamp,
+        SDL_TouchID id,
+        SDL_FingerID fingerid,
+        *mut SDL_Window window,
+        SDL_EventType r#type,
+        c_float x,
+        c_float y,
+        c_float pressure,
+    );
+    fn SDL_SendTouchMotion(
+        int timestamp,
+        SDL_TouchID id,
+        SDL_FingerID fingerid,
+        *mut SDL_Window window,
+        c_float x,
+        c_float y,
+        c_float pressure,
+    );
+    fn SDL_DelTouch(SDL_TouchID id);
+    fn SDL_SendPinch(
+        SDL_EventType r#type,
+        int timestamp,
+        *mut SDL_Window window,
+        c_float scale,
+    ) -> c_int;
+    fn SDL_GetTouchDevices_REAL(*mut c_int count) -> *mut SDL_TouchID;
+    fn SDL_LogWarn_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_AddMouse(SDL_MouseID mouseID, *const c_char name);
+    fn SDL_RemoveMouse(SDL_MouseID mouseID);
+    fn SDL_GetMouse() -> *mut SDL_Mouse;
+    fn SDL_SendMouseMotion(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_MouseID mouseID,
+        bool relative,
+        c_float x,
+        c_float y,
+    );
+    fn SDL_SendMouseWheel(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_MouseID mouseID,
+        c_float x,
+        c_float y,
+        SDL_MouseWheelDirection direction,
+    );
+}
+pub type SDL_TouchID = int;
+pub type SDL_FingerID = int;
+pub type SDL_TouchDeviceType = c_int;
+pub const SDL_TOUCH_DEVICE_INDIRECT_RELATIVE: SDL_TouchDeviceType = 2;
+pub const SDL_TOUCH_DEVICE_DIRECT: SDL_TouchDeviceType = 0;
+pub const SDL_EVENT_PINCH_END: SDL_EventType = 1810;
+pub const SDL_EVENT_PINCH_UPDATE: SDL_EventType = 1809;
+pub const SDL_EVENT_PINCH_BEGIN: SDL_EventType = 1808;
+pub const SDL_EVENT_FINGER_UP: SDL_EventType = 1793;
+pub const SDL_EVENT_FINGER_DOWN: SDL_EventType = 1792;
+pub const SDL_LOG_CATEGORY_INPUT: SDL_LogCategory = 7;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11xinput2_Layout_42 {
+    pub *mut XExtData ext_data,
+    pub *mut _XPrivate private1,
+    pub c_int fd,
+    pub c_int private2,
+    pub c_int proto_major_version,
+    pub c_int proto_minor_version,
+    pub *mut c_char vendor,
+    pub XID private3,
+    pub XID private4,
+    pub XID private5,
+    pub c_int private6,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> XID> resource_alloc,
+    pub c_int byte_order,
+    pub c_int bitmap_unit,
+    pub c_int bitmap_pad,
+    pub c_int bitmap_bit_order,
+    pub c_int nformats,
+    pub *mut ScreenFormat pixmap_format,
+    pub c_int private8,
+    pub c_int release,
+    pub *mut _XPrivate private9,
+    pub *mut _XPrivate private10,
+    pub c_int qlen,
+    pub c_ulong last_request_read,
+    pub c_ulong request,
+    pub XPointer private11,
+    pub XPointer private12,
+    pub XPointer private13,
+    pub XPointer private14,
+    pub c_uint max_request_size,
+    pub *mut _XrmHashBucketRec db,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> c_int> private15,
+    pub *mut c_char display_name,
+    pub c_int default_screen,
+    pub c_int nscreens,
+    pub *mut Screen screens,
+    pub c_ulong motion_buffer,
+    pub c_ulong private16,
+    pub c_int min_keycode,
+    pub c_int max_keycode,
+    pub XPointer private17,
+    pub XPointer private18,
+    pub c_int private19,
+    pub *mut c_char xdefaults,
+}
+pub type _XPrivDisplay = *mut SDL_x11xinput2_Layout_42;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIModifierState {
+    pub c_int base,
+    pub c_int latched,
+    pub c_int locked,
+    pub c_int effective,
+}
+pub type XIGroupState = XIModifierState;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIValuatorState {
+    pub c_int mask_len,
+    pub *mut c_uchar mask,
+    pub *mut c_double values,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIScrollClassInfo {
+    pub c_int r#type,
+    pub c_int sourceid,
+    pub c_int number,
+    pub c_int scroll_type,
+    pub c_double increment,
+    pub c_int flags,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XITouchClassInfo {
+    pub c_int r#type,
+    pub c_int sourceid,
+    pub c_int mode,
+    pub c_int num_touches,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIHierarchyInfo {
+    pub c_int deviceid,
+    pub c_int attachment,
+    pub c_int use_0,
+    pub c_int enabled,
+    pub c_int flags,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIHierarchyEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub c_int extension,
+    pub c_int evtype,
+    pub Time time,
+    pub c_int flags,
+    pub c_int num_info,
+    pub *mut XIHierarchyInfo info,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIDeviceEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub c_int extension,
+    pub c_int evtype,
+    pub Time time,
+    pub c_int deviceid,
+    pub c_int sourceid,
+    pub c_int detail,
+    pub Window root,
+    pub Window event,
+    pub Window child,
+    pub c_double root_x,
+    pub c_double root_y,
+    pub c_double event_x,
+    pub c_double event_y,
+    pub c_int flags,
+    pub XIButtonState buttons,
+    pub XIValuatorState valuators,
+    pub XIModifierState mods,
+    pub XIGroupState group,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIRawEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub c_int extension,
+    pub c_int evtype,
+    pub Time time,
+    pub c_int deviceid,
+    pub c_int sourceid,
+    pub c_int detail,
+    pub c_int flags,
+    pub XIValuatorState valuators,
+    pub *mut c_double raw_values,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIPropertyEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub c_int extension,
+    pub c_int evtype,
+    pub Time time,
+    pub c_int deviceid,
+    pub Atom property,
+    pub c_int what,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIGesturePinchEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub c_int extension,
+    pub c_int evtype,
+    pub Time time,
+    pub c_int deviceid,
+    pub c_int sourceid,
+    pub c_int detail,
+    pub Window root,
+    pub Window event,
+    pub Window child,
+    pub c_double root_x,
+    pub c_double root_y,
+    pub c_double event_x,
+    pub c_double event_y,
+    pub c_double delta_x,
+    pub c_double delta_y,
+    pub c_double delta_unaccel_x,
+    pub c_double delta_unaccel_y,
+    pub c_double scale,
+    pub c_double delta_angle,
+    pub c_int flags,
+    pub XIModifierState mods,
+    pub XIGroupState group,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_XInput2ScrollInfo {
+    pub c_int number,
+    pub c_int scroll_type,
+    pub c_double prev_value,
+    pub c_double increment,
+    pub bool prev_value_valid,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_XInput2ScrollableDevice {
+    pub c_int device_id,
+    pub c_int scroll_info_count,
+    pub *mut SDL_XInput2ScrollInfo scroll_info,
+}
+pub const SDL_MAX_SINT32: i32 = 0x7fffffffi32 as i32;
+pub const KeyPress: c_int = 2i32;
+pub const KeyRelease: c_int = 3i32;
+static mut xinput2_initialized: bool = false;
+static mut xinput2_grabbed_touch_raised: bool = false;
+static mut xinput2_active_touch_count: c_int = 0;
+static mut xinput2_scrolling_supported: bool = false;
+static mut xinput2_multitouch_supported: bool = false;
+static mut xinput2_gesture_supported: bool = false;
+static mut xinput2_opcode: c_int = 0;
+static mut xinput2_rel_x_atom: Atom = 0;
+static mut xinput2_rel_y_atom: Atom = 0;
+static mut xinput2_abs_x_atom: Atom = 0;
+static mut xinput2_abs_y_atom: Atom = 0;
+static mut xinput2_pointer_button_map: *mut c_uchar = core::ptr::null::<c_uchar>()
+    as *mut c_uchar;
+static mut xinput2_pointer_button_map_size: c_int = 0;
+static mut scrollable_devices: *mut SDL_XInput2ScrollableDevice = core::ptr::null::<
+    SDL_XInput2ScrollableDevice,
+>() as *mut SDL_XInput2ScrollableDevice;
+static mut scrollable_device_count: c_int = 0;
+unsafe extern "C" fn parse_relative_valuators(
+    mut *mut SDL_XInput2DeviceInfo devinfo,
+    *const XIRawEvent rawev,
+) {
+    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+    let mut processed_coords: [c_double; 2] = [0.0f64, 0.0f64];
+    let mut values_i: c_int = 0i32;
+    let mut found: c_int = 0i32;
+    let use_raw_vals: bool = is_some((*mouse).InputTransform)
+        || !(*mouse).enable_relative_system_scale;
+    let mut i: c_int = 0i32;
+    while i < (*rawev).valuators.mask_len * 8i32 && found < 2i32 {
+        if !(*(*rawev).valuators.mask.offset((i >> 3i32) as isize) as c_int
+            & (1i32) << (i & 7i32) == 0)
+        {
+            let mut j: c_int = 0i32;
+            while j < 2i32 {
+                if (*devinfo).number[j as usize] == i {
+                    let current_val: c_double = if use_raw_vals as c_int != 0 {
+                        *(*rawev).raw_values.offset(values_i as isize)
+                    } else {
+                        *(*rawev).valuators.values.offset(values_i as isize)
+                    };
+                    if (*devinfo).relative[j as usize] {
+                        processed_coords[j as usize] = current_val;
+                    } else {
+                        processed_coords[j as usize] = current_val
+                            - (*devinfo).prev_coords[j as usize];
+                        (*devinfo).prev_coords[j as usize] = current_val;
+                    }
+                    found += 1;
+                    break;
+                } else {
+                    j += 1;
+                }
+            }
+            values_i += 1;
+        }
+        i += 1;
+    }
+    if (*mouse).relative_mode as c_int != 0 && !SDL_GetKeyboardFocus_REAL().is_null() {
+        SDL_SendMouseMotion(
+            (*rawev).time as int,
+            (*mouse).focus,
+            (*rawev).sourceid as SDL_MouseID,
+            true,
+            processed_coords[0i32 as usize] as c_float,
+            processed_coords[1i32 as usize] as c_float,
+        );
+    }
+}
+unsafe extern "C" fn query_xinput2_version(
+    *mut Display display,
+    mut c_int major,
+    mut c_int minor,
+) -> c_int {
+    X11_XIQueryVersion
+        .unwrap_or_else(|| abort_process())(display, &raw mut major, &raw mut minor);
+    return major * 1000i32 + minor;
+}
+unsafe extern "C" fn xinput2_version_atleast(
+    c_int version,
+    c_int wantmajor,
+    c_int wantminor,
+) -> bool {
+    return version >= wantmajor * 1000i32 + wantminor;
+}
+unsafe extern "C" fn xinput2_get_sdlwindow(
+    *mut SDL_VideoData videodata,
+    Window window,
+) -> *mut SDL_Window {
+    let windowdata: *const SDL_WindowData = X11_FindWindow(videodata, window);
+    return if !windowdata.is_null() {
+        (*windowdata).window
+    } else {
+        core::ptr::null_mut::<SDL_Window>()
+    };
+}
+unsafe extern "C" fn xinput2_reset_scrollable_valuators() {
+    let mut i: c_int = 0i32;
+    while i < scrollable_device_count {
+        let mut j: c_int = 0i32;
+        while j < (*scrollable_devices.offset(i as isize)).scroll_info_count {
+            (*(*scrollable_devices.offset(i as isize)).scroll_info.offset(j as isize))
+                .prev_value_valid = false;
+            j += 1;
+        }
+        i += 1;
+    }
+}
+unsafe extern "C" fn xinput2_parse_scrollable_valuators(*const XIDeviceEvent xev) {
+    let mut i: c_int = 0i32;
+    while i < scrollable_device_count {
+        let sd: *const SDL_XInput2ScrollableDevice = scrollable_devices
+            .offset(i as isize) as *mut SDL_XInput2ScrollableDevice;
+        if (*xev).sourceid == (*sd).device_id {
+            let mut values_i: c_int = 0i32;
+            let mut j: c_int = 0i32;
+            while j < (*xev).valuators.mask_len * 8i32 {
+                if !(*(*xev).valuators.mask.offset((j >> 3i32) as isize) as c_int
+                    & (1i32) << (j & 7i32) == 0)
+                {
+                    let mut k: c_int = 0i32;
+                    while k < (*sd).scroll_info_count {
+                        let mut info: *mut SDL_XInput2ScrollInfo = (*sd)
+                            .scroll_info
+                            .offset(k as isize) as *mut SDL_XInput2ScrollInfo;
+                        if (*info).number == j {
+                            let current_val: c_double = *(*xev)
+                                .valuators
+                                .values
+                                .offset(values_i as isize);
+                            let delta: c_double = ((*info).prev_value - current_val)
+                                / (*info).increment;
+                            if (*info).prev_value_valid as c_int != 0
+                                && SDL_fabs_REAL(delta)
+                                    < SDL_MAX_SINT32 as c_double * 0.95f64
+                            {
+                                let x: c_double = if (*info).scroll_type
+                                    == XIScrollTypeHorizontal
+                                {
+                                    delta
+                                } else {
+                                    0i32 as c_double
+                                };
+                                let y: c_double = if (*info).scroll_type
+                                    == XIScrollTypeVertical
+                                {
+                                    delta
+                                } else {
+                                    0i32 as c_double
+                                };
+                                let mouse: *mut SDL_Mouse = SDL_GetMouse();
+                                SDL_SendMouseWheel(
+                                    (*xev).time as int,
+                                    (*mouse).focus,
+                                    (*xev).sourceid as SDL_MouseID,
+                                    -x as c_float,
+                                    y as c_float,
+                                    SDL_MOUSEWHEEL_NORMAL,
+                                );
+                            }
+                            (*info).prev_value = current_val;
+                            (*info).prev_value_valid = true;
+                        }
+                        k += 1;
+                    }
+                    values_i += 1;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+}
+unsafe extern "C" fn xinput2_normalize_touch_coordinates(
+    *mut SDL_Window window,
+    c_double in_x,
+    c_double in_y,
+    mut *mut c_float out_x,
+    mut *mut c_float out_y,
+) {
+    if !window.is_null() {
+        if (*window).w == 1i32 {
+            *out_x = 0.5f32;
+        } else {
+            *out_x = in_x as c_float / ((*window).w - 1i32) as c_float;
+        }
+        if (*window).h == 1i32 {
+            *out_y = 0.5f32;
+        } else {
+            *out_y = in_y as c_float / ((*window).h - 1i32) as c_float;
+        }
+    } else {
+        *out_x = in_x as c_float;
+        *out_y = in_y as c_float;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitXinput2(*mut SDL_VideoDevice _this) -> bool {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let mut version: c_int = 0i32;
+    let mut eventmask: XIEventMask = XIEventMask {
+        deviceid: 0,
+        mask_len: 0,
+        mask: core::ptr::null_mut::<c_uchar>(),
+    };
+    let mut mask: [c_uchar; 5] = [
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+    ];
+    let mut event: c_int = 0;
+    let mut err: c_int = 0;
+    if !SDL_GetHintBoolean_REAL(c"SDL_VIDEO_X11_XINPUT2".as_ptr(), true) {
+        return false;
+    }
+    if SDL_X11_HAVE_XINPUT2 == 0
+        || X11_XQueryExtension
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            c"XInputExtension".as_ptr(),
+            &raw mut xinput2_opcode,
+            &raw mut event,
+            &raw mut err,
+        ) == 0
+    {
+        return false;
+    }
+    version = query_xinput2_version((*data).display, 2i32, 4i32);
+    if !xinput2_version_atleast(version, 2i32, 0i32) {
+        return false;
+    }
+    xinput2_initialized = true;
+    xinput2_scrolling_supported = xinput2_version_atleast(version, 2i32, 1i32);
+    xinput2_multitouch_supported = xinput2_version_atleast(version, 2i32, 2i32);
+    xinput2_gesture_supported = xinput2_version_atleast(version, 2i32, 4i32);
+    xinput2_rel_x_atom = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Rel X".as_ptr(),
+        False,
+    );
+    xinput2_rel_y_atom = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Rel Y".as_ptr(),
+        False,
+    );
+    xinput2_abs_x_atom = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Abs X".as_ptr(),
+        False,
+    );
+    xinput2_abs_y_atom = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Abs Y".as_ptr(),
+        False,
+    );
+    memset(
+        &raw mut eventmask as *mut c_void,
+        0i32,
+        core::mem::size_of::<XIEventMask>() as usize,
+    );
+    memset(
+        &raw mut mask as *mut c_uchar as *mut c_void,
+        0i32,
+        core::mem::size_of::<[c_uchar; 5]>() as usize,
+    );
+    eventmask.deviceid = XIAllMasterDevices;
+    eventmask.mask_len = core::mem::size_of::<[c_uchar; 5]>() as c_int;
+    eventmask.mask = &raw mut mask as *mut c_uchar;
+    let ref mut fresh0 = *(&raw mut mask as *mut c_uchar)
+        .offset((17i32 >> 3i32) as isize);
+    *fresh0 = (*fresh0 as c_int | (1i32) << (17i32 & 7i32)) as c_uchar;
+    let ref mut fresh1 = *(&raw mut mask as *mut c_uchar)
+        .offset((15i32 >> 3i32) as isize);
+    *fresh1 = (*fresh1 as c_int | (1i32) << (15i32 & 7i32)) as c_uchar;
+    let ref mut fresh2 = *(&raw mut mask as *mut c_uchar)
+        .offset((16i32 >> 3i32) as isize);
+    *fresh2 = (*fresh2 as c_int | (1i32) << (16i32 & 7i32)) as c_uchar;
+    if xinput2_scrolling_supported {
+        let ref mut fresh3 = *(&raw mut mask as *mut c_uchar)
+            .offset((6i32 >> 3i32) as isize);
+        *fresh3 = (*fresh3 as c_int | (1i32) << (6i32 & 7i32)) as c_uchar;
+    }
+    if xinput2_multitouch_supported {
+        let ref mut fresh4 = *(&raw mut mask as *mut c_uchar)
+            .offset((22i32 >> 3i32) as isize);
+        *fresh4 = (*fresh4 as c_int | (1i32) << (22i32 & 7i32)) as c_uchar;
+        let ref mut fresh5 = *(&raw mut mask as *mut c_uchar)
+            .offset((23i32 >> 3i32) as isize);
+        *fresh5 = (*fresh5 as c_int | (1i32) << (23i32 & 7i32)) as c_uchar;
+        let ref mut fresh6 = *(&raw mut mask as *mut c_uchar)
+            .offset((24i32 >> 3i32) as isize);
+        *fresh6 = (*fresh6 as c_int | (1i32) << (24i32 & 7i32)) as c_uchar;
+    }
+    X11_XISelectEvents
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        (*(*((*data).display as _XPrivDisplay))
+            .screens
+            .offset((*((*data).display as _XPrivDisplay)).default_screen as isize))
+            .root,
+        &raw mut eventmask,
+        1i32,
+    );
+    memset(
+        &raw mut eventmask as *mut c_void,
+        0i32,
+        core::mem::size_of::<XIEventMask>() as usize,
+    );
+    memset(
+        &raw mut mask as *mut c_uchar as *mut c_void,
+        0i32,
+        core::mem::size_of::<[c_uchar; 5]>() as usize,
+    );
+    eventmask.deviceid = XIAllDevices;
+    eventmask.mask_len = core::mem::size_of::<[c_uchar; 5]>() as c_int;
+    eventmask.mask = &raw mut mask as *mut c_uchar;
+    let ref mut fresh7 = *(&raw mut mask as *mut c_uchar)
+        .offset((11i32 >> 3i32) as isize);
+    *fresh7 = (*fresh7 as c_int | (1i32) << (11i32 & 7i32)) as c_uchar;
+    X11_XISelectEvents
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        (*(*((*data).display as _XPrivDisplay))
+            .screens
+            .offset((*((*data).display as _XPrivDisplay)).default_screen as isize))
+            .root,
+        &raw mut eventmask,
+        1i32,
+    );
+    X11_Xinput2UpdateDevices(_this);
+    X11_Xinput2UpdatePointerMapping(_this);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_QuitXinput2(*mut SDL_VideoDevice _this) {
+    SDL_free_REAL(xinput2_pointer_button_map as *mut c_void);
+    xinput2_pointer_button_map = core::ptr::null_mut::<c_uchar>();
+    xinput2_pointer_button_map_size = 0i32;
+    let mut i: c_int = 0i32;
+    while i < scrollable_device_count {
+        SDL_free_REAL(
+            (*scrollable_devices.offset(i as isize)).scroll_info as *mut c_void,
+        );
+        i += 1;
+    }
+    SDL_free_REAL(scrollable_devices as *mut c_void);
+    scrollable_devices = core::ptr::null_mut::<SDL_XInput2ScrollableDevice>();
+    scrollable_device_count = 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_Xinput2UpdatePointerMapping(*mut SDL_VideoDevice _this) {
+    if X11_Xinput2IsInitialized() {
+        let vid: *mut SDL_VideoData = (*_this).internal;
+        SDL_free_REAL(xinput2_pointer_button_map as *mut c_void);
+        xinput2_pointer_button_map = core::ptr::null_mut::<c_uchar>();
+        xinput2_pointer_button_map_size = 0i32;
+        xinput2_pointer_button_map_size = X11_XGetPointerMapping
+            .unwrap_or_else(|| abort_process())(
+            (*vid).display,
+            core::ptr::null_mut::<c_uchar>(),
+            0u32,
+        );
+        if xinput2_pointer_button_map_size != 0 {
+            xinput2_pointer_button_map = SDL_calloc_REAL(
+                xinput2_pointer_button_map_size as usize,
+                core::mem::size_of::<c_uchar>() as usize,
+            ) as *mut c_uchar;
+            if !{ xinput2_pointer_button_map }.is_null() {
+                xinput2_pointer_button_map_size = X11_XGetPointerMapping
+                    .unwrap_or_else(|| abort_process())(
+                    (*vid).display,
+                    xinput2_pointer_button_map,
+                    xinput2_pointer_button_map_size as c_uint,
+                );
+            } else {
+                xinput2_pointer_button_map_size = 0i32;
+            }
+        }
+    }
+}
+unsafe extern "C" fn xinput2_remove_device_info(
+    mut *mut SDL_VideoData videodata,
+    c_int device_id,
+) {
+    let mut prev: *mut SDL_XInput2DeviceInfo = core::ptr::null_mut::<
+        SDL_XInput2DeviceInfo,
+    >();
+    let mut devinfo: *mut SDL_XInput2DeviceInfo = (*videodata).mouse_device_info;
+    while !devinfo.is_null() {
+        if (*devinfo).device_id == device_id {
+            if prev.is_null() {
+                (*videodata).mouse_device_info = (*devinfo).next
+                    as *mut SDL_XInput2DeviceInfo;
+            } else {
+                (*prev).next = (*devinfo).next;
+            }
+            SDL_free_REAL(devinfo as *mut c_void);
+            return;
+        }
+        prev = devinfo;
+        devinfo = (*devinfo).next as *mut SDL_XInput2DeviceInfo;
+    }
+}
+unsafe extern "C" fn xinput2_get_device_info(
+    mut *mut SDL_VideoData videodata,
+    c_int device_id,
+) -> *mut SDL_XInput2DeviceInfo {
+    let mut prev: *mut SDL_XInput2DeviceInfo = core::ptr::null_mut::<
+        SDL_XInput2DeviceInfo,
+    >();
+    let mut devinfo: *mut SDL_XInput2DeviceInfo = core::ptr::null_mut::<
+        SDL_XInput2DeviceInfo,
+    >();
+    let mut xidevinfo: *mut XIDeviceInfo = core::ptr::null_mut::<XIDeviceInfo>();
+    let mut i: c_int = 0;
+    devinfo = (*videodata).mouse_device_info;
+    while !devinfo.is_null() {
+        if (*devinfo).device_id == device_id {
+            if !prev.is_null() {
+                (*prev).next = (*devinfo).next;
+                (*devinfo).next = (*videodata).mouse_device_info
+                    as *mut SDL_XInput2DeviceInfo;
+                (*videodata).mouse_device_info = devinfo;
+            }
+            return devinfo;
+        }
+        prev = devinfo;
+        devinfo = (*devinfo).next as *mut SDL_XInput2DeviceInfo;
+    }
+    devinfo = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_XInput2DeviceInfo>() as usize,
+    ) as *mut SDL_XInput2DeviceInfo;
+    if devinfo.is_null() {
+        return core::ptr::null_mut::<SDL_XInput2DeviceInfo>();
+    }
+    xidevinfo = X11_XIQueryDevice
+        .unwrap_or_else(|| abort_process())(
+        (*videodata).display,
+        device_id,
+        &raw mut i,
+    );
+    if xidevinfo.is_null() {
+        SDL_free_REAL(devinfo as *mut c_void);
+        return core::ptr::null_mut::<SDL_XInput2DeviceInfo>();
+    }
+    (*devinfo).device_id = device_id;
+    let mut have_rel_x: bool = false;
+    let mut have_rel_y: bool = false;
+    let mut have_abs_x: bool = false;
+    let mut have_abs_y: bool = false;
+    let mut axis_index: c_int = 0i32;
+    i = 0i32;
+    while i < (*xidevinfo).num_classes {
+        let v: *const XIValuatorClassInfo = *(*xidevinfo).classes.offset(i as isize)
+            as *const XIValuatorClassInfo;
+        if (*v).r#type == XIValuatorClass {
+            if (*v).label == xinput2_rel_x_atom
+                || (*v).label == xinput2_abs_x_atom && !have_rel_x
+                || axis_index == 0i32 && !have_rel_x && !have_abs_x
+            {
+                (*devinfo).number[0i32 as usize] = (*v).number;
+                (*devinfo).relative[0i32 as usize] = (*v).mode == XIModeRelative;
+                (*devinfo).minval[0i32 as usize] = (*v).min;
+                (*devinfo).maxval[0i32 as usize] = (*v).max;
+                if (*v).label == xinput2_rel_x_atom {
+                    have_rel_x = true;
+                } else if (*v).label == xinput2_abs_x_atom {
+                    have_abs_x = true;
+                }
+            } else if (*v).label == xinput2_rel_y_atom
+                || (*v).label == xinput2_abs_y_atom && !have_rel_y
+                || axis_index == 1i32 && !have_rel_y && !have_abs_y
+            {
+                (*devinfo).number[1i32 as usize] = (*v).number;
+                (*devinfo).relative[1i32 as usize] = (*v).mode == XIModeRelative;
+                (*devinfo).minval[1i32 as usize] = (*v).min;
+                (*devinfo).maxval[1i32 as usize] = (*v).max;
+                if (*v).label == xinput2_rel_y_atom {
+                    have_rel_y = true;
+                } else if (*v).label == xinput2_abs_y_atom {
+                    have_abs_y = true;
+                }
+            }
+            if have_rel_x as c_int != 0 && have_rel_y as c_int != 0 {
+                break;
+            }
+            axis_index += 1;
+        }
+        i += 1;
+    }
+    X11_XIFreeDeviceInfo.unwrap_or_else(|| abort_process())(xidevinfo);
+    (*devinfo).next = (*videodata).mouse_device_info as *mut SDL_XInput2DeviceInfo;
+    (*videodata).mouse_device_info = devinfo;
+    return devinfo;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandleXinput2Event(
+    *mut SDL_VideoDevice _this,
+    *mut XGenericEventCookie cookie,
+) {
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    if (*cookie).extension != xinput2_opcode {
+        return;
+    }
+    let mut current_block_101: int;
+    match (*cookie).evtype {
+        XI_HierarchyChanged => {
+            let hierev: *const XIHierarchyEvent = (*cookie).data
+                as *const XIHierarchyEvent;
+            let mut i: c_int = 0i32;
+            while i < (*hierev).num_info {
+                if (*(*hierev).info.offset(i as isize)).flags
+                    & (XISlaveRemoved | XIDeviceDisabled) != 0i32
+                {
+                    X11_RemovePenByDeviceID(
+                        (*(*hierev).info.offset(i as isize)).deviceid,
+                    );
+                } else if (*(*hierev).info.offset(i as isize)).flags
+                    & (XISlaveAdded | XIDeviceEnabled) != 0i32
+                {
+                    X11_MaybeAddPenByDeviceID(
+                        _this,
+                        (*(*hierev).info.offset(i as isize)).deviceid,
+                    );
+                }
+                if (*(*hierev).info.offset(i as isize)).flags & XISlaveRemoved != 0 {
+                    xinput2_remove_device_info(
+                        videodata,
+                        (*(*hierev).info.offset(i as isize)).deviceid,
+                    );
+                }
+                i += 1;
+            }
+            (*videodata).xinput_hierarchy_changed = true;
+        }
+        XI_PropertyEvent => {
+            let proev: *const XIPropertyEvent = (*cookie).data as *const XIPropertyEvent;
+            if (*proev).what == XIPropertyModified
+                && (*proev).property == (*videodata).atoms.pen_atom_wacom_serial_ids
+            {
+                let xev: *const XIDeviceEvent = (*cookie).data as *const XIDeviceEvent;
+                let windowdata: *mut SDL_WindowData = X11_FindWindow(
+                    videodata,
+                    (*xev).event,
+                );
+                X11_NotifyPenProximityChange(
+                    _this,
+                    if !windowdata.is_null() {
+                        (*windowdata).window
+                    } else {
+                        core::ptr::null_mut::<SDL_Window>()
+                    },
+                    (*proev).deviceid,
+                );
+            }
+        }
+        XI_RawMotion => {
+            let rawev: *const XIRawEvent = (*cookie).data as *const XIRawEvent;
+            let is_pen: bool = !X11_FindPenByDeviceID((*rawev).sourceid).is_null();
+            (*videodata).global_mouse_changed = true;
+            if !is_pen {
+                let devinfo: *mut SDL_XInput2DeviceInfo = xinput2_get_device_info(
+                    videodata,
+                    (*rawev).deviceid,
+                );
+                if !devinfo.is_null() {
+                    parse_relative_valuators(devinfo, rawev);
+                }
+            }
+        }
+        XI_KeyPress | XI_KeyRelease => {
+            let xev_0: *const XIDeviceEvent = (*cookie).data as *const XIDeviceEvent;
+            let windowdata_0: *mut SDL_WindowData = X11_FindWindow(
+                videodata,
+                (*xev_0).event,
+            );
+            let mut xevent: XEvent = _XEvent { r#type: 0 };
+            if !((*xev_0).deviceid != (*xev_0).sourceid) {
+                if (*cookie).evtype == XI_KeyPress {
+                    xevent.r#type = KeyPress;
+                } else {
+                    xevent.r#type = KeyRelease;
+                }
+                xevent.xkey.serial = (*xev_0).serial;
+                xevent.xkey.send_event = (*xev_0).send_event;
+                xevent.xkey.display = (*xev_0).display;
+                xevent.xkey.window = (*xev_0).event;
+                xevent.xkey.root = (*xev_0).root;
+                xevent.xkey.subwindow = (*xev_0).child;
+                xevent.xkey.time = (*xev_0).time;
+                xevent.xkey.x = (*xev_0).event_x as c_int;
+                xevent.xkey.y = (*xev_0).event_y as c_int;
+                xevent.xkey.x_root = (*xev_0).root_x as c_int;
+                xevent.xkey.y_root = (*xev_0).root_y as c_int;
+                xevent.xkey.state = (*xev_0).mods.effective as c_uint;
+                xevent.xkey.keycode = (*xev_0).detail as c_uint;
+                xevent.xkey.same_screen = 1i32;
+                X11_HandleKeyEvent(
+                    _this,
+                    windowdata_0,
+                    (*xev_0).sourceid as SDL_KeyboardID,
+                    &raw mut xevent,
+                );
+            }
+        }
+        XI_RawButtonPress
+        | XI_RawButtonRelease
+        | XI_RawTouchBegin
+        | XI_RawTouchUpdate
+        | XI_RawTouchEnd => {
+            (*videodata).global_mouse_changed = true;
+        }
+        XI_ButtonPress | XI_ButtonRelease => {
+            let xev_1: *const XIDeviceEvent = (*cookie).data as *const XIDeviceEvent;
+            let pen: *mut X11_PenHandle = X11_FindPenByDeviceID((*xev_1).sourceid);
+            let mut button: c_int = (*xev_1).detail;
+            let down: bool = (*cookie).evtype == XI_ButtonPress;
+            let pointer_emulated: bool = (*xev_1).flags & XIPointerEmulated != 0i32;
+            (*videodata).xinput_last_button_serial = (*xev_1).serial;
+            if !pen.is_null() {
+                if !((*xev_1).deviceid != (*xev_1).sourceid) {
+                    let mut window: *mut SDL_Window = xinput2_get_sdlwindow(
+                        videodata,
+                        (*xev_1).event,
+                    );
+                    if button == 1i32 {
+                        SDL_SendPenTouch(
+                            0u64,
+                            (*pen).pen,
+                            window,
+                            (*pen).is_eraser,
+                            down,
+                        );
+                    } else {
+                        SDL_SendPenButton(
+                            0u64,
+                            (*pen).pen,
+                            window,
+                            (button - 1i32) as u8,
+                            down,
+                        );
+                    }
+                }
+            } else if !pointer_emulated {
+                let windowdata_1: *mut SDL_WindowData = X11_FindWindow(
+                    videodata,
+                    (*xev_1).event,
+                );
+                let mut x_ticks: c_int = 0i32;
+                let mut y_ticks: c_int = 0i32;
+                if (*xev_1).deviceid != (*videodata).xinput_master_pointer_device {
+                    if SDL_GetMouseFocus_REAL() != (*windowdata_1).window
+                        || SDL_GetKeyboardFocus_REAL() != (*windowdata_1).window
+                    {
+                        current_block_101 = 7728257318064351663;
+                    } else {
+                        if button <= xinput2_pointer_button_map_size {
+                            button = *xinput2_pointer_button_map
+                                .offset((button - 1i32) as isize) as c_int;
+                        }
+                        current_block_101 = 981995395831942902;
+                    }
+                } else {
+                    current_block_101 = 981995395831942902;
+                }
+                match current_block_101 {
+                    7728257318064351663 => {}
+                    _ => {
+                        if !((*xev_1).deviceid != (*xev_1).sourceid
+                            && X11_IsWheelEvent(
+                                button,
+                                &raw mut x_ticks,
+                                &raw mut y_ticks,
+                            ) as c_int != 0)
+                        {
+                            if down {
+                                X11_HandleButtonPress(
+                                    _this,
+                                    windowdata_1,
+                                    (*xev_1).sourceid as SDL_MouseID,
+                                    button,
+                                    (*xev_1).event_x as c_float,
+                                    (*xev_1).event_y as c_float,
+                                    (*xev_1).time as c_ulong,
+                                    (*xev_1).serial,
+                                );
+                            } else {
+                                X11_HandleButtonRelease(
+                                    _this,
+                                    windowdata_1,
+                                    (*xev_1).sourceid as SDL_MouseID,
+                                    button,
+                                    (*xev_1).time as c_ulong,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XI_Enter => {
+            xinput2_reset_scrollable_valuators();
+        }
+        XI_Motion => {
+            let xev_2: *const XIDeviceEvent = (*cookie).data as *const XIDeviceEvent;
+            let pointer_emulated_0: bool = (*xev_2).flags & XIPointerEmulated != 0i32;
+            (*videodata).global_mouse_changed = true;
+            let pen_0: *mut X11_PenHandle = X11_FindPenByDeviceID((*xev_2).sourceid);
+            if !pen_0.is_null() {
+                if !((*xev_2).deviceid != (*xev_2).sourceid) {
+                    let window_0: *mut SDL_Window = xinput2_get_sdlwindow(
+                        videodata,
+                        (*xev_2).event,
+                    );
+                    SDL_SendPenMotion(
+                        0u64,
+                        (*pen_0).pen,
+                        window_0,
+                        (*xev_2).event_x as c_float,
+                        (*xev_2).event_y as c_float,
+                    );
+                    let mut axes: [c_float; 7] = [0.; 7];
+                    X11_PenAxesFromValuators(
+                        pen_0,
+                        (*xev_2).valuators.values,
+                        (*xev_2).valuators.mask,
+                        (*xev_2).valuators.mask_len,
+                        &raw mut axes as *mut c_float,
+                    );
+                    let mut i_0: c_int = 0i32;
+                    while (i_0 as usize)
+                        < (core::mem::size_of::<[c_float; 7]>() as usize)
+                            .wrapping_div(core::mem::size_of::<c_float>() as usize)
+                    {
+                        if (*pen_0).valuator_for_axis[i_0 as usize]
+                            != SDL_X11_PEN_AXIS_VALUATOR_MISSING
+                        {
+                            SDL_SendPenAxis(
+                                0u64,
+                                (*pen_0).pen,
+                                window_0,
+                                i_0 as SDL_PenAxis,
+                                axes[i_0 as usize],
+                            );
+                        }
+                        i_0 += 1;
+                    }
+                }
+            } else if !pointer_emulated_0 {
+                if (*xev_2).deviceid == (*xev_2).sourceid {
+                    xinput2_parse_scrollable_valuators(xev_2);
+                }
+                let window_1: *mut SDL_Window = xinput2_get_sdlwindow(
+                    videodata,
+                    (*xev_2).event,
+                );
+                if !window_1.is_null()
+                    && ((*xev_2).deviceid == (*videodata).xinput_master_pointer_device
+                        || xinput2_active_touch_count != 0
+                            && (*(*window_1).internal).mouse_grabbed as c_int != 0)
+                {
+                    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+                    if !(*mouse).relative_mode {
+                        X11_ProcessHitTest(
+                            _this,
+                            (*window_1).internal,
+                            (*xev_2).event_x as c_float,
+                            (*xev_2).event_y as c_float,
+                            false,
+                        );
+                        SDL_SendMouseMotion(
+                            0u64,
+                            window_1,
+                            SDL_GLOBAL_MOUSE_ID as SDL_MouseID,
+                            false,
+                            (*xev_2).event_x as c_float,
+                            (*xev_2).event_y as c_float,
+                        );
+                    }
+                }
+            }
+        }
+        XI_TouchBegin => {
+            let xev_3: *const XIDeviceEvent = (*cookie).data as *const XIDeviceEvent;
+            let mut x: c_float = 0.;
+            let mut y: c_float = 0.;
+            xinput2_active_touch_count += 1;
+            let window_2: *mut SDL_Window = xinput2_get_sdlwindow(
+                videodata,
+                (*xev_3).event,
+            );
+            xinput2_normalize_touch_coordinates(
+                window_2,
+                (*xev_3).event_x,
+                (*xev_3).event_y,
+                &raw mut x,
+                &raw mut y,
+            );
+            SDL_SendTouch(
+                0u64,
+                (*xev_3).sourceid as SDL_TouchID,
+                (*xev_3).detail as SDL_FingerID,
+                window_2,
+                SDL_EVENT_FINGER_DOWN,
+                x,
+                y,
+                1.0f32,
+            );
+        }
+        XI_TouchEnd => {
+            let xev_4: *const XIDeviceEvent = (*cookie).data as *const XIDeviceEvent;
+            let mut x_0: c_float = 0.;
+            let mut y_0: c_float = 0.;
+            let window_3: *mut SDL_Window = xinput2_get_sdlwindow(
+                videodata,
+                (*xev_4).event,
+            );
+            xinput2_active_touch_count -= 1;
+            if xinput2_active_touch_count == 0 && !window_3.is_null()
+                && (*(*window_3).internal).mouse_grabbed as c_int != 0
+            {
+                xinput2_grabbed_touch_raised = true;
+            }
+            xinput2_normalize_touch_coordinates(
+                window_3,
+                (*xev_4).event_x,
+                (*xev_4).event_y,
+                &raw mut x_0,
+                &raw mut y_0,
+            );
+            SDL_SendTouch(
+                0u64,
+                (*xev_4).sourceid as SDL_TouchID,
+                (*xev_4).detail as SDL_FingerID,
+                window_3,
+                SDL_EVENT_FINGER_UP,
+                x_0,
+                y_0,
+                1.0f32,
+            );
+        }
+        XI_TouchUpdate => {
+            let xev_5: *const XIDeviceEvent = (*cookie).data as *const XIDeviceEvent;
+            let mut x_1: c_float = 0.;
+            let mut y_1: c_float = 0.;
+            let window_4: *mut SDL_Window = xinput2_get_sdlwindow(
+                videodata,
+                (*xev_5).event,
+            );
+            xinput2_normalize_touch_coordinates(
+                window_4,
+                (*xev_5).event_x,
+                (*xev_5).event_y,
+                &raw mut x_1,
+                &raw mut y_1,
+            );
+            SDL_SendTouchMotion(
+                0u64,
+                (*xev_5).sourceid as SDL_TouchID,
+                (*xev_5).detail as SDL_FingerID,
+                window_4,
+                x_1,
+                y_1,
+                1.0f32,
+            );
+        }
+        XI_GesturePinchBegin | XI_GesturePinchUpdate | XI_GesturePinchEnd => {
+            let xev_6: *const XIGesturePinchEvent = (*cookie).data
+                as *const XIGesturePinchEvent;
+            let mut x_2: c_float = 0.;
+            let mut y_2: c_float = 0.;
+            let window_5: *mut SDL_Window = xinput2_get_sdlwindow(
+                videodata,
+                (*xev_6).event,
+            );
+            xinput2_normalize_touch_coordinates(
+                window_5,
+                (*xev_6).event_x,
+                (*xev_6).event_y,
+                &raw mut x_2,
+                &raw mut y_2,
+            );
+            if (*cookie).evtype == XI_GesturePinchBegin {
+                SDL_SendPinch(SDL_EVENT_PINCH_BEGIN, 0u64, window_5, 0i32 as c_float);
+            } else if (*cookie).evtype == XI_GesturePinchUpdate {
+                SDL_SendPinch(
+                    SDL_EVENT_PINCH_UPDATE,
+                    0u64,
+                    window_5,
+                    (*xev_6).scale as c_float,
+                );
+            } else {
+                SDL_SendPinch(SDL_EVENT_PINCH_END, 0u64, window_5, 0i32 as c_float);
+            }
+        }
+        _ => {}
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitXinput2Multitouch(*mut SDL_VideoDevice _this) {
+    xinput2_grabbed_touch_raised = false;
+    xinput2_active_touch_count = 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_Xinput2HandlesMotionForWindow(
+    *mut SDL_WindowData window_data,
+) -> bool {
+    let ret: bool = (*window_data).xinput2_mouse_enabled as c_int != 0
+        && (!(*window_data).mouse_grabbed || xinput2_active_touch_count != 0
+            || xinput2_grabbed_touch_raised as c_int != 0);
+    xinput2_grabbed_touch_raised = false;
+    return ret;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_Xinput2Select(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let window_data: *mut SDL_WindowData = (*window).internal;
+    let mut eventmask: XIEventMask = XIEventMask {
+        deviceid: 0,
+        mask_len: 0,
+        mask: core::ptr::null_mut::<c_uchar>(),
+    };
+    let mut mask: [c_uchar; 5] = [
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+    ];
+    if !xinput2_scrolling_supported && !xinput2_multitouch_supported {
+        return;
+    }
+    eventmask.deviceid = XIAllMasterDevices;
+    eventmask.mask_len = core::mem::size_of::<[c_uchar; 5]>() as c_int;
+    eventmask.mask = &raw mut mask as *mut c_uchar;
+    if xinput2_scrolling_supported {
+        let ref mut fresh11 = *(&raw mut mask as *mut c_uchar)
+            .offset((7i32 >> 3i32) as isize);
+        *fresh11 = (*fresh11 as c_int | (1i32) << (7i32 & 7i32)) as c_uchar;
+    }
+    if xinput2_multitouch_supported {
+        let ref mut fresh12 = *(&raw mut mask as *mut c_uchar)
+            .offset((18i32 >> 3i32) as isize);
+        *fresh12 = (*fresh12 as c_int | (1i32) << (18i32 & 7i32)) as c_uchar;
+        let ref mut fresh13 = *(&raw mut mask as *mut c_uchar)
+            .offset((19i32 >> 3i32) as isize);
+        *fresh13 = (*fresh13 as c_int | (1i32) << (19i32 & 7i32)) as c_uchar;
+        let ref mut fresh14 = *(&raw mut mask as *mut c_uchar)
+            .offset((20i32 >> 3i32) as isize);
+        *fresh14 = (*fresh14 as c_int | (1i32) << (20i32 & 7i32)) as c_uchar;
+        let ref mut fresh15 = *(&raw mut mask as *mut c_uchar)
+            .offset((6i32 >> 3i32) as isize);
+        *fresh15 = (*fresh15 as c_int | (1i32) << (6i32 & 7i32)) as c_uchar;
+    }
+    if xinput2_gesture_supported {
+        let ref mut fresh16 = *(&raw mut mask as *mut c_uchar)
+            .offset((27i32 >> 3i32) as isize);
+        *fresh16 = (*fresh16 as c_int | (1i32) << (27i32 & 7i32)) as c_uchar;
+        let ref mut fresh17 = *(&raw mut mask as *mut c_uchar)
+            .offset((28i32 >> 3i32) as isize);
+        *fresh17 = (*fresh17 as c_int | (1i32) << (28i32 & 7i32)) as c_uchar;
+        let ref mut fresh18 = *(&raw mut mask as *mut c_uchar)
+            .offset((29i32 >> 3i32) as isize);
+        *fresh18 = (*fresh18 as c_int | (1i32) << (29i32 & 7i32)) as c_uchar;
+    }
+    X11_XISelectEvents
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        (*window_data).xwindow,
+        &raw mut eventmask,
+        1i32,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_Xinput2IsInitialized() -> bool {
+    return xinput2_initialized;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_Xinput2SelectMouseAndKeyboard(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let mut windowdata: *mut SDL_WindowData = (*window).internal;
+    let data: *const SDL_VideoData = (*_this).internal;
+    if X11_Xinput2IsInitialized() {
+        let mut eventmask: XIEventMask = XIEventMask {
+            deviceid: 0,
+            mask_len: 0,
+            mask: core::ptr::null_mut::<c_uchar>(),
+        };
+        let mut mask: [c_uchar; 4] = [
+            0i32 as c_uchar,
+            0i32 as c_uchar,
+            0i32 as c_uchar,
+            0i32 as c_uchar,
+        ];
+        eventmask.mask_len = core::mem::size_of::<[c_uchar; 4]>() as c_int;
+        eventmask.mask = &raw mut mask as *mut c_uchar;
+        eventmask.deviceid = XIAllDevices;
+        let ref mut fresh23 = *(&raw mut mask as *mut c_uchar)
+            .offset((4i32 >> 3i32) as isize);
+        *fresh23 = (*fresh23 as c_int | (1i32) << (4i32 & 7i32)) as c_uchar;
+        let ref mut fresh24 = *(&raw mut mask as *mut c_uchar)
+            .offset((5i32 >> 3i32) as isize);
+        *fresh24 = (*fresh24 as c_int | (1i32) << (5i32 & 7i32)) as c_uchar;
+        let ref mut fresh25 = *(&raw mut mask as *mut c_uchar)
+            .offset((6i32 >> 3i32) as isize);
+        *fresh25 = (*fresh25 as c_int | (1i32) << (6i32 & 7i32)) as c_uchar;
+        (*windowdata).xinput2_mouse_enabled = true;
+        let ref mut fresh26 = *(&raw mut mask as *mut c_uchar)
+            .offset((7i32 >> 3i32) as isize);
+        *fresh26 = (*fresh26 as c_int | (1i32) << (7i32 & 7i32)) as c_uchar;
+        let ref mut fresh27 = *(&raw mut mask as *mut c_uchar)
+            .offset((8i32 >> 3i32) as isize);
+        *fresh27 = (*fresh27 as c_int | (1i32) << (8i32 & 7i32)) as c_uchar;
+        let ref mut fresh28 = *(&raw mut mask as *mut c_uchar)
+            .offset((1i32 >> 3i32) as isize);
+        *fresh28 = (*fresh28 as c_int | (1i32) << (1i32 & 7i32)) as c_uchar;
+        let ref mut fresh29 = *(&raw mut mask as *mut c_uchar)
+            .offset((11i32 >> 3i32) as isize);
+        *fresh29 = (*fresh29 as c_int | (1i32) << (11i32 & 7i32)) as c_uchar;
+        let ref mut fresh30 = *(&raw mut mask as *mut c_uchar)
+            .offset((12i32 >> 3i32) as isize);
+        *fresh30 = (*fresh30 as c_int | (1i32) << (12i32 & 7i32)) as c_uchar;
+        if X11_XISelectEvents
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*windowdata).xwindow,
+            &raw mut eventmask,
+            1i32,
+        ) != Success
+        {
+            SDL_LogWarn_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c"Could not enable XInput2 event handling".as_ptr(),
+            );
+            (*windowdata).xinput2_keyboard_enabled = false;
+            (*windowdata).xinput2_mouse_enabled = false;
+        }
+    }
+    if (*windowdata).xinput2_keyboard_enabled as c_int != 0
+        || (*windowdata).xinput2_mouse_enabled as c_int != 0
+    {
+        return true;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_Xinput2GrabTouch(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let data: *mut SDL_WindowData = (*window).internal;
+    let display: *mut Display = (*(*data).videodata).display;
+    let mut mask: [c_uchar; 4] = [
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+        0i32 as c_uchar,
+    ];
+    let mut mods: XIGrabModifiers = XIGrabModifiers {
+        modifiers: 0,
+        status: 0,
+    };
+    let mut eventmask: XIEventMask = XIEventMask {
+        deviceid: 0,
+        mask_len: 0,
+        mask: core::ptr::null_mut::<c_uchar>(),
+    };
+    if !xinput2_multitouch_supported {
+        return;
+    }
+    mods.modifiers = XIAnyModifier as c_int;
+    mods.status = 0i32;
+    eventmask.deviceid = XIAllDevices;
+    eventmask.mask_len = core::mem::size_of::<[c_uchar; 4]>() as c_int;
+    eventmask.mask = &raw mut mask as *mut c_uchar;
+    let ref mut fresh19 = *eventmask.mask.offset((18i32 >> 3i32) as isize);
+    *fresh19 = (*fresh19 as c_int | (1i32) << (18i32 & 7i32)) as c_uchar;
+    let ref mut fresh20 = *eventmask.mask.offset((19i32 >> 3i32) as isize);
+    *fresh20 = (*fresh20 as c_int | (1i32) << (19i32 & 7i32)) as c_uchar;
+    let ref mut fresh21 = *eventmask.mask.offset((20i32 >> 3i32) as isize);
+    *fresh21 = (*fresh21 as c_int | (1i32) << (20i32 & 7i32)) as c_uchar;
+    let ref mut fresh22 = *eventmask.mask.offset((6i32 >> 3i32) as isize);
+    *fresh22 = (*fresh22 as c_int | (1i32) << (6i32 & 7i32)) as c_uchar;
+    X11_XIGrabTouchBegin
+        .unwrap_or_else(|| abort_process())(
+        display,
+        XIAllDevices,
+        (*data).xwindow,
+        True,
+        &raw mut eventmask,
+        1i32,
+        &raw mut mods,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_Xinput2UngrabTouch(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let data: *mut SDL_WindowData = (*window).internal;
+    let display: *mut Display = (*(*data).videodata).display;
+    let mut mods: XIGrabModifiers = XIGrabModifiers {
+        modifiers: 0,
+        status: 0,
+    };
+    if !xinput2_multitouch_supported {
+        return;
+    }
+    xinput2_grabbed_touch_raised = false;
+    mods.modifiers = XIAnyModifier as c_int;
+    mods.status = 0i32;
+    X11_XIUngrabTouchBegin
+        .unwrap_or_else(|| abort_process())(
+        display,
+        XIAllDevices,
+        (*data).xwindow,
+        1i32,
+        &raw mut mods,
+    );
+}
+unsafe extern "C" fn AddDeviceID(
+    u32 deviceID,
+    mut *mut *mut u32 list,
+    mut *mut c_int count,
+) {
+    let mut new_count: c_int = *count + 1i32;
+    let mut new_list: *mut u32 = SDL_realloc_REAL(
+        *list as *mut c_void,
+        (new_count as usize).wrapping_mul(core::mem::size_of::<u32>() as usize),
+    ) as *mut u32;
+    if new_list.is_null() {
+        return;
+    }
+    *new_list.offset((new_count - 1i32) as isize) = deviceID;
+    *count = new_count;
+    *list = new_list;
+}
+unsafe extern "C" fn HasDeviceID(u32 deviceID, *const u32 list, c_int count) -> bool {
+    let mut i: c_int = 0i32;
+    while i < count {
+        if deviceID == *list.offset(i as isize) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+unsafe extern "C" fn AddDeviceID64(
+    int deviceID,
+    mut *mut *mut int list,
+    mut *mut c_int count,
+) {
+    let mut new_count: c_int = *count + 1i32;
+    let mut new_list: *mut int = SDL_realloc_REAL(
+        *list as *mut c_void,
+        (new_count as usize).wrapping_mul(core::mem::size_of::<int>() as usize),
+    ) as *mut int;
+    if new_list.is_null() {
+        return;
+    }
+    *new_list.offset((new_count - 1i32) as isize) = deviceID;
+    *count = new_count;
+    *list = new_list;
+}
+unsafe extern "C" fn HasDeviceID64(
+    int deviceID,
+    *const int list,
+    c_int count,
+) -> bool {
+    let mut i: c_int = 0i32;
+    while i < count {
+        if deviceID == *list.offset(i as isize) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_Xinput2UpdateDevices(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let mut info: *mut XIDeviceInfo = core::ptr::null_mut::<XIDeviceInfo>();
+    let mut ndevices: c_int = 0;
+    let mut old_keyboard_count: c_int = 0i32;
+    let mut old_keyboards: *mut SDL_KeyboardID = core::ptr::null_mut::<SDL_KeyboardID>();
+    let mut new_keyboard_count: c_int = 0i32;
+    let mut new_keyboards: *mut SDL_KeyboardID = core::ptr::null_mut::<SDL_KeyboardID>();
+    let mut old_mouse_count: c_int = 0i32;
+    let mut old_mice: *mut SDL_MouseID = core::ptr::null_mut::<SDL_MouseID>();
+    let mut new_mouse_count: c_int = 0i32;
+    let mut new_mice: *mut SDL_MouseID = core::ptr::null_mut::<SDL_MouseID>();
+    let mut old_touch_count: c_int = 0i32;
+    let mut old_touch_devices: *mut int = core::ptr::null_mut::<int>();
+    let mut new_touch_count: c_int = 0i32;
+    let mut new_touch_devices: *mut int = core::ptr::null_mut::<int>();
+    info = X11_XIQueryDevice
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        XIAllDevices,
+        &raw mut ndevices,
+    );
+    old_keyboards = SDL_GetKeyboards_REAL(&raw mut old_keyboard_count);
+    old_mice = SDL_GetMice_REAL(&raw mut old_mouse_count);
+    old_touch_devices = SDL_GetTouchDevices_REAL(&raw mut old_touch_count) as *mut int;
+    let mut i: c_int = 0i32;
+    while i < scrollable_device_count {
+        SDL_free_REAL(
+            (*scrollable_devices.offset(i as isize)).scroll_info as *mut c_void,
+        );
+        i += 1;
+    }
+    SDL_free_REAL(scrollable_devices as *mut c_void);
+    scrollable_devices = core::ptr::null_mut::<SDL_XInput2ScrollableDevice>();
+    scrollable_device_count = 0i32;
+    let mut i_0: c_int = 0i32;
+    while i_0 < ndevices {
+        let dev: *mut XIDeviceInfo = info.offset(i_0 as isize) as *mut XIDeviceInfo;
+        let mut current_block_24: int;
+        match (*dev).use_0 {
+            XIMasterKeyboard | XISlaveKeyboard => {
+                let keyboardID: SDL_KeyboardID = (*dev).deviceid as SDL_KeyboardID;
+                AddDeviceID(
+                    keyboardID as u32,
+                    &raw mut new_keyboards,
+                    &raw mut new_keyboard_count,
+                );
+                if !HasDeviceID(keyboardID as u32, old_keyboards, old_keyboard_count) {
+                    SDL_AddKeyboard(keyboardID, (*dev).name);
+                }
+                current_block_24 = 17281240262373992796;
+            }
+            XIMasterPointer => {
+                (*data).xinput_master_pointer_device = (*dev).deviceid;
+                current_block_24 = 7694752796375445899;
+            }
+            XISlavePointer => {
+                current_block_24 = 7694752796375445899;
+            }
+            _ => {
+                current_block_24 = 17281240262373992796;
+            }
+        }
+        match current_block_24 {
+            7694752796375445899 => {
+                let mouseID: SDL_MouseID = (*dev).deviceid as SDL_MouseID;
+                AddDeviceID(mouseID as u32, &raw mut new_mice, &raw mut new_mouse_count);
+                if !HasDeviceID(mouseID as u32, old_mice, old_mouse_count) {
+                    SDL_AddMouse(mouseID, (*dev).name);
+                }
+            }
+            _ => {}
+        }
+        let mut sd: *mut SDL_XInput2ScrollableDevice = core::ptr::null_mut::<
+            SDL_XInput2ScrollableDevice,
+        >();
+        let mut allocated_scroll_info_count: c_int = 0i32;
+        let mut j: c_int = 0i32;
+        while j < (*dev).num_classes {
+            let class: *const XIAnyClassInfo = *(*dev).classes.offset(j as isize);
+            let s: *const XIScrollClassInfo = class as *mut XIScrollClassInfo;
+            if !((*class).r#type != XIScrollClass) {
+                if sd.is_null() {
+                    scrollable_devices = SDL_realloc_REAL(
+                        scrollable_devices as *mut c_void,
+                        ((scrollable_device_count + 1i32) as usize)
+                            .wrapping_mul(
+                                core::mem::size_of::<SDL_XInput2ScrollableDevice>() as usize,
+                            ),
+                    ) as *mut SDL_XInput2ScrollableDevice;
+                    if { scrollable_devices }.is_null() {
+                        break;
+                    } else {
+                        sd = scrollable_devices.offset(scrollable_device_count as isize)
+                            as *mut SDL_XInput2ScrollableDevice;
+                        scrollable_device_count += 1;
+                        memset(
+                            sd as *mut c_void,
+                            0i32,
+                            core::mem::size_of::<SDL_XInput2ScrollableDevice>() as usize,
+                        );
+                        (*sd).device_id = (*dev).deviceid;
+                    }
+                }
+                if (*sd).scroll_info_count == allocated_scroll_info_count {
+                    (*sd).scroll_info = SDL_realloc_REAL(
+                        (*sd).scroll_info as *mut c_void,
+                        ((allocated_scroll_info_count + 2i32) as usize)
+                            .wrapping_mul(
+                                core::mem::size_of::<SDL_XInput2ScrollInfo>() as usize,
+                            ),
+                    ) as *mut SDL_XInput2ScrollInfo;
+                    if (*sd).scroll_info.is_null() {
+                        break;
+                    }
+                    allocated_scroll_info_count += 2i32;
+                }
+                let mut scroll_info: *mut SDL_XInput2ScrollInfo = (*sd)
+                    .scroll_info
+                    .offset((*sd).scroll_info_count as isize)
+                    as *mut SDL_XInput2ScrollInfo;
+                (*sd).scroll_info_count += 1;
+                memset(
+                    scroll_info as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<SDL_XInput2ScrollInfo>() as usize,
+                );
+                (*scroll_info).number = (*s).number;
+                (*scroll_info).scroll_type = (*s).scroll_type;
+                (*scroll_info).increment = (*s).increment;
+            }
+            j += 1;
+        }
+        let mut j_0: c_int = 0i32;
+        while j_0 < (*dev).num_classes {
+            let mut touchID: int = 0;
+            let mut touchType: SDL_TouchDeviceType = SDL_TOUCH_DEVICE_DIRECT;
+            let class_0: *mut XIAnyClassInfo = *(*dev).classes.offset(j_0 as isize);
+            let t: *mut XITouchClassInfo = class_0 as *mut XITouchClassInfo;
+            if !((*class_0).r#type != XITouchClass) {
+                touchID = (*t).sourceid as int;
+                AddDeviceID64(
+                    touchID,
+                    &raw mut new_touch_devices,
+                    &raw mut new_touch_count,
+                );
+                if !HasDeviceID64(touchID, old_touch_devices, old_touch_count) {
+                    if (*t).mode == XIDependentTouch {
+                        touchType = SDL_TOUCH_DEVICE_INDIRECT_RELATIVE;
+                    } else {
+                        touchType = SDL_TOUCH_DEVICE_DIRECT;
+                    }
+                    SDL_AddTouch(touchID as SDL_TouchID, touchType, (*dev).name);
+                }
+            }
+            j_0 += 1;
+        }
+        i_0 += 1;
+    }
+    let mut i_1: c_int = old_keyboard_count;
+    loop {
+        let fresh8 = i_1;
+        i_1 = i_1 - 1;
+        if !(fresh8 != 0) {
+            break;
+        }
+        if !HasDeviceID(
+            *old_keyboards.offset(i_1 as isize) as u32,
+            new_keyboards,
+            new_keyboard_count,
+        ) {
+            SDL_RemoveKeyboard(*old_keyboards.offset(i_1 as isize));
+        }
+    }
+    let mut i_2: c_int = old_mouse_count;
+    loop {
+        let fresh9 = i_2;
+        i_2 = i_2 - 1;
+        if !(fresh9 != 0) {
+            break;
+        }
+        if !HasDeviceID(
+            *old_mice.offset(i_2 as isize) as u32,
+            new_mice,
+            new_mouse_count,
+        ) {
+            SDL_RemoveMouse(*old_mice.offset(i_2 as isize));
+        }
+    }
+    let mut i_3: c_int = old_touch_count;
+    loop {
+        let fresh10 = i_3;
+        i_3 = i_3 - 1;
+        if !(fresh10 != 0) {
+            break;
+        }
+        if !HasDeviceID64(
+            *old_touch_devices.offset(i_3 as isize),
+            new_touch_devices,
+            new_touch_count,
+        ) {
+            SDL_DelTouch(*old_touch_devices.offset(i_3 as isize) as SDL_TouchID);
+        }
+    }
+    SDL_free_REAL(old_keyboards as *mut c_void);
+    SDL_free_REAL(new_keyboards as *mut c_void);
+    SDL_free_REAL(old_mice as *mut c_void);
+    SDL_free_REAL(new_mice as *mut c_void);
+    SDL_free_REAL(old_touch_devices as *mut c_void);
+    SDL_free_REAL(new_touch_devices as *mut c_void);
+    X11_XIFreeDeviceInfo.unwrap_or_else(|| abort_process())(info);
+}
+pub const XIPropertyModified: c_int = 2i32;
+pub const XIAnyModifier: c_uint = (1u32) << 31i32;
+pub const XISlaveAdded: c_int = (1i32) << 2i32;
+pub const XISlaveRemoved: c_int = (1i32) << 3i32;
+pub const XIDeviceEnabled: c_int = (1i32) << 6i32;
+pub const XIDeviceDisabled: c_int = (1i32) << 7i32;
+pub const XIModeRelative: c_int = 0i32;
+pub const XIMasterPointer: c_int = 1;
+pub const XIMasterKeyboard: c_int = 2;
+pub const XISlavePointer: c_int = 3;
+pub const XISlaveKeyboard: c_int = 4;
+pub const XIScrollClass: c_int = 3i32;
+pub const XITouchClass: c_int = 8i32;
+pub const XIScrollTypeVertical: c_int = 1i32;
+pub const XIScrollTypeHorizontal: c_int = 2i32;
+pub const XIPointerEmulated: c_int = (1i32) << 16i32;
+pub const XIDependentTouch: c_int = 2i32;
+pub const XIAllMasterDevices: c_int = 1i32;
+pub const XI_KeyPress: c_int = 2i32;
+pub const XI_KeyRelease: c_int = 3;
+pub const XI_ButtonPress: c_int = 4i32;
+pub const XI_ButtonRelease: c_int = 5;
+pub const XI_Motion: c_int = 6;
+pub const XI_Enter: c_int = 7;
+pub const XI_HierarchyChanged: c_int = 11;
+pub const XI_PropertyEvent: c_int = 12;
+pub const XI_RawButtonPress: c_int = 15;
+pub const XI_RawButtonRelease: c_int = 16;
+pub const XI_RawMotion: c_int = 17;
+pub const XI_TouchBegin: c_int = 18;
+pub const XI_TouchUpdate: c_int = 19;
+pub const XI_TouchEnd: c_int = 20;
+pub const XI_RawTouchBegin: c_int = 22;
+pub const XI_RawTouchUpdate: c_int = 23;
+pub const XI_RawTouchEnd: c_int = 24;
+pub const XI_GesturePinchBegin: c_int = 27i32;
+pub const XI_GesturePinchUpdate: c_int = 28i32;
+pub const XI_GesturePinchEnd: c_int = 29;

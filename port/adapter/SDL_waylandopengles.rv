@@ -1,0 +1,287 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/wayland/SDL_waylandopengles.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn Wayland_PumpEvents(*mut SDL_VideoDevice _this);
+    fn SDL_EGL_LoadLibrary(
+        *mut SDL_VideoDevice _this,
+        *const c_char path,
+        NativeDisplayType native_display,
+        EGLenum platform,
+    ) -> bool;
+    fn SDL_EGL_DestroyContext(
+        *mut SDL_VideoDevice _this,
+        SDL_GLContext context,
+    ) -> bool;
+    fn SDL_EGL_CreateContext(
+        *mut SDL_VideoDevice _this,
+        EGLSurface egl_surface,
+    ) -> SDL_GLContext;
+    fn SDL_EGL_MakeCurrent(
+        *mut SDL_VideoDevice _this,
+        EGLSurface egl_surface,
+        SDL_GLContext context,
+    ) -> bool;
+    fn SDL_EGL_SetErrorEx(
+        *const c_char message,
+        *const c_char eglFunctionName,
+        EGLint eglErrorCode,
+    ) -> bool;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_IOReady(c_int fd, c_int flags, i64 timeoutNS) -> c_int;
+    static mut WAYLAND_wl_display_get_fd: SDL_DYNWAYLANDFN_wl_display_get_fd;
+    static mut WAYLAND_wl_display_dispatch_queue_pending: SDL_DYNWAYLANDFN_wl_display_dispatch_queue_pending;
+    static mut WAYLAND_wl_display_prepare_read_queue: SDL_DYNWAYLANDFN_wl_display_prepare_read_queue;
+    static mut WAYLAND_wl_display_read_events: SDL_DYNWAYLANDFN_wl_display_read_events;
+    static mut WAYLAND_wl_display_cancel_read: SDL_DYNWAYLANDFN_wl_display_cancel_read;
+    static mut WAYLAND_wl_display_flush: SDL_DYNWAYLANDFN_wl_display_flush;
+}
+pub type NativeDisplayType = EGLNativeDisplayType;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GLES_LoadLibrary(
+    mut *mut SDL_VideoDevice _this,
+    *const c_char path,
+) -> bool {
+    let mut result: bool = false;
+    let data: *mut SDL_VideoData = (*_this).internal;
+    if (*_this).gl_config.egl_platform == 0 {
+        (*_this).gl_config.egl_platform = EGL_PLATFORM_WAYLAND_KHR;
+    }
+    result = SDL_EGL_LoadLibrary(
+        _this,
+        path,
+        (*data).display as NativeDisplayType,
+        (*_this).gl_config.egl_platform as EGLenum,
+    );
+    Wayland_PumpEvents(_this);
+    WAYLAND_wl_display_flush
+        .unwrap_or_else(|| abort_process())((*data).display as *mut wl_display);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GLES_CreateContext(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> SDL_GLContext {
+    let mut context: SDL_GLContext = SDL_EGL_CreateContext(
+        _this,
+        (*(*window).internal).egl_surface,
+    );
+    WAYLAND_wl_display_flush
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).internal).display as *mut wl_display,
+    );
+    return context;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GLES_SetSwapInterval(
+    mut *mut SDL_VideoDevice _this,
+    mut c_int interval,
+) -> bool {
+    if (*_this).egl_data.is_null() {
+        return SDL_SetError_REAL(c"EGL not initialized".as_ptr());
+    }
+    if interval > 1i32 {
+        interval = 1i32;
+    } else if interval < -(1i32) {
+        interval = -(1i32);
+    }
+    (*(*_this).egl_data).egl_swapinterval = interval;
+    (*(*_this).egl_data)
+        .eglSwapInterval
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        0 as EGLint,
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GLES_GetSwapInterval(
+    *mut SDL_VideoDevice _this,
+    mut *mut c_int interval,
+) -> bool {
+    if (*_this).egl_data.is_null() {
+        return SDL_SetError_REAL(c"EGL not initialized".as_ptr());
+    }
+    *interval = (*(*_this).egl_data).egl_swapinterval;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GLES_SwapWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    let swap_interval: c_int = (*(*_this).egl_data).egl_swapinterval;
+    if (*data).shell_surface_status as c_uint
+        != WAYLAND_SHELL_SURFACE_STATUS_SHOWN as c_int as c_uint
+        && (*data).shell_surface_status as c_uint
+            != WAYLAND_SHELL_SURFACE_STATUS_WAITING_FOR_FRAME as c_int as c_uint
+    {
+        return true;
+    }
+    if (*data).double_buffer {
+        if (*(*_this).egl_data)
+            .eglSwapBuffers
+            .unwrap_or_else(|| abort_process())(
+            (*(*_this).egl_data).egl_display,
+            (*data).egl_surface,
+        ) == 0
+        {
+            return SDL_EGL_SetErrorEx(
+                c"unable to show color buffer in an OS-native window".as_ptr(),
+                c"eglSwapBuffers".as_ptr(),
+                (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+            );
+        }
+        WAYLAND_wl_display_flush
+            .unwrap_or_else(|| abort_process())(
+            (*(*data).waylandData).display as *mut wl_display,
+        );
+    }
+    if swap_interval != 0i32
+        && (*data).shell_surface_status as c_uint
+            == WAYLAND_SHELL_SURFACE_STATUS_SHOWN as c_int as c_uint
+    {
+        let videodata: *mut SDL_VideoData = (*_this).internal;
+        let display: *mut wl_display = (*videodata).display as *mut wl_display;
+        let max_wait: int = (SDL_GetTicksNS_REAL() as c_ulonglong)
+            .wrapping_add((SDL_NS_PER_SECOND / 20 as c_longlong) as c_ulonglong) as int;
+        while SDL_GetAtomicInt_REAL(&raw mut (*data).swap_interval_ready) == 0i32 {
+            let mut now: int = 0;
+            WAYLAND_wl_display_flush.unwrap_or_else(|| abort_process())(display);
+            if WAYLAND_wl_display_prepare_read_queue
+                .unwrap_or_else(|| abort_process())(
+                display,
+                (*data).gles_swap_frame_event_queue,
+            ) != 0i32
+            {
+                WAYLAND_wl_display_dispatch_queue_pending
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*data).gles_swap_frame_event_queue,
+                );
+            } else {
+                now = SDL_GetTicksNS_REAL();
+                if now >= max_wait {
+                    WAYLAND_wl_display_cancel_read
+                        .unwrap_or_else(|| abort_process())(display);
+                    break;
+                } else if SDL_IOReady(
+                    WAYLAND_wl_display_get_fd
+                        .unwrap_or_else(|| abort_process())(display),
+                    SDL_IOR_READ,
+                    max_wait.wrapping_sub(now) as i64,
+                ) <= 0i32
+                {
+                    WAYLAND_wl_display_cancel_read
+                        .unwrap_or_else(|| abort_process())(display);
+                    break;
+                } else {
+                    WAYLAND_wl_display_read_events
+                        .unwrap_or_else(|| abort_process())(display);
+                    WAYLAND_wl_display_dispatch_queue_pending
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        (*data).gles_swap_frame_event_queue,
+                    );
+                }
+            }
+        }
+        SDL_SetAtomicInt_REAL(&raw mut (*data).swap_interval_ready, 0i32);
+    }
+    if !(*data).double_buffer {
+        if (*(*_this).egl_data)
+            .eglSwapBuffers
+            .unwrap_or_else(|| abort_process())(
+            (*(*_this).egl_data).egl_display,
+            (*data).egl_surface,
+        ) == 0
+        {
+            return SDL_EGL_SetErrorEx(
+                c"unable to show color buffer in an OS-native window".as_ptr(),
+                c"eglSwapBuffers".as_ptr(),
+                (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+            );
+        }
+        WAYLAND_wl_display_flush
+            .unwrap_or_else(|| abort_process())(
+            (*(*data).waylandData).display as *mut wl_display,
+        );
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GLES_MakeCurrent(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    SDL_GLContext context,
+) -> bool {
+    let mut result: bool = false;
+    if !window.is_null() && !context.is_null() {
+        result = SDL_EGL_MakeCurrent(_this, (*(*window).internal).egl_surface, context);
+    } else {
+        result = SDL_EGL_MakeCurrent(
+            _this,
+            NULL,
+            core::ptr::null_mut::<SDL_GLContextState>(),
+        );
+    }
+    WAYLAND_wl_display_flush
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).internal).display as *mut wl_display,
+    );
+    (*(*_this).egl_data)
+        .eglSwapInterval
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        0 as EGLint,
+    );
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GLES_DestroyContext(
+    *mut SDL_VideoDevice _this,
+    SDL_GLContext context,
+) -> bool {
+    let result: bool = SDL_EGL_DestroyContext(_this, context);
+    WAYLAND_wl_display_flush
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).internal).display as *mut wl_display,
+    );
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GLES_GetEGLSurface(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> SDL_EGLSurface {
+    let windowdata: *mut SDL_WindowData = (*window).internal;
+    return (*windowdata).egl_surface as SDL_EGLSurface;
+}
+pub const EGL_PLATFORM_WAYLAND_KHR: c_int = 0x31d8i32;

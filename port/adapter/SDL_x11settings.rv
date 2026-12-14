@@ -1,0 +1,197 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11settings.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright 2024 Igalia S.L.
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn X11_GetGlobalContentScaleForDevice(*mut SDL_VideoDevice _this) -> c_float;
+    fn SDL_SetDisplayContentScale(*mut SDL_VideoDisplay display, c_float scale);
+    fn xsettings_setting_free(*mut XSettingsSetting setting);
+    fn xsettings_client_new(
+        *mut Display display,
+        c_int screen,
+        XSettingsNotifyFunc notify,
+        XSettingsWatchFunc watch,
+        *mut c_void cb_data,
+    ) -> *mut XSettingsClient;
+    fn xsettings_client_destroy(*mut XSettingsClient client);
+    fn xsettings_client_process_event(
+        *mut XSettingsClient client,
+        *const XEvent xev,
+    ) -> c_int;
+    fn xsettings_client_get_setting(
+        *mut XSettingsClient client,
+        *const c_char name,
+        *mut *mut XSettingsSetting setting,
+    ) -> XSettingsResult;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11settings_Layout_42 {
+    pub *mut XExtData ext_data,
+    pub *mut _XPrivate private1,
+    pub c_int fd,
+    pub c_int private2,
+    pub c_int proto_major_version,
+    pub c_int proto_minor_version,
+    pub *mut c_char vendor,
+    pub XID private3,
+    pub XID private4,
+    pub XID private5,
+    pub c_int private6,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> XID> resource_alloc,
+    pub c_int byte_order,
+    pub c_int bitmap_unit,
+    pub c_int bitmap_pad,
+    pub c_int bitmap_bit_order,
+    pub c_int nformats,
+    pub *mut ScreenFormat pixmap_format,
+    pub c_int private8,
+    pub c_int release,
+    pub *mut _XPrivate private9,
+    pub *mut _XPrivate private10,
+    pub c_int qlen,
+    pub c_ulong last_request_read,
+    pub c_ulong request,
+    pub XPointer private11,
+    pub XPointer private12,
+    pub XPointer private13,
+    pub XPointer private14,
+    pub c_uint max_request_size,
+    pub *mut _XrmHashBucketRec db,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> c_int> private15,
+    pub *mut c_char display_name,
+    pub c_int default_screen,
+    pub c_int nscreens,
+    pub *mut Screen screens,
+    pub c_ulong motion_buffer,
+    pub c_ulong private16,
+    pub c_int min_keycode,
+    pub c_int max_keycode,
+    pub XPointer private17,
+    pub XPointer private18,
+    pub c_int private19,
+    pub *mut c_char xdefaults,
+}
+pub type _XPrivDisplay = *mut SDL_x11settings_Layout_42;
+unsafe extern "C" fn UpdateContentScale(*mut SDL_VideoDevice _this) {
+    if !_this.is_null() {
+        let scale_factor: c_float = X11_GetGlobalContentScaleForDevice(_this);
+        let mut i: c_int = 0i32;
+        while i < (*_this).num_displays {
+            SDL_SetDisplayContentScale(
+                *(*_this).displays.offset(i as isize),
+                scale_factor,
+            );
+            i += 1;
+        }
+    }
+}
+unsafe extern "C" fn X11_XsettingsNotify(
+    *const c_char name,
+    XSettingsAction action,
+    *mut XSettingsSetting setting,
+    *mut c_void data,
+) {
+    let _this: *mut SDL_VideoDevice = data as *mut SDL_VideoDevice;
+    if SDL_strcmp_REAL(name, SDL_XSETTINGS_GDK_WINDOW_SCALING_FACTOR.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_XSETTINGS_GDK_UNSCALED_DPI.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_XSETTINGS_XFT_DPI.as_ptr()) == 0i32
+    {
+        UpdateContentScale(_this);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitXsettings(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let mut xsettings_data: *mut SDLX11_SettingsData = &raw mut (*data).xsettings_data;
+    (*xsettings_data).xsettings = xsettings_client_new(
+        (*data).display,
+        (*((*data).display as _XPrivDisplay)).default_screen,
+        some(
+            X11_XsettingsNotify
+                as unsafe extern "C" fn(
+                    *const c_char,
+                    XSettingsAction,
+                    *mut XSettingsSetting,
+                    *mut c_void,
+                ),
+        ),
+        none(),
+        _this as *mut c_void,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_QuitXsettings(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let mut xsettings_data: *mut SDLX11_SettingsData = &raw mut (*data).xsettings_data;
+    if !(*xsettings_data).xsettings.is_null() {
+        xsettings_client_destroy((*xsettings_data).xsettings);
+        (*xsettings_data).xsettings = core::ptr::null_mut::<XSettingsClient>();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandleXsettingsEvent(
+    *mut SDL_VideoDevice _this,
+    *const XEvent xevent,
+) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let mut xsettings_data: *mut SDLX11_SettingsData = &raw mut (*data).xsettings_data;
+    if !(*xsettings_data).xsettings.is_null() {
+        xsettings_client_process_event((*xsettings_data).xsettings, xevent);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetXsettingsClientIntKey(
+    *mut XSettingsClient client,
+    *const c_char key,
+    c_int fallback_value,
+) -> c_int {
+    let mut setting: *mut XSettingsSetting = core::ptr::null_mut::<XSettingsSetting>();
+    let mut res: c_int = fallback_value;
+    if !client.is_null() {
+        if !(xsettings_client_get_setting(client, key, &raw mut setting) as c_uint
+            != XSETTINGS_SUCCESS as c_int as c_uint)
+        {
+            if !((*setting).r#type as c_uint != XSETTINGS_TYPE_INT as c_int as c_uint) {
+                res = (*setting).data.v_int;
+            }
+        }
+    }
+    if !setting.is_null() {
+        xsettings_setting_free(setting);
+    }
+    return res;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetXsettingsIntKey(
+    *mut SDL_VideoDevice _this,
+    *const c_char key,
+    c_int fallback_value,
+) -> c_int {
+    return X11_GetXsettingsClientIntKey(
+        (*(*_this).internal).xsettings_data.xsettings,
+        key,
+        fallback_value,
+    );
+}

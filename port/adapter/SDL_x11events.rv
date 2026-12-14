@@ -1,0 +1,3480 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11events.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn stpcpy(*mut c_char __dest, *const c_char __src) -> *mut c_char;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strtok_r_REAL(
+        *mut c_char str,
+        *const c_char delim,
+        *mut *mut c_char saveptr,
+    ) -> *mut c_char;
+    fn SDL_atoi_REAL(*const c_char str) -> c_int;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strncmp_REAL(
+        *const c_char str1,
+        *const c_char str2,
+        usize maxlen,
+    ) -> c_int;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn X11_HandleXRandREvent(*mut SDL_VideoDevice _this, *const XEvent xevent);
+    fn SDL_SetDisplayModeForDisplay(
+        *mut SDL_VideoDisplay display,
+        *mut SDL_DisplayMode mode,
+    ) -> bool;
+    fn SDL_GlobalToRelativeForWindow(
+        *mut SDL_Window window,
+        c_int abs_x,
+        c_int abs_y,
+        *mut c_int rel_x,
+        *mut c_int rel_y,
+    );
+    fn SDL_UpdateWindowGrab(*mut SDL_Window window);
+    fn SDL_UpdateFullscreenMode(
+        *mut SDL_Window window,
+        SDL_FullscreenOp fullscreen,
+        bool commit,
+    ) -> bool;
+    fn X11_GetNetWMState(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        Window xwindow,
+    ) -> SDL_WindowFlags;
+    fn X11_SetWindowBordered(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool bordered,
+    );
+    fn X11_SetWindowMouseGrab(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool grabbed,
+    ) -> bool;
+    fn X11_SetWindowKeyboardGrab(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool grabbed,
+    ) -> bool;
+    fn X11_FlashWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_FlashOperation operation,
+    ) -> bool;
+    fn X11_UpdateWindowPosition(*mut SDL_Window window, bool use_current_position);
+    fn X11_SetWindowMinMax(*mut SDL_Window window, bool use_current);
+    fn GetWindow(*mut SDL_VideoDevice _this) -> Window;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_GetTicks_REAL() -> int;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_startswith(*const c_char string, *const c_char prefix) -> bool;
+    fn SDL_URIToLocal(*const c_char src, *mut c_char dst) -> c_int;
+    fn X11_SetHitTestCursor(SDL_HitTestResult rc);
+    fn SDL_DBus_ScreensaverTickle();
+    fn SDL_DBus_ScreensaverInhibit(bool inhibit) -> bool;
+    fn X11_HandleXsettingsEvent(*mut SDL_VideoDevice _this, *const XEvent xevent);
+    fn __errno_location() -> *mut c_int;
+    fn SDL_GetKeyboardFocus_REAL() -> *mut SDL_Window;
+    fn SDL_GetKeyboardState_REAL(*mut c_int numkeys) -> *const bool;
+    fn SDL_GetModState_REAL() -> SDL_Keymod;
+    fn SDL_SetModState_REAL(SDL_Keymod modstate);
+    fn SDL_GetKeyFromScancode_REAL(
+        SDL_Scancode scancode,
+        SDL_Keymod modstate,
+        bool key_event,
+    ) -> SDL_Keycode;
+    fn SDL_TextInputActive_REAL(*mut SDL_Window window) -> bool;
+    static mut X11_XChangeProperty: SDL_DYNX11FN_XChangeProperty;
+    static mut X11_XCheckIfEvent: SDL_DYNX11FN_XCheckIfEvent;
+    static mut X11_XConvertSelection: SDL_DYNX11FN_XConvertSelection;
+    static mut X11_XFilterEvent: SDL_DYNX11FN_XFilterEvent;
+    static mut X11_XFlush: SDL_DYNX11FN_XFlush;
+    static mut X11_XFree: SDL_DYNX11FN_XFree;
+    static mut X11_XGetAtomName: SDL_DYNX11FN_XGetAtomName;
+    static mut X11_XGetSelectionOwner: SDL_DYNX11FN_XGetSelectionOwner;
+    static mut X11_XGetWindowAttributes: SDL_DYNX11FN_XGetWindowAttributes;
+    static mut X11_XGetWindowProperty: SDL_DYNX11FN_XGetWindowProperty;
+    static mut X11_XInternAtom: SDL_DYNX11FN_XInternAtom;
+    static mut X11_XLookupString: SDL_DYNX11FN_XLookupString;
+    static mut X11_XMoveWindow: SDL_DYNX11FN_XMoveWindow;
+    static mut X11_XPending: SDL_DYNX11FN_XPending;
+    static mut X11_XQueryKeymap: SDL_DYNX11FN_XQueryKeymap;
+    static mut X11_XQueryPointer: SDL_DYNX11FN_XQueryPointer;
+    static mut X11_XResetScreenSaver: SDL_DYNX11FN_XResetScreenSaver;
+    static mut X11_XResizeWindow: SDL_DYNX11FN_XResizeWindow;
+    static mut X11_XScreenNumberOfScreen: SDL_DYNX11FN_XScreenNumberOfScreen;
+    static mut X11_XSendEvent: SDL_DYNX11FN_XSendEvent;
+    static mut X11_XSync: SDL_DYNX11FN_XSync;
+    static mut X11_XTranslateCoordinates: SDL_DYNX11FN_XTranslateCoordinates;
+    static mut X11_XUngrabPointer: SDL_DYNX11FN_XUngrabPointer;
+    static mut X11_XRefreshKeyboardMapping: SDL_DYNX11FN_XRefreshKeyboardMapping;
+    static mut X11_XQueryTree: SDL_DYNX11FN_XQueryTree;
+    static mut X11_XGetEventData: SDL_DYNX11FN_XGetEventData;
+    static mut X11_XFreeEventData: SDL_DYNX11FN_XFreeEventData;
+    static mut X11_XkbGetState: SDL_DYNX11FN_XkbGetState;
+    static mut X11_XkbRefreshKeyboardMapping: SDL_DYNX11FN_XkbRefreshKeyboardMapping;
+    static mut X11_Xutf8LookupString: SDL_DYNX11FN_Xutf8LookupString;
+    static mut X11_XSetICFocus: SDL_DYNX11FN_XSetICFocus;
+    static mut X11_XUnsetICFocus: SDL_DYNX11FN_XUnsetICFocus;
+    static mut X11_XScreenSaverQueryExtension: SDL_DYNX11FN_XScreenSaverQueryExtension;
+    static mut X11_XScreenSaverQueryVersion: SDL_DYNX11FN_XScreenSaverQueryVersion;
+    static mut X11_XScreenSaverSuspend: SDL_DYNX11FN_XScreenSaverSuspend;
+    static mut SDL_X11_HAVE_XFIXES: c_int;
+    static mut SDL_X11_HAVE_XSS: c_int;
+    fn X11_UpdateKeymap(*mut SDL_VideoDevice _this, bool send_event);
+    fn X11_ClearComposition(*mut SDL_WindowData data);
+    fn X11_HandleXinput2Event(
+        *mut SDL_VideoDevice _this,
+        *mut XGenericEventCookie cookie,
+    );
+    fn X11_Xinput2UpdateDevices(*mut SDL_VideoDevice _this);
+    fn X11_Xinput2UpdatePointerMapping(*mut SDL_VideoDevice _this);
+    fn X11_Xinput2HandlesMotionForWindow(*mut SDL_WindowData window_data) -> bool;
+    fn X11_ConfineCursorWithFlags(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *const SDL_Rect rect,
+        c_int flags,
+    ) -> bool;
+    fn X11_GetXFixesSelectionNotifyEvent() -> c_int;
+    fn SDL_CancelClipboardData(u32 sequence);
+    fn X11_HandleSyncRequest(*mut SDL_Window window, *mut XClientMessageEvent event);
+    fn X11_HandleConfigure(*mut SDL_Window window, *mut XConfigureEvent event);
+    fn SDL_IOReady(c_int fd, c_int flags, i64 timeoutNS) -> c_int;
+    fn SDL_SendClipboardUpdate(
+        bool owner,
+        *mut *mut c_char mime_types,
+        usize num_mime_types,
+    );
+    fn SDL_SendDisplayEvent(
+        *mut SDL_VideoDisplay display,
+        SDL_EventType displayevent,
+        c_int data1,
+        c_int data2,
+    );
+    fn SDL_SendDropFile(
+        *mut SDL_Window window,
+        *const c_char source,
+        *const c_char file,
+    ) -> bool;
+    fn SDL_SendDropPosition(*mut SDL_Window window, c_float x, c_float y) -> bool;
+    fn SDL_SendDropText(*mut SDL_Window window, *const c_char text) -> bool;
+    fn SDL_SendDropComplete(*mut SDL_Window window) -> bool;
+    fn SDL_SetKeymap(*mut SDL_Keymap keymap, bool send_event);
+    fn SDL_SetKeyboardFocus(*mut SDL_Window window) -> bool;
+    fn SDL_SendKeyboardKeyIgnoreModifiers(
+        int timestamp,
+        SDL_KeyboardID keyboardID,
+        c_int rawcode,
+        SDL_Scancode scancode,
+        bool down,
+    ) -> bool;
+    fn SDL_SendKeyboardText(*const c_char text);
+    fn SDL_SendWindowEvent(
+        *mut SDL_Window window,
+        SDL_EventType windowevent,
+        c_int data1,
+        c_int data2,
+    ) -> bool;
+    fn SDL_AllocateTemporaryMemory(usize size) -> *mut c_void;
+    fn SDL_LogError_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_GetMouse() -> *mut SDL_Mouse;
+    fn SDL_SetMouseFocus(*mut SDL_Window window);
+    fn SDL_SendMouseMotion(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_MouseID mouseID,
+        bool relative,
+        c_float x,
+        c_float y,
+    );
+    fn SDL_SendMouseButton(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_MouseID mouseID,
+        u8 button,
+        bool down,
+    );
+    fn SDL_SendMouseWheel(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_MouseID mouseID,
+        c_float x,
+        c_float y,
+        SDL_MouseWheelDirection direction,
+    );
+}
+pub const SDL_HITTEST_RESIZE_TOPLEFT: SDL_HitTestResult = 2;
+pub const X11_SIZE_MOVE_EVENTS_WAIT_FOR_BORDERS: SDL_WindowData_SizeMoveEventFlags = 2;
+pub const PENDING_FOCUS_OUT: PendingFocusEnum = 2;
+pub const PENDING_FOCUS_IN: PendingFocusEnum = 1;
+pub const PENDING_FOCUS_NONE: PendingFocusEnum = 0;
+pub const SDL_FLASH_CANCEL: SDL_FlashOperation = 0;
+pub const SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: SDL_EventType = 536;
+pub const SDL_EVENT_WINDOW_ENTER_FULLSCREEN: SDL_EventType = 535;
+pub const SDL_EVENT_WINDOW_OCCLUDED: SDL_EventType = 534;
+pub const SDL_EVENT_WINDOW_ICCPROF_CHANGED: SDL_EventType = 530;
+pub const SDL_EVENT_WINDOW_HIT_TEST: SDL_EventType = 529;
+pub const SDL_EVENT_WINDOW_CLOSE_REQUESTED: SDL_EventType = 528;
+pub const SDL_EVENT_WINDOW_RESTORED: SDL_EventType = 523;
+pub const SDL_EVENT_WINDOW_MAXIMIZED: SDL_EventType = 522;
+pub const SDL_EVENT_WINDOW_MINIMIZED: SDL_EventType = 521;
+pub const SDL_EVENT_WINDOW_EXPOSED: SDL_EventType = 516;
+pub const SDL_EVENT_WINDOW_HIDDEN: SDL_EventType = 515;
+pub const SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED: SDL_EventType = 344;
+pub type SDL_X11EventHook = option<
+    unsafe extern "C" fn(*mut c_void, *mut XEvent) -> bool,
+>;
+pub const SDL_FULLSCREEN_OP_ENTER: SDL_FullscreenOp = 1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11events_Layout_42 {
+    pub *mut XExtData ext_data,
+    pub *mut _XPrivate private1,
+    pub c_int fd,
+    pub c_int private2,
+    pub c_int proto_major_version,
+    pub c_int proto_minor_version,
+    pub *mut c_char vendor,
+    pub XID private3,
+    pub XID private4,
+    pub XID private5,
+    pub c_int private6,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> XID> resource_alloc,
+    pub c_int byte_order,
+    pub c_int bitmap_unit,
+    pub c_int bitmap_pad,
+    pub c_int bitmap_bit_order,
+    pub c_int nformats,
+    pub *mut ScreenFormat pixmap_format,
+    pub c_int private8,
+    pub c_int release,
+    pub *mut _XPrivate private9,
+    pub *mut _XPrivate private10,
+    pub c_int qlen,
+    pub c_ulong last_request_read,
+    pub c_ulong request,
+    pub XPointer private11,
+    pub XPointer private12,
+    pub XPointer private13,
+    pub XPointer private14,
+    pub c_uint max_request_size,
+    pub *mut _XrmHashBucketRec db,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> c_int> private15,
+    pub *mut c_char display_name,
+    pub c_int default_screen,
+    pub c_int nscreens,
+    pub *mut Screen screens,
+    pub c_ulong motion_buffer,
+    pub c_ulong private16,
+    pub c_int min_keycode,
+    pub c_int max_keycode,
+    pub XPointer private17,
+    pub XPointer private18,
+    pub c_int private19,
+    pub *mut c_char xdefaults,
+}
+pub type _XPrivDisplay = *mut SDL_x11events_Layout_42;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbAnyEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_uint device,
+}
+pub type XkbAnyEvent = _XkbAnyEvent;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbNewKeyboardNotify {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_int old_device,
+    pub c_int min_key_code,
+    pub c_int max_key_code,
+    pub c_int old_min_key_code,
+    pub c_int old_max_key_code,
+    pub c_uint changed,
+    pub c_char req_major,
+    pub c_char req_minor,
+}
+pub type XkbNewKeyboardNotifyEvent = _XkbNewKeyboardNotify;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbStateNotifyEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_uint changed,
+    pub c_int group,
+    pub c_int base_group,
+    pub c_int latched_group,
+    pub c_int locked_group,
+    pub c_uint mods,
+    pub c_uint base_mods,
+    pub c_uint latched_mods,
+    pub c_uint locked_mods,
+    pub c_int compat_state,
+    pub c_uchar grab_mods,
+    pub c_uchar compat_grab_mods,
+    pub c_uchar lookup_mods,
+    pub c_uchar compat_lookup_mods,
+    pub c_int ptr_buttons,
+    pub KeyCode keycode,
+    pub c_char event_type,
+    pub c_char req_major,
+    pub c_char req_minor,
+}
+pub type XkbStateNotifyEvent = _XkbStateNotifyEvent;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbControlsNotify {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_uint changed_ctrls,
+    pub c_uint enabled_ctrls,
+    pub c_uint enabled_ctrl_changes,
+    pub c_int num_groups,
+    pub KeyCode keycode,
+    pub c_char event_type,
+    pub c_char req_major,
+    pub c_char req_minor,
+}
+pub type XkbControlsNotifyEvent = _XkbControlsNotify;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbIndicatorNotify {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_uint changed,
+    pub c_uint state,
+}
+pub type XkbIndicatorNotifyEvent = _XkbIndicatorNotify;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbNamesNotify {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_uint changed,
+    pub c_int first_type,
+    pub c_int num_types,
+    pub c_int first_lvl,
+    pub c_int num_lvls,
+    pub c_int num_aliases,
+    pub c_int num_radio_groups,
+    pub c_uint changed_vmods,
+    pub c_uint changed_groups,
+    pub c_uint changed_indicators,
+    pub c_int first_key,
+    pub c_int num_keys,
+}
+pub type XkbNamesNotifyEvent = _XkbNamesNotify;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbCompatMapNotify {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_uint changed_groups,
+    pub c_int first_si,
+    pub c_int num_si,
+    pub c_int num_total_si,
+}
+pub type XkbCompatMapNotifyEvent = _XkbCompatMapNotify;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbBellNotify {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_int percent,
+    pub c_int pitch,
+    pub c_int duration,
+    pub c_int bell_class,
+    pub c_int bell_id,
+    pub Atom name,
+    pub Window window,
+    pub c_int event_only,
+}
+pub type XkbBellNotifyEvent = _XkbBellNotify;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbActionMessage {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub KeyCode keycode,
+    pub c_int press,
+    pub c_int key_event_follows,
+    pub c_int group,
+    pub c_uint mods,
+    pub [c_char; 7] message,
+}
+pub type XkbActionMessageEvent = _XkbActionMessage;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbAccessXNotify {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_int detail,
+    pub c_int keycode,
+    pub c_int sk_delay,
+    pub c_int debounce_delay,
+}
+pub type XkbAccessXNotifyEvent = _XkbAccessXNotify;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XkbExtensionDeviceNotify {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Time time,
+    pub c_int xkb_type,
+    pub c_int device,
+    pub c_uint reason,
+    pub c_uint supported,
+    pub c_uint unsupported,
+    pub c_int first_btn,
+    pub c_int num_btns,
+    pub c_uint leds_defined,
+    pub c_uint led_state,
+    pub c_int led_class,
+    pub c_int led_id,
+}
+pub type XkbExtensionDeviceNotifyEvent = _XkbExtensionDeviceNotify;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union _XkbEvent {
+    pub r#type: c_int,
+    pub any: XkbAnyEvent,
+    pub new_kbd: XkbNewKeyboardNotifyEvent,
+    pub map: XkbMapNotifyEvent,
+    pub state: XkbStateNotifyEvent,
+    pub ctrls: XkbControlsNotifyEvent,
+    pub indicators: XkbIndicatorNotifyEvent,
+    pub names: XkbNamesNotifyEvent,
+    pub compat: XkbCompatMapNotifyEvent,
+    pub bell: XkbBellNotifyEvent,
+    pub message: XkbActionMessageEvent,
+    pub accessx: XkbAccessXNotifyEvent,
+    pub device: XkbExtensionDeviceNotifyEvent,
+    pub core: XEvent,
+}
+pub type XkbEvent = _XkbEvent;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XFixesSelectionNotifyEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Window window,
+    pub c_int subtype,
+    pub Window owner,
+    pub Atom selection,
+    pub Time timestamp,
+    pub Time selection_timestamp,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct KeyRepeatCheckData {
+    pub *mut XEvent event,
+    pub bool found,
+}
+pub const NoEventMask: c_long = 0i64;
+pub const KeyPress: c_int = 2i32;
+pub const KeyRelease: c_int = 3;
+pub const EnterNotify: c_int = 7;
+pub const LeaveNotify: c_int = 8;
+pub const KeymapNotify: c_int = 11i32;
+pub const UnmapNotify: c_int = 18;
+pub const MapNotify: c_int = 19;
+pub const ReparentNotify: c_int = 21i32;
+pub const ConfigureNotify: c_int = 22;
+pub const PropertyNotify: c_int = 28;
+pub const SelectionClear: c_int = 29;
+pub const SelectionRequest: c_int = 30;
+pub const SelectionNotify: c_int = 31;
+pub const ClientMessage: c_int = 33i32;
+pub const MappingNotify: c_int = 34i32;
+pub const GenericEvent: c_int = 35i32;
+pub const ControlMask: c_int = (1i32) << 2i32;
+pub const NotifyGrab: c_int = 1i32;
+pub const NotifyUngrab: c_int = 2i32;
+pub const NotifyInferior: c_int = 2i32;
+pub const NotifyPointer: c_int = 5i32;
+pub const PropertyNewValue: c_int = 0i32;
+pub const MappingModifier: c_int = 0i32;
+pub const MappingKeyboard: c_int = 1i32;
+pub const MappingPointer: c_int = 2i32;
+pub const SDLK_CAPSLOCK: c_uint = 1073741881;
+pub const SDLK_SCROLLLOCK: c_uint = 1073741895;
+pub const SDLK_NUMLOCKCLEAR: c_uint = 1073741907;
+pub const SDLK_LCTRL: c_uint = 1073742048;
+pub const SDLK_LSHIFT: c_uint = 1073742049;
+pub const SDLK_LALT: c_uint = 1073742050;
+pub const SDLK_LGUI: c_uint = 1073742051;
+pub const SDLK_RCTRL: c_uint = 1073742052;
+pub const SDLK_RSHIFT: c_uint = 1073742053;
+pub const SDLK_RALT: c_uint = 1073742054;
+pub const SDLK_RGUI: c_uint = 1073742055;
+pub const SDLK_MODE: c_uint = 1073742081;
+pub const SDLK_LEVEL5_SHIFT: c_uint = 536870914;
+pub const SDL_KMOD_LCTRL: c_uint = 0x40u32;
+pub const SDL_KMOD_RCTRL: c_uint = 0x80u32;
+pub const SDL_KMOD_LGUI: c_uint = 0x400u32;
+pub const SDL_KMOD_RGUI: c_uint = 0x800u32;
+pub const SDL_KMOD_NUM: c_uint = 0x1000u32;
+pub const SDL_KMOD_SCROLL: c_uint = 0x8000u32;
+pub const SDL_KMOD_CTRL: c_uint = SDL_KMOD_LCTRL | SDL_KMOD_RCTRL;
+pub const SDL_KMOD_GUI: c_uint = SDL_KMOD_LGUI | SDL_KMOD_RGUI;
+pub const _NET_WM_MOVERESIZE_SIZE_TOPLEFT: c_int = 0i32;
+pub const _NET_WM_MOVERESIZE_SIZE_TOP: c_int = 1i32;
+pub const _NET_WM_MOVERESIZE_SIZE_TOPRIGHT: c_int = 2i32;
+pub const _NET_WM_MOVERESIZE_SIZE_RIGHT: c_int = 3i32;
+pub const _NET_WM_MOVERESIZE_SIZE_BOTTOMRIGHT: c_int = 4i32;
+pub const _NET_WM_MOVERESIZE_SIZE_BOTTOM: c_int = 5i32;
+pub const _NET_WM_MOVERESIZE_SIZE_BOTTOMLEFT: c_int = 6i32;
+pub const _NET_WM_MOVERESIZE_SIZE_LEFT: c_int = 7i32;
+pub const _NET_WM_MOVERESIZE_MOVE: c_int = 8i32;
+unsafe extern "C" fn X11_ReadProperty(
+    mut *mut SDL_x11Prop p,
+    *mut Display disp,
+    Window w,
+    Atom prop,
+) {
+    let mut ret: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+    let mut r#type: Atom = 0;
+    let mut fmt: c_int = 0;
+    let mut count: c_ulong = 0;
+    let mut bytes_left: c_ulong = 0;
+    let mut bytes_fetch: c_int = 0i32;
+    loop {
+        if !ret.is_null() {
+            X11_XFree.unwrap_or_else(|| abort_process())(ret as *mut c_void);
+        }
+        X11_XGetWindowProperty
+            .unwrap_or_else(|| abort_process())(
+            disp,
+            w,
+            prop,
+            0i64,
+            bytes_fetch as c_long,
+            False,
+            AnyPropertyType as Atom,
+            &raw mut r#type,
+            &raw mut fmt,
+            &raw mut count,
+            &raw mut bytes_left,
+            &raw mut ret,
+        );
+        bytes_fetch = (bytes_fetch as c_ulong).wrapping_add(bytes_left) as c_int;
+        if !(bytes_left != 0u64) {
+            break;
+        }
+    }
+    (*p).data = ret;
+    (*p).format = fmt;
+    (*p).count = count as c_int;
+    (*p).r#type = r#type;
+}
+unsafe extern "C" fn X11_PickTarget(
+    *mut Display disp,
+    *mut Atom list,
+    c_int list_count,
+) -> Atom {
+    let text_uri_request: Atom = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(disp, c"text/uri-list".as_ptr(), False)
+        as Atom;
+    let mut request: Atom = None_0 as Atom;
+    let mut preferred: Atom = None_0 as Atom;
+    let mut i: c_int = 0i32;
+    while i < list_count && request != text_uri_request {
+        let name: *mut c_char = X11_XGetAtomName
+            .unwrap_or_else(|| abort_process())(disp, *list.offset(i as isize));
+        if SDL_strcmp_REAL(c"text/uri-list".as_ptr(), name) == 0i32
+            || SDL_strcmp_REAL(c"text/plain;charset=utf-8".as_ptr(), name) == 0i32
+            || SDL_strcmp_REAL(c"UTF8_STRING".as_ptr(), name) == 0i32
+        {
+            if preferred == None_0 as Atom {
+                preferred = *list.offset(i as isize);
+            }
+            request = *list.offset(i as isize);
+        }
+        if SDL_strcmp_REAL(c"text/plain".as_ptr(), name) == 0i32
+            || SDL_strcmp_REAL(c"TEXT".as_ptr(), name) == 0i32
+        {
+            if request == None_0 as Atom {
+                request = *list.offset(i as isize);
+            }
+        }
+        X11_XFree.unwrap_or_else(|| abort_process())(name as *mut c_void);
+        i += 1;
+    }
+    if preferred != None_0 as Atom && request != text_uri_request {
+        request = preferred;
+    }
+    return request;
+}
+unsafe extern "C" fn X11_PickTargetFromAtoms(
+    *mut Display disp,
+    Atom a0,
+    Atom a1,
+    Atom a2,
+) -> Atom {
+    let mut count: c_int = 0i32;
+    let mut atom: [Atom; 3] = [0; 3];
+    if a0 != None_0 as Atom {
+        let fresh1 = count;
+        count = count + 1;
+        atom[fresh1 as usize] = a0;
+    }
+    if a1 != None_0 as Atom {
+        let fresh2 = count;
+        count = count + 1;
+        atom[fresh2 as usize] = a1;
+    }
+    if a2 != None_0 as Atom {
+        let fresh3 = count;
+        count = count + 1;
+        atom[fresh3 as usize] = a2;
+    }
+    return X11_PickTarget(disp, &raw mut atom as *mut Atom, count);
+}
+unsafe extern "C" fn X11_KeyRepeatCheckIfEvent(
+    *mut Display display,
+    *mut XEvent chkev,
+    XPointer arg,
+) -> c_int {
+    let mut d: *mut KeyRepeatCheckData = arg as *mut KeyRepeatCheckData;
+    if (*chkev).r#type == KeyPress && (*chkev).xkey.keycode == (*(*d).event).xkey.keycode
+        && (*chkev).xkey.time.wrapping_sub((*(*d).event).xkey.time) < 2 as Time
+    {
+        (*d).found = true;
+    }
+    return False;
+}
+unsafe extern "C" fn X11_KeyRepeat(
+    *mut Display display,
+    mut *mut XEvent event,
+) -> bool {
+    let mut dummyev: XEvent = _XEvent { r#type: 0 };
+    let mut d: KeyRepeatCheckData = KeyRepeatCheckData {
+        event: core::ptr::null_mut::<XEvent>(),
+        found: false,
+    };
+    d.event = event;
+    d.found = false;
+    if X11_XPending.unwrap_or_else(|| abort_process())(display) != 0 {
+        X11_XCheckIfEvent
+            .unwrap_or_else(|| abort_process())(
+            display,
+            &raw mut dummyev,
+            some(
+                X11_KeyRepeatCheckIfEvent
+                    as unsafe extern "C" fn(*mut Display, *mut XEvent, XPointer) -> c_int,
+            ),
+            &raw mut d as XPointer,
+        );
+    }
+    return d.found;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_IsWheelEvent(
+    c_int button,
+    mut *mut c_int xticks,
+    mut *mut c_int yticks,
+) -> bool {
+    match button {
+        4 => {
+            *yticks = 1i32;
+            return true;
+        }
+        5 => {
+            *yticks = -(1i32);
+            return true;
+        }
+        6 => {
+            *xticks = 1i32;
+            return true;
+        }
+        7 => {
+            *xticks = -(1i32);
+            return true;
+        }
+        _ => {}
+    }
+    return false;
+}
+static mut g_X11EventHook: SDL_X11EventHook = none();
+static mut g_X11EventHookData: *mut c_void = NULL;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetX11EventHook_REAL(
+    SDL_X11EventHook callback,
+    *mut c_void userdata,
+) {
+    g_X11EventHook = callback;
+    g_X11EventHookData = userdata;
+}
+unsafe extern "C" fn X11_HandleGenericEvent(
+    *mut SDL_VideoDevice _this,
+    mut *mut XEvent xev,
+) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let cookie: *mut XGenericEventCookie = &raw mut (*xev).xcookie;
+    if X11_XGetEventData
+        .unwrap_or_else(|| abort_process())((*videodata).display, cookie) != 0
+    {
+        if is_none({ g_X11EventHook })
+            || g_X11EventHook
+                .unwrap_or_else(|| abort_process())(
+                g_X11EventHookData,
+                xev as *mut XEvent,
+            ) as c_int != 0
+        {
+            X11_HandleXinput2Event(_this, cookie);
+        }
+        X11_XFreeEventData
+            .unwrap_or_else(|| abort_process())((*videodata).display, cookie);
+    }
+}
+unsafe extern "C" fn X11_UpdateSystemKeyModifiers(mut *mut SDL_VideoData viddata) {
+    if (*viddata).keyboard.xkb_enabled {
+        let mut xkb_state: XkbStateRec = _XkbStateRec {
+            group: 0,
+            locked_group: 0,
+            base_group: 0,
+            latched_group: 0,
+            mods: 0,
+            base_mods: 0,
+            latched_mods: 0,
+            locked_mods: 0,
+            compat_state: 0,
+            grab_mods: 0,
+            compat_grab_mods: 0,
+            lookup_mods: 0,
+            compat_lookup_mods: 0,
+            ptr_buttons: 0,
+        };
+        if X11_XkbGetState
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).display,
+            XkbUseCoreKbd as c_uint,
+            &raw mut xkb_state,
+        ) == Success
+        {
+            (*viddata).keyboard.pressed_modifiers = xkb_state.base_mods as u32;
+            (*viddata).keyboard.locked_modifiers = (xkb_state.latched_mods as c_int
+                | xkb_state.locked_mods as c_int) as u32;
+        }
+    } else {
+        let mut junk_window: Window = 0;
+        let mut x: c_int = 0;
+        let mut y: c_int = 0;
+        let mut mod_mask: c_uint = 0;
+        X11_XQueryPointer
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).display,
+            (*(*((*viddata).display as _XPrivDisplay))
+                .screens
+                .offset(
+                    (*((*viddata).display as _XPrivDisplay)).default_screen as isize,
+                ))
+                .root,
+            &raw mut junk_window,
+            &raw mut junk_window,
+            &raw mut x,
+            &raw mut y,
+            &raw mut x,
+            &raw mut y,
+            &raw mut mod_mask,
+        );
+        (*viddata).keyboard.pressed_modifiers = (mod_mask
+            & (ShiftMask | ControlMask | Mod1Mask | Mod3Mask | Mod4Mask | Mod5Mask)
+                as c_uint) as u32;
+        (*viddata).keyboard.locked_modifiers = mod_mask as u32
+            & (LockMask as u32 | (*viddata).keyboard.numlock_mask
+                | (*viddata).keyboard.scrolllock_mask);
+    };
+}
+unsafe extern "C" fn X11_ReconcileModifiers(
+    mut *mut SDL_VideoData viddata,
+    bool key_pressed,
+) {
+    if key_pressed {
+        if (*viddata).keyboard.pressed_modifiers & ShiftMask as u32 != 0 {
+            if (*viddata).keyboard.sdl_physically_pressed_modifiers as c_uint
+                & SDL_KMOD_SHIFT != 0
+            {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint & !SDL_KMOD_SHIFT) as SDL_Keymod;
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint
+                    | (*viddata).keyboard.sdl_physically_pressed_modifiers as c_uint
+                        & SDL_KMOD_SHIFT) as SDL_Keymod;
+            }
+        }
+        if (*viddata).keyboard.pressed_modifiers & ControlMask as u32 != 0 {
+            if (*viddata).keyboard.sdl_physically_pressed_modifiers as c_uint
+                & SDL_KMOD_CTRL != 0
+            {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint & !SDL_KMOD_CTRL) as SDL_Keymod;
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint
+                    | (*viddata).keyboard.sdl_physically_pressed_modifiers as c_uint
+                        & SDL_KMOD_CTRL) as SDL_Keymod;
+            }
+        }
+        if (*viddata).keyboard.pressed_modifiers & (*viddata).keyboard.alt_mask != 0 {
+            if (*viddata).keyboard.sdl_physically_pressed_modifiers as c_uint
+                & SDL_KMOD_ALT != 0
+            {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint & !SDL_KMOD_ALT) as SDL_Keymod;
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint
+                    | (*viddata).keyboard.sdl_physically_pressed_modifiers as c_uint
+                        & SDL_KMOD_ALT) as SDL_Keymod;
+            }
+        }
+        if (*viddata).keyboard.pressed_modifiers & (*viddata).keyboard.gui_mask != 0 {
+            if (*viddata).keyboard.sdl_physically_pressed_modifiers as c_uint
+                & SDL_KMOD_GUI != 0
+            {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint & !SDL_KMOD_GUI) as SDL_Keymod;
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint
+                    | (*viddata).keyboard.sdl_physically_pressed_modifiers as c_uint
+                        & SDL_KMOD_GUI) as SDL_Keymod;
+            }
+        }
+    } else {
+        if (*viddata).keyboard.pressed_modifiers & ShiftMask as u32 != 0 {
+            if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_SHIFT == 0
+            {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint | SDL_KMOD_SHIFT) as SDL_Keymod;
+            }
+        } else {
+            (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                .keyboard
+                .sdl_pressed_modifiers as c_uint & !SDL_KMOD_SHIFT) as SDL_Keymod;
+        }
+        if (*viddata).keyboard.pressed_modifiers & ControlMask as u32 != 0 {
+            if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_CTRL == 0 {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint | SDL_KMOD_CTRL) as SDL_Keymod;
+            }
+        } else {
+            (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                .keyboard
+                .sdl_pressed_modifiers as c_uint & !SDL_KMOD_CTRL) as SDL_Keymod;
+        }
+        if (*viddata).keyboard.pressed_modifiers & (*viddata).keyboard.alt_mask != 0 {
+            if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_ALT == 0 {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint | SDL_KMOD_ALT) as SDL_Keymod;
+            }
+        } else {
+            (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                .keyboard
+                .sdl_pressed_modifiers as c_uint & !SDL_KMOD_ALT) as SDL_Keymod;
+        }
+        if (*viddata).keyboard.pressed_modifiers & (*viddata).keyboard.gui_mask != 0 {
+            if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_GUI == 0 {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint | SDL_KMOD_GUI) as SDL_Keymod;
+            }
+        } else {
+            (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                .keyboard
+                .sdl_pressed_modifiers as c_uint & !SDL_KMOD_GUI) as SDL_Keymod;
+        }
+        if (*viddata).keyboard.pressed_modifiers & (*viddata).keyboard.level3_mask != 0 {
+            if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_MODE == 0 {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint | SDL_KMOD_MODE) as SDL_Keymod;
+            }
+        } else {
+            (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                .keyboard
+                .sdl_pressed_modifiers as c_uint & !SDL_KMOD_MODE) as SDL_Keymod;
+        }
+        if (*viddata).keyboard.pressed_modifiers & (*viddata).keyboard.level5_mask != 0 {
+            if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_LEVEL5 == 0
+            {
+                (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                    .keyboard
+                    .sdl_pressed_modifiers as c_uint | SDL_KMOD_LEVEL5) as SDL_Keymod;
+            }
+        } else {
+            (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+                .keyboard
+                .sdl_pressed_modifiers as c_uint & !SDL_KMOD_LEVEL5) as SDL_Keymod;
+        }
+    }
+    if (*viddata).keyboard.locked_modifiers & ShiftMask as u32 != 0 {
+        if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_SHIFT != 0 {
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint & !SDL_KMOD_SHIFT) as SDL_Keymod;
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint
+                | (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_SHIFT)
+                as SDL_Keymod;
+        } else if (*viddata).keyboard.sdl_locked_modifiers as c_uint & SDL_KMOD_SHIFT
+            == 0
+        {
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint | SDL_KMOD_SHIFT) as SDL_Keymod;
+        }
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_SHIFT) as SDL_Keymod;
+    }
+    if (*viddata).keyboard.locked_modifiers & ControlMask as u32 != 0 {
+        if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_CTRL != 0 {
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint & !SDL_KMOD_CTRL) as SDL_Keymod;
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint
+                | (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_CTRL)
+                as SDL_Keymod;
+        } else if (*viddata).keyboard.sdl_locked_modifiers as c_uint & SDL_KMOD_CTRL == 0
+        {
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint | SDL_KMOD_CTRL) as SDL_Keymod;
+        }
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_CTRL) as SDL_Keymod;
+    }
+    if (*viddata).keyboard.locked_modifiers & (*viddata).keyboard.alt_mask != 0 {
+        if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_ALT != 0 {
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint & !SDL_KMOD_ALT) as SDL_Keymod;
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint
+                | (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_ALT)
+                as SDL_Keymod;
+        } else if (*viddata).keyboard.sdl_locked_modifiers as c_uint & SDL_KMOD_ALT == 0
+        {
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint | SDL_KMOD_ALT) as SDL_Keymod;
+        }
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_ALT) as SDL_Keymod;
+    }
+    if (*viddata).keyboard.locked_modifiers & (*viddata).keyboard.gui_mask != 0 {
+        if (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_GUI != 0 {
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint & !SDL_KMOD_GUI) as SDL_Keymod;
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint
+                | (*viddata).keyboard.sdl_pressed_modifiers as c_uint & SDL_KMOD_GUI)
+                as SDL_Keymod;
+        } else if (*viddata).keyboard.sdl_locked_modifiers as c_uint & SDL_KMOD_GUI == 0
+        {
+            (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+                .keyboard
+                .sdl_locked_modifiers as c_uint | SDL_KMOD_GUI) as SDL_Keymod;
+        }
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_GUI) as SDL_Keymod;
+    }
+    if (*viddata).keyboard.locked_modifiers & (*viddata).keyboard.level3_mask != 0 {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint | SDL_KMOD_MODE) as SDL_Keymod;
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_MODE) as SDL_Keymod;
+    }
+    if (*viddata).keyboard.locked_modifiers & (*viddata).keyboard.level5_mask != 0 {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint | SDL_KMOD_LEVEL5) as SDL_Keymod;
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_LEVEL5) as SDL_Keymod;
+    }
+    if (*viddata).keyboard.locked_modifiers & LockMask as u32 != 0 {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint | SDL_KMOD_CAPS) as SDL_Keymod;
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_CAPS) as SDL_Keymod;
+    }
+    if (*viddata).keyboard.locked_modifiers & (*viddata).keyboard.numlock_mask != 0 {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint | SDL_KMOD_NUM) as SDL_Keymod;
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_NUM) as SDL_Keymod;
+    }
+    if (*viddata).keyboard.locked_modifiers & (*viddata).keyboard.scrolllock_mask != 0 {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint | SDL_KMOD_SCROLL) as SDL_Keymod;
+    } else {
+        (*viddata).keyboard.sdl_locked_modifiers = ((*viddata)
+            .keyboard
+            .sdl_locked_modifiers as c_uint & !SDL_KMOD_SCROLL) as SDL_Keymod;
+    }
+    SDL_SetModState_REAL(
+        ((*viddata).keyboard.sdl_pressed_modifiers as c_int
+            | (*viddata).keyboard.sdl_locked_modifiers as c_int) as SDL_Keymod,
+    );
+}
+unsafe extern "C" fn X11_HandleModifierKeys(
+    mut *mut SDL_VideoData viddata,
+    SDL_Scancode scancode,
+    bool pressed,
+) {
+    let keycode: SDL_Keycode = SDL_GetKeyFromScancode_REAL(
+        scancode,
+        SDL_KMOD_NONE as SDL_Keymod,
+        false,
+    ) as SDL_Keycode;
+    let mut r#mod: SDL_Keymod = SDL_KMOD_NONE as SDL_Keymod;
+    match keycode {
+        SDLK_LSHIFT => {
+            r#mod = SDL_KMOD_LSHIFT as SDL_Keymod;
+        }
+        SDLK_RSHIFT => {
+            r#mod = SDL_KMOD_RSHIFT as SDL_Keymod;
+        }
+        SDLK_LCTRL => {
+            r#mod = SDL_KMOD_LCTRL as SDL_Keymod;
+        }
+        SDLK_RCTRL => {
+            r#mod = SDL_KMOD_RCTRL as SDL_Keymod;
+        }
+        SDLK_LALT => {
+            r#mod = SDL_KMOD_LALT as SDL_Keymod;
+        }
+        SDLK_RALT => {
+            r#mod = SDL_KMOD_RALT as SDL_Keymod;
+        }
+        SDLK_LGUI => {
+            r#mod = SDL_KMOD_LGUI as SDL_Keymod;
+        }
+        SDLK_RGUI => {
+            r#mod = SDL_KMOD_RGUI as SDL_Keymod;
+        }
+        SDLK_MODE => {
+            r#mod = SDL_KMOD_MODE as SDL_Keymod;
+        }
+        SDLK_LEVEL5_SHIFT => {
+            r#mod = SDL_KMOD_LEVEL5 as SDL_Keymod;
+        }
+        SDLK_CAPSLOCK | SDLK_NUMLOCKCLEAR | SDLK_SCROLLLOCK => {
+            if (*viddata).keyboard.xkb_enabled {
+                let mut cur_mask: c_uint = (*viddata).keyboard.locked_modifiers
+                    as c_uint;
+                X11_UpdateSystemKeyModifiers(viddata);
+                if (*viddata).keyboard.locked_modifiers & LockMask as u32 != 0 {
+                    cur_mask |= LockMask as c_uint;
+                } else {
+                    cur_mask &= !LockMask as c_uint;
+                }
+                if (*viddata).keyboard.locked_modifiers
+                    & (*viddata).keyboard.numlock_mask != 0
+                {
+                    cur_mask |= (*viddata).keyboard.numlock_mask as c_uint;
+                } else {
+                    cur_mask &= !(*viddata).keyboard.numlock_mask as c_uint;
+                }
+                if (*viddata).keyboard.locked_modifiers
+                    & (*viddata).keyboard.scrolllock_mask != 0
+                {
+                    cur_mask |= (*viddata).keyboard.scrolllock_mask as c_uint;
+                } else {
+                    cur_mask &= !(*viddata).keyboard.scrolllock_mask as c_uint;
+                }
+                (*viddata).keyboard.locked_modifiers = cur_mask as u32;
+            }
+        }
+        _ => return,
+    }
+    if pressed {
+        (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+            .keyboard
+            .sdl_pressed_modifiers as c_int | r#mod as c_int) as SDL_Keymod;
+        (*viddata).keyboard.sdl_physically_pressed_modifiers = ((*viddata)
+            .keyboard
+            .sdl_physically_pressed_modifiers as c_int | r#mod as c_int) as SDL_Keymod;
+    } else {
+        (*viddata).keyboard.sdl_pressed_modifiers = ((*viddata)
+            .keyboard
+            .sdl_pressed_modifiers as c_int & !(r#mod as c_int)) as SDL_Keymod;
+        (*viddata).keyboard.sdl_physically_pressed_modifiers = ((*viddata)
+            .keyboard
+            .sdl_physically_pressed_modifiers as c_int & !(r#mod as c_int))
+            as SDL_Keymod;
+    }
+    X11_ReconcileModifiers(viddata, true);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_ReconcileKeyboardState(*mut SDL_VideoDevice _this) {
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    let display: *mut Display = (*videodata).display;
+    let mut keys: [c_char; 32] = [0; 32];
+    X11_UpdateSystemKeyModifiers(videodata);
+    X11_ReconcileModifiers(videodata, false);
+    (*videodata).keyboard.sdl_pressed_modifiers = 0 as SDL_Keymod;
+    (*videodata).keyboard.sdl_physically_pressed_modifiers = 0 as SDL_Keymod;
+    (*videodata).keyboard.sdl_locked_modifiers = ((*videodata)
+        .keyboard
+        .sdl_locked_modifiers as c_uint
+        & (SDL_KMOD_CAPS | SDL_KMOD_NUM | SDL_KMOD_SCROLL)) as SDL_Keymod;
+    (*videodata).keyboard.pressed_modifiers = 0u32;
+    (*videodata).keyboard.locked_modifiers
+        &= LockMask as u32 | (*videodata).keyboard.numlock_mask
+            | (*videodata).keyboard.scrolllock_mask;
+    X11_XQueryKeymap
+        .unwrap_or_else(|| abort_process())(display, &raw mut keys as *mut c_char);
+    let keystate: *const bool = SDL_GetKeyboardState_REAL(
+        core::ptr::null_mut::<c_int>(),
+    );
+    let mut keycode: u32 = 0u32;
+    while (keycode as usize)
+        < (core::mem::size_of::<[SDL_Scancode; 256]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_Scancode>() as usize)
+    {
+        let scancode: SDL_Scancode = (*videodata).keyboard.key_layout[keycode as usize];
+        let x11KeyPressed: bool = keys[keycode.wrapping_div(8u32) as usize] as c_int
+            & (1i32) << keycode.wrapping_rem(8u32) != 0i32;
+        let sdlKeyPressed: bool = *keystate.offset(scancode as isize);
+        if x11KeyPressed as c_int != 0 && !sdlKeyPressed {
+            match SDL_GetKeyFromScancode_REAL(
+                scancode,
+                SDL_KMOD_NONE as SDL_Keymod,
+                false,
+            ) {
+                SDLK_LCTRL
+                | SDLK_RCTRL
+                | SDLK_LSHIFT
+                | SDLK_RSHIFT
+                | SDLK_LALT
+                | SDLK_RALT
+                | SDLK_LGUI
+                | SDLK_RGUI
+                | SDLK_MODE
+                | SDLK_LEVEL5_SHIFT => {
+                    X11_HandleModifierKeys(videodata, scancode, true);
+                    SDL_SendKeyboardKeyIgnoreModifiers(
+                        0u64,
+                        SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+                        keycode as c_int,
+                        scancode,
+                        true,
+                    );
+                }
+                _ => {}
+            }
+        } else if !x11KeyPressed && sdlKeyPressed as c_int != 0 {
+            X11_HandleModifierKeys(videodata, scancode, false);
+            SDL_SendKeyboardKeyIgnoreModifiers(
+                0u64,
+                SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+                keycode as c_int,
+                scancode,
+                false,
+            );
+        }
+        keycode = keycode.wrapping_add(1);
+    }
+    X11_UpdateSystemKeyModifiers(videodata);
+    X11_ReconcileModifiers(videodata, true);
+}
+unsafe extern "C" fn X11_DispatchFocusIn(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_WindowData data,
+) {
+    SDL_SetKeyboardFocus((*data).window);
+    X11_ReconcileKeyboardState(_this);
+    if !(*data).ic.is_null() {
+        X11_XSetICFocus.unwrap_or_else(|| abort_process())((*data).ic);
+    }
+    if (*data).flashing_window {
+        X11_FlashWindow(_this, (*data).window, SDL_FLASH_CANCEL);
+    }
+}
+unsafe extern "C" fn X11_DispatchFocusOut(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_WindowData data,
+) {
+    if (*data).window == SDL_GetKeyboardFocus_REAL() {
+        SDL_SetKeyboardFocus(core::ptr::null_mut::<SDL_Window>());
+    }
+    if !(*data).ic.is_null() {
+        X11_XUnsetICFocus.unwrap_or_else(|| abort_process())((*data).ic);
+    }
+}
+unsafe extern "C" fn X11_DispatchMapNotify(mut *mut SDL_WindowData data) {
+    let window: *mut SDL_Window = (*data).window;
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_SHOWN, 0i32, 0i32);
+    (*data).was_shown = true;
+    if (*window).flags & 0x40 as SDL_WindowFlags != 0 {
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESTORED, 0i32, 0i32);
+        SDL_SendWindowEvent((*data).window, SDL_EVENT_WINDOW_EXPOSED, 0i32, 0i32);
+    }
+    if (*window).flags & 0x200 as SDL_WindowFlags != 0 {
+        SDL_UpdateWindowGrab(window);
+    }
+}
+unsafe extern "C" fn X11_DispatchUnmapNotify(*mut SDL_WindowData data) {
+    let window: *mut SDL_Window = (*data).window;
+    if !(*window).is_hiding {
+        SDL_SendWindowEvent((*data).window, SDL_EVENT_WINDOW_MINIMIZED, 0i32, 0i32);
+        SDL_SendWindowEvent((*data).window, SDL_EVENT_WINDOW_OCCLUDED, 0i32, 0i32);
+    } else {
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_HIDDEN, 0i32, 0i32);
+    };
+}
+unsafe extern "C" fn DispatchWindowMove(
+    *mut SDL_VideoDevice _this,
+    mut *const SDL_WindowData data,
+    *const SDL_Point point,
+) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let mut window: *mut SDL_Window = (*data).window;
+    let display: *mut Display = (*videodata).display;
+    let mut evt: XEvent = _XEvent { r#type: 0 };
+    X11_XUngrabPointer.unwrap_or_else(|| abort_process())(display, 0 as Time);
+    X11_XFlush.unwrap_or_else(|| abort_process())(display);
+    evt.xclient.r#type = ClientMessage;
+    evt.xclient.window = (*data).xwindow;
+    evt.xclient.message_type = (*videodata).atoms._NET_WM_MOVERESIZE;
+    evt.xclient.format = 32i32;
+    evt.xclient.data.l[0i32 as usize] = ((*window).x as usize)
+        .wrapping_add((*point).x as usize) as c_long;
+    evt.xclient.data.l[1i32 as usize] = ((*window).y as usize)
+        .wrapping_add((*point).y as usize) as c_long;
+    evt.xclient.data.l[2i32 as usize] = _NET_WM_MOVERESIZE_MOVE as c_long;
+    evt.xclient.data.l[3i32 as usize] = Button1 as c_long;
+    evt.xclient.data.l[4i32 as usize] = 0i64;
+    X11_XSendEvent
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*(*(display as _XPrivDisplay))
+            .screens
+            .offset((*(display as _XPrivDisplay)).default_screen as isize))
+            .root,
+        False,
+        SubstructureRedirectMask | SubstructureNotifyMask,
+        &raw mut evt,
+    );
+    X11_XSync.unwrap_or_else(|| abort_process())(display, 0i32);
+}
+unsafe extern "C" fn ScheduleWindowMove(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_WindowData data,
+    *const SDL_Point point,
+) {
+    (*data).pending_move = true;
+    (*data).pending_move_point = *point;
+}
+unsafe extern "C" fn InitiateWindowResize(
+    *mut SDL_VideoDevice _this,
+    mut *const SDL_WindowData data,
+    *const SDL_Point point,
+    c_int direction,
+) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let mut window: *mut SDL_Window = (*data).window;
+    let display: *mut Display = (*videodata).display;
+    let mut evt: XEvent = _XEvent { r#type: 0 };
+    if direction < _NET_WM_MOVERESIZE_SIZE_TOPLEFT
+        || direction > _NET_WM_MOVERESIZE_SIZE_LEFT
+    {
+        return;
+    }
+    X11_XUngrabPointer.unwrap_or_else(|| abort_process())(display, 0 as Time);
+    X11_XFlush.unwrap_or_else(|| abort_process())(display);
+    evt.xclient.r#type = ClientMessage;
+    evt.xclient.window = (*data).xwindow;
+    evt.xclient.message_type = (*videodata).atoms._NET_WM_MOVERESIZE;
+    evt.xclient.format = 32i32;
+    evt.xclient.data.l[0i32 as usize] = ((*window).x as usize)
+        .wrapping_add((*point).x as usize) as c_long;
+    evt.xclient.data.l[1i32 as usize] = ((*window).y as usize)
+        .wrapping_add((*point).y as usize) as c_long;
+    evt.xclient.data.l[2i32 as usize] = direction as c_long;
+    evt.xclient.data.l[3i32 as usize] = Button1 as c_long;
+    evt.xclient.data.l[4i32 as usize] = 0i64;
+    X11_XSendEvent
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*(*(display as _XPrivDisplay))
+            .screens
+            .offset((*(display as _XPrivDisplay)).default_screen as isize))
+            .root,
+        False,
+        SubstructureRedirectMask | SubstructureNotifyMask,
+        &raw mut evt,
+    );
+    X11_XSync.unwrap_or_else(|| abort_process())(display, 0i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_ProcessHitTest(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_WindowData data,
+    c_float x,
+    c_float y,
+    bool force_new_result,
+) -> bool {
+    let window: *mut SDL_Window = (*data).window;
+    if is_none((*window).hit_test) {
+        return false;
+    }
+    let point: SDL_Point = SDL_Point {
+        x: x as c_int,
+        y: y as c_int,
+    };
+    let rc: SDL_HitTestResult = (*window)
+        .hit_test
+        .unwrap_or_else(|| abort_process())(
+        window,
+        &raw const point,
+        (*window).hit_test_data,
+    );
+    if !force_new_result && rc as c_uint == (*data).hit_test_result as c_uint {
+        return true;
+    }
+    X11_SetHitTestCursor(rc);
+    (*data).hit_test_result = rc;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_TriggerHitTestAction(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_WindowData data,
+    c_float x,
+    c_float y,
+) -> bool {
+    let window: *mut SDL_Window = (*data).window;
+    if is_some((*window).hit_test) {
+        let point: SDL_Point = SDL_Point {
+            x: x as c_int,
+            y: y as c_int,
+        };
+        static mut directions: [c_int; 8] = [
+            _NET_WM_MOVERESIZE_SIZE_TOPLEFT,
+            _NET_WM_MOVERESIZE_SIZE_TOP,
+            _NET_WM_MOVERESIZE_SIZE_TOPRIGHT,
+            _NET_WM_MOVERESIZE_SIZE_RIGHT,
+            _NET_WM_MOVERESIZE_SIZE_BOTTOMRIGHT,
+            _NET_WM_MOVERESIZE_SIZE_BOTTOM,
+            _NET_WM_MOVERESIZE_SIZE_BOTTOMLEFT,
+            _NET_WM_MOVERESIZE_SIZE_LEFT,
+        ];
+        match (*data).hit_test_result as c_uint {
+            1 => {
+                if (*(*data).window).flags & 0x200 as SDL_WindowFlags != 0 {
+                    DispatchWindowMove(_this, data, &raw const point);
+                } else {
+                    ScheduleWindowMove(_this, data, &raw const point);
+                }
+                return true;
+            }
+            2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => {
+                InitiateWindowResize(
+                    _this,
+                    data,
+                    &raw const point,
+                    directions[((*data).hit_test_result as c_uint)
+                        .wrapping_sub(SDL_HITTEST_RESIZE_TOPLEFT as c_int as c_uint)
+                        as usize],
+                );
+                return true;
+            }
+            _ => return false,
+        }
+    }
+    return false;
+}
+unsafe extern "C" fn X11_UpdateUserTime(mut *mut SDL_WindowData data, c_ulong latest) {
+    if latest != 0 && latest != (*data).user_time {
+        let videodata: *mut SDL_VideoData = (*data).videodata as *mut SDL_VideoData;
+        let display: *mut Display = (*videodata).display;
+        X11_XChangeProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).xwindow,
+            (*videodata).atoms._NET_WM_USER_TIME,
+            XA_CARDINAL,
+            32i32,
+            PropModeReplace,
+            &raw const latest as *const c_uchar,
+            1i32,
+        );
+        (*data).user_time = latest;
+    }
+}
+unsafe extern "C" fn X11_HandleClipboardEvent(
+    *mut SDL_VideoDevice _this,
+    *const XEvent xevent,
+) {
+    let mut i: c_int = 0;
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    let display: *mut Display = (*videodata).display;
+    match (*xevent).r#type {
+        SelectionRequest => {
+            let req: *const XSelectionRequestEvent = &raw const (*xevent)
+                .xselectionrequest;
+            let mut sevent: XEvent = _XEvent { r#type: 0 };
+            let mut mime_formats: c_int = 0;
+            let mut seln_data: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+            let mut seln_length: usize = 0usize;
+            let XA_TARGETS: Atom = (*videodata).atoms.TARGETS;
+            let mut clipboard: *mut SDLX11_ClipboardData = core::ptr::null_mut::<
+                SDLX11_ClipboardData,
+            >();
+            if (*req).selection == XA_PRIMARY {
+                clipboard = &raw mut (*videodata).primary_selection;
+            } else {
+                clipboard = &raw mut (*videodata).clipboard;
+            }
+            memset(
+                &raw mut sevent as *mut c_void,
+                0i32,
+                core::mem::size_of::<XEvent>() as usize,
+            );
+            sevent.xany.r#type = SelectionNotify;
+            sevent.xselection.selection = (*req).selection;
+            sevent.xselection.target = None_0 as Atom;
+            sevent.xselection.property = None_0 as Atom;
+            sevent.xselection.requestor = (*req).requestor;
+            sevent.xselection.time = (*req).time;
+            if (*req).target == XA_TARGETS {
+                let mut supportedFormats: *mut Atom = SDL_malloc_REAL(
+                    (*clipboard)
+                        .mime_count
+                        .wrapping_add(1usize)
+                        .wrapping_mul(core::mem::size_of::<Atom>() as usize),
+                ) as *mut Atom;
+                *supportedFormats.offset(0i32 as isize) = XA_TARGETS;
+                mime_formats = 1i32;
+                i = 0i32;
+                while (i as usize) < (*clipboard).mime_count {
+                    let fresh4 = mime_formats;
+                    mime_formats = mime_formats + 1;
+                    *supportedFormats.offset(fresh4 as isize) = X11_XInternAtom
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        *(*clipboard).mime_types.offset(i as isize),
+                        False,
+                    );
+                    i += 1;
+                }
+                X11_XChangeProperty
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*req).requestor,
+                    (*req).property,
+                    XA_ATOM,
+                    32i32,
+                    PropModeReplace,
+                    supportedFormats as *mut c_uchar,
+                    mime_formats,
+                );
+                sevent.xselection.property = (*req).property;
+                sevent.xselection.target = XA_TARGETS;
+                SDL_free_REAL(supportedFormats as *mut c_void);
+            } else if is_some((*clipboard).callback) {
+                i = 0i32;
+                while (i as usize) < (*clipboard).mime_count {
+                    let mime_type: *const c_char = *(*clipboard)
+                        .mime_types
+                        .offset(i as isize);
+                    if X11_XInternAtom
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        mime_type,
+                        False,
+                    ) != (*req).target
+                    {
+                        i += 1;
+                    } else {
+                        seln_data = (*clipboard)
+                            .callback
+                            .unwrap_or_else(|| abort_process())(
+                            (*clipboard).userdata,
+                            mime_type,
+                            &raw mut seln_length,
+                        ) as *mut c_uchar;
+                        if !seln_data.is_null() {
+                            X11_XChangeProperty
+                                .unwrap_or_else(|| abort_process())(
+                                display,
+                                (*req).requestor,
+                                (*req).property,
+                                (*req).target,
+                                8i32,
+                                PropModeReplace,
+                                seln_data,
+                                seln_length as c_int,
+                            );
+                            sevent.xselection.property = (*req).property;
+                            sevent.xselection.target = (*req).target;
+                        }
+                        break;
+                    }
+                }
+            }
+            X11_XSendEvent
+                .unwrap_or_else(|| abort_process())(
+                display,
+                (*req).requestor,
+                False,
+                0i64,
+                &raw mut sevent,
+            );
+            X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+        }
+        SelectionNotify => {
+            let xsel: *const XSelectionEvent = &raw const (*xevent).xselection;
+            if (*xsel).target == (*videodata).atoms.TARGETS
+                && (*xsel).property == (*videodata).atoms.SDL_FORMATS
+            {
+                let mut atom: Atom = None_0 as Atom;
+                let mut patom: *mut Atom = core::ptr::null_mut::<Atom>();
+                let mut data: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+                let mut format_property: c_int = 0i32;
+                let mut length: c_ulong = 0u64;
+                let mut bytes_left: c_ulong = 0u64;
+                let mut j: c_int = 0;
+                X11_XGetWindowProperty
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    GetWindow(_this),
+                    (*videodata).atoms.SDL_FORMATS,
+                    0i64,
+                    200i64,
+                    0i32,
+                    XA_ATOM,
+                    &raw mut atom,
+                    &raw mut format_property,
+                    &raw mut length,
+                    &raw mut bytes_left,
+                    &raw mut data,
+                );
+                let mut allocationsize: c_int = (length as usize)
+                    .wrapping_add(1usize)
+                    .wrapping_mul(core::mem::size_of::<*mut c_char>() as usize) as c_int;
+                j = 0i32;
+                patom = data as *mut Atom;
+                while (j as c_ulong) < length {
+                    let atomStr: *mut c_char = X11_XGetAtomName
+                        .unwrap_or_else(|| abort_process())(display, *patom);
+                    allocationsize = (allocationsize as usize)
+                        .wrapping_add(SDL_strlen_REAL(atomStr).wrapping_add(1usize))
+                        as c_int;
+                    X11_XFree
+                        .unwrap_or_else(|| abort_process())(atomStr as *mut c_void);
+                    j += 1;
+                    patom = patom.offset(1);
+                }
+                let new_mime_types: *mut *mut c_char = SDL_AllocateTemporaryMemory(
+                    allocationsize as usize,
+                ) as *mut *mut c_char;
+                if !new_mime_types.is_null() {
+                    let mut strPtr: *mut c_char = new_mime_types
+                        .offset(length as isize)
+                        .offset(1i32 as isize) as *mut c_char;
+                    j = 0i32;
+                    patom = data as *mut Atom;
+                    while (j as c_ulong) < length {
+                        let atomStr_0: *mut c_char = X11_XGetAtomName
+                            .unwrap_or_else(|| abort_process())(display, *patom);
+                        let ref mut fresh5 = *new_mime_types.offset(j as isize);
+                        *fresh5 = strPtr;
+                        strPtr = stpcpy(strPtr, atomStr_0).offset(1i32 as isize);
+                        X11_XFree
+                            .unwrap_or_else(|| abort_process())(
+                            atomStr_0 as *mut c_void,
+                        );
+                        j += 1;
+                        patom = patom.offset(1);
+                    }
+                    let ref mut fresh6 = *new_mime_types.offset(length as isize);
+                    *fresh6 = core::ptr::null_mut::<c_char>();
+                    SDL_SendClipboardUpdate(false, new_mime_types, length as usize);
+                }
+                if !data.is_null() {
+                    X11_XFree
+                        .unwrap_or_else(|| abort_process())(data as *mut c_void);
+                }
+            }
+            (*videodata).selection_waiting = false;
+        }
+        SelectionClear => {
+            let XA_CLIPBOARD: Atom = (*videodata).atoms.CLIPBOARD;
+            let mut clipboard_0: *mut SDLX11_ClipboardData = core::ptr::null_mut::<
+                SDLX11_ClipboardData,
+            >();
+            if (*xevent).xselectionclear.selection == XA_PRIMARY {
+                clipboard_0 = &raw mut (*videodata).primary_selection;
+            } else if XA_CLIPBOARD != None_0 as Atom
+                && (*xevent).xselectionclear.selection == XA_CLIPBOARD
+            {
+                clipboard_0 = &raw mut (*videodata).clipboard;
+            }
+            if !clipboard_0.is_null() && is_some((*clipboard_0).callback) {
+                if (*clipboard_0).sequence != 0 {
+                    SDL_CancelClipboardData((*clipboard_0).sequence);
+                } else {
+                    SDL_free_REAL((*clipboard_0).userdata);
+                }
+                memset(
+                    clipboard_0 as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<SDLX11_ClipboardData>() as usize,
+                );
+            }
+        }
+        PropertyNotify => {
+            let name_of_atom: *mut c_char = X11_XGetAtomName
+                .unwrap_or_else(|| abort_process())(
+                display,
+                (*xevent).xproperty.atom,
+            );
+            if SDL_strncmp_REAL(
+                name_of_atom,
+                c"SDL_SELECTION".as_ptr(),
+                (core::mem::size_of::<[c_char; 14]>() as usize).wrapping_sub(1usize),
+            ) == 0i32 && (*xevent).xproperty.state == PropertyNewValue
+            {
+                (*videodata).selection_incr_waiting = false;
+            }
+            if !name_of_atom.is_null() {
+                X11_XFree
+                    .unwrap_or_else(|| abort_process())(name_of_atom as *mut c_void);
+            }
+        }
+        _ => {}
+    };
+}
+unsafe extern "C" fn isMapNotify(
+    *mut Display display,
+    *mut XEvent ev,
+    XPointer arg,
+) -> c_int {
+    let mut unmap: *mut XUnmapEvent = arg as *mut XUnmapEvent;
+    return ((*ev).r#type == MapNotify && (*ev).xmap.window == (*unmap).window
+        && (*ev).xmap.serial == (*unmap).serial) as c_int;
+}
+unsafe extern "C" fn isReparentNotify(
+    *mut Display display,
+    *mut XEvent ev,
+    XPointer arg,
+) -> c_int {
+    let mut unmap: *mut XUnmapEvent = arg as *mut XUnmapEvent;
+    return ((*ev).r#type == ReparentNotify && (*ev).xreparent.window == (*unmap).window
+        && (*ev).xreparent.serial == (*unmap).serial) as c_int;
+}
+unsafe extern "C" fn IsHighLatin1(mut *const c_char string, mut c_int length) -> bool {
+    loop {
+        let fresh0 = length;
+        length = length - 1;
+        if !(fresh0 > 0i32) {
+            break;
+        }
+        let ch: u8 = *string as u8;
+        if ch as c_int >= 0x80i32 {
+            return true;
+        }
+        string = string.offset(1);
+    }
+    return false;
+}
+unsafe extern "C" fn XLookupStringAsUTF8(
+    *mut XKeyEvent event_struct,
+    *mut c_char buffer_return,
+    c_int bytes_buffer,
+    *mut KeySym keysym_return,
+    *mut XComposeStatus status_in_out,
+) -> c_int {
+    let result: c_int = X11_XLookupString
+        .unwrap_or_else(|| abort_process())(
+        event_struct,
+        buffer_return,
+        bytes_buffer,
+        keysym_return,
+        status_in_out,
+    );
+    if IsHighLatin1(buffer_return, result) {
+        let utf8_text: *mut c_char = SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"ISO-8859-1".as_ptr(),
+            buffer_return,
+            (result + 1i32) as usize,
+        );
+        if !utf8_text.is_null() {
+            SDL_strlcpy_REAL(buffer_return, utf8_text, bytes_buffer as usize);
+            SDL_free_REAL(utf8_text as *mut c_void);
+            return SDL_strlen_REAL(buffer_return) as c_int;
+        } else {
+            return 0i32
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_FindWindow(
+    *mut SDL_VideoData videodata,
+    Window window,
+) -> *mut SDL_WindowData {
+    if !videodata.is_null() && !(*videodata).windowlist.is_null() {
+        let mut i: c_int = 0i32;
+        while i < (*videodata).numwindows {
+            if !(*(*videodata).windowlist.offset(i as isize)).is_null()
+                && (**(*videodata).windowlist.offset(i as isize)).xwindow == window
+            {
+                return *(*videodata).windowlist.offset(i as isize);
+            }
+            i += 1;
+        }
+    }
+    return core::ptr::null_mut::<SDL_WindowData>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetEventTimestamp(c_ulong time) -> int {
+    return SDL_GetTicksNS_REAL();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandleKeyEvent(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_WindowData windowdata,
+    SDL_KeyboardID keyboardID,
+    mut *mut XEvent xevent,
+) {
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    let display: *mut Display = (*videodata).display;
+    let keycode: KeyCode = (*xevent).xkey.keycode as KeyCode;
+    let mut keysym: KeySym = NoSymbol as KeySym;
+    let mut text_length: c_int = 0i32;
+    let mut text: [c_char; 64] = [0; 64];
+    let mut status: c_int = 0i32;
+    let mut handled_by_ime: bool = false;
+    let pressed: bool = (*xevent).r#type == KeyPress;
+    let scancode: SDL_Scancode = (*videodata).keyboard.key_layout[keycode as usize];
+    let timestamp: int = X11_GetEventTimestamp((*xevent).xkey.time as c_ulong);
+    text[0i32 as usize] = '\0' as i32 as c_char;
+    if !(*videodata).keyboard.xkb_enabled {
+        (*videodata).keyboard.pressed_modifiers = ((*xevent).xkey.state
+            & (ShiftMask | ControlMask | Mod1Mask | Mod3Mask | Mod4Mask | Mod5Mask)
+                as c_uint) as u32;
+        (*videodata).keyboard.locked_modifiers = (*xevent).xkey.state as u32
+            & (LockMask as u32 | (*videodata).keyboard.numlock_mask
+                | (*videodata).keyboard.scrolllock_mask);
+    }
+    if SDL_TextInputActive_REAL((*windowdata).window) {
+        if X11_XFilterEvent
+            .unwrap_or_else(|| abort_process())(xevent, None_0 as Window) != 0
+        {
+            handled_by_ime = true;
+        }
+        if !handled_by_ime {
+            if !(*windowdata).ic.is_null() && (*xevent).r#type == KeyPress {
+                text_length = X11_Xutf8LookupString
+                    .unwrap_or_else(|| abort_process())(
+                    (*windowdata).ic,
+                    &raw mut (*xevent).xkey,
+                    &raw mut text as *mut c_char,
+                    (core::mem::size_of::<[c_char; 64]>() as usize).wrapping_sub(1usize)
+                        as c_int,
+                    &raw mut keysym,
+                    &raw mut status,
+                );
+            } else {
+                text_length = XLookupStringAsUTF8(
+                    &raw mut (*xevent).xkey,
+                    &raw mut text as *mut c_char,
+                    (core::mem::size_of::<[c_char; 64]>() as usize).wrapping_sub(1usize)
+                        as c_int,
+                    &raw mut keysym,
+                    core::ptr::null_mut::<XComposeStatus>(),
+                );
+            }
+        }
+    }
+    if !handled_by_ime {
+        if pressed {
+            X11_HandleModifierKeys(videodata, scancode, true);
+            SDL_SendKeyboardKeyIgnoreModifiers(
+                timestamp,
+                keyboardID,
+                keycode as c_int,
+                scancode,
+                true,
+            );
+            if *(&raw mut text as *mut c_char) as c_int != 0
+                && SDL_GetModState_REAL() as c_uint & (SDL_KMOD_CTRL | SDL_KMOD_ALT) == 0
+            {
+                text[text_length as usize] = '\0' as i32 as c_char;
+                X11_ClearComposition(windowdata);
+                SDL_SendKeyboardText(&raw mut text as *mut c_char);
+            }
+        } else {
+            if X11_KeyRepeat(display, xevent) {
+                return;
+            }
+            X11_HandleModifierKeys(videodata, scancode, false);
+            SDL_SendKeyboardKeyIgnoreModifiers(
+                timestamp,
+                keyboardID,
+                keycode as c_int,
+                scancode,
+                false,
+            );
+        }
+    }
+    if pressed {
+        X11_UpdateUserTime(windowdata, (*xevent).xkey.time as c_ulong);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandleButtonPress(
+    *mut SDL_VideoDevice _this,
+    mut *mut SDL_WindowData windowdata,
+    SDL_MouseID mouseID,
+    mut c_int button,
+    c_float x,
+    c_float y,
+    c_ulong time,
+    c_ulong serial,
+) {
+    let window: *mut SDL_Window = (*windowdata).window;
+    let mut xticks: c_int = 0i32;
+    let mut yticks: c_int = 0i32;
+    let timestamp: int = X11_GetEventTimestamp(time);
+    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+    if !(*mouse).relative_mode && (x != (*mouse).x || y != (*mouse).y) {
+        X11_ProcessHitTest(_this, windowdata, x, y, false);
+        SDL_SendMouseMotion(timestamp, window, mouseID, false, x, y);
+    }
+    if X11_IsWheelEvent(button, &raw mut xticks, &raw mut yticks) {
+        SDL_SendMouseWheel(
+            timestamp,
+            window,
+            mouseID,
+            -xticks as c_float,
+            yticks as c_float,
+            SDL_MOUSEWHEEL_NORMAL,
+        );
+    } else {
+        if button > 7i32 {
+            button -= 8i32 - SDL_BUTTON_X1;
+        }
+        if button == Button1 {
+            if X11_TriggerHitTestAction(_this, windowdata, x, y) {
+                SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_HIT_TEST, 0i32, 0i32);
+                return;
+            }
+        }
+        if (*windowdata).last_focus_event_time != 0 {
+            let X11_FOCUS_CLICK_TIMEOUT: c_int = 10i32;
+            if SDL_GetTicks_REAL()
+                < (*windowdata)
+                    .last_focus_event_time
+                    .wrapping_add(X11_FOCUS_CLICK_TIMEOUT as int)
+            {
+                if !SDL_GetHintBoolean_REAL(
+                    SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH.as_ptr(),
+                    false,
+                ) {
+                    (*windowdata).ignore_button_press_serial = serial;
+                }
+            }
+            (*windowdata).last_focus_event_time = 0u64;
+        }
+        if serial != (*windowdata).ignore_button_press_serial {
+            SDL_SendMouseButton(timestamp, window, mouseID, button as u8, true);
+        }
+    }
+    X11_UpdateUserTime(windowdata, time);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandleButtonRelease(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_WindowData windowdata,
+    SDL_MouseID mouseID,
+    mut c_int button,
+    c_ulong time,
+) {
+    let window: *mut SDL_Window = (*windowdata).window;
+    let mut xticks: c_int = 0i32;
+    let mut yticks: c_int = 0i32;
+    let timestamp: int = X11_GetEventTimestamp(time);
+    if !X11_IsWheelEvent(button, &raw mut xticks, &raw mut yticks) {
+        if button > 7i32 {
+            button -= 8i32 - SDL_BUTTON_X1;
+        }
+        SDL_SendMouseButton(timestamp, window, mouseID, button as u8, false);
+        if (*(*window).internal).pending_grab {
+            X11_SetWindowMouseGrab(_this, window, true);
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetBorderValues(mut *mut SDL_WindowData data) {
+    let videodata: *mut SDL_VideoData = (*data).videodata as *mut SDL_VideoData;
+    let display: *mut Display = (*videodata).display;
+    let mut r#type: Atom = 0;
+    let mut format: c_int = 0;
+    let mut nitems: c_ulong = 0;
+    let mut bytes_after: c_ulong = 0;
+    let mut property: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+    if (*(*data).window).flags & 0x10 as SDL_WindowFlags == 0 {
+        if X11_XGetWindowProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).xwindow,
+            (*videodata).atoms._NET_FRAME_EXTENTS,
+            0i64,
+            16i64,
+            0i32,
+            XA_CARDINAL,
+            &raw mut r#type,
+            &raw mut format,
+            &raw mut nitems,
+            &raw mut bytes_after,
+            &raw mut property,
+        ) == Success
+        {
+            if r#type != None_0 as Atom && nitems == 4u64 {
+                (*data).border_left = *(property as *mut c_long).offset(0i32 as isize)
+                    as c_int;
+                (*data).border_right = *(property as *mut c_long).offset(1i32 as isize)
+                    as c_int;
+                (*data).border_top = *(property as *mut c_long).offset(2i32 as isize)
+                    as c_int;
+                (*data).border_bottom = *(property as *mut c_long).offset(3i32 as isize)
+                    as c_int;
+            }
+            X11_XFree.unwrap_or_else(|| abort_process())(property as *mut c_void);
+        }
+    } else {
+        (*data).border_bottom = 0i32;
+        (*data).border_right = (*data).border_bottom;
+        (*data).border_top = (*data).border_right;
+        (*data).border_left = (*data).border_top;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_EmitConfigureNotifyEvents(
+    mut *mut SDL_WindowData data,
+    *mut XConfigureEvent xevent,
+) {
+    if (*data).size_move_event_flags as int == 0 {
+        let mut x: c_int = (*xevent).x;
+        let mut y: c_int = (*xevent).y;
+        if (*xevent).x != (*data).last_xconfigure.x
+            || (*xevent).y != (*data).last_xconfigure.y
+        {
+            (*data).pending_operation = core::mem::transmute::<
+                c_uint,
+                SDL_WindowData_PendingOperation,
+            >(
+                (*data).pending_operation as c_uint
+                    & !(X11_PENDING_OP_MOVE as c_int) as c_uint,
+            );
+        }
+        SDL_GlobalToRelativeForWindow((*data).window, x, y, &raw mut x, &raw mut y);
+        SDL_SendWindowEvent((*data).window, SDL_EVENT_WINDOW_MOVED, x, y);
+        let mut w: *mut SDL_Window = (*(*data).window).first_child;
+        while !w.is_null() {
+            if (*w).flags & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+                != 0 as SDL_WindowFlags && (*w).flags & 0x8 as SDL_WindowFlags == 0
+            {
+                X11_UpdateWindowPosition(w, true);
+            }
+            w = (*w).next_sibling;
+        }
+        if (*xevent).width != (*data).last_xconfigure.width
+            || (*xevent).height != (*data).last_xconfigure.height
+        {
+            (*data).pending_operation = core::mem::transmute::<
+                c_uint,
+                SDL_WindowData_PendingOperation,
+            >(
+                (*data).pending_operation as c_uint
+                    & !(X11_PENDING_OP_RESIZE as c_int) as c_uint,
+            );
+        }
+        SDL_SendWindowEvent(
+            (*data).window,
+            SDL_EVENT_WINDOW_RESIZED,
+            (*xevent).width,
+            (*xevent).height,
+        );
+    }
+    memcpy(
+        &raw mut (*data).last_xconfigure as *mut c_void,
+        xevent as *const c_void,
+        core::mem::size_of::<XConfigureEvent>() as usize,
+    );
+}
+unsafe extern "C" fn X11_DispatchEvent(
+    *mut SDL_VideoDevice _this,
+    mut *mut XEvent xevent,
+) {
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    let mut display: *mut Display = core::ptr::null_mut::<Display>();
+    let mut data: *mut SDL_WindowData = core::ptr::null_mut::<SDL_WindowData>();
+    let mut m: XClientMessageEvent = XClientMessageEvent {
+        r#type: 0,
+        serial: 0,
+        send_event: 0,
+        display: core::ptr::null_mut::<Display>(),
+        window: 0,
+        message_type: 0,
+        format: 0,
+        data: XClientMessageEvent_Data {
+            b: [0; 20],
+        },
+    };
+    let mut i: c_int = 0;
+    display = (*videodata).display;
+    if (*xevent).r#type != KeyPress && (*xevent).r#type != KeyRelease {
+        if X11_XFilterEvent
+            .unwrap_or_else(|| abort_process())(xevent, None_0 as Window) != 0
+        {
+            return;
+        }
+    }
+    if (*xevent).r#type == GenericEvent {
+        X11_HandleGenericEvent(_this, xevent);
+        return;
+    }
+    if is_some({ g_X11EventHook }) {
+        if !g_X11EventHook
+            .unwrap_or_else(|| abort_process())(
+            g_X11EventHookData,
+            xevent as *mut XEvent,
+        )
+        {
+            return;
+        }
+    }
+    if (*videodata).xrandr_event_base != 0
+        && (*xevent).r#type == (*videodata).xrandr_event_base + RRNotify
+    {
+        X11_HandleXRandREvent(_this, xevent);
+    }
+    if SDL_X11_HAVE_XFIXES != 0
+        && (*xevent).r#type == X11_GetXFixesSelectionNotifyEvent()
+    {
+        let ev: *mut XFixesSelectionNotifyEvent = xevent
+            as *mut XFixesSelectionNotifyEvent;
+        if (*ev).subtype == XFixesSetSelectionOwnerNotify {
+            if (*ev).selection != (*videodata).atoms.CLIPBOARD {
+                return;
+            }
+            if X11_XGetSelectionOwner
+                .unwrap_or_else(|| abort_process())(display, (*ev).selection)
+                == (*videodata).clipboard_window
+            {
+                return;
+            }
+            X11_XConvertSelection
+                .unwrap_or_else(|| abort_process())(
+                display,
+                (*videodata).atoms.CLIPBOARD,
+                (*videodata).atoms.TARGETS,
+                (*videodata).atoms.SDL_FORMATS,
+                GetWindow(_this),
+                CurrentTime as Time,
+            );
+        }
+        return;
+    }
+    if (*videodata).clipboard_window != None_0 as Window
+        && (*videodata).clipboard_window == (*xevent).xany.window
+    {
+        X11_HandleClipboardEvent(_this, xevent);
+        return;
+    }
+    X11_HandleXsettingsEvent(_this, xevent);
+    data = X11_FindWindow(videodata, (*xevent).xany.window);
+    if data.is_null() {
+        if (*videodata).keyboard.xkb_enabled as c_int != 0
+            && (*xevent).r#type == (*videodata).keyboard.c2rust_unnamed.xkb.event
+        {
+            let mut xkbevent: *mut XkbEvent = xevent as *mut XkbEvent;
+            match (*xkbevent).any.xkb_type {
+                XkbStateNotify => {
+                    if (*xkbevent).state.changed as c_long & XkbGroupStateMask != 0
+                        && (*xkbevent).state.group as u32
+                            != (*videodata).keyboard.c2rust_unnamed.xkb.current_group
+                    {
+                        (*videodata).keyboard.c2rust_unnamed.xkb.current_group = (*xkbevent)
+                            .state
+                            .group as u32;
+                        SDL_SetKeymap(
+                            (*videodata)
+                                .keyboard
+                                .c2rust_unnamed
+                                .xkb
+                                .keymaps[(*videodata)
+                                .keyboard
+                                .c2rust_unnamed
+                                .xkb
+                                .current_group as usize],
+                            true,
+                        );
+                    }
+                    if (*xkbevent).state.changed as c_long & XkbModifierStateMask != 0 {
+                        (*videodata).keyboard.pressed_modifiers = (*xkbevent)
+                            .state
+                            .base_mods as u32;
+                        (*videodata).keyboard.locked_modifiers = ((*xkbevent)
+                            .state
+                            .latched_mods | (*xkbevent).state.locked_mods) as u32;
+                        X11_ReconcileModifiers(videodata, false);
+                    }
+                }
+                XkbMapNotify | XkbNewKeyboardNotify => {
+                    X11_XkbRefreshKeyboardMapping
+                        .unwrap_or_else(|| abort_process())(
+                        &raw mut (*xkbevent).map,
+                    );
+                    if (*xkbevent).any.serial
+                        != (*videodata).keyboard.c2rust_unnamed.xkb.last_map_serial
+                    {
+                        (*videodata).keyboard.c2rust_unnamed.xkb.last_map_serial = (*xkbevent)
+                            .any
+                            .serial;
+                        X11_UpdateKeymap(_this, true);
+                    }
+                }
+                _ => {}
+            }
+        } else if (*xevent).r#type == KeymapNotify {
+            if !SDL_GetKeyboardFocus_REAL().is_null() {
+                if !(*videodata).keyboard.xkb_enabled {
+                    X11_UpdateKeymap(_this, true);
+                }
+                X11_ReconcileKeyboardState(_this);
+            }
+        } else if (*xevent).r#type == MappingNotify {
+            let request: c_int = (*xevent).xmapping.request;
+            if request == MappingPointer {
+                X11_Xinput2UpdatePointerMapping(_this);
+            } else if !(*videodata).keyboard.xkb_enabled {
+                if request == MappingKeyboard || request == MappingModifier {
+                    X11_XRefreshKeyboardMapping
+                        .unwrap_or_else(|| abort_process())(
+                        &raw mut (*xevent).xmapping,
+                    );
+                }
+                X11_UpdateKeymap(_this, true);
+            }
+        } else if (*xevent).r#type == PropertyNotify && !videodata.is_null() {
+            let name_of_atom: *mut c_char = X11_XGetAtomName
+                .unwrap_or_else(|| abort_process())(
+                display,
+                (*xevent).xproperty.atom,
+            );
+            if !name_of_atom.is_null() {
+                if SDL_startswith(name_of_atom, c"_ICC_PROFILE".as_ptr()) {
+                    let mut attrib: XWindowAttributes = XWindowAttributes {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 0,
+                        border_width: 0,
+                        depth: 0,
+                        visual: core::ptr::null_mut::<Visual>(),
+                        root: 0,
+                        class: 0,
+                        bit_gravity: 0,
+                        win_gravity: 0,
+                        backing_store: 0,
+                        backing_planes: 0,
+                        backing_pixel: 0,
+                        save_under: 0,
+                        colormap: 0,
+                        map_installed: 0,
+                        map_state: 0,
+                        all_event_masks: 0,
+                        your_event_mask: 0,
+                        do_not_propagate_mask: 0,
+                        override_redirect: 0,
+                        screen: core::ptr::null_mut::<Screen>(),
+                    };
+                    let mut screennum: c_int = 0;
+                    i = 0i32;
+                    while i < (*videodata).numwindows {
+                        if !(*(*videodata).windowlist.offset(i as isize)).is_null() {
+                            data = *(*videodata).windowlist.offset(i as isize);
+                            X11_XGetWindowAttributes
+                                .unwrap_or_else(|| abort_process())(
+                                display,
+                                (*data).xwindow,
+                                &raw mut attrib,
+                            );
+                            screennum = X11_XScreenNumberOfScreen
+                                .unwrap_or_else(|| abort_process())(attrib.screen);
+                            if screennum == 0i32
+                                && SDL_strcmp_REAL(name_of_atom, c"_ICC_PROFILE".as_ptr())
+                                    == 0i32
+                            {
+                                SDL_SendWindowEvent(
+                                    (*data).window,
+                                    SDL_EVENT_WINDOW_ICCPROF_CHANGED,
+                                    0i32,
+                                    0i32,
+                                );
+                            } else if SDL_strncmp_REAL(
+                                name_of_atom,
+                                c"_ICC_PROFILE_".as_ptr(),
+                                (core::mem::size_of::<[c_char; 14]>() as usize)
+                                    .wrapping_sub(1usize),
+                            ) == 0i32
+                                && SDL_strlen_REAL(name_of_atom)
+                                    > (core::mem::size_of::<[c_char; 14]>() as usize)
+                                        .wrapping_sub(1usize)
+                            {
+                                let iccscreennum: c_int = SDL_atoi_REAL(
+                                    name_of_atom
+                                        .offset(
+                                            (core::mem::size_of::<[c_char; 14]>() as usize)
+                                                .wrapping_sub(1usize) as isize,
+                                        ) as *mut c_char,
+                                );
+                                if screennum == iccscreennum {
+                                    SDL_SendWindowEvent(
+                                        (*data).window,
+                                        SDL_EVENT_WINDOW_ICCPROF_CHANGED,
+                                        0i32,
+                                        0i32,
+                                    );
+                                }
+                            }
+                        }
+                        i += 1;
+                    }
+                } else if SDL_strcmp_REAL(name_of_atom, c"_NET_WORKAREA".as_ptr())
+                    == 0i32
+                {
+                    i = 0i32;
+                    while i < (*_this).num_displays {
+                        SDL_SendDisplayEvent(
+                            *(*_this).displays.offset(i as isize),
+                            SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED,
+                            0i32,
+                            0i32,
+                        );
+                        i += 1;
+                    }
+                }
+                X11_XFree
+                    .unwrap_or_else(|| abort_process())(name_of_atom as *mut c_void);
+            }
+        }
+        return;
+    }
+    match (*xevent).r#type {
+        EnterNotify => {
+            let mut mouse: *mut SDL_Mouse = SDL_GetMouse();
+            SDL_SetMouseFocus((*data).window);
+            (*mouse).last_x = (*xevent).xcrossing.x as c_float;
+            (*mouse).last_y = (*xevent).xcrossing.y as c_float;
+            let mut windowdata: *mut SDL_WindowData = (*(*data).window).internal;
+            if (*data).pointer_barrier_active as c_int == true_0
+                && (*(*windowdata).window).flags & 0x200 as SDL_WindowFlags != 0
+            {
+                X11_ConfineCursorWithFlags(
+                    _this,
+                    (*windowdata).window,
+                    &raw mut (*windowdata).barrier_rect,
+                    X11_BARRIER_HANDLED_BY_EVENT,
+                );
+            }
+            if !(*mouse).relative_mode {
+                SDL_SendMouseMotion(
+                    0u64,
+                    (*data).window,
+                    SDL_GLOBAL_MOUSE_ID as SDL_MouseID,
+                    false,
+                    (*xevent).xcrossing.x as c_float,
+                    (*xevent).xcrossing.y as c_float,
+                );
+            }
+            if (*(*data).window).flags & 0x4000 as SDL_WindowFlags == 0 {
+                SDL_UpdateWindowGrab((*data).window);
+            }
+            X11_ProcessHitTest(_this, data, (*mouse).last_x, (*mouse).last_y, true);
+        }
+        LeaveNotify => {
+            if !(*SDL_GetMouse()).relative_mode {
+                SDL_SendMouseMotion(
+                    0u64,
+                    (*data).window,
+                    SDL_GLOBAL_MOUSE_ID as SDL_MouseID,
+                    false,
+                    (*xevent).xcrossing.x as c_float,
+                    (*xevent).xcrossing.y as c_float,
+                );
+            }
+            if (*xevent).xcrossing.mode != NotifyGrab
+                && (*xevent).xcrossing.mode != NotifyUngrab
+                && (*xevent).xcrossing.detail != NotifyInferior
+            {
+                if (*(*data).window).flags & 0x1 as SDL_WindowFlags == 0 {
+                    X11_SetWindowKeyboardGrab(_this, (*data).window, false);
+                }
+                SDL_SetMouseFocus(core::ptr::null_mut::<SDL_Window>());
+            }
+        }
+        FocusIn => {
+            if !((*xevent).xfocus.mode == NotifyGrab
+                || (*xevent).xfocus.mode == NotifyUngrab)
+            {
+                if !((*xevent).xfocus.detail == NotifyInferior
+                    || (*xevent).xfocus.detail == NotifyPointer)
+                {
+                    if (*videodata).last_mode_change_deadline == 0 {
+                        (*data).pending_focus = PENDING_FOCUS_NONE;
+                        (*data).pending_focus_time = 0u64;
+                        X11_DispatchFocusIn(_this, data);
+                    } else {
+                        (*data).pending_focus = PENDING_FOCUS_IN;
+                        (*data).pending_focus_time = SDL_GetTicks_REAL()
+                            .wrapping_add(PENDING_FOCUS_TIME as int);
+                    }
+                    (*data).last_focus_event_time = SDL_GetTicks_REAL();
+                }
+            }
+        }
+        FocusOut => {
+            if !((*xevent).xfocus.mode == NotifyGrab
+                || (*xevent).xfocus.mode == NotifyUngrab)
+            {
+                if !((*xevent).xfocus.detail == NotifyInferior
+                    || (*xevent).xfocus.detail == NotifyPointer)
+                {
+                    if (*videodata).last_mode_change_deadline == 0 {
+                        (*data).pending_focus = PENDING_FOCUS_NONE;
+                        (*data).pending_focus_time = 0u64;
+                        X11_DispatchFocusOut(_this, data);
+                    } else {
+                        (*data).pending_focus = PENDING_FOCUS_OUT;
+                        (*data).pending_focus_time = SDL_GetTicks_REAL()
+                            .wrapping_add(PENDING_FOCUS_TIME as int);
+                    }
+                    if (*data).pointer_barrier_active as c_int == true_0 {
+                        X11_ConfineCursorWithFlags(
+                            _this,
+                            (*data).window,
+                            core::ptr::null::<SDL_Rect>(),
+                            X11_BARRIER_HANDLED_BY_EVENT,
+                        );
+                    }
+                }
+            }
+        }
+        UnmapNotify => {
+            let mut ev_0: XEvent = _XEvent { r#type: 0 };
+            if X11_XCheckIfEvent
+                .unwrap_or_else(|| abort_process())(
+                display,
+                &raw mut ev_0,
+                some(
+                    isReparentNotify
+                        as unsafe extern "C" fn(
+                            *mut Display,
+                            *mut XEvent,
+                            XPointer,
+                        ) -> c_int,
+                ),
+                &raw mut (*xevent).xunmap as XPointer,
+            ) != 0
+            {
+                X11_XCheckIfEvent
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    &raw mut ev_0,
+                    some(
+                        isMapNotify
+                            as unsafe extern "C" fn(
+                                *mut Display,
+                                *mut XEvent,
+                                XPointer,
+                            ) -> c_int,
+                    ),
+                    &raw mut (*xevent).xunmap as XPointer,
+                );
+            } else {
+                X11_DispatchUnmapNotify(data);
+            }
+            if (*data).pointer_barrier_active as c_int == true_0 {
+                X11_ConfineCursorWithFlags(
+                    _this,
+                    (*data).window,
+                    core::ptr::null::<SDL_Rect>(),
+                    X11_BARRIER_HANDLED_BY_EVENT,
+                );
+            }
+        }
+        MapNotify => {
+            X11_DispatchMapNotify(data);
+            if (*data).pointer_barrier_active as c_int == true_0 {
+                X11_ConfineCursorWithFlags(
+                    _this,
+                    (*data).window,
+                    &raw mut (*data).barrier_rect,
+                    X11_BARRIER_HANDLED_BY_EVENT,
+                );
+            }
+        }
+        ConfigureNotify => {
+            if (*xevent).xconfigure.send_event == 0 {
+                let mut NumChildren: c_uint = 0;
+                let mut ChildReturn: Window = 0;
+                let mut Root: Window = 0;
+                let mut Parent: Window = 0;
+                let mut Children: *mut Window = core::ptr::null_mut::<Window>();
+                X11_XQueryTree
+                    .unwrap_or_else(|| abort_process())(
+                    (*(*data).videodata).display,
+                    (*xevent).xconfigure.window,
+                    &raw mut Root,
+                    &raw mut Parent,
+                    &raw mut Children,
+                    &raw mut NumChildren,
+                );
+                X11_XTranslateCoordinates
+                    .unwrap_or_else(|| abort_process())(
+                    (*xevent).xconfigure.display,
+                    Parent,
+                    (*(*((*xevent).xconfigure.display as _XPrivDisplay))
+                        .screens
+                        .offset(
+                            (*((*xevent).xconfigure.display as _XPrivDisplay))
+                                .default_screen as isize,
+                        ))
+                        .root,
+                    (*xevent).xconfigure.x,
+                    (*xevent).xconfigure.y,
+                    &raw mut (*xevent).xconfigure.x,
+                    &raw mut (*xevent).xconfigure.y,
+                    &raw mut ChildReturn,
+                );
+            }
+            let changed: SDL_WindowFlags = X11_GetNetWMState(
+                _this,
+                (*data).window,
+                (*xevent).xproperty.window,
+            ) as SDL_WindowFlags ^ (*(*data).window).flags;
+            if changed & (0x1 as SDL_WindowFlags | 0x80 as SDL_WindowFlags) != 0 {
+                memcpy(
+                    &raw mut (*data).pending_xconfigure as *mut c_void,
+                    &raw mut (*xevent).xconfigure as *const c_void,
+                    core::mem::size_of::<XConfigureEvent>() as usize,
+                );
+                (*data).emit_size_move_after_property_notify = true;
+            }
+            if !(*data).emit_size_move_after_property_notify {
+                X11_EmitConfigureNotifyEvents(data, &raw mut (*xevent).xconfigure);
+            }
+            X11_HandleConfigure((*data).window, &raw mut (*xevent).xconfigure);
+        }
+        ClientMessage => {
+            static mut xdnd_version: c_int = 0i32;
+            if (*xevent).xclient.message_type == (*videodata).atoms.XdndEnter {
+                let use_list: bool = (*xevent).xclient.data.l[1i32 as usize] & 1i64 != 0;
+                (*data).xdnd_source = (*xevent).xclient.data.l[0i32 as usize] as Window;
+                xdnd_version = ((*xevent).xclient.data.l[1i32 as usize] >> 24i32)
+                    as c_int;
+                if use_list {
+                    let mut p: SDL_x11Prop = SDL_x11Prop {
+                        data: core::ptr::null_mut::<c_uchar>(),
+                        format: 0,
+                        count: 0,
+                        r#type: 0,
+                    };
+                    X11_ReadProperty(
+                        &raw mut p,
+                        display,
+                        (*data).xdnd_source,
+                        (*videodata).atoms.XdndTypeList,
+                    );
+                    (*data).xdnd_req = X11_PickTarget(
+                        display,
+                        p.data as *mut Atom,
+                        p.count,
+                    );
+                    X11_XFree
+                        .unwrap_or_else(|| abort_process())(p.data as *mut c_void);
+                } else {
+                    (*data).xdnd_req = X11_PickTargetFromAtoms(
+                        display,
+                        (*xevent).xclient.data.l[2i32 as usize] as Atom,
+                        (*xevent).xclient.data.l[3i32 as usize] as Atom,
+                        (*xevent).xclient.data.l[4i32 as usize] as Atom,
+                    );
+                }
+            } else if (*xevent).xclient.message_type == (*videodata).atoms.XdndLeave {
+                SDL_SendDropComplete((*data).window);
+            } else if (*xevent).xclient.message_type == (*videodata).atoms.XdndPosition {
+                let mut root_x: c_int = 0;
+                let mut root_y: c_int = 0;
+                let mut window_x: c_int = 0;
+                let mut window_y: c_int = 0;
+                let mut ChildReturn_0: Window = 0;
+                root_x = ((*xevent).xclient.data.l[2i32 as usize] >> 16i32) as c_int;
+                root_y = ((*xevent).xclient.data.l[2i32 as usize] & 0xffffi64) as c_int;
+                X11_XTranslateCoordinates
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*(*(display as _XPrivDisplay))
+                        .screens
+                        .offset((*(display as _XPrivDisplay)).default_screen as isize))
+                        .root,
+                    (*data).xwindow,
+                    root_x,
+                    root_y,
+                    &raw mut window_x,
+                    &raw mut window_y,
+                    &raw mut ChildReturn_0,
+                );
+                SDL_SendDropPosition(
+                    (*data).window,
+                    window_x as c_float,
+                    window_y as c_float,
+                );
+                memset(
+                    &raw mut m as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<XClientMessageEvent>() as usize,
+                );
+                m.r#type = ClientMessage;
+                m.display = (*xevent).xclient.display;
+                m.window = (*xevent).xclient.data.l[0i32 as usize] as Window;
+                m.message_type = (*videodata).atoms.XdndStatus;
+                m.format = 32i32;
+                m.data.l[0i32 as usize] = (*data).xwindow as c_long;
+                m.data.l[1i32 as usize] = ((*data).xdnd_req != None_0 as Atom) as c_int
+                    as c_long;
+                m.data.l[2i32 as usize] = 0i64;
+                m.data.l[3i32 as usize] = 0i64;
+                m.data.l[4i32 as usize] = (*videodata).atoms.XdndActionCopy as c_long;
+                X11_XSendEvent
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*xevent).xclient.data.l[0i32 as usize] as Window,
+                    False,
+                    NoEventMask,
+                    &raw mut m as *mut XEvent,
+                );
+                X11_XFlush.unwrap_or_else(|| abort_process())(display);
+            } else if (*xevent).xclient.message_type == (*videodata).atoms.XdndDrop {
+                if (*data).xdnd_req == None_0 as Atom {
+                    memset(
+                        &raw mut m as *mut c_void,
+                        0i32,
+                        core::mem::size_of::<XClientMessageEvent>() as usize,
+                    );
+                    m.r#type = ClientMessage;
+                    m.display = (*xevent).xclient.display;
+                    m.window = (*xevent).xclient.data.l[0i32 as usize] as Window;
+                    m.message_type = (*videodata).atoms.XdndFinished;
+                    m.format = 32i32;
+                    m.data.l[0i32 as usize] = (*data).xwindow as c_long;
+                    m.data.l[1i32 as usize] = 0i64;
+                    m.data.l[2i32 as usize] = None_0;
+                    X11_XSendEvent
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        (*xevent).xclient.data.l[0i32 as usize] as Window,
+                        False,
+                        NoEventMask,
+                        &raw mut m as *mut XEvent,
+                    );
+                } else if xdnd_version >= 1i32 {
+                    X11_XConvertSelection
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        (*videodata).atoms.XdndSelection,
+                        (*data).xdnd_req,
+                        (*videodata).atoms.PRIMARY,
+                        (*data).xwindow,
+                        (*xevent).xclient.data.l[2i32 as usize] as Time,
+                    );
+                } else {
+                    X11_XConvertSelection
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        (*videodata).atoms.XdndSelection,
+                        (*data).xdnd_req,
+                        (*videodata).atoms.PRIMARY,
+                        (*data).xwindow,
+                        CurrentTime as Time,
+                    );
+                }
+            } else if (*xevent).xclient.message_type == (*videodata).atoms.WM_PROTOCOLS
+                && (*xevent).xclient.format == 32i32
+                && (*xevent).xclient.data.l[0i32 as usize] as Atom
+                    == (*videodata).atoms._NET_WM_PING
+            {
+                let root: Window = (*(*(display as _XPrivDisplay))
+                    .screens
+                    .offset((*(display as _XPrivDisplay)).default_screen as isize))
+                    .root;
+                (*xevent).xclient.window = root;
+                X11_XSendEvent
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    root,
+                    False,
+                    SubstructureRedirectMask | SubstructureNotifyMask,
+                    xevent,
+                );
+            } else if (*xevent).xclient.message_type == (*videodata).atoms.WM_PROTOCOLS
+                && (*xevent).xclient.format == 32i32
+                && (*xevent).xclient.data.l[0i32 as usize] as Atom
+                    == (*videodata).atoms.WM_DELETE_WINDOW
+            {
+                SDL_SendWindowEvent(
+                    (*data).window,
+                    SDL_EVENT_WINDOW_CLOSE_REQUESTED,
+                    0i32,
+                    0i32,
+                );
+            } else if (*xevent).xclient.message_type == (*videodata).atoms.WM_PROTOCOLS
+                && (*xevent).xclient.format == 32i32
+                && (*xevent).xclient.data.l[0i32 as usize] as Atom
+                    == (*videodata).atoms._NET_WM_SYNC_REQUEST
+            {
+                X11_HandleSyncRequest((*data).window, &raw mut (*xevent).xclient);
+            }
+        }
+        Expose => {
+            SDL_SendWindowEvent((*data).window, SDL_EVENT_WINDOW_EXPOSED, 0i32, 0i32);
+        }
+        KeyPress | KeyRelease => {
+            if !(*data).xinput2_keyboard_enabled {
+                X11_HandleKeyEvent(
+                    _this,
+                    data,
+                    SDL_GLOBAL_KEYBOARD_ID as SDL_KeyboardID,
+                    xevent,
+                );
+            }
+        }
+        MotionNotify => {
+            if !X11_Xinput2HandlesMotionForWindow(data) {
+                let mouse_0: *mut SDL_Mouse = SDL_GetMouse();
+                if !(*mouse_0).relative_mode {
+                    X11_ProcessHitTest(
+                        _this,
+                        data,
+                        (*xevent).xmotion.x as c_float,
+                        (*xevent).xmotion.y as c_float,
+                        false,
+                    );
+                    SDL_SendMouseMotion(
+                        0u64,
+                        (*data).window,
+                        SDL_GLOBAL_MOUSE_ID as SDL_MouseID,
+                        false,
+                        (*xevent).xmotion.x as c_float,
+                        (*xevent).xmotion.y as c_float,
+                    );
+                }
+            }
+        }
+        ButtonPress => {
+            if !((*data).xinput2_mouse_enabled as c_int != 0
+                && (*xevent).xbutton.serial == (*videodata).xinput_last_button_serial)
+            {
+                X11_HandleButtonPress(
+                    _this,
+                    data,
+                    SDL_GLOBAL_MOUSE_ID as SDL_MouseID,
+                    (*xevent).xbutton.button as c_int,
+                    (*xevent).xbutton.x as c_float,
+                    (*xevent).xbutton.y as c_float,
+                    (*xevent).xbutton.time as c_ulong,
+                    (*xevent).xbutton.serial,
+                );
+            }
+        }
+        ButtonRelease => {
+            if !((*data).xinput2_mouse_enabled as c_int != 0
+                && (*xevent).xbutton.serial == (*videodata).xinput_last_button_serial)
+            {
+                X11_HandleButtonRelease(
+                    _this,
+                    data,
+                    SDL_GLOBAL_MOUSE_ID as SDL_MouseID,
+                    (*xevent).xbutton.button as c_int,
+                    (*xevent).xbutton.time as c_ulong,
+                );
+            }
+        }
+        PropertyNotify => {
+            if (*data).user_time == 0 {
+                (*data).user_time = (*xevent).xproperty.time as c_ulong;
+            }
+            if (*xevent).xproperty.atom == (*(*data).videodata).atoms._NET_WM_STATE {
+                let flags: SDL_WindowFlags = X11_GetNetWMState(
+                    _this,
+                    (*data).window,
+                    (*xevent).xproperty.window,
+                ) as SDL_WindowFlags;
+                let changed_0: SDL_WindowFlags = flags ^ (*(*data).window).flags;
+                if changed_0 & 0x8 as SDL_WindowFlags != 0
+                    && flags & 0x8 as SDL_WindowFlags == 0
+                {
+                    X11_DispatchMapNotify(data);
+                }
+                if !((*(*data).window).flags
+                    & (0x40000 as SDL_WindowFlags | 0x80000 as SDL_WindowFlags)
+                    != 0 as SDL_WindowFlags)
+                {
+                    if changed_0 & 0x1 as SDL_WindowFlags != 0 {
+                        (*data).pending_operation = core::mem::transmute::<
+                            c_uint,
+                            SDL_WindowData_PendingOperation,
+                        >(
+                            (*data).pending_operation as c_uint
+                                & !(X11_PENDING_OP_FULLSCREEN as c_int) as c_uint,
+                        );
+                        if flags & 0x1 as SDL_WindowFlags != 0 {
+                            if flags & 0x40 as SDL_WindowFlags == 0 {
+                                let commit: bool = SDL_memcmp_REAL(
+                                    &raw mut (*(*data).window).current_fullscreen_mode
+                                        as *const c_void,
+                                    &raw mut (*data).requested_fullscreen_mode as *const c_void,
+                                    core::mem::size_of::<SDL_DisplayMode>() as usize,
+                                ) != 0i32;
+                                SDL_SendWindowEvent(
+                                    (*data).window,
+                                    SDL_EVENT_WINDOW_RESTORED,
+                                    0i32,
+                                    0i32,
+                                );
+                                SDL_SendWindowEvent(
+                                    (*data).window,
+                                    SDL_EVENT_WINDOW_ENTER_FULLSCREEN,
+                                    0i32,
+                                    0i32,
+                                );
+                                if commit {
+                                    memcpy(
+                                        &raw mut (*(*data).window).current_fullscreen_mode
+                                            as *mut c_void,
+                                        &raw mut (*(*data).window).requested_fullscreen_mode
+                                            as *const c_void,
+                                        core::mem::size_of::<SDL_DisplayMode>() as usize,
+                                    );
+                                    SDL_UpdateFullscreenMode(
+                                        (*data).window,
+                                        SDL_FULLSCREEN_OP_UPDATE,
+                                        true,
+                                    );
+                                } else {
+                                    SDL_UpdateFullscreenMode(
+                                        (*data).window,
+                                        SDL_FULLSCREEN_OP_ENTER,
+                                        false,
+                                    );
+                                }
+                            }
+                        } else {
+                            SDL_SendWindowEvent(
+                                (*data).window,
+                                SDL_EVENT_WINDOW_LEAVE_FULLSCREEN,
+                                0i32,
+                                0i32,
+                            );
+                            SDL_UpdateFullscreenMode(
+                                (*data).window,
+                                SDL_FULLSCREEN_OP_LEAVE,
+                                false,
+                            );
+                            memset(
+                                &raw mut (*data).requested_fullscreen_mode as *mut c_void,
+                                0i32,
+                                core::mem::size_of::<SDL_DisplayMode>() as usize,
+                            );
+                            X11_SetWindowMinMax(
+                                (*data).window,
+                                flags & 0x80 as SDL_WindowFlags != 0,
+                            );
+                            if (*data).fullscreen_borders_forced_on {
+                                (*data).toggle_borders = true;
+                                (*data).fullscreen_borders_forced_on = false;
+                            }
+                        }
+                        if flags & 0x1 as SDL_WindowFlags != 0
+                            && ((*data).border_top != 0 || (*data).border_left != 0
+                                || (*data).border_bottom != 0 || (*data).border_right != 0)
+                        {
+                            (*data).size_move_event_flags = core::mem::transmute::<
+                                c_uint,
+                                SDL_WindowData_SizeMoveEventFlags,
+                            >(
+                                (*data).size_move_event_flags as c_uint
+                                    | X11_SIZE_MOVE_EVENTS_WAIT_FOR_BORDERS as c_int as c_uint,
+                            );
+                            (*data).previous_borders_nonzero = true;
+                        } else if flags & 0x1 as SDL_WindowFlags == 0
+                            && (*data).previous_borders_nonzero as c_int != 0
+                            && ((*data).border_top == 0 && (*data).border_left == 0
+                                && (*data).border_bottom == 0 && (*data).border_right == 0)
+                        {
+                            (*data).size_move_event_flags = core::mem::transmute::<
+                                c_uint,
+                                SDL_WindowData_SizeMoveEventFlags,
+                            >(
+                                (*data).size_move_event_flags as c_uint
+                                    | X11_SIZE_MOVE_EVENTS_WAIT_FOR_BORDERS as c_int as c_uint,
+                            );
+                            (*data).previous_borders_nonzero = false;
+                        } else {
+                            (*data).size_move_event_flags = 0
+                                as SDL_WindowData_SizeMoveEventFlags;
+                            (*data).previous_borders_nonzero = false;
+                            if (*(*data).window).flags & 0x1 as SDL_WindowFlags == 0
+                                && (*data).toggle_borders as c_int != 0
+                            {
+                                (*data).toggle_borders = false;
+                                X11_SetWindowBordered(
+                                    _this,
+                                    (*data).window,
+                                    (*(*data).window).flags & 0x10 as SDL_WindowFlags == 0,
+                                );
+                            }
+                        }
+                    }
+                    if changed_0 & 0x80 as SDL_WindowFlags != 0
+                        && (flags & 0x80 as SDL_WindowFlags != 0
+                            && flags & 0x40 as SDL_WindowFlags == 0)
+                    {
+                        (*data).pending_operation = core::mem::transmute::<
+                            c_uint,
+                            SDL_WindowData_PendingOperation,
+                        >(
+                            (*data).pending_operation as c_uint
+                                & !(X11_PENDING_OP_MAXIMIZE as c_int) as c_uint,
+                        );
+                        if changed_0 & 0x40 as SDL_WindowFlags != 0 {
+                            (*data).pending_operation = core::mem::transmute::<
+                                c_uint,
+                                SDL_WindowData_PendingOperation,
+                            >(
+                                (*data).pending_operation as c_uint
+                                    & !(X11_PENDING_OP_RESTORE as c_int) as c_uint,
+                            );
+                            SDL_SendWindowEvent(
+                                (*data).window,
+                                SDL_EVENT_WINDOW_RESTORED,
+                                0i32,
+                                0i32,
+                            );
+                        }
+                        SDL_SendWindowEvent(
+                            (*data).window,
+                            SDL_EVENT_WINDOW_MAXIMIZED,
+                            0i32,
+                            0i32,
+                        );
+                    }
+                    if changed_0 & 0x40 as SDL_WindowFlags != 0
+                        && flags & 0x40 as SDL_WindowFlags != 0
+                    {
+                        (*data).pending_operation = core::mem::transmute::<
+                            c_uint,
+                            SDL_WindowData_PendingOperation,
+                        >(
+                            (*data).pending_operation as c_uint
+                                & !(X11_PENDING_OP_MINIMIZE as c_int) as c_uint,
+                        );
+                        SDL_SendWindowEvent(
+                            (*data).window,
+                            SDL_EVENT_WINDOW_MINIMIZED,
+                            0i32,
+                            0i32,
+                        );
+                    }
+                    if flags & (0x80 as SDL_WindowFlags | 0x40 as SDL_WindowFlags) == 0 {
+                        (*data).pending_operation = core::mem::transmute::<
+                            c_uint,
+                            SDL_WindowData_PendingOperation,
+                        >(
+                            (*data).pending_operation as c_uint
+                                & !(X11_PENDING_OP_RESTORE as c_int) as c_uint,
+                        );
+                        SDL_SendWindowEvent(
+                            (*data).window,
+                            SDL_EVENT_WINDOW_RESTORED,
+                            0i32,
+                            0i32,
+                        );
+                        if flags & 0x1 as SDL_WindowFlags == 0 {
+                            if (*data).pending_position {
+                                (*data).pending_position = false;
+                                (*data).pending_operation = core::mem::transmute::<
+                                    c_uint,
+                                    SDL_WindowData_PendingOperation,
+                                >(
+                                    (*data).pending_operation as c_uint
+                                        | X11_PENDING_OP_MOVE as c_int as c_uint,
+                                );
+                                (*data).expected.x = (*(*data).window).pending.x
+                                    - (*data).border_left;
+                                (*data).expected.y = (*(*data).window).pending.y
+                                    - (*data).border_top;
+                                X11_XMoveWindow
+                                    .unwrap_or_else(|| abort_process())(
+                                    display,
+                                    (*data).xwindow,
+                                    (*data).expected.x,
+                                    (*data).expected.y,
+                                );
+                            }
+                            if (*data).pending_size {
+                                (*data).pending_size = false;
+                                (*data).pending_operation = core::mem::transmute::<
+                                    c_uint,
+                                    SDL_WindowData_PendingOperation,
+                                >(
+                                    (*data).pending_operation as c_uint
+                                        | X11_PENDING_OP_RESIZE as c_int as c_uint,
+                                );
+                                (*data).expected.w = (*(*data).window).pending.w;
+                                (*data).expected.h = (*(*data).window).pending.h;
+                                X11_XResizeWindow
+                                    .unwrap_or_else(|| abort_process())(
+                                    display,
+                                    (*data).xwindow,
+                                    (*(*data).window).pending.w as c_uint,
+                                    (*(*data).window).pending.h as c_uint,
+                                );
+                            }
+                        }
+                    }
+                    if (*data).emit_size_move_after_property_notify {
+                        X11_EmitConfigureNotifyEvents(
+                            data,
+                            &raw mut (*data).pending_xconfigure,
+                        );
+                        (*data).emit_size_move_after_property_notify = false;
+                    }
+                    if flags & 0x200 as SDL_WindowFlags != 0 {
+                        if (*data).pending_move {
+                            DispatchWindowMove(
+                                _this,
+                                data,
+                                &raw mut (*data).pending_move_point,
+                            );
+                            (*data).pending_move = false;
+                        }
+                    }
+                }
+                if changed_0 & 0x4 as SDL_WindowFlags != 0 {
+                    SDL_SendWindowEvent(
+                        (*data).window,
+                        (if flags & 0x4 as SDL_WindowFlags != 0 {
+                            SDL_EVENT_WINDOW_OCCLUDED as c_int
+                        } else {
+                            SDL_EVENT_WINDOW_EXPOSED as c_int
+                        }) as SDL_EventType,
+                        0i32,
+                        0i32,
+                    );
+                }
+            } else if (*xevent).xproperty.atom == (*videodata).atoms.XKLAVIER_STATE {
+                X11_UpdateKeymap(_this, true);
+            } else if (*xevent).xproperty.atom == (*videodata).atoms._NET_FRAME_EXTENTS {
+                X11_GetBorderValues(data);
+                if (*data).size_move_event_flags as int != 0 {
+                    (*data).size_move_event_flags = core::mem::transmute::<
+                        c_uint,
+                        SDL_WindowData_SizeMoveEventFlags,
+                    >(
+                        (*data).size_move_event_flags as c_uint
+                            & !(X11_SIZE_MOVE_EVENTS_WAIT_FOR_BORDERS as c_int) as c_uint,
+                    );
+                }
+                if (*(*data).window).flags & 0x1 as SDL_WindowFlags == 0
+                    && (*data).toggle_borders as c_int != 0
+                {
+                    (*data).toggle_borders = false;
+                    X11_SetWindowBordered(
+                        _this,
+                        (*data).window,
+                        (*(*data).window).flags & 0x10 as SDL_WindowFlags == 0,
+                    );
+                }
+            }
+        }
+        SelectionNotify => {
+            let target: Atom = (*xevent).xselection.target;
+            if target == (*data).xdnd_req {
+                let mut p_0: SDL_x11Prop = SDL_x11Prop {
+                    data: core::ptr::null_mut::<c_uchar>(),
+                    format: 0,
+                    count: 0,
+                    r#type: 0,
+                };
+                X11_ReadProperty(
+                    &raw mut p_0,
+                    display,
+                    (*data).xwindow,
+                    (*videodata).atoms.PRIMARY,
+                );
+                if p_0.format == 8i32 {
+                    let mut saveptr: *mut c_char = core::ptr::null_mut::<c_char>();
+                    let name: *mut c_char = X11_XGetAtomName
+                        .unwrap_or_else(|| abort_process())(display, target);
+                    if !name.is_null() {
+                        let mut token: *mut c_char = SDL_strtok_r_REAL(
+                            p_0.data as *mut c_char,
+                            b"\r\n\0" as *const u8 as *const c_char,
+                            &raw mut saveptr,
+                        );
+                        while !token.is_null() {
+                            if SDL_strcmp_REAL(
+                                c"text/plain;charset=utf-8".as_ptr(),
+                                name,
+                            ) == 0i32
+                                || SDL_strcmp_REAL(c"UTF8_STRING".as_ptr(), name) == 0i32
+                                || SDL_strcmp_REAL(c"text/plain".as_ptr(), name) == 0i32
+                                || SDL_strcmp_REAL(c"TEXT".as_ptr(), name) == 0i32
+                            {
+                                SDL_SendDropText((*data).window, token);
+                            } else if SDL_strcmp_REAL(c"text/uri-list".as_ptr(), name)
+                                == 0i32
+                            {
+                                if SDL_URIToLocal(token, token) >= 0i32 {
+                                    SDL_SendDropFile(
+                                        (*data).window,
+                                        core::ptr::null::<c_char>(),
+                                        token,
+                                    );
+                                }
+                            }
+                            token = SDL_strtok_r_REAL(
+                                core::ptr::null_mut::<c_char>(),
+                                b"\r\n\0" as *const u8 as *const c_char,
+                                &raw mut saveptr,
+                            );
+                        }
+                        X11_XFree
+                            .unwrap_or_else(|| abort_process())(name as *mut c_void);
+                    }
+                    SDL_SendDropComplete((*data).window);
+                }
+                X11_XFree
+                    .unwrap_or_else(|| abort_process())(p_0.data as *mut c_void);
+                memset(
+                    &raw mut m as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<XClientMessageEvent>() as usize,
+                );
+                m.r#type = ClientMessage;
+                m.display = display;
+                m.window = (*data).xdnd_source;
+                m.message_type = (*videodata).atoms.XdndFinished;
+                m.format = 32i32;
+                m.data.l[0i32 as usize] = (*data).xwindow as c_long;
+                m.data.l[1i32 as usize] = 1i64;
+                m.data.l[2i32 as usize] = (*videodata).atoms.XdndActionCopy as c_long;
+                X11_XSendEvent
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*data).xdnd_source,
+                    False,
+                    NoEventMask,
+                    &raw mut m as *mut XEvent,
+                );
+                X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+            }
+        }
+        _ => {}
+    };
+}
+unsafe extern "C" fn X11_HandleFocusChanges(*mut SDL_VideoDevice _this) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let mut i: c_int = 0;
+    if !videodata.is_null() && !(*videodata).windowlist.is_null() {
+        i = 0i32;
+        while i < (*videodata).numwindows {
+            let mut data: *mut SDL_WindowData = *(*videodata)
+                .windowlist
+                .offset(i as isize);
+            if !data.is_null()
+                && (*data).pending_focus as c_uint
+                    != PENDING_FOCUS_NONE as c_int as c_uint
+            {
+                let now: int = SDL_GetTicks_REAL();
+                if now >= (*data).pending_focus_time {
+                    if (*data).pending_focus as c_uint
+                        == PENDING_FOCUS_IN as c_int as c_uint
+                    {
+                        X11_DispatchFocusIn(_this, data);
+                    } else {
+                        X11_DispatchFocusOut(_this, data);
+                    }
+                    (*data).pending_focus = PENDING_FOCUS_NONE;
+                }
+            }
+            i += 1;
+        }
+    }
+}
+unsafe extern "C" fn isAnyEvent(
+    *mut Display display,
+    *mut XEvent ev,
+    XPointer arg,
+) -> c_int {
+    return True;
+}
+unsafe extern "C" fn X11_PollEvent(*mut Display display, *mut XEvent event) -> bool {
+    if X11_XCheckIfEvent
+        .unwrap_or_else(|| abort_process())(
+        display,
+        event,
+        some(
+            isAnyEvent
+                as unsafe extern "C" fn(*mut Display, *mut XEvent, XPointer) -> c_int,
+        ),
+        core::ptr::null_mut::<c_char>(),
+    ) == 0
+    {
+        return false;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_SendWakeupEvent(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let req_display: *mut Display = (*data).request_display;
+    let xwindow: Window = (*(*window).internal).xwindow;
+    let mut event: XClientMessageEvent = XClientMessageEvent {
+        r#type: 0,
+        serial: 0,
+        send_event: 0,
+        display: core::ptr::null_mut::<Display>(),
+        window: 0,
+        message_type: 0,
+        format: 0,
+        data: XClientMessageEvent_Data {
+            b: [0; 20],
+        },
+    };
+    memset(
+        &raw mut event as *mut c_void,
+        0i32,
+        core::mem::size_of::<XClientMessageEvent>() as usize,
+    );
+    event.r#type = ClientMessage;
+    event.display = req_display;
+    event.send_event = True;
+    event.message_type = (*data).atoms._SDL_WAKEUP;
+    event.format = 8i32;
+    X11_XSendEvent
+        .unwrap_or_else(|| abort_process())(
+        req_display,
+        xwindow,
+        False,
+        NoEventMask,
+        &raw mut event as *mut XEvent,
+    );
+    X11_XFlush.unwrap_or_else(|| abort_process())(req_display);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_WaitEventTimeout(
+    *mut SDL_VideoDevice _this,
+    i64 timeoutNS,
+) -> c_int {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let mut display: *mut Display = core::ptr::null_mut::<Display>();
+    let mut xevent: XEvent = _XEvent { r#type: 0 };
+    display = (*videodata).display;
+    memset(
+        &raw mut xevent as *mut c_void,
+        0i32,
+        core::mem::size_of::<XEvent>() as usize,
+    );
+    X11_XFlush.unwrap_or_else(|| abort_process())(display);
+    if !X11_PollEvent(display, &raw mut xevent) {
+        if timeoutNS == 0i64 {
+            return 0i32
+        } else {
+            let err: c_int = SDL_IOReady(
+                (*(display as _XPrivDisplay)).fd,
+                SDL_IOR_READ | SDL_IOR_NO_RETRY,
+                timeoutNS,
+            );
+            if err > 0i32 {
+                if !X11_PollEvent(display, &raw mut xevent) {
+                    return 1i32;
+                }
+            } else if err == 0i32 {
+                return 0i32
+            } else if *__errno_location() == EINTR {
+                return 1i32
+            } else {
+                return err
+            }
+        }
+    }
+    X11_DispatchEvent(_this, &raw mut xevent);
+    return 1i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_PumpEvents(mut *mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let mut xevent: XEvent = _XEvent { r#type: 0 };
+    let mut i: c_int = 0i32;
+    while i < (*_this).num_displays {
+        if (*(**(*_this).displays.offset(i as isize)).internal).mode_switch_deadline_ns
+            != 0
+        {
+            if !(**(*_this).displays.offset(i as isize)).fullscreen_window.is_null() {
+                (*(**(*_this).displays.offset(i as isize)).internal)
+                    .mode_switch_deadline_ns = 0u64;
+            } else if SDL_GetTicksNS_REAL()
+                >= (*(**(*_this).displays.offset(i as isize)).internal)
+                    .mode_switch_deadline_ns
+            {
+                SDL_LogError_REAL(
+                    SDL_LOG_CATEGORY_VIDEO as c_int,
+                    c"Time out elapsed after mode switch on display %u with no window becoming fullscreen; reverting"
+                        .as_ptr(),
+                    (**(*_this).displays.offset(i as isize)).id,
+                );
+                SDL_SetDisplayModeForDisplay(
+                    *(*_this).displays.offset(i as isize),
+                    core::ptr::null_mut::<SDL_DisplayMode>(),
+                );
+                (*(**(*_this).displays.offset(i as isize)).internal)
+                    .mode_switch_deadline_ns = 0u64;
+            }
+        }
+        i += 1;
+    }
+    if (*data).last_mode_change_deadline != 0 {
+        if SDL_GetTicks_REAL() >= (*data).last_mode_change_deadline {
+            (*data).last_mode_change_deadline = 0u64;
+        }
+    }
+    if (*_this).suspend_screensaver {
+        let now: int = SDL_GetTicks_REAL();
+        if (*data).screensaver_activity == 0
+            || now >= (*data).screensaver_activity.wrapping_add(30000u64)
+        {
+            X11_XResetScreenSaver
+                .unwrap_or_else(|| abort_process())((*data).display);
+            SDL_DBus_ScreensaverTickle();
+            (*data).screensaver_activity = now;
+        }
+    }
+    memset(
+        &raw mut xevent as *mut c_void,
+        0i32,
+        core::mem::size_of::<XEvent>() as usize,
+    );
+    while X11_PollEvent((*data).display, &raw mut xevent) {
+        X11_DispatchEvent(_this, &raw mut xevent);
+    }
+    X11_HandleFocusChanges(_this);
+    i = 0i32;
+    while i < (*data).numwindows {
+        if !(*(*data).windowlist.offset(i as isize)).is_null()
+            && (**(*data).windowlist.offset(i as isize)).flash_cancel_time != 0
+            && SDL_GetTicks_REAL()
+                >= (**(*data).windowlist.offset(i as isize)).flash_cancel_time
+        {
+            X11_FlashWindow(
+                _this,
+                (**(*data).windowlist.offset(i as isize)).window,
+                SDL_FLASH_CANCEL,
+            );
+        }
+        i += 1;
+    }
+    if (*data).xinput_hierarchy_changed {
+        X11_Xinput2UpdateDevices(_this);
+        (*data).xinput_hierarchy_changed = false;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_SuspendScreenSaver(*mut SDL_VideoDevice _this) -> bool {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let mut dummy: c_int = 0;
+    let mut major_version: c_int = 0;
+    let mut minor_version: c_int = 0;
+    if SDL_DBus_ScreensaverInhibit((*_this).suspend_screensaver) {
+        return true;
+    }
+    if (*_this).suspend_screensaver {
+        SDL_DBus_ScreensaverTickle();
+    }
+    if SDL_X11_HAVE_XSS != 0 {
+        if X11_XScreenSaverQueryExtension
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            &raw mut dummy,
+            &raw mut dummy,
+        ) == 0
+            || X11_XScreenSaverQueryVersion
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                &raw mut major_version,
+                &raw mut minor_version,
+            ) == 0 || major_version < 1i32
+            || major_version == 1i32 && minor_version < 1i32
+        {
+            return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        }
+        X11_XScreenSaverSuspend
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*_this).suspend_screensaver as c_int,
+        );
+        X11_XResetScreenSaver.unwrap_or_else(|| abort_process())((*data).display);
+        return true;
+    }
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+pub const SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"SDL_MOUSE_FOCUS_CLICKTHROUGH\0")
+};
+pub const RRNotify: c_int = 1i32;
+pub const SDL_BUTTON_X1: c_int = 4i32;
+pub const SDL_IOR_READ: c_int = 0x1i32;
+pub const SDL_IOR_NO_RETRY: c_int = 0x4i32;
+pub const SDL_GLOBAL_KEYBOARD_ID: c_int = 0i32;
+pub const XkbNewKeyboardNotify: c_int = 0;
+pub const XkbMapNotify: c_int = 1;
+pub const XkbStateNotify: c_int = 2;
+pub const EINTR: c_int = 4i32;
+pub const XFixesSetSelectionOwnerNotify: c_int = 0i32;

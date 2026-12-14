@@ -1,0 +1,562 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11clipboard.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetTicks_REAL() -> int;
+    static mut X11_XConvertSelection: SDL_DYNX11FN_XConvertSelection;
+    static mut X11_XCreateWindow: SDL_DYNX11FN_XCreateWindow;
+    static mut X11_XDeleteProperty: SDL_DYNX11FN_XDeleteProperty;
+    static mut X11_XFlush: SDL_DYNX11FN_XFlush;
+    static mut X11_XFree: SDL_DYNX11FN_XFree;
+    static mut X11_XGetSelectionOwner: SDL_DYNX11FN_XGetSelectionOwner;
+    static mut X11_XGetWindowProperty: SDL_DYNX11FN_XGetWindowProperty;
+    static mut X11_XInternAtom: SDL_DYNX11FN_XInternAtom;
+    static mut X11_XSelectInput: SDL_DYNX11FN_XSelectInput;
+    static mut X11_XSetSelectionOwner: SDL_DYNX11FN_XSetSelectionOwner;
+    fn X11_PumpEvents(*mut SDL_VideoDevice _this);
+    fn SDL_HasInternalClipboardData(
+        *mut SDL_VideoDevice _this,
+        *const c_char mime_type,
+    ) -> bool;
+    fn SDL_ClipboardTextCallback(
+        *mut c_void userdata,
+        *const c_char mime_type,
+        *mut usize size,
+    ) -> *const c_void;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11clipboard_Layout_42 {
+    pub *mut XExtData ext_data,
+    pub *mut _XPrivate private1,
+    pub c_int fd,
+    pub c_int private2,
+    pub c_int proto_major_version,
+    pub c_int proto_minor_version,
+    pub *mut c_char vendor,
+    pub XID private3,
+    pub XID private4,
+    pub XID private5,
+    pub c_int private6,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> XID> resource_alloc,
+    pub c_int byte_order,
+    pub c_int bitmap_unit,
+    pub c_int bitmap_pad,
+    pub c_int bitmap_bit_order,
+    pub c_int nformats,
+    pub *mut ScreenFormat pixmap_format,
+    pub c_int private8,
+    pub c_int release,
+    pub *mut _XPrivate private9,
+    pub *mut _XPrivate private10,
+    pub c_int qlen,
+    pub c_ulong last_request_read,
+    pub c_ulong request,
+    pub XPointer private11,
+    pub XPointer private12,
+    pub XPointer private13,
+    pub XPointer private14,
+    pub c_uint max_request_size,
+    pub *mut _XrmHashBucketRec db,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> c_int> private15,
+    pub *mut c_char display_name,
+    pub c_int default_screen,
+    pub c_int nscreens,
+    pub *mut Screen screens,
+    pub c_ulong motion_buffer,
+    pub c_ulong private16,
+    pub c_int min_keycode,
+    pub c_int max_keycode,
+    pub XPointer private17,
+    pub XPointer private18,
+    pub c_int private19,
+    pub *mut c_char xdefaults,
+}
+pub type _XPrivDisplay = *mut SDL_x11clipboard_Layout_42;
+pub const CopyFromParent: c_long = 0i64;
+pub const InputOnly: c_int = 2i32;
+static mut text_mime_types: [*const c_char; 5] = [
+    c"UTF8_STRING".as_ptr(),
+    c"text/plain;charset=utf-8".as_ptr(),
+    c"text/plain".as_ptr(),
+    c"TEXT".as_ptr(),
+    c"STRING".as_ptr(),
+];
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn GetWindow(*mut SDL_VideoDevice _this) -> Window {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    if (*data).clipboard_window == None_0 as Window {
+        let dpy: *mut Display = (*data).display;
+        let parent: Window = (*(*(dpy as _XPrivDisplay))
+            .screens
+            .offset((*(dpy as _XPrivDisplay)).default_screen as isize))
+            .root;
+        let mut xattr: XSetWindowAttributes = XSetWindowAttributes {
+            background_pixmap: 0,
+            background_pixel: 0,
+            border_pixmap: 0,
+            border_pixel: 0,
+            bit_gravity: 0,
+            win_gravity: 0,
+            backing_store: 0,
+            backing_planes: 0,
+            backing_pixel: 0,
+            save_under: 0,
+            event_mask: 0,
+            do_not_propagate_mask: 0,
+            override_redirect: 0,
+            colormap: 0,
+            cursor: 0,
+        };
+        (*data).clipboard_window = X11_XCreateWindow
+            .unwrap_or_else(|| abort_process())(
+            dpy,
+            parent,
+            -(10i32),
+            -(10i32),
+            1u32,
+            1u32,
+            0u32,
+            CopyFromParent as c_int,
+            InputOnly as c_uint,
+            core::ptr::null_mut::<Visual>(),
+            0u64,
+            &raw mut xattr,
+        );
+        X11_XSelectInput
+            .unwrap_or_else(|| abort_process())(
+            dpy,
+            (*data).clipboard_window,
+            PropertyChangeMask,
+        );
+        X11_XFlush.unwrap_or_else(|| abort_process())((*data).display);
+    }
+    return (*data).clipboard_window;
+}
+unsafe extern "C" fn SetSelectionData(
+    *mut SDL_VideoDevice _this,
+    Atom selection,
+    mut SDL_ClipboardDataCallback callback,
+    mut *mut c_void userdata,
+    mut *const *const c_char mime_types,
+    mut usize mime_count,
+    mut u32 sequence,
+) -> bool {
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    let display: *mut Display = (*videodata).display;
+    let mut window: Window = 0;
+    let mut clipboard: *mut SDLX11_ClipboardData = core::ptr::null_mut::<
+        SDLX11_ClipboardData,
+    >();
+    let mut clipboard_owner: bool = false;
+    window = GetWindow(_this);
+    if window == None_0 as Window {
+        return SDL_SetError_REAL(
+            c"Couldn't find a window to own the selection".as_ptr(),
+        );
+    }
+    if selection == XA_PRIMARY {
+        clipboard = &raw mut (*videodata).primary_selection;
+    } else {
+        clipboard = &raw mut (*videodata).clipboard;
+    }
+    clipboard_owner = X11_XGetSelectionOwner
+        .unwrap_or_else(|| abort_process())(display, selection) == window;
+    if clipboard_owner as c_int != 0 && (*clipboard).sequence == 0u32 {
+        SDL_free_REAL((*clipboard).userdata);
+    }
+    (*clipboard).callback = callback;
+    (*clipboard).userdata = userdata;
+    (*clipboard).mime_types = mime_types;
+    (*clipboard).mime_count = mime_count;
+    (*clipboard).sequence = sequence;
+    X11_XSetSelectionOwner
+        .unwrap_or_else(|| abort_process())(
+        display,
+        selection,
+        window,
+        CurrentTime as Time,
+    );
+    return true;
+}
+unsafe extern "C" fn CloneDataBuffer(*const c_void buffer, usize len) -> *mut c_void {
+    let mut clone: *mut c_void = NULL;
+    if len > 0usize && !buffer.is_null() {
+        clone = SDL_malloc_REAL(len.wrapping_add(core::mem::size_of::<u32>() as usize));
+        if !clone.is_null() {
+            memcpy(clone, buffer, len);
+            memset(
+                (clone as *mut u8).offset(len as isize) as *mut c_void,
+                0i32,
+                core::mem::size_of::<u32>() as usize,
+            );
+        }
+    }
+    return clone;
+}
+unsafe extern "C" fn AppendDataBuffer(
+    *mut c_void original_buffer,
+    usize old_len,
+    *const c_void buffer,
+    usize buffer_len,
+) -> *mut c_void {
+    let mut resized_buffer: *mut c_void = core::ptr::null_mut::<c_void>();
+    if buffer_len > 0usize && !buffer.is_null() {
+        resized_buffer = SDL_realloc_REAL(
+            original_buffer,
+            old_len
+                .wrapping_add(buffer_len)
+                .wrapping_add(core::mem::size_of::<u32>() as usize),
+        );
+        if !resized_buffer.is_null() {
+            memcpy(
+                (resized_buffer as *mut u8).offset(old_len as isize) as *mut c_void,
+                buffer,
+                buffer_len,
+            );
+            memset(
+                (resized_buffer as *mut u8)
+                    .offset(old_len as isize)
+                    .offset(buffer_len as isize) as *mut c_void,
+                0i32,
+                core::mem::size_of::<u32>() as usize,
+            );
+        }
+        return resized_buffer;
+    } else {
+        return original_buffer
+    };
+}
+unsafe extern "C" fn WaitForSelection(
+    *mut SDL_VideoDevice _this,
+    Atom selection_type,
+    mut *mut bool flag,
+) -> bool {
+    let mut waitStart: int = 0;
+    let mut waitElapsed: int = 0;
+    waitStart = SDL_GetTicks_REAL();
+    *flag = true;
+    while *flag {
+        X11_PumpEvents(_this);
+        waitElapsed = SDL_GetTicks_REAL().wrapping_sub(waitStart);
+        if waitElapsed > 1000u64 {
+            *flag = false;
+            SDL_SetError_REAL(c"Selection timeout".as_ptr());
+            SetSelectionData(
+                _this,
+                selection_type,
+                some(
+                    SDL_ClipboardTextCallback
+                        as unsafe extern "C" fn(
+                            *mut c_void,
+                            *const c_char,
+                            *mut usize,
+                        ) -> *const c_void,
+                ),
+                NULL,
+                &raw const text_mime_types as *const *const c_char,
+                (core::mem::size_of::<[*const c_char; 5]>() as usize)
+                    .wrapping_div(core::mem::size_of::<*const c_char>() as usize),
+                0u32,
+            );
+            return false;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn GetSelectionData(
+    *mut SDL_VideoDevice _this,
+    Atom selection_type,
+    *const c_char mime_type,
+    mut *mut usize length,
+) -> *mut c_void {
+    let mut videodata: *mut SDL_VideoData = (*_this).internal;
+    let display: *mut Display = (*videodata).display;
+    let mut window: Window = 0;
+    let mut owner: Window = 0;
+    let mut selection: Atom = 0;
+    let mut seln_type: Atom = 0;
+    let mut seln_format: c_int = 0;
+    let mut count: c_ulong = 0;
+    let mut overflow: c_ulong = 0;
+    let mut clipboard: *mut SDLX11_ClipboardData = core::ptr::null_mut::<
+        SDLX11_ClipboardData,
+    >();
+    let mut data: *mut c_void = NULL;
+    let mut src: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+    let mut incr_success: bool = false;
+    let XA_MIME: Atom = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(display, mime_type, False);
+    *length = 0usize;
+    window = GetWindow(_this);
+    owner = X11_XGetSelectionOwner
+        .unwrap_or_else(|| abort_process())(display, selection_type);
+    if owner == None_0 as Window {
+        data = NULL;
+    } else if owner == window {
+        owner = (*(*(display as _XPrivDisplay))
+            .screens
+            .offset((*(display as _XPrivDisplay)).default_screen as isize))
+            .root;
+        if selection_type == XA_PRIMARY {
+            clipboard = &raw mut (*videodata).primary_selection;
+        } else {
+            clipboard = &raw mut (*videodata).clipboard;
+        }
+        if is_some((*clipboard).callback) {
+            let clipboard_data: *const c_void = (*clipboard)
+                .callback
+                .unwrap_or_else(|| abort_process())(
+                (*clipboard).userdata,
+                mime_type,
+                length,
+            );
+            data = CloneDataBuffer(clipboard_data, *length);
+        }
+    } else {
+        owner = window;
+        selection = (*videodata).atoms.SDL_SELECTION;
+        X11_XConvertSelection
+            .unwrap_or_else(|| abort_process())(
+            display,
+            selection_type,
+            XA_MIME,
+            selection,
+            owner,
+            CurrentTime as Time,
+        );
+        if WaitForSelection(
+            _this,
+            selection_type,
+            &raw mut (*videodata).selection_waiting,
+        ) as c_int == false_0
+        {
+            data = NULL;
+            *length = 0usize;
+        }
+        if X11_XGetWindowProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            owner,
+            selection,
+            0i64,
+            (INT_MAX / 4i32) as c_long,
+            False,
+            XA_MIME,
+            &raw mut seln_type,
+            &raw mut seln_format,
+            &raw mut count,
+            &raw mut overflow,
+            &raw mut src,
+        ) == Success
+        {
+            if seln_type == XA_MIME {
+                *length = count as usize;
+                data = CloneDataBuffer(src as *const c_void, count as usize);
+            } else if seln_type == (*videodata).atoms.INCR {
+                loop {
+                    X11_XDeleteProperty
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        owner,
+                        selection,
+                    );
+                    X11_XFlush.unwrap_or_else(|| abort_process())(display);
+                    if WaitForSelection(
+                        _this,
+                        selection_type,
+                        &raw mut (*videodata).selection_incr_waiting,
+                    ) as c_int == false_0
+                    {
+                        break;
+                    }
+                    X11_XFree.unwrap_or_else(|| abort_process())(src as *mut c_void);
+                    if X11_XGetWindowProperty
+                        .unwrap_or_else(|| abort_process())(
+                        display,
+                        owner,
+                        selection,
+                        0i64,
+                        (INT_MAX / 4i32) as c_long,
+                        False,
+                        XA_MIME,
+                        &raw mut seln_type,
+                        &raw mut seln_format,
+                        &raw mut count,
+                        &raw mut overflow,
+                        &raw mut src,
+                    ) != Success
+                    {
+                        break;
+                    }
+                    if count == 0u64 {
+                        incr_success = true;
+                        break;
+                    } else {
+                        if *length == 0usize {
+                            *length = count as usize;
+                            data = CloneDataBuffer(src as *const c_void, count as usize);
+                        } else {
+                            data = AppendDataBuffer(
+                                data,
+                                *length,
+                                src as *const c_void,
+                                count as usize,
+                            );
+                            *length = (*length).wrapping_add(count as usize);
+                        }
+                        if data.is_null() {
+                            break;
+                        }
+                    }
+                }
+                if incr_success as c_int == false_0 {
+                    SDL_free_REAL(data);
+                    data = NULL;
+                    *length = 0usize;
+                }
+            }
+            X11_XFree.unwrap_or_else(|| abort_process())(src as *mut c_void);
+        }
+    }
+    return data;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetTextMimeTypes(
+    *mut SDL_VideoDevice _this,
+    mut *mut usize num_mime_types,
+) -> *const *const c_char {
+    *num_mime_types = (core::mem::size_of::<[*const c_char; 5]>() as usize)
+        .wrapping_div(core::mem::size_of::<*const c_char>() as usize) as usize;
+    return &raw const text_mime_types as *const *const c_char;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_SetClipboardData(*mut SDL_VideoDevice _this) -> bool {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    return SetSelectionData(
+        _this,
+        (*videodata).atoms.CLIPBOARD,
+        (*_this).clipboard_callback,
+        (*_this).clipboard_userdata,
+        (*_this).clipboard_mime_types as *mut *const c_char,
+        (*_this).num_clipboard_mime_types,
+        (*_this).clipboard_sequence,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetClipboardData(
+    *mut SDL_VideoDevice _this,
+    *const c_char mime_type,
+    mut *mut usize length,
+) -> *mut c_void {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    *length = 0usize;
+    if !SDL_HasInternalClipboardData(_this, mime_type) {
+        return NULL;
+    }
+    return GetSelectionData(_this, (*videodata).atoms.CLIPBOARD, mime_type, length);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HasClipboardData(
+    *mut SDL_VideoDevice _this,
+    *const c_char mime_type,
+) -> bool {
+    let mut length: usize = 0;
+    let mut data: *mut c_void = X11_GetClipboardData(_this, mime_type, &raw mut length);
+    SDL_free_REAL(data);
+    return length > 0usize;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_SetPrimarySelectionText(
+    *mut SDL_VideoDevice _this,
+    *const c_char text,
+) -> bool {
+    return SetSelectionData(
+        _this,
+        XA_PRIMARY,
+        some(
+            SDL_ClipboardTextCallback
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *mut usize,
+                ) -> *const c_void,
+        ),
+        SDL_strdup_REAL(text) as *mut c_void,
+        &raw const text_mime_types as *const *const c_char,
+        (core::mem::size_of::<[*const c_char; 5]>() as usize)
+            .wrapping_div(core::mem::size_of::<*const c_char>() as usize),
+        0u32,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetPrimarySelectionText(
+    *mut SDL_VideoDevice _this,
+) -> *mut c_char {
+    let mut length: usize = 0;
+    let mut text: *mut c_char = GetSelectionData(
+        _this,
+        XA_PRIMARY,
+        text_mime_types[0i32 as usize],
+        &raw mut length,
+    ) as *mut c_char;
+    if text.is_null() {
+        text = SDL_strdup_REAL(c"".as_ptr());
+    }
+    return text;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HasPrimarySelectionText(
+    *mut SDL_VideoDevice _this,
+) -> bool {
+    let mut result: bool = false;
+    let text: *mut c_char = X11_GetPrimarySelectionText(_this);
+    if !text.is_null() {
+        if *text.offset(0i32 as isize) as c_int != '\0' as i32 {
+            result = true;
+        }
+        SDL_free_REAL(text as *mut c_void);
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_QuitClipboard(*mut SDL_VideoDevice _this) {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    if (*data).primary_selection.sequence == 0u32 {
+        SDL_free_REAL((*data).primary_selection.userdata);
+    }
+    if (*data).clipboard.sequence == 0u32 {
+        SDL_free_REAL((*data).clipboard.userdata);
+    }
+}
+pub const INT_MAX: c_int = __INT_MAX__;
+pub const __INT_MAX__: c_int = 2147483647i32;

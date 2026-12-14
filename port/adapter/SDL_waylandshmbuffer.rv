@@ -1,0 +1,300 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/wayland/SDL_waylandshmbuffer.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn mkostemp(*mut c_char __template, c_int __flags) -> c_int;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strlcat_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn __errno_location() -> *mut c_int;
+    fn fcntl(c_int __fd, c_int __cmd, ...) -> c_int;
+    fn posix_fallocate(c_int __fd, off_t __offset, off_t __len) -> c_int;
+    fn sigemptyset(*mut sigset_t __set) -> c_int;
+    fn sigaddset(*mut sigset_t __set, c_int __signo) -> c_int;
+    fn sigprocmask(c_int __how, *const sigset_t __set, *mut sigset_t __oset) -> c_int;
+    fn close(c_int __fd) -> c_int;
+    fn unlink(*const c_char __name) -> c_int;
+    fn ftruncate(c_int __fd, __off_t __length) -> c_int;
+    fn memfd_create(*const c_char __name, c_uint __flags) -> c_int;
+    fn mmap(
+        *mut c_void __addr,
+        usize __len,
+        c_int __prot,
+        c_int __flags,
+        c_int __fd,
+        __off_t __offset,
+    ) -> *mut c_void;
+    fn munmap(*mut c_void __addr, usize __len) -> c_int;
+    static mut WAYLAND_wl_proxy_add_listener: SDL_DYNWAYLANDFN_wl_proxy_add_listener;
+    static mut WAYLAND_wl_proxy_get_version: SDL_DYNWAYLANDFN_wl_proxy_get_version;
+    static mut WAYLAND_wl_proxy_marshal_flags: SDL_DYNWAYLANDFN_wl_proxy_marshal_flags;
+    static mut WAYLAND_wl_shm_pool_interface: *const wl_interface;
+    static mut WAYLAND_wl_buffer_interface: *const wl_interface;
+}
+pub type off_t = __off_t;
+pub const WL_SHM_FORMAT_ARGB8888: wl_shm_format = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct wl_buffer_listener {
+    pub option<unsafe extern "C" fn(*mut c_void, *mut wl_buffer)> release,
+}
+pub type wl_shm_format = c_uint;
+pub const F_ADD_SEALS: c_int = 1033i32;
+pub const F_SEAL_SEAL: c_int = 0x1i32;
+pub const F_SEAL_SHRINK: c_int = 0x2i32;
+pub const MFD_CLOEXEC: c_uint = 1u32;
+pub const MFD_ALLOW_SEALING: c_uint = 2u32;
+unsafe extern "C" fn SetTempFileSize(c_int fd, off_t size) -> bool {
+    let mut set: sigset_t = __sigset_t { __val: [0; 16] };
+    let mut old_set: sigset_t = __sigset_t { __val: [0; 16] };
+    let mut ret: c_int = 0;
+    sigemptyset(&raw mut set);
+    sigaddset(&raw mut set, SIGALRM);
+    sigprocmask(SIG_BLOCK, &raw mut set, &raw mut old_set);
+    loop {
+        ret = posix_fallocate(fd, 0 as off_t, size);
+        if !(ret == EINTR) {
+            break;
+        }
+    }
+    sigprocmask(SIG_SETMASK, &raw mut old_set, core::ptr::null_mut::<sigset_t>());
+    if ret == 0i32 {
+        return true
+    } else if ret != EINVAL && *__errno_location() != EOPNOTSUPP {
+        return false
+    }
+    if ftruncate(fd, size as __off_t) < 0i32 {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn CreateTempFD(off_t size) -> c_int {
+    let mut fd: c_int = memfd_create(c"SDL".as_ptr(), MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if fd >= 0i32 {
+        fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_SEAL);
+    } else {
+        static mut template: [c_char; 19] = unsafe {
+            core::mem::transmute::<[u8; 19], [c_char; 19]>(*b"/sdl-shared-XXXXXX\0")
+        };
+        let mut xdg_path: *const c_char = core::ptr::null::<c_char>();
+        let mut tmp_path: [c_char; 4096] = [0; 4096];
+        xdg_path = SDL_getenv_REAL(c"XDG_RUNTIME_DIR".as_ptr());
+        if xdg_path.is_null() {
+            return -(1i32);
+        }
+        SDL_strlcpy_REAL(&raw mut tmp_path as *mut c_char, xdg_path, PATH_MAX as usize);
+        SDL_strlcat_REAL(
+            &raw mut tmp_path as *mut c_char,
+            &raw const template as *const c_char,
+            PATH_MAX as usize,
+        );
+        fd = mkostemp(&raw mut tmp_path as *mut c_char, O_CLOEXEC);
+        if fd < 0i32 {
+            return -(1i32);
+        }
+        unlink(&raw mut tmp_path as *mut c_char);
+    }
+    if !SetTempFileSize(fd, size) {
+        close(fd);
+        return -(1i32);
+    }
+    return fd;
+}
+unsafe extern "C" fn buffer_handle_release(
+    *mut c_void data,
+    *mut wl_buffer wl_buffer,
+) {}
+static mut buffer_listener: wl_buffer_listener = unsafe {
+    wl_buffer_listener {
+        release: some(
+            buffer_handle_release as unsafe extern "C" fn(*mut c_void, *mut wl_buffer),
+        ),
+    }
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_AllocSHMPool(c_int size) -> *mut Wayland_SHMPool {
+    let vd: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let data: *mut SDL_VideoData = (*vd).internal;
+    if size <= 0i32 {
+        return core::ptr::null_mut::<Wayland_SHMPool>();
+    }
+    let mut shmPool: *mut Wayland_SHMPool = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<Wayland_SHMPool>() as usize,
+    ) as *mut Wayland_SHMPool;
+    if shmPool.is_null() {
+        return core::ptr::null_mut::<Wayland_SHMPool>();
+    }
+    (*shmPool).shm_pool_size = size + 15i32 & !(15i32);
+    let shm_fd: c_int = CreateTempFD((*shmPool).shm_pool_size as off_t) as c_int;
+    if shm_fd < 0i32 {
+        SDL_free_REAL(shmPool as *mut c_void);
+        SDL_SetError_REAL(c"Creating SHM buffer failed.".as_ptr());
+        return core::ptr::null_mut::<Wayland_SHMPool>();
+    }
+    (*shmPool).shm_pool_memory = mmap(
+        NULL,
+        (*shmPool).shm_pool_size as usize,
+        PROT_READ | PROT_WRITE,
+        MAP_SHARED,
+        shm_fd,
+        0 as __off_t,
+    );
+    if (*shmPool).shm_pool_memory == MAP_FAILED {
+        (*shmPool).shm_pool_memory = NULL;
+        close(shm_fd);
+        SDL_free_REAL(shmPool as *mut c_void);
+        SDL_SetError_REAL(c"mmap() failed.".as_ptr());
+        return core::ptr::null_mut::<Wayland_SHMPool>();
+    }
+    (*shmPool).shm_pool = wl_shm_create_pool(
+        (*data).shm as *mut wl_shm,
+        shm_fd as i32,
+        (*shmPool).shm_pool_size as i32,
+    );
+    close(shm_fd);
+    return shmPool;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_AllocBufferFromPool(
+    mut *mut Wayland_SHMPool shmPool,
+    c_int width,
+    c_int height,
+    mut *mut *mut c_void data,
+) -> *mut wl_buffer {
+    let SHM_FMT: u32 = WL_SHM_FORMAT_ARGB8888 as c_int as u32;
+    if shmPool.is_null() || width == 0 || height == 0 || data.is_null() {
+        return core::ptr::null_mut::<wl_buffer>();
+    }
+    *data = ((*shmPool).shm_pool_memory as *mut u8).offset((*shmPool).offset as isize)
+        as *mut c_void;
+    let buffer: *mut wl_buffer = wl_shm_pool_create_buffer(
+        (*shmPool).shm_pool,
+        (*shmPool).offset as i32,
+        width as i32,
+        height as i32,
+        width as i32 * 4i32,
+        SHM_FMT as u32,
+    );
+    wl_buffer_add_listener(buffer, &raw mut buffer_listener, shmPool as *mut c_void);
+    (*shmPool).offset += width * height * 4i32;
+    return buffer as *mut wl_buffer;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_ReleaseSHMPool(*mut Wayland_SHMPool shmPool) {
+    if !shmPool.is_null() {
+        wl_shm_pool_destroy((*shmPool).shm_pool);
+        munmap((*shmPool).shm_pool_memory, (*shmPool).shm_pool_size as usize);
+        SDL_free_REAL(shmPool as *mut c_void);
+    }
+}
+pub const WL_SHM_POOL_CREATE_BUFFER: c_int = 0i32;
+pub const WL_SHM_POOL_DESTROY: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn wl_shm_pool_create_buffer(
+    *mut wl_shm_pool wl_shm_pool,
+    i32 offset,
+    i32 width,
+    i32 height,
+    i32 stride,
+    u32 format,
+) -> *mut wl_buffer {
+    let mut id: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wl_shm_pool as *mut wl_proxy,
+        WL_SHM_POOL_CREATE_BUFFER as u32,
+        WAYLAND_wl_buffer_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_shm_pool as *mut wl_proxy),
+        0u32,
+        NULL,
+        offset,
+        width,
+        height,
+        stride,
+        format,
+    );
+    return id as *mut wl_buffer;
+}
+#[inline]
+unsafe extern "C" fn wl_shm_pool_destroy(*mut wl_shm_pool wl_shm_pool) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_shm_pool as *mut wl_proxy,
+        WL_SHM_POOL_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_shm_pool as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WL_SHM_CREATE_POOL: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wl_shm_create_pool(
+    *mut wl_shm wl_shm,
+    i32 fd,
+    i32 size,
+) -> *mut wl_shm_pool {
+    let mut id: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wl_shm as *mut wl_proxy,
+        WL_SHM_CREATE_POOL as u32,
+        WAYLAND_wl_shm_pool_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_shm as *mut wl_proxy),
+        0u32,
+        NULL,
+        fd,
+        size,
+    );
+    return id as *mut wl_shm_pool;
+}
+#[inline]
+unsafe extern "C" fn wl_buffer_add_listener(
+    *mut wl_buffer wl_buffer,
+    *const wl_buffer_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_buffer as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+pub const EOPNOTSUPP: c_int = 95i32;
+pub const EINVAL: c_int = 22i32;
+pub const PATH_MAX: c_int = 4096i32;
+pub const SIGALRM: c_int = 14i32;
+pub const PROT_WRITE: c_int = 0x2i32;
+pub const MAP_SHARED: c_int = 0x1i32;

@@ -1,0 +1,655 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11pen.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strcasestr_REAL(
+        *const c_char haystack,
+        *const c_char needle,
+    ) -> *mut c_char;
+    fn SDL_strcasecmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_AddPenDevice(
+        int timestamp,
+        *const c_char name,
+        *mut SDL_Window window,
+        *const SDL_PenInfo info,
+        *mut c_void handle,
+        bool in_proximity,
+    ) -> SDL_PenID;
+    fn SDL_RemovePenDevice(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_PenID instance_id,
+    );
+    fn SDL_RemoveAllPenDevices(
+        option<unsafe extern "C" fn(SDL_PenID, *mut c_void, *mut c_void)> callback,
+        *mut c_void userdata,
+    );
+    fn SDL_SendPenProximity(
+        int timestamp,
+        SDL_PenID instance_id,
+        *mut SDL_Window window,
+        bool in_0,
+        bool immediate,
+    );
+    fn SDL_FindPenByCallback(
+        option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool> callback,
+        *mut c_void userdata,
+    ) -> SDL_PenID;
+    fn SDL_GetPenCapabilityFromAxis(SDL_PenAxis axis) -> SDL_PenCapabilityFlags;
+    static mut X11_XFree: SDL_DYNX11FN_XFree;
+    static mut X11_XGetAtomName: SDL_DYNX11FN_XGetAtomName;
+    static mut X11_XInternAtom: SDL_DYNX11FN_XInternAtom;
+    static mut X11_XIQueryDevice: SDL_DYNX11FN_XIQueryDevice;
+    static mut X11_XIFreeDeviceInfo: SDL_DYNX11FN_XIFreeDeviceInfo;
+    static mut X11_XIGetProperty: SDL_DYNX11FN_XIGetProperty;
+    fn X11_Xinput2IsInitialized() -> bool;
+}
+pub const SDL_PEN_AXIS_COUNT: SDL_PenAxis = 7;
+pub const SDL_PEN_AXIS_SLIDER: SDL_PenAxis = 5;
+pub const SDL_PEN_AXIS_YTILT: SDL_PenAxis = 2;
+pub const SDL_PEN_AXIS_XTILT: SDL_PenAxis = 1;
+pub const SDL_PEN_AXIS_PRESSURE: SDL_PenAxis = 0;
+pub type SDL_PenDeviceType = c_int;
+pub const SDL_PEN_DEVICE_TYPE_UNKNOWN: SDL_PenDeviceType = 0;
+pub type SDL_PenCapabilityFlags = u32;
+pub type SDL_PenSubtype = c_uint;
+pub const SDL_PEN_TYPE_PEN: SDL_PenSubtype = 2;
+pub const SDL_PEN_TYPE_ERASER: SDL_PenSubtype = 1;
+pub const SDL_PEN_TYPE_UNKNOWN: SDL_PenSubtype = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_PenInfo {
+    pub SDL_PenCapabilityFlags capabilities,
+    pub c_float max_tilt,
+    pub u32 wacom_id,
+    pub c_int num_buttons,
+    pub SDL_PenSubtype subtype,
+    pub SDL_PenDeviceType device_type,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIButtonClassInfo {
+    pub c_int r#type,
+    pub c_int sourceid,
+    pub c_int num_buttons,
+    pub *mut Atom labels,
+    pub XIButtonState state,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct FindPenByDeviceIDData {
+    pub c_int x11_deviceid,
+    pub *mut c_void handle,
+}
+pub const SDL_PEN_CAPABILITY_ERASER: c_uint = (1u32) << 7i32;
+unsafe extern "C" fn X11_XInput2DeviceIsPen(
+    *mut SDL_VideoDevice _this,
+    *const XIDeviceInfo dev,
+) -> bool {
+    let data: *const SDL_VideoData = (*_this).internal;
+    let mut i: c_int = 0i32;
+    while i < (*dev).num_classes {
+        let classinfo: *const XIAnyClassInfo = *(*dev).classes.offset(i as isize);
+        if (*classinfo).r#type == XIValuatorClass {
+            let val_classinfo: *const XIValuatorClassInfo = classinfo
+                as *const XIValuatorClassInfo;
+            if (*val_classinfo).label == (*data).atoms.pen_atom_abs_pressure {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+unsafe extern "C" fn X11_XInput2PenIsEraser(
+    *mut SDL_VideoDevice _this,
+    c_int deviceid,
+    *mut c_char devicename,
+) -> bool {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    if (*data).atoms.pen_atom_wacom_tool_type != None_0 as Atom {
+        let mut type_return: Atom = 0;
+        let mut format_return: c_int = 0;
+        let mut num_items_return: c_ulong = 0;
+        let mut bytes_after_return: c_ulong = 0;
+        let mut tooltype_name_info: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+        if Success
+            == X11_XIGetProperty
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                deviceid,
+                (*data).atoms.pen_atom_wacom_tool_type,
+                0i64,
+                32i64,
+                False,
+                AnyPropertyType as Atom,
+                &raw mut type_return,
+                &raw mut format_return,
+                &raw mut num_items_return,
+                &raw mut bytes_after_return,
+                &raw mut tooltype_name_info,
+            ) && !tooltype_name_info.is_null() && num_items_return > 0u64
+        {
+            let mut result: bool = false;
+            let mut tooltype_name: *mut c_char = core::ptr::null_mut::<c_char>();
+            if type_return == XA_ATOM {
+                let atom: Atom = *(tooltype_name_info as *mut Atom);
+                if atom != None_0 as Atom {
+                    tooltype_name = X11_XGetAtomName
+                        .unwrap_or_else(|| abort_process())((*data).display, atom);
+                }
+            } else if type_return == XA_STRING && format_return == 8i32 {
+                tooltype_name = tooltype_name_info as *mut c_char;
+            }
+            if !tooltype_name.is_null() {
+                if SDL_strcasecmp_REAL(tooltype_name, PEN_ERASER_NAME_TAG.as_ptr())
+                    == 0i32
+                {
+                    result = true;
+                }
+                if tooltype_name != tooltype_name_info as *mut c_char {
+                    X11_XFree
+                        .unwrap_or_else(|| abort_process())(
+                        tooltype_name_info as *mut c_void,
+                    );
+                }
+                X11_XFree
+                    .unwrap_or_else(|| abort_process())(
+                    tooltype_name as *mut c_void,
+                );
+                return result;
+            }
+        }
+    }
+    return if !SDL_strcasestr_REAL(devicename, PEN_ERASER_NAME_TAG.as_ptr()).is_null() {
+        true_0
+    } else {
+        false_0
+    } != 0;
+}
+pub const PEN_ERASER_NAME_TAG: [c_char; 7] = unsafe {
+    core::mem::transmute::<[u8; 7], [c_char; 7]>(*b"eraser\0")
+};
+unsafe extern "C" fn X11_XInput2PenGetIntProperty(
+    *mut SDL_VideoDevice _this,
+    c_int deviceid,
+    Atom property,
+    mut *mut i32 dest,
+    usize max_words,
+) -> usize {
+    let data: *const SDL_VideoData = (*_this).internal;
+    let mut type_return: Atom = 0;
+    let mut format_return: c_int = 0;
+    let mut num_items_return: c_ulong = 0;
+    let mut bytes_after_return: c_ulong = 0;
+    let mut output: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+    if property == None_0 as Atom {
+        return 0usize;
+    }
+    if Success
+        != X11_XIGetProperty
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            deviceid,
+            property,
+            0i64,
+            max_words as c_long,
+            False,
+            XA_INTEGER,
+            &raw mut type_return,
+            &raw mut format_return,
+            &raw mut num_items_return,
+            &raw mut bytes_after_return,
+            &raw mut output,
+        ) || num_items_return == 0u64 || output.is_null()
+    {
+        return 0usize;
+    }
+    if type_return == XA_INTEGER {
+        let mut k: c_int = 0;
+        let to_copy: c_int = (if max_words < num_items_return as usize {
+            max_words
+        } else {
+            num_items_return as usize
+        }) as c_int;
+        if format_return == 8i32 {
+            let numdata: *mut i8 = output as *mut i8;
+            k = 0i32;
+            while k < to_copy {
+                *dest.offset(k as isize) = *numdata.offset(k as isize) as i32;
+                k += 1;
+            }
+        } else if format_return == 16i32 {
+            let numdata_0: *mut i16 = output as *mut i16;
+            k = 0i32;
+            while k < to_copy {
+                *dest.offset(k as isize) = *numdata_0.offset(k as isize) as i32;
+                k += 1;
+            }
+        } else {
+            memcpy(
+                dest as *mut c_void,
+                output as *const c_void,
+                (core::mem::size_of::<i32>() as usize).wrapping_mul(to_copy as usize),
+            );
+        }
+        X11_XFree.unwrap_or_else(|| abort_process())(output as *mut c_void);
+        return to_copy as usize;
+    }
+    return 0usize;
+}
+unsafe extern "C" fn X11_XInput2PenWacomDeviceID(
+    *mut SDL_VideoDevice _this,
+    c_int deviceid,
+    mut *mut u32 wacom_devicetype_id,
+    mut *mut u32 wacom_serial,
+) -> bool {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let mut serial_id_buf: [i32; 3] = [0; 3];
+    let mut result: c_int = X11_XInput2PenGetIntProperty(
+        _this,
+        deviceid,
+        (*data).atoms.pen_atom_wacom_serial_ids,
+        &raw mut serial_id_buf as *mut i32,
+        3usize,
+    ) as c_int;
+    if result == 3i32 {
+        *wacom_devicetype_id = serial_id_buf[2i32 as usize] as u32;
+        *wacom_serial = serial_id_buf[1i32 as usize] as u32;
+        return true;
+    }
+    *wacom_serial = 0u32;
+    *wacom_devicetype_id = *wacom_serial;
+    return false;
+}
+unsafe extern "C" fn X11_XInput2PenIsInProximity(
+    *mut SDL_VideoDevice _this,
+    c_int deviceid,
+    mut *mut bool in_proximity,
+) -> bool {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let mut serial_id_buf: [i32; 5] = [0; 5];
+    if X11_XInput2PenGetIntProperty(
+        _this,
+        deviceid,
+        (*data).atoms.pen_atom_wacom_serial_ids,
+        &raw mut serial_id_buf as *mut i32,
+        5usize,
+    ) == 5usize
+    {
+        *in_proximity = serial_id_buf[4i32 as usize] != 0i32
+            || serial_id_buf[3i32 as usize] != 0i32;
+        return true;
+    }
+    return false;
+}
+unsafe extern "C" fn FindPenByDeviceID(
+    mut *mut c_void handle,
+    *mut c_void userdata,
+) -> bool {
+    let x11_handle: *const X11_PenHandle = handle as *const X11_PenHandle;
+    let mut data: *mut FindPenByDeviceIDData = userdata as *mut FindPenByDeviceIDData;
+    if (*x11_handle).x11_deviceid != (*data).x11_deviceid {
+        return false;
+    }
+    (*data).handle = handle;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_FindPenByDeviceID(c_int deviceid) -> *mut X11_PenHandle {
+    let mut data: FindPenByDeviceIDData = FindPenByDeviceIDData {
+        x11_deviceid: 0,
+        handle: core::ptr::null_mut::<c_void>(),
+    };
+    data.x11_deviceid = deviceid;
+    data.handle = NULL;
+    SDL_FindPenByCallback(
+        some(
+            FindPenByDeviceID as unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool,
+        ),
+        &raw mut data as *mut c_void,
+    );
+    return data.handle as *mut X11_PenHandle;
+}
+unsafe extern "C" fn X11_MaybeAddPen(
+    *mut SDL_VideoDevice _this,
+    *const XIDeviceInfo dev,
+) -> *mut X11_PenHandle {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let mut capabilities: SDL_PenCapabilityFlags = 0 as SDL_PenCapabilityFlags;
+    let mut handle: *mut X11_PenHandle = core::ptr::null_mut::<X11_PenHandle>();
+    if (*dev).use_0 != XISlavePointer && (*dev).use_0 != XIFloatingSlave
+        || (*dev).enabled == 0i32 || !X11_XInput2DeviceIsPen(_this, dev)
+    {
+        return core::ptr::null_mut::<X11_PenHandle>()
+    } else {
+        handle = X11_FindPenByDeviceID((*dev).deviceid);
+        if !handle.is_null() {
+            return handle
+        } else {
+            handle = SDL_calloc_REAL(
+                1usize,
+                core::mem::size_of::<X11_PenHandle>() as usize,
+            ) as *mut X11_PenHandle;
+            if handle.is_null() {
+                return core::ptr::null_mut::<X11_PenHandle>();
+            }
+        }
+    }
+    let mut i: c_int = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[c_int; 7]>() as usize)
+            .wrapping_div(core::mem::size_of::<c_int>() as usize)
+    {
+        (*handle).valuator_for_axis[i as usize] = SDL_X11_PEN_AXIS_VALUATOR_MISSING;
+        i += 1;
+    }
+    let mut total_buttons: c_int = 0i32;
+    let mut i_0: c_int = 0i32;
+    while i_0 < (*dev).num_classes {
+        let classinfo: *const XIAnyClassInfo = *(*dev).classes.offset(i_0 as isize);
+        if (*classinfo).r#type == XIButtonClass {
+            let button_classinfo: *const XIButtonClassInfo = classinfo
+                as *const XIButtonClassInfo;
+            total_buttons += (*button_classinfo).num_buttons;
+        } else if (*classinfo).r#type == XIValuatorClass {
+            let val_classinfo: *const XIValuatorClassInfo = classinfo
+                as *const XIValuatorClassInfo;
+            let valuator_nr: i8 = (*val_classinfo).number as i8;
+            let vname: Atom = (*val_classinfo).label;
+            let min: c_float = (*val_classinfo).min as c_float;
+            let max: c_float = (*val_classinfo).max as c_float;
+            let mut use_this_axis: bool = true;
+            let mut axis: SDL_PenAxis = SDL_PEN_AXIS_COUNT;
+            if vname == (*data).atoms.pen_atom_abs_pressure {
+                axis = SDL_PEN_AXIS_PRESSURE;
+            } else if vname == (*data).atoms.pen_atom_abs_tilt_x {
+                axis = SDL_PEN_AXIS_XTILT;
+            } else if vname == (*data).atoms.pen_atom_abs_tilt_y {
+                axis = SDL_PEN_AXIS_YTILT;
+            } else {
+                use_this_axis = false;
+            }
+            if use_this_axis {
+                capabilities |= SDL_GetPenCapabilityFromAxis(axis);
+                (*handle).valuator_for_axis[axis as usize] = valuator_nr as c_int;
+                (*handle).axis_min[axis as usize] = min;
+                (*handle).axis_max[axis as usize] = max;
+            }
+        }
+        i_0 += 1;
+    }
+    let is_eraser: bool = X11_XInput2PenIsEraser(_this, (*dev).deviceid, (*dev).name)
+        as bool;
+    let mut wacom_devicetype_id: u32 = 0u32;
+    let mut wacom_serial: u32 = 0u32;
+    X11_XInput2PenWacomDeviceID(
+        _this,
+        (*dev).deviceid,
+        &raw mut wacom_devicetype_id,
+        &raw mut wacom_serial,
+    );
+    let mut peninfo: SDL_PenInfo = SDL_PenInfo {
+        capabilities: 0,
+        max_tilt: 0.,
+        wacom_id: 0,
+        num_buttons: 0,
+        subtype: SDL_PEN_TYPE_UNKNOWN,
+        device_type: SDL_PEN_DEVICE_TYPE_UNKNOWN,
+    };
+    memset(
+        &raw mut peninfo as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_PenInfo>() as usize,
+    );
+    peninfo.capabilities = capabilities;
+    peninfo.max_tilt = -(1i32) as c_float;
+    peninfo.wacom_id = wacom_devicetype_id;
+    peninfo.num_buttons = total_buttons;
+    peninfo.subtype = (if is_eraser as c_int != 0 {
+        SDL_PEN_TYPE_ERASER as c_int
+    } else {
+        SDL_PEN_TYPE_PEN as c_int
+    }) as SDL_PenSubtype;
+    if is_eraser {
+        peninfo.capabilities = (peninfo.capabilities as c_uint
+            | SDL_PEN_CAPABILITY_ERASER) as SDL_PenCapabilityFlags;
+    }
+    (*handle).is_eraser = is_eraser;
+    (*handle).x11_deviceid = (*dev).deviceid;
+    let mut in_proximity: bool = false;
+    if !X11_XInput2PenIsInProximity(_this, (*dev).deviceid, &raw mut in_proximity) {
+        in_proximity = true;
+    }
+    (*handle).pen = SDL_AddPenDevice(
+        0u64,
+        (*dev).name,
+        core::ptr::null_mut::<SDL_Window>(),
+        &raw mut peninfo,
+        handle as *mut c_void,
+        in_proximity,
+    );
+    if (*handle).pen == 0 {
+        SDL_free_REAL(handle as *mut c_void);
+        return core::ptr::null_mut::<X11_PenHandle>();
+    }
+    return handle;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_MaybeAddPenByDeviceID(
+    *mut SDL_VideoDevice _this,
+    c_int deviceid,
+) -> *mut X11_PenHandle {
+    if X11_Xinput2IsInitialized() {
+        let data: *mut SDL_VideoData = (*_this).internal;
+        let mut num_device_info: c_int = 0i32;
+        let device_info: *mut XIDeviceInfo = X11_XIQueryDevice
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            deviceid,
+            &raw mut num_device_info,
+        );
+        if !device_info.is_null() {
+            let handle: *mut X11_PenHandle = X11_MaybeAddPen(_this, device_info);
+            X11_XIFreeDeviceInfo.unwrap_or_else(|| abort_process())(device_info);
+            return handle;
+        }
+    }
+    return core::ptr::null_mut::<X11_PenHandle>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_RemovePenByDeviceID(c_int deviceid) {
+    let handle: *mut X11_PenHandle = X11_FindPenByDeviceID(deviceid);
+    if !handle.is_null() {
+        SDL_RemovePenDevice(0u64, core::ptr::null_mut::<SDL_Window>(), (*handle).pen);
+        SDL_free_REAL(handle as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_NotifyPenProximityChange(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    c_int deviceid,
+) {
+    let mut in_proximity: bool = false;
+    let pen: *mut X11_PenHandle = X11_FindPenByDeviceID(deviceid);
+    if !pen.is_null()
+        && X11_XInput2PenIsInProximity(_this, deviceid, &raw mut in_proximity) as c_int
+            != 0
+    {
+        SDL_SendPenProximity(0u64, (*pen).pen, window, in_proximity, in_proximity);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitPen(*mut SDL_VideoDevice _this) {
+    if !X11_Xinput2IsInitialized() {
+        return;
+    }
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    (*data).atoms.pen_atom_device_product_id = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Device Product ID".as_ptr(),
+        False,
+    );
+    (*data).atoms.pen_atom_wacom_serial_ids = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Wacom Serial IDs".as_ptr(),
+        False,
+    );
+    (*data).atoms.pen_atom_wacom_tool_type = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Wacom Tool Type".as_ptr(),
+        False,
+    );
+    (*data).atoms.pen_atom_abs_pressure = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Abs Pressure".as_ptr(),
+        False,
+    );
+    (*data).atoms.pen_atom_abs_tilt_x = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Abs Tilt X".as_ptr(),
+        False,
+    );
+    (*data).atoms.pen_atom_abs_tilt_y = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"Abs Tilt Y".as_ptr(),
+        False,
+    );
+    let mut num_device_info: c_int = 0i32;
+    let device_info: *mut XIDeviceInfo = X11_XIQueryDevice
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        XIAllDevices,
+        &raw mut num_device_info,
+    );
+    if !device_info.is_null() {
+        let mut i: c_int = 0i32;
+        while i < num_device_info {
+            X11_MaybeAddPen(_this, device_info.offset(i as isize) as *mut XIDeviceInfo);
+            i += 1;
+        }
+        X11_XIFreeDeviceInfo.unwrap_or_else(|| abort_process())(device_info);
+    }
+}
+unsafe extern "C" fn X11_FreePenHandle(
+    SDL_PenID instance_id,
+    *mut c_void handle,
+    *mut c_void userdata,
+) {
+    SDL_free_REAL(handle);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_QuitPen(*mut SDL_VideoDevice _this) {
+    SDL_RemoveAllPenDevices(
+        some(
+            X11_FreePenHandle
+                as unsafe extern "C" fn(SDL_PenID, *mut c_void, *mut c_void),
+        ),
+        NULL,
+    );
+}
+unsafe extern "C" fn X11_XInput2NormalizePenAxes(
+    *const X11_PenHandle pen,
+    mut *mut c_float coords,
+) {
+    let mut axis: c_int = 0i32;
+    while axis < SDL_PEN_AXIS_COUNT as c_int {
+        let valuator: c_int = (*pen).valuator_for_axis[axis as usize];
+        if !(valuator == SDL_X11_PEN_AXIS_VALUATOR_MISSING) {
+            let mut value: c_float = *coords.offset(axis as isize);
+            let min: c_float = (*pen).axis_min[axis as usize];
+            let max: c_float = (*pen).axis_max[axis as usize];
+            if axis == SDL_PEN_AXIS_SLIDER as c_int {
+                value += (*pen).slider_bias;
+            }
+            if (min as c_double) < 0.0f64 {
+                if value < 0i32 as c_float {
+                    value = value / -min;
+                } else if max == 0.0f32 {
+                    value = 0.0f32;
+                } else {
+                    value = value / max;
+                }
+            } else if max == 0.0f32 {
+                value = 0.0f32;
+            } else {
+                value = (value - min) / max;
+            }
+            match axis {
+                4 => {
+                    value *= 180.0f32;
+                    value += (*pen).rotation_bias;
+                    if value >= 180.0f32 {
+                        value -= 360.0f32;
+                    } else if value < -180.0f32 {
+                        value += 360.0f32;
+                    }
+                }
+                1 | 2 | _ => {}
+            }
+            *coords.offset(axis as isize) = value;
+        }
+        axis += 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_PenAxesFromValuators(
+    *const X11_PenHandle pen,
+    *const c_double input_values,
+    *const c_uchar mask,
+    c_int mask_len,
+    mut *mut c_float axis_values,
+) {
+    let mut i: c_int = 0i32;
+    while i < SDL_PEN_AXIS_COUNT as c_int {
+        let valuator: c_int = (*pen).valuator_for_axis[i as usize];
+        if valuator == SDL_X11_PEN_AXIS_VALUATOR_MISSING || valuator >= mask_len * 8i32
+            || *(mask as *mut c_uchar).offset((valuator >> 3i32) as isize) as c_int
+                & (1i32) << (valuator & 7i32) == 0
+        {
+            *axis_values.offset(i as isize) = 0.0f32;
+        } else {
+            *axis_values.offset(i as isize) = *input_values.offset(valuator as isize)
+                as c_float;
+        }
+        i += 1;
+    }
+    X11_XInput2NormalizePenAxes(pen, axis_values as *mut c_float);
+}
+pub const XA_INTEGER: Atom = 19i32 as Atom;
+pub const XISlavePointer: c_int = 3i32;
+pub const XIFloatingSlave: c_int = 5i32;
+pub const XIButtonClass: c_int = 1i32;

@@ -1,0 +1,694 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/kmsdrm/SDL_kmsdrmdyn.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_ClearError_REAL() -> bool;
+    fn SDL_LoadObject_REAL(*const c_char sofile) -> *mut SDL_SharedObject;
+    fn SDL_LoadFunction_REAL(
+        *mut SDL_SharedObject handle,
+        *const c_char name,
+    ) -> SDL_FunctionPointer;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _drmModeFB {
+    pub u32 fb_id,
+    pub u32 width,
+    pub u32 height,
+    pub u32 pitch,
+    pub u32 bpp,
+    pub u32 depth,
+    pub u32 handle,
+}
+pub type drmModeFBPtr = *mut _drmModeFB;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct kmsdrmdynlib {
+    pub *mut c_void lib,
+    pub *const c_char libname,
+}
+pub type SDL_DYNKMSDRMFN_drmIoctl = option<
+    unsafe extern "C" fn(c_int, c_ulong, *mut c_void) -> c_int,
+>;
+pub type SDL_DYNKMSDRMFN_gbm_bo_get_device = option<
+    unsafe extern "C" fn(*mut gbm_bo) -> *mut gbm_device,
+>;
+pub type SDL_DYNKMSDRMFN_drmModeSetPlane = option<
+    unsafe extern "C" fn(
+        c_int,
+        u32,
+        u32,
+        u32,
+        u32,
+        i32,
+        i32,
+        u32,
+        u32,
+        u32,
+        u32,
+        u32,
+        u32,
+    ) -> c_int,
+>;
+pub type SDL_DYNKMSDRMFN_drmModeGetFB = option<
+    unsafe extern "C" fn(c_int, u32) -> drmModeFBPtr,
+>;
+pub type SDL_DYNKMSDRMFN_drmModeAddFB2 = option<
+    unsafe extern "C" fn(
+        c_int,
+        u32,
+        u32,
+        u32,
+        *const u32,
+        *const u32,
+        *const u32,
+        *mut u32,
+        u32,
+    ) -> c_int,
+>;
+pub type SDL_DYNKMSDRMFN_drmModeFreeFB = option<unsafe extern "C" fn(drmModeFBPtr)>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_kmsdrmdyn_Layout {
+    pub SDL_kmsdrmdyn_Layout_Nhdr nhdr,
+    pub [c_char; 4] name,
+    pub [c_char; 112] dlopen_json,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_kmsdrmdyn_Layout_Nhdr {
+    pub u32 n_namesz,
+    pub u32 n_descsz,
+    pub u32 n_type,
+}
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static mut s_SDL_dlopen_note_37: SDL_kmsdrmdyn_Layout = unsafe {
+    SDL_kmsdrmdyn_Layout {
+        nhdr: SDL_kmsdrmdyn_Layout_Nhdr {
+            n_namesz: core::mem::size_of::<[c_char; 4]>() as u32,
+            n_descsz: core::mem::size_of::<[c_char; 112]>() as u32,
+            n_type: SDL_ELF_NOTE_DLOPEN_TYPE as u32,
+        },
+        name: SDL_ELF_NOTE_DLOPEN_VENDOR,
+        dlopen_json: core::mem::transmute::<
+            [u8; 112],
+            [c_char; 112],
+        >(
+            *b"[{\"feature\":\"video-kmsdrm\",\"description\":\"Support for KMSDRM\",\"priority\":\"suggested\",\"soname\":[\"libdrm.so.2\"]}]\0",
+        ),
+    }
+};
+static mut kmsdrmlibs: [kmsdrmdynlib; 2] = [
+    kmsdrmdynlib {
+        lib: NULL,
+        libname: SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC_GBM.as_ptr(),
+    },
+    kmsdrmdynlib {
+        lib: NULL,
+        libname: SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC.as_ptr(),
+    },
+];
+unsafe extern "C" fn KMSDRM_GetSym(
+    *const c_char fnname,
+    mut *mut c_int pHasModule,
+    bool required,
+) -> *mut c_void {
+    let mut i: c_int = 0;
+    let mut r#fn: *mut c_void = NULL;
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[kmsdrmdynlib; 2]>() as usize)
+            .wrapping_div(core::mem::size_of::<kmsdrmdynlib>() as usize)
+    {
+        if !{ kmsdrmlibs[i as usize].lib }.is_null() {
+            r#fn = core::mem::transmute::<
+                SDL_FunctionPointer,
+                *mut c_void,
+            >(
+                SDL_LoadFunction_REAL(
+                    kmsdrmlibs[i as usize].lib as *mut SDL_SharedObject,
+                    fnname,
+                ),
+            );
+            if !r#fn.is_null() {
+                break;
+            }
+        }
+        i += 1;
+    }
+    if r#fn.is_null() && required as c_int != 0 {
+        *pHasModule = 0i32;
+    }
+    return r#fn;
+}
+static mut kmsdrm_load_refcount: c_int = 0i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_KMSDRM_UnloadSymbols() {
+    if kmsdrm_load_refcount > 0i32 {
+        kmsdrm_load_refcount -= 1;
+        if kmsdrm_load_refcount == 0i32 {
+            let mut i: c_int = 0;
+            SDL_KMSDRM_HAVE_LIBDRM = 0i32;
+            KMSDRM_drmModeFreeResources = none();
+            KMSDRM_drmModeFreeFB = none();
+            KMSDRM_drmModeFreeCrtc = none();
+            KMSDRM_drmModeFreeConnector = none();
+            KMSDRM_drmModeFreeEncoder = none();
+            KMSDRM_drmGetCap = none();
+            KMSDRM_drmSetMaster = none();
+            KMSDRM_drmDropMaster = none();
+            KMSDRM_drmAuthMagic = none();
+            KMSDRM_drmModeGetResources = none();
+            KMSDRM_drmModeAddFB = none();
+            KMSDRM_drmModeAddFB2 = none();
+            KMSDRM_drmModeAddFB2WithModifiers = none();
+            KMSDRM_drmModeGetConnectorTypeName = none();
+            KMSDRM_drmModeRmFB = none();
+            KMSDRM_drmModeGetFB = none();
+            KMSDRM_drmModeGetCrtc = none();
+            KMSDRM_drmModeSetCrtc = none();
+            KMSDRM_drmModeSetCursor = none();
+            KMSDRM_drmModeSetCursor2 = none();
+            KMSDRM_drmModeMoveCursor = none();
+            KMSDRM_drmModeGetEncoder = none();
+            KMSDRM_drmModeGetConnector = none();
+            KMSDRM_drmHandleEvent = none();
+            KMSDRM_drmModePageFlip = none();
+            KMSDRM_drmSetClientCap = none();
+            KMSDRM_drmModeGetPlaneResources = none();
+            KMSDRM_drmModeGetPlane = none();
+            KMSDRM_drmModeObjectGetProperties = none();
+            KMSDRM_drmModeObjectSetProperty = none();
+            KMSDRM_drmModeGetProperty = none();
+            KMSDRM_drmModeFreeProperty = none();
+            KMSDRM_drmModeFreeObjectProperties = none();
+            KMSDRM_drmModeFreePlane = none();
+            KMSDRM_drmModeFreePlaneResources = none();
+            KMSDRM_drmModeSetPlane = none();
+            SDL_KMSDRM_HAVE_GBM = 0i32;
+            KMSDRM_gbm_device_is_format_supported = none();
+            KMSDRM_gbm_device_destroy = none();
+            KMSDRM_gbm_create_device = none();
+            KMSDRM_gbm_bo_get_width = none();
+            KMSDRM_gbm_bo_get_height = none();
+            KMSDRM_gbm_bo_get_stride = none();
+            KMSDRM_gbm_bo_get_format = none();
+            KMSDRM_gbm_bo_get_handle = none();
+            KMSDRM_gbm_bo_write = none();
+            KMSDRM_gbm_bo_get_device = none();
+            KMSDRM_gbm_bo_set_user_data = none();
+            KMSDRM_gbm_bo_get_user_data = none();
+            KMSDRM_gbm_bo_destroy = none();
+            KMSDRM_gbm_bo_create = none();
+            KMSDRM_gbm_surface_create = none();
+            KMSDRM_gbm_surface_destroy = none();
+            KMSDRM_gbm_surface_lock_front_buffer = none();
+            KMSDRM_gbm_surface_release_buffer = none();
+            KMSDRM_gbm_bo_get_modifier = none();
+            KMSDRM_gbm_bo_get_plane_count = none();
+            KMSDRM_gbm_bo_get_offset = none();
+            KMSDRM_gbm_bo_get_stride_for_plane = none();
+            KMSDRM_gbm_bo_get_handle_for_plane = none();
+            SDL_KMSDRM_HAVE_ATOMIC = 0i32;
+            KMSDRM_drmIoctl = none();
+            KMSDRM_drmModeAtomicAlloc = none();
+            KMSDRM_drmModeAtomicFree = none();
+            KMSDRM_drmModeAtomicCommit = none();
+            KMSDRM_drmModeAtomicAddProperty = none();
+            KMSDRM_drmModeCreatePropertyBlob = none();
+            i = 0i32;
+            while (i as usize)
+                < (core::mem::size_of::<[kmsdrmdynlib; 2]>() as usize)
+                    .wrapping_div(core::mem::size_of::<kmsdrmdynlib>() as usize)
+            {
+                if !{ kmsdrmlibs[i as usize].lib }.is_null() {
+                    SDL_UnloadObject_REAL(
+                        kmsdrmlibs[i as usize].lib as *mut SDL_SharedObject,
+                    );
+                    kmsdrmlibs[i as usize].lib = NULL;
+                }
+                i += 1;
+            }
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_KMSDRM_LoadSymbols() -> bool {
+    let mut result: bool = true;
+    let fresh0 = kmsdrm_load_refcount;
+    kmsdrm_load_refcount = kmsdrm_load_refcount + 1;
+    if fresh0 == 0i32 {
+        let mut i: c_int = 0;
+        let mut thismod: *mut c_int = core::ptr::null_mut::<c_int>();
+        i = 0i32;
+        while (i as usize)
+            < (core::mem::size_of::<[kmsdrmdynlib; 2]>() as usize)
+                .wrapping_div(core::mem::size_of::<kmsdrmdynlib>() as usize)
+        {
+            if !{ kmsdrmlibs[i as usize].libname }.is_null() {
+                kmsdrmlibs[i as usize].lib = SDL_LoadObject_REAL(
+                    kmsdrmlibs[i as usize].libname,
+                ) as *mut c_void;
+            }
+            i += 1;
+        }
+        SDL_KMSDRM_HAVE_LIBDRM = 1i32;
+        SDL_KMSDRM_HAVE_GBM = 1i32;
+        SDL_KMSDRM_HAVE_ATOMIC = 1i32;
+        thismod = &raw mut SDL_KMSDRM_HAVE_LIBDRM;
+        KMSDRM_drmModeFreeResources = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreeResources,
+        >(KMSDRM_GetSym(c"drmModeFreeResources".as_ptr(), thismod, true));
+        KMSDRM_drmModeFreeFB = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreeFB,
+        >(KMSDRM_GetSym(c"drmModeFreeFB".as_ptr(), thismod, true));
+        KMSDRM_drmModeFreeCrtc = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreeCrtc,
+        >(KMSDRM_GetSym(c"drmModeFreeCrtc".as_ptr(), thismod, true));
+        KMSDRM_drmModeFreeConnector = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreeConnector,
+        >(KMSDRM_GetSym(c"drmModeFreeConnector".as_ptr(), thismod, true));
+        KMSDRM_drmModeFreeEncoder = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreeEncoder,
+        >(KMSDRM_GetSym(c"drmModeFreeEncoder".as_ptr(), thismod, true));
+        KMSDRM_drmGetCap = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmGetCap,
+        >(KMSDRM_GetSym(c"drmGetCap".as_ptr(), thismod, true));
+        KMSDRM_drmSetMaster = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmSetMaster,
+        >(KMSDRM_GetSym(c"drmSetMaster".as_ptr(), thismod, true));
+        KMSDRM_drmDropMaster = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmDropMaster,
+        >(KMSDRM_GetSym(c"drmDropMaster".as_ptr(), thismod, true));
+        KMSDRM_drmAuthMagic = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmAuthMagic,
+        >(KMSDRM_GetSym(c"drmAuthMagic".as_ptr(), thismod, true));
+        KMSDRM_drmModeGetResources = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetResources,
+        >(KMSDRM_GetSym(c"drmModeGetResources".as_ptr(), thismod, true));
+        KMSDRM_drmModeAddFB = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeAddFB,
+        >(KMSDRM_GetSym(c"drmModeAddFB".as_ptr(), thismod, true));
+        KMSDRM_drmModeAddFB2 = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeAddFB2,
+        >(KMSDRM_GetSym(c"drmModeAddFB2".as_ptr(), thismod, false));
+        KMSDRM_drmModeAddFB2WithModifiers = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeAddFB2WithModifiers,
+        >(KMSDRM_GetSym(c"drmModeAddFB2WithModifiers".as_ptr(), thismod, false));
+        KMSDRM_drmModeGetConnectorTypeName = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetConnectorTypeName,
+        >(KMSDRM_GetSym(c"drmModeGetConnectorTypeName".as_ptr(), thismod, false));
+        KMSDRM_drmModeRmFB = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeRmFB,
+        >(KMSDRM_GetSym(c"drmModeRmFB".as_ptr(), thismod, true));
+        KMSDRM_drmModeGetFB = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetFB,
+        >(KMSDRM_GetSym(c"drmModeGetFB".as_ptr(), thismod, true));
+        KMSDRM_drmModeGetCrtc = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetCrtc,
+        >(KMSDRM_GetSym(c"drmModeGetCrtc".as_ptr(), thismod, true));
+        KMSDRM_drmModeSetCrtc = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeSetCrtc,
+        >(KMSDRM_GetSym(c"drmModeSetCrtc".as_ptr(), thismod, true));
+        KMSDRM_drmModeSetCursor = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeSetCursor,
+        >(KMSDRM_GetSym(c"drmModeSetCursor".as_ptr(), thismod, true));
+        KMSDRM_drmModeSetCursor2 = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeSetCursor2,
+        >(KMSDRM_GetSym(c"drmModeSetCursor2".as_ptr(), thismod, true));
+        KMSDRM_drmModeMoveCursor = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeMoveCursor,
+        >(KMSDRM_GetSym(c"drmModeMoveCursor".as_ptr(), thismod, true));
+        KMSDRM_drmModeGetEncoder = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetEncoder,
+        >(KMSDRM_GetSym(c"drmModeGetEncoder".as_ptr(), thismod, true));
+        KMSDRM_drmModeGetConnector = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetConnector,
+        >(KMSDRM_GetSym(c"drmModeGetConnector".as_ptr(), thismod, true));
+        KMSDRM_drmHandleEvent = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmHandleEvent,
+        >(KMSDRM_GetSym(c"drmHandleEvent".as_ptr(), thismod, true));
+        KMSDRM_drmModePageFlip = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModePageFlip,
+        >(KMSDRM_GetSym(c"drmModePageFlip".as_ptr(), thismod, true));
+        KMSDRM_drmSetClientCap = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmSetClientCap,
+        >(KMSDRM_GetSym(c"drmSetClientCap".as_ptr(), thismod, true));
+        KMSDRM_drmModeGetPlaneResources = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetPlaneResources,
+        >(KMSDRM_GetSym(c"drmModeGetPlaneResources".as_ptr(), thismod, true));
+        KMSDRM_drmModeGetPlane = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetPlane,
+        >(KMSDRM_GetSym(c"drmModeGetPlane".as_ptr(), thismod, true));
+        KMSDRM_drmModeObjectGetProperties = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeObjectGetProperties,
+        >(KMSDRM_GetSym(c"drmModeObjectGetProperties".as_ptr(), thismod, true));
+        KMSDRM_drmModeObjectSetProperty = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeObjectSetProperty,
+        >(KMSDRM_GetSym(c"drmModeObjectSetProperty".as_ptr(), thismod, true));
+        KMSDRM_drmModeGetProperty = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeGetProperty,
+        >(KMSDRM_GetSym(c"drmModeGetProperty".as_ptr(), thismod, true));
+        KMSDRM_drmModeFreeProperty = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreeProperty,
+        >(KMSDRM_GetSym(c"drmModeFreeProperty".as_ptr(), thismod, true));
+        KMSDRM_drmModeFreeObjectProperties = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreeObjectProperties,
+        >(KMSDRM_GetSym(c"drmModeFreeObjectProperties".as_ptr(), thismod, true));
+        KMSDRM_drmModeFreePlane = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreePlane,
+        >(KMSDRM_GetSym(c"drmModeFreePlane".as_ptr(), thismod, true));
+        KMSDRM_drmModeFreePlaneResources = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeFreePlaneResources,
+        >(KMSDRM_GetSym(c"drmModeFreePlaneResources".as_ptr(), thismod, true));
+        KMSDRM_drmModeSetPlane = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeSetPlane,
+        >(KMSDRM_GetSym(c"drmModeSetPlane".as_ptr(), thismod, true));
+        thismod = &raw mut SDL_KMSDRM_HAVE_GBM;
+        KMSDRM_gbm_device_is_format_supported = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_device_is_format_supported,
+        >(KMSDRM_GetSym(c"gbm_device_is_format_supported".as_ptr(), thismod, true));
+        KMSDRM_gbm_device_destroy = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_device_destroy,
+        >(KMSDRM_GetSym(c"gbm_device_destroy".as_ptr(), thismod, true));
+        KMSDRM_gbm_create_device = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_create_device,
+        >(KMSDRM_GetSym(c"gbm_create_device".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_get_width = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_width,
+        >(KMSDRM_GetSym(c"gbm_bo_get_width".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_get_height = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_height,
+        >(KMSDRM_GetSym(c"gbm_bo_get_height".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_get_stride = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_stride,
+        >(KMSDRM_GetSym(c"gbm_bo_get_stride".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_get_format = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_format,
+        >(KMSDRM_GetSym(c"gbm_bo_get_format".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_get_handle = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_handle,
+        >(KMSDRM_GetSym(c"gbm_bo_get_handle".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_write = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_write,
+        >(KMSDRM_GetSym(c"gbm_bo_write".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_get_device = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_device,
+        >(KMSDRM_GetSym(c"gbm_bo_get_device".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_set_user_data = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_set_user_data,
+        >(KMSDRM_GetSym(c"gbm_bo_set_user_data".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_get_user_data = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_user_data,
+        >(KMSDRM_GetSym(c"gbm_bo_get_user_data".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_destroy = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_destroy,
+        >(KMSDRM_GetSym(c"gbm_bo_destroy".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_create = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_create,
+        >(KMSDRM_GetSym(c"gbm_bo_create".as_ptr(), thismod, true));
+        KMSDRM_gbm_surface_create = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_surface_create,
+        >(KMSDRM_GetSym(c"gbm_surface_create".as_ptr(), thismod, true));
+        KMSDRM_gbm_surface_destroy = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_surface_destroy,
+        >(KMSDRM_GetSym(c"gbm_surface_destroy".as_ptr(), thismod, true));
+        KMSDRM_gbm_surface_lock_front_buffer = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_surface_lock_front_buffer,
+        >(KMSDRM_GetSym(c"gbm_surface_lock_front_buffer".as_ptr(), thismod, true));
+        KMSDRM_gbm_surface_release_buffer = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_surface_release_buffer,
+        >(KMSDRM_GetSym(c"gbm_surface_release_buffer".as_ptr(), thismod, true));
+        KMSDRM_gbm_bo_get_modifier = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_modifier,
+        >(KMSDRM_GetSym(c"gbm_bo_get_modifier".as_ptr(), thismod, false));
+        KMSDRM_gbm_bo_get_plane_count = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_plane_count,
+        >(KMSDRM_GetSym(c"gbm_bo_get_plane_count".as_ptr(), thismod, false));
+        KMSDRM_gbm_bo_get_offset = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_offset,
+        >(KMSDRM_GetSym(c"gbm_bo_get_offset".as_ptr(), thismod, false));
+        KMSDRM_gbm_bo_get_stride_for_plane = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_stride_for_plane,
+        >(KMSDRM_GetSym(c"gbm_bo_get_stride_for_plane".as_ptr(), thismod, false));
+        KMSDRM_gbm_bo_get_handle_for_plane = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_gbm_bo_get_handle_for_plane,
+        >(KMSDRM_GetSym(c"gbm_bo_get_handle_for_plane".as_ptr(), thismod, false));
+        thismod = &raw mut SDL_KMSDRM_HAVE_ATOMIC;
+        KMSDRM_drmIoctl = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmIoctl,
+        >(KMSDRM_GetSym(c"drmIoctl".as_ptr(), thismod, true));
+        KMSDRM_drmModeAtomicAlloc = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeAtomicAlloc,
+        >(KMSDRM_GetSym(c"drmModeAtomicAlloc".as_ptr(), thismod, true));
+        KMSDRM_drmModeAtomicFree = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeAtomicFree,
+        >(KMSDRM_GetSym(c"drmModeAtomicFree".as_ptr(), thismod, true));
+        KMSDRM_drmModeAtomicCommit = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeAtomicCommit,
+        >(KMSDRM_GetSym(c"drmModeAtomicCommit".as_ptr(), thismod, true));
+        KMSDRM_drmModeAtomicAddProperty = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeAtomicAddProperty,
+        >(KMSDRM_GetSym(c"drmModeAtomicAddProperty".as_ptr(), thismod, true));
+        KMSDRM_drmModeCreatePropertyBlob = core::mem::transmute::<
+            *mut c_void,
+            SDL_DYNKMSDRMFN_drmModeCreatePropertyBlob,
+        >(KMSDRM_GetSym(c"drmModeCreatePropertyBlob".as_ptr(), thismod, true));
+        if SDL_KMSDRM_HAVE_LIBDRM != 0 && SDL_KMSDRM_HAVE_GBM != 0 {
+            SDL_ClearError_REAL();
+        } else {
+            SDL_KMSDRM_UnloadSymbols();
+            result = false;
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub static mut SDL_KMSDRM_HAVE_LIBDRM: c_int = 0i32;
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreeResources: SDL_DYNKMSDRMFN_drmModeFreeResources = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreeFB: SDL_DYNKMSDRMFN_drmModeFreeFB = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreeCrtc: SDL_DYNKMSDRMFN_drmModeFreeCrtc = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreeConnector: SDL_DYNKMSDRMFN_drmModeFreeConnector = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreeEncoder: SDL_DYNKMSDRMFN_drmModeFreeEncoder = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmGetCap: SDL_DYNKMSDRMFN_drmGetCap = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmSetMaster: SDL_DYNKMSDRMFN_drmSetMaster = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmDropMaster: SDL_DYNKMSDRMFN_drmDropMaster = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmAuthMagic: SDL_DYNKMSDRMFN_drmAuthMagic = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetResources: SDL_DYNKMSDRMFN_drmModeGetResources = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeAddFB: SDL_DYNKMSDRMFN_drmModeAddFB = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeAddFB2: SDL_DYNKMSDRMFN_drmModeAddFB2 = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeAddFB2WithModifiers: SDL_DYNKMSDRMFN_drmModeAddFB2WithModifiers = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetConnectorTypeName: SDL_DYNKMSDRMFN_drmModeGetConnectorTypeName = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeRmFB: SDL_DYNKMSDRMFN_drmModeRmFB = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetFB: SDL_DYNKMSDRMFN_drmModeGetFB = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetCrtc: SDL_DYNKMSDRMFN_drmModeGetCrtc = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeSetCrtc: SDL_DYNKMSDRMFN_drmModeSetCrtc = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeSetCursor: SDL_DYNKMSDRMFN_drmModeSetCursor = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeSetCursor2: SDL_DYNKMSDRMFN_drmModeSetCursor2 = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeMoveCursor: SDL_DYNKMSDRMFN_drmModeMoveCursor = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetEncoder: SDL_DYNKMSDRMFN_drmModeGetEncoder = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetConnector: SDL_DYNKMSDRMFN_drmModeGetConnector = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmHandleEvent: SDL_DYNKMSDRMFN_drmHandleEvent = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModePageFlip: SDL_DYNKMSDRMFN_drmModePageFlip = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmSetClientCap: SDL_DYNKMSDRMFN_drmSetClientCap = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetPlaneResources: SDL_DYNKMSDRMFN_drmModeGetPlaneResources = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetPlane: SDL_DYNKMSDRMFN_drmModeGetPlane = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeObjectGetProperties: SDL_DYNKMSDRMFN_drmModeObjectGetProperties = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeObjectSetProperty: SDL_DYNKMSDRMFN_drmModeObjectSetProperty = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeGetProperty: SDL_DYNKMSDRMFN_drmModeGetProperty = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreeProperty: SDL_DYNKMSDRMFN_drmModeFreeProperty = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreeObjectProperties: SDL_DYNKMSDRMFN_drmModeFreeObjectProperties = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreePlane: SDL_DYNKMSDRMFN_drmModeFreePlane = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeFreePlaneResources: SDL_DYNKMSDRMFN_drmModeFreePlaneResources = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeSetPlane: SDL_DYNKMSDRMFN_drmModeSetPlane = none();
+#[unsafe(no_mangle)]
+pub static mut SDL_KMSDRM_HAVE_GBM: c_int = 0i32;
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_device_is_format_supported: SDL_DYNKMSDRMFN_gbm_device_is_format_supported = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_device_destroy: SDL_DYNKMSDRMFN_gbm_device_destroy = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_create_device: SDL_DYNKMSDRMFN_gbm_create_device = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_width: SDL_DYNKMSDRMFN_gbm_bo_get_width = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_height: SDL_DYNKMSDRMFN_gbm_bo_get_height = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_stride: SDL_DYNKMSDRMFN_gbm_bo_get_stride = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_format: SDL_DYNKMSDRMFN_gbm_bo_get_format = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_handle: SDL_DYNKMSDRMFN_gbm_bo_get_handle = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_write: SDL_DYNKMSDRMFN_gbm_bo_write = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_device: SDL_DYNKMSDRMFN_gbm_bo_get_device = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_set_user_data: SDL_DYNKMSDRMFN_gbm_bo_set_user_data = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_user_data: SDL_DYNKMSDRMFN_gbm_bo_get_user_data = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_destroy: SDL_DYNKMSDRMFN_gbm_bo_destroy = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_create: SDL_DYNKMSDRMFN_gbm_bo_create = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_surface_create: SDL_DYNKMSDRMFN_gbm_surface_create = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_surface_destroy: SDL_DYNKMSDRMFN_gbm_surface_destroy = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_surface_lock_front_buffer: SDL_DYNKMSDRMFN_gbm_surface_lock_front_buffer = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_surface_release_buffer: SDL_DYNKMSDRMFN_gbm_surface_release_buffer = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_modifier: SDL_DYNKMSDRMFN_gbm_bo_get_modifier = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_plane_count: SDL_DYNKMSDRMFN_gbm_bo_get_plane_count = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_offset: SDL_DYNKMSDRMFN_gbm_bo_get_offset = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_stride_for_plane: SDL_DYNKMSDRMFN_gbm_bo_get_stride_for_plane = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_gbm_bo_get_handle_for_plane: SDL_DYNKMSDRMFN_gbm_bo_get_handle_for_plane = none();
+#[unsafe(no_mangle)]
+pub static mut SDL_KMSDRM_HAVE_ATOMIC: c_int = 0i32;
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmIoctl: SDL_DYNKMSDRMFN_drmIoctl = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeAtomicAlloc: SDL_DYNKMSDRMFN_drmModeAtomicAlloc = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeAtomicFree: SDL_DYNKMSDRMFN_drmModeAtomicFree = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeAtomicCommit: SDL_DYNKMSDRMFN_drmModeAtomicCommit = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeAtomicAddProperty: SDL_DYNKMSDRMFN_drmModeAtomicAddProperty = none();
+#[unsafe(no_mangle)]
+pub static mut KMSDRM_drmModeCreatePropertyBlob: SDL_DYNKMSDRMFN_drmModeCreatePropertyBlob = none();
+pub const SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC: [c_char; 12] = unsafe {
+    core::mem::transmute::<[u8; 12], [c_char; 12]>(*b"libdrm.so.2\0")
+};
+pub const SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC_GBM: [c_char; 12] = unsafe {
+    core::mem::transmute::<[u8; 12], [c_char; 12]>(*b"libgbm.so.1\0")
+};

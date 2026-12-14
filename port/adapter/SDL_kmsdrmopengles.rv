@@ -1,0 +1,589 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/kmsdrm/SDL_kmsdrmopengles.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn KMSDRM_CreateSurfaces(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn KMSDRM_FBFromBO(
+        *mut SDL_VideoDevice _this,
+        *mut gbm_bo bo,
+    ) -> *mut KMSDRM_FBInfo;
+    fn KMSDRM_WaitPageflip(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_WindowData windata,
+    ) -> bool;
+    fn drm_atomic_set_plane_props(
+        *mut SDL_DisplayData dispdata,
+        *mut KMSDRM_PlaneInfo info,
+    );
+    fn drm_atomic_commit(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_DisplayData dispdata,
+        bool blocking,
+        bool allow_modeset,
+    ) -> c_int;
+    fn add_plane_property(
+        *mut drmModeAtomicReq req,
+        *mut KMSDRM_plane plane,
+        *const c_char name,
+        int value,
+    ) -> c_int;
+    fn add_crtc_property(
+        *mut drmModeAtomicReq req,
+        *mut KMSDRM_crtc crtc,
+        *const c_char name,
+        int value,
+    ) -> c_int;
+    fn add_connector_property(
+        *mut drmModeAtomicReq req,
+        *mut KMSDRM_connector connector,
+        *const c_char name,
+        int value,
+    ) -> c_int;
+    fn SDL_GetDisplayDriverDataForWindow(
+        *mut SDL_Window window,
+    ) -> *mut SDL_DisplayData;
+    fn SDL_EGL_HasExtension(
+        *mut SDL_VideoDevice _this,
+        SDL_EGL_ExtensionType r#type,
+        *const c_char ext,
+    ) -> bool;
+    fn SDL_EGL_CreateContext(
+        *mut SDL_VideoDevice _this,
+        EGLSurface egl_surface,
+    ) -> SDL_GLContext;
+    fn SDL_EGL_MakeCurrent(
+        *mut SDL_VideoDevice _this,
+        EGLSurface egl_surface,
+        SDL_GLContext context,
+    ) -> bool;
+    fn SDL_EGL_SetErrorEx(
+        *const c_char message,
+        *const c_char eglFunctionName,
+        EGLint eglErrorCode,
+    ) -> bool;
+    fn SDL_Delay_REAL(u32 ms);
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    static mut KMSDRM_drmModeSetCrtc: SDL_DYNKMSDRMFN_drmModeSetCrtc;
+    static mut KMSDRM_drmModePageFlip: SDL_DYNKMSDRMFN_drmModePageFlip;
+    static mut KMSDRM_gbm_surface_lock_front_buffer: SDL_DYNKMSDRMFN_gbm_surface_lock_front_buffer;
+    static mut KMSDRM_gbm_surface_release_buffer: SDL_DYNKMSDRMFN_gbm_surface_release_buffer;
+    static mut KMSDRM_drmModeCreatePropertyBlob: SDL_DYNKMSDRMFN_drmModeCreatePropertyBlob;
+    fn SDL_LogError_REAL(c_int category, *const c_char fmt, ...);
+}
+pub type SDL_EGL_ExtensionType = c_uint;
+pub const SDL_EGL_DISPLAY_EXTENSION: SDL_EGL_ExtensionType = 0;
+pub const EGL_NONE: c_int = 0x3038i32;
+pub const DRM_MODE_PAGE_FLIP_EVENT: c_int = 0x1i32;
+pub const DRM_MODE_PAGE_FLIP_ASYNC: c_int = 0x2i32;
+pub const EGL_SYNC_NATIVE_FENCE_ANDROID: c_int = 0x3144i32;
+pub const EGL_SYNC_NATIVE_FENCE_FD_ANDROID: c_int = 0x3145i32;
+pub const EGL_NO_NATIVE_FENCE_FD_ANDROID: c_int = -(1i32);
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_GLES_DefaultProfileConfig(
+    *mut SDL_VideoDevice _this,
+    *mut c_int mask,
+    *mut c_int major,
+    *mut c_int minor,
+) {}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_GLES_LoadLibrary(
+    *mut SDL_VideoDevice _this,
+    *const c_char path,
+) -> bool {
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_GLES_UnloadLibrary(*mut SDL_VideoDevice _this) {}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_GLES_CreateContext(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> SDL_GLContext {
+    return SDL_EGL_CreateContext(_this, (*(*window).internal).egl_surface);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_GLES_SetSwapInterval(
+    mut *mut SDL_VideoDevice _this,
+    c_int interval,
+) -> bool {
+    if (*_this).egl_data.is_null() {
+        return SDL_SetError_REAL(c"EGL not initialized".as_ptr());
+    }
+    if interval == 0i32 || interval == 1i32 {
+        (*(*_this).egl_data).egl_swapinterval = interval;
+    } else {
+        return SDL_SetError_REAL(c"Only swap intervals of 0 or 1 are supported".as_ptr())
+    }
+    return true;
+}
+unsafe extern "C" fn create_fence(*mut SDL_VideoDevice _this, c_int fd) -> EGLSyncKHR {
+    let mut attrib_list: [EGLint; 3] = [EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fd, EGL_NONE];
+    let fence: EGLSyncKHR = (*(*_this).egl_data)
+        .eglCreateSyncKHR
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        EGL_SYNC_NATIVE_FENCE_ANDROID as EGLenum,
+        &raw mut attrib_list as *mut EGLint,
+    );
+    return fence;
+}
+unsafe extern "C" fn KMSDRM_GLES_SwapWindowFenced(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let mut windata: *mut SDL_WindowData = (*window).internal;
+    let mut dispdata: *mut SDL_DisplayData = SDL_GetDisplayDriverDataForWindow(window);
+    let mut fb: *mut KMSDRM_FBInfo = core::ptr::null_mut::<KMSDRM_FBInfo>();
+    let mut info: KMSDRM_PlaneInfo = KMSDRM_PlaneInfo {
+        plane: core::ptr::null_mut::<KMSDRM_plane>(),
+        fb_id: 0,
+        crtc_id: 0,
+        src_x: 0,
+        src_y: 0,
+        src_w: 0,
+        src_h: 0,
+        crtc_x: 0,
+        crtc_y: 0,
+        crtc_w: 0,
+        crtc_h: 0,
+    };
+    let mut modesetting: bool = false;
+    memset(
+        &raw mut info as *mut c_void,
+        0i32,
+        core::mem::size_of::<KMSDRM_PlaneInfo>() as usize,
+    );
+    (*dispdata).gpu_fence = create_fence(_this, EGL_NO_NATIVE_FENCE_FD_ANDROID);
+    if (*(*_this).egl_data)
+        .eglSwapBuffers
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*windata).egl_surface,
+    ) == 0
+    {
+        return SDL_EGL_SetErrorEx(
+            c"Failed to swap EGL buffers".as_ptr(),
+            c"eglSwapBuffers".as_ptr(),
+            (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+        );
+    }
+    (*dispdata).kms_in_fence_fd = (*(*_this).egl_data)
+        .eglDupNativeFenceFDANDROID
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*dispdata).gpu_fence,
+    ) as c_int;
+    (*(*_this).egl_data)
+        .eglDestroySyncKHR
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*dispdata).gpu_fence,
+    );
+    (*windata).next_bo = KMSDRM_gbm_surface_lock_front_buffer
+        .unwrap_or_else(|| abort_process())((*windata).gs);
+    if (*windata).next_bo.is_null() {
+        return SDL_SetError_REAL(c"Failed to lock frontbuffer".as_ptr());
+    }
+    fb = KMSDRM_FBFromBO(_this, (*windata).next_bo);
+    if fb.is_null() {
+        return SDL_SetError_REAL(c"Failed to get a new framebuffer from BO".as_ptr());
+    }
+    if (*windata).bo.is_null() {
+        let viddata: *mut SDL_VideoData = (*_this).internal;
+        let ret: c_int = KMSDRM_drmModeSetCrtc
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).drm_fd,
+            (*(*dispdata).crtc.crtc).crtc_id,
+            (*fb).fb_id,
+            0u32,
+            0u32,
+            &raw mut (*(*dispdata).connector.connector).connector_id,
+            1i32,
+            &raw mut (*dispdata).mode,
+        ) as c_int;
+        if ret != 0 {
+            return SDL_SetError_REAL(c"Could not set videomode on CRTC.".as_ptr());
+        }
+    }
+    info.plane = (*dispdata).display_plane as *mut KMSDRM_plane;
+    info.crtc_id = (*(*dispdata).crtc.crtc).crtc_id;
+    info.fb_id = (*fb).fb_id;
+    info.src_w = (*window).w as i32;
+    info.src_h = (*window).h as i32;
+    info.crtc_w = (*dispdata).mode.hdisplay as i32;
+    info.crtc_h = (*dispdata).mode.vdisplay as i32;
+    info.crtc_x = 0i32 as i32;
+    drm_atomic_set_plane_props(dispdata, &raw mut info);
+    if (*dispdata).kms_in_fence_fd != -(1i32) {
+        add_plane_property(
+            (*dispdata).atomic_req,
+            (*dispdata).display_plane as *mut KMSDRM_plane,
+            c"IN_FENCE_FD".as_ptr(),
+            (*dispdata).kms_in_fence_fd as int,
+        );
+        add_crtc_property(
+            (*dispdata).atomic_req,
+            &raw mut (*dispdata).crtc,
+            c"OUT_FENCE_PTR".as_ptr(),
+            &raw mut (*dispdata).kms_out_fence_fd as usize as int,
+        );
+    }
+    if (*windata).egl_surface_dirty {
+        KMSDRM_CreateSurfaces(_this, window);
+        let mut blob_id: u32 = 0;
+        let viddata_0: *mut SDL_VideoData = (*_this).internal;
+        add_connector_property(
+            (*dispdata).atomic_req,
+            &raw mut (*dispdata).connector,
+            c"CRTC_ID".as_ptr(),
+            (*(*dispdata).crtc.crtc).crtc_id as int,
+        );
+        KMSDRM_drmModeCreatePropertyBlob
+            .unwrap_or_else(|| abort_process())(
+            (*viddata_0).drm_fd,
+            &raw mut (*dispdata).mode as *const c_void,
+            core::mem::size_of::<drmModeModeInfo>() as usize,
+            &raw mut blob_id,
+        );
+        add_crtc_property(
+            (*dispdata).atomic_req,
+            &raw mut (*dispdata).crtc,
+            c"MODE_ID".as_ptr(),
+            blob_id as int,
+        );
+        add_crtc_property(
+            (*dispdata).atomic_req,
+            &raw mut (*dispdata).crtc,
+            c"active".as_ptr(),
+            1u64,
+        );
+        modesetting = true;
+    }
+    if drm_atomic_commit(_this, dispdata, false, modesetting) != 0 {
+        return SDL_SetError_REAL(c"Failed to issue atomic commit on pageflip".as_ptr());
+    }
+    if !(*windata).bo.is_null() {
+        KMSDRM_gbm_surface_release_buffer
+            .unwrap_or_else(|| abort_process())((*windata).gs, (*windata).bo);
+    }
+    (*windata).bo = (*windata).next_bo;
+    (*dispdata).kms_fence = create_fence(_this, (*dispdata).kms_out_fence_fd);
+    (*dispdata).kms_out_fence_fd = -(1i32);
+    (*(*_this).egl_data)
+        .eglWaitSyncKHR
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*dispdata).kms_fence,
+        0 as EGLint,
+    );
+    return true;
+}
+unsafe extern "C" fn KMSDRM_GLES_SwapWindowDoubleBuffered(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let mut windata: *mut SDL_WindowData = (*window).internal;
+    let mut dispdata: *mut SDL_DisplayData = SDL_GetDisplayDriverDataForWindow(window);
+    let mut fb: *mut KMSDRM_FBInfo = core::ptr::null_mut::<KMSDRM_FBInfo>();
+    let mut info: KMSDRM_PlaneInfo = KMSDRM_PlaneInfo {
+        plane: core::ptr::null_mut::<KMSDRM_plane>(),
+        fb_id: 0,
+        crtc_id: 0,
+        src_x: 0,
+        src_y: 0,
+        src_w: 0,
+        src_h: 0,
+        crtc_x: 0,
+        crtc_y: 0,
+        crtc_w: 0,
+        crtc_h: 0,
+    };
+    let mut modesetting: bool = false;
+    memset(
+        &raw mut info as *mut c_void,
+        0i32,
+        core::mem::size_of::<KMSDRM_PlaneInfo>() as usize,
+    );
+    if (*(*_this).egl_data)
+        .eglSwapBuffers
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*windata).egl_surface,
+    ) == 0
+    {
+        return SDL_EGL_SetErrorEx(
+            c"Failed to swap EGL buffers".as_ptr(),
+            c"eglSwapBuffers".as_ptr(),
+            (*(*_this).egl_data).eglGetError.unwrap_or_else(|| abort_process())(),
+        );
+    }
+    (*windata).next_bo = KMSDRM_gbm_surface_lock_front_buffer
+        .unwrap_or_else(|| abort_process())((*windata).gs);
+    if (*windata).next_bo.is_null() {
+        return SDL_SetError_REAL(c"Failed to lock frontbuffer".as_ptr());
+    }
+    fb = KMSDRM_FBFromBO(_this, (*windata).next_bo);
+    if fb.is_null() {
+        return SDL_SetError_REAL(c"Failed to get a new framebuffer BO".as_ptr());
+    }
+    if (*windata).bo.is_null() {
+        let viddata: *mut SDL_VideoData = (*_this).internal;
+        let ret: c_int = KMSDRM_drmModeSetCrtc
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).drm_fd,
+            (*(*dispdata).crtc.crtc).crtc_id,
+            (*fb).fb_id,
+            0u32,
+            0u32,
+            &raw mut (*(*dispdata).connector.connector).connector_id,
+            1i32,
+            &raw mut (*dispdata).mode,
+        ) as c_int;
+        if ret != 0 {
+            return SDL_SetError_REAL(c"Could not set videomode on CRTC.".as_ptr());
+        }
+    }
+    info.plane = (*dispdata).display_plane as *mut KMSDRM_plane;
+    info.crtc_id = (*(*dispdata).crtc.crtc).crtc_id;
+    info.fb_id = (*fb).fb_id;
+    info.src_w = (*window).w as i32;
+    info.src_h = (*window).h as i32;
+    info.crtc_w = (*dispdata).mode.hdisplay as i32;
+    info.crtc_h = (*dispdata).mode.vdisplay as i32;
+    info.crtc_x = 0i32 as i32;
+    drm_atomic_set_plane_props(dispdata, &raw mut info);
+    if (*windata).egl_surface_dirty {
+        KMSDRM_CreateSurfaces(_this, window);
+        let mut blob_id: u32 = 0;
+        let viddata_0: *mut SDL_VideoData = (*_this).internal;
+        add_connector_property(
+            (*dispdata).atomic_req,
+            &raw mut (*dispdata).connector,
+            c"CRTC_ID".as_ptr(),
+            (*(*dispdata).crtc.crtc).crtc_id as int,
+        );
+        KMSDRM_drmModeCreatePropertyBlob
+            .unwrap_or_else(|| abort_process())(
+            (*viddata_0).drm_fd,
+            &raw mut (*dispdata).mode as *const c_void,
+            core::mem::size_of::<drmModeModeInfo>() as usize,
+            &raw mut blob_id,
+        );
+        add_crtc_property(
+            (*dispdata).atomic_req,
+            &raw mut (*dispdata).crtc,
+            c"MODE_ID".as_ptr(),
+            blob_id as int,
+        );
+        add_crtc_property(
+            (*dispdata).atomic_req,
+            &raw mut (*dispdata).crtc,
+            c"active".as_ptr(),
+            1u64,
+        );
+        modesetting = true;
+    }
+    if drm_atomic_commit(_this, dispdata, true, modesetting) != 0 {
+        return SDL_SetError_REAL(c"Failed to issue atomic commit on pageflip".as_ptr());
+    }
+    if !(*windata).bo.is_null() {
+        KMSDRM_gbm_surface_release_buffer
+            .unwrap_or_else(|| abort_process())((*windata).gs, (*windata).bo);
+    }
+    (*windata).bo = (*windata).next_bo;
+    return true;
+}
+unsafe extern "C" fn KMSDRM_GLES_SwapWindowLegacy(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let mut windata: *mut SDL_WindowData = (*window).internal;
+    let mut dispdata: *mut SDL_DisplayData = SDL_GetDisplayDriverDataForWindow(window);
+    let viddata: *mut SDL_VideoData = (*_this).internal;
+    let mut fb_info: *mut KMSDRM_FBInfo = core::ptr::null_mut::<KMSDRM_FBInfo>();
+    let mut ret: c_int = 0i32;
+    let mut flip_flags: u32 = DRM_MODE_PAGE_FLIP_EVENT as u32;
+    if (*windata).egl_surface.is_null() {
+        SDL_Delay_REAL(10u32);
+        return true;
+    }
+    if (*windata).egl_surface_dirty {
+        KMSDRM_CreateSurfaces(_this, window);
+    }
+    if !KMSDRM_WaitPageflip(_this, windata) {
+        return SDL_SetError_REAL(c"Wait for previous pageflip failed".as_ptr());
+    }
+    if !(*windata).bo.is_null() {
+        KMSDRM_gbm_surface_release_buffer
+            .unwrap_or_else(|| abort_process())((*windata).gs, (*windata).bo);
+    }
+    (*windata).bo = (*windata).next_bo;
+    if (*(*_this).egl_data)
+        .eglSwapBuffers
+        .unwrap_or_else(|| abort_process())(
+        (*(*_this).egl_data).egl_display,
+        (*windata).egl_surface,
+    ) == 0
+    {
+        return SDL_SetError_REAL(c"eglSwapBuffers failed".as_ptr());
+    }
+    (*windata).next_bo = KMSDRM_gbm_surface_lock_front_buffer
+        .unwrap_or_else(|| abort_process())((*windata).gs);
+    if (*windata).next_bo.is_null() {
+        return SDL_SetError_REAL(c"Could not lock front buffer on GBM surface".as_ptr());
+    }
+    fb_info = KMSDRM_FBFromBO(_this, (*windata).next_bo);
+    if fb_info.is_null() {
+        return SDL_SetError_REAL(c"Could not get a framebuffer".as_ptr());
+    }
+    if (*windata).bo.is_null() {
+        ret = KMSDRM_drmModeSetCrtc
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).drm_fd,
+            (*(*dispdata).crtc.crtc).crtc_id,
+            (*fb_info).fb_id,
+            0u32,
+            0u32,
+            &raw mut (*(*dispdata).connector.connector).connector_id,
+            1i32,
+            &raw mut (*dispdata).mode,
+        );
+        if ret != 0 {
+            return SDL_SetError_REAL(c"Could not set videomode on CRTC.".as_ptr());
+        }
+    } else {
+        if (*(*_this).egl_data).egl_swapinterval == 0i32
+            && (*viddata).async_pageflip_support as c_int != 0
+        {
+            flip_flags |= DRM_MODE_PAGE_FLIP_ASYNC as u32;
+        }
+        ret = KMSDRM_drmModePageFlip
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).drm_fd,
+            (*(*dispdata).crtc.crtc).crtc_id,
+            (*fb_info).fb_id,
+            flip_flags,
+            &raw mut (*windata).waiting_for_flip as *mut c_void,
+        );
+        if ret == 0i32 {
+            (*windata).waiting_for_flip = true;
+        } else {
+            SDL_LogError_REAL(
+                SDL_LOG_CATEGORY_VIDEO as c_int,
+                c"Could not queue pageflip: %d".as_ptr(),
+                ret,
+            );
+        }
+        if (*windata).double_buffer {
+            if !KMSDRM_WaitPageflip(_this, windata) {
+                return SDL_SetError_REAL(
+                    c"Immediate wait for previous pageflip failed".as_ptr(),
+                );
+            }
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_GLES_SwapWindow(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let mut windata: *mut SDL_WindowData = (*window).internal;
+    if is_none((*windata).swap_window) {
+        let viddata: *mut SDL_VideoData = (*_this).internal;
+        if (*viddata).is_atomic {
+            if SDL_GetHintBoolean_REAL(SDL_HINT_VIDEO_DOUBLE_BUFFER.as_ptr(), false)
+                as c_int != 0
+                || !SDL_EGL_HasExtension(
+                    _this,
+                    SDL_EGL_DISPLAY_EXTENSION,
+                    c"EGL_ANDROID_native_fence_sync".as_ptr(),
+                )
+            {
+                (*windata).swap_window = some(
+                    KMSDRM_GLES_SwapWindowDoubleBuffered
+                        as unsafe extern "C" fn(
+                            *mut SDL_VideoDevice,
+                            *mut SDL_Window,
+                        ) -> bool,
+                )
+                    as option<
+                        unsafe extern "C" fn(
+                            *mut SDL_VideoDevice,
+                            *mut SDL_Window,
+                        ) -> bool,
+                    >;
+            } else {
+                (*windata).swap_window = some(
+                    KMSDRM_GLES_SwapWindowFenced
+                        as unsafe extern "C" fn(
+                            *mut SDL_VideoDevice,
+                            *mut SDL_Window,
+                        ) -> bool,
+                )
+                    as option<
+                        unsafe extern "C" fn(
+                            *mut SDL_VideoDevice,
+                            *mut SDL_Window,
+                        ) -> bool,
+                    >;
+            }
+        } else {
+            (*windata).swap_window = some(
+                KMSDRM_GLES_SwapWindowLegacy
+                    as unsafe extern "C" fn(
+                        *mut SDL_VideoDevice,
+                        *mut SDL_Window,
+                    ) -> bool,
+            )
+                as option<
+                    unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+                >;
+        }
+    }
+    return (*windata).swap_window.unwrap_or_else(|| abort_process())(_this, window);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_GLES_MakeCurrent(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    SDL_GLContext context,
+) -> bool {
+    return SDL_EGL_MakeCurrent(
+        _this,
+        if !window.is_null() {
+            (*(*window).internal).egl_surface
+        } else {
+            EGL_NO_SURFACE
+        },
+        context,
+    );
+}

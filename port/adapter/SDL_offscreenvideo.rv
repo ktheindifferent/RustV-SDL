@@ -1,0 +1,384 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/offscreen/SDL_offscreenvideo.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_AddBasicVideoDisplay(*const SDL_DisplayMode desktop_mode) -> SDL_DisplayID;
+    fn OFFSCREEN_CreateWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_PropertiesID create_props,
+    ) -> bool;
+    fn OFFSCREEN_DestroyWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn OFFSCREEN_SetWindowSize(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_EGL_GetProcAddressInternal(
+        *mut SDL_VideoDevice _this,
+        *const c_char proc_0,
+    ) -> SDL_FunctionPointer;
+    fn SDL_EGL_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn SDL_EGL_SetSwapInterval(*mut SDL_VideoDevice _this, c_int interval) -> bool;
+    fn SDL_EGL_GetSwapInterval(
+        *mut SDL_VideoDevice _this,
+        *mut c_int interval,
+    ) -> bool;
+    fn SDL_EGL_DestroyContext(
+        *mut SDL_VideoDevice _this,
+        SDL_GLContext context,
+    ) -> bool;
+    fn OFFSCREEN_PumpEvents(*mut SDL_VideoDevice _this);
+    fn SDL_OFFSCREEN_CreateWindowFramebuffer(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_PixelFormat format,
+        *mut *mut c_void pixels,
+        *mut c_int pitch,
+    ) -> bool;
+    fn SDL_OFFSCREEN_UpdateWindowFramebuffer(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *const SDL_Rect rects,
+        c_int numrects,
+    ) -> bool;
+    fn SDL_OFFSCREEN_DestroyWindowFramebuffer(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    );
+    fn OFFSCREEN_GLES_LoadLibrary(
+        *mut SDL_VideoDevice _this,
+        *const c_char path,
+    ) -> bool;
+    fn OFFSCREEN_GLES_CreateContext(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> SDL_GLContext;
+    fn OFFSCREEN_GLES_MakeCurrent(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_GLContext context,
+    ) -> bool;
+    fn OFFSCREEN_GLES_SwapWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn OFFSCREEN_Vulkan_LoadLibrary(
+        *mut SDL_VideoDevice _this,
+        *const c_char path,
+    ) -> bool;
+    fn OFFSCREEN_Vulkan_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn OFFSCREEN_Vulkan_GetInstanceExtensions(
+        *mut SDL_VideoDevice _this,
+        *mut u32 count,
+    ) -> *const *const c_char;
+    fn OFFSCREEN_Vulkan_CreateSurface(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        VkInstance instance,
+        *const VkAllocationCallbacks allocator,
+        *mut VkSurfaceKHR surface,
+    ) -> bool;
+    fn OFFSCREEN_Vulkan_DestroySurface(
+        *mut SDL_VideoDevice _this,
+        VkInstance instance,
+        VkSurfaceKHR surface,
+        *const VkAllocationCallbacks allocator,
+    );
+}
+pub const OFFSCREENVID_DRIVER_NAME: [c_char; 10] = unsafe {
+    core::mem::transmute::<[u8; 10], [c_char; 10]>(*b"offscreen\0")
+};
+unsafe extern "C" fn OFFSCREEN_DeleteDevice(*mut SDL_VideoDevice device) {
+    SDL_free_REAL(device as *mut c_void);
+}
+unsafe extern "C" fn OFFSCREEN_Available(*const c_char drivername) -> bool {
+    let hint: *const c_char = SDL_GetHint_REAL(SDL_HINT_VIDEO_DRIVER.as_ptr());
+    if !hint.is_null() && !SDL_strstr_REAL(hint, drivername).is_null() {
+        return true;
+    }
+    return false;
+}
+unsafe extern "C" fn OFFSCREEN_CreateDevice() -> *mut SDL_VideoDevice {
+    let mut device: *mut SDL_VideoDevice = core::ptr::null_mut::<SDL_VideoDevice>();
+    if !OFFSCREEN_Available(OFFSCREENVID_DRIVER_NAME.as_ptr()) {
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    device = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_VideoDevice>() as usize)
+        as *mut SDL_VideoDevice;
+    if device.is_null() {
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    (*device).VideoInit = some(
+        OFFSCREEN_VideoInit as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).VideoQuit = some(
+        OFFSCREEN_VideoQuit as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).SetDisplayMode = some(
+        OFFSCREEN_SetDisplayMode
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_DisplayMode,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_DisplayMode,
+            ) -> bool,
+        >;
+    (*device).PumpEvents = some(
+        OFFSCREEN_PumpEvents as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).CreateWindowFramebuffer = some(
+        SDL_OFFSCREEN_CreateWindowFramebuffer
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_PixelFormat,
+                *mut *mut c_void,
+                *mut c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_PixelFormat,
+                *mut *mut c_void,
+                *mut c_int,
+            ) -> bool,
+        >;
+    (*device).UpdateWindowFramebuffer = some(
+        SDL_OFFSCREEN_UpdateWindowFramebuffer
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *const SDL_Rect,
+                c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *const SDL_Rect,
+                c_int,
+            ) -> bool,
+        >;
+    (*device).DestroyWindowFramebuffer = some(
+        SDL_OFFSCREEN_DestroyWindowFramebuffer
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).free = some(
+        OFFSCREEN_DeleteDevice as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).GL_SwapWindow = some(
+        OFFSCREEN_GLES_SwapWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).GL_MakeCurrent = some(
+        OFFSCREEN_GLES_MakeCurrent
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_GLContext,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_GLContext,
+            ) -> bool,
+        >;
+    (*device).GL_CreateContext = some(
+        OFFSCREEN_GLES_CreateContext
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+            ) -> SDL_GLContext,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_GLContext,
+        >;
+    (*device).GL_DestroyContext = some(
+        SDL_EGL_DestroyContext
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool>;
+    (*device).GL_LoadLibrary = some(
+        OFFSCREEN_GLES_LoadLibrary
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).GL_UnloadLibrary = some(
+        SDL_EGL_UnloadLibrary as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).GL_GetProcAddress = some(
+        SDL_EGL_GetProcAddressInternal
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+            ) -> SDL_FunctionPointer,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+            ) -> SDL_FunctionPointer,
+        >;
+    (*device).GL_GetSwapInterval = some(
+        SDL_EGL_GetSwapInterval
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool>;
+    (*device).GL_SetSwapInterval = some(
+        SDL_EGL_SetSwapInterval
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool>;
+    (*device).Vulkan_LoadLibrary = some(
+        OFFSCREEN_Vulkan_LoadLibrary
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).Vulkan_UnloadLibrary = some(
+        OFFSCREEN_Vulkan_UnloadLibrary as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).Vulkan_GetInstanceExtensions = some(
+        OFFSCREEN_Vulkan_GetInstanceExtensions
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut u32,
+            ) -> *const *const c_char,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut u32) -> *const *const c_char,
+        >;
+    (*device).Vulkan_CreateSurface = some(
+        OFFSCREEN_Vulkan_CreateSurface
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                VkInstance,
+                *const VkAllocationCallbacks,
+                *mut VkSurfaceKHR,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                VkInstance,
+                *const VkAllocationCallbacks,
+                *mut VkSurfaceKHR,
+            ) -> bool,
+        >;
+    (*device).Vulkan_DestroySurface = some(
+        OFFSCREEN_Vulkan_DestroySurface
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkSurfaceKHR,
+                *const VkAllocationCallbacks,
+            ),
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkSurfaceKHR,
+                *const VkAllocationCallbacks,
+            ),
+        >;
+    (*device).CreateSDLWindow = some(
+        OFFSCREEN_CreateWindow
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+        >;
+    (*device).DestroyWindow = some(
+        OFFSCREEN_DestroyWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowSize = some(
+        OFFSCREEN_SetWindowSize
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    return device;
+}
+#[unsafe(no_mangle)]
+pub static mut OFFSCREEN_bootstrap: VideoBootStrap = unsafe {
+    VideoBootStrap {
+        name: OFFSCREENVID_DRIVER_NAME.as_ptr(),
+        desc: c"SDL offscreen video driver".as_ptr(),
+        create: some(
+            OFFSCREEN_CreateDevice as unsafe extern "C" fn() -> *mut SDL_VideoDevice,
+        ),
+        ShowMessageBox: none(),
+        is_preferred: false,
+    }
+};
+unsafe extern "C" fn OFFSCREEN_VideoInit(*mut SDL_VideoDevice _this) -> bool {
+    let mut mode: SDL_DisplayMode = SDL_DisplayMode {
+        displayID: 0,
+        format: SDL_PIXELFORMAT_UNKNOWN,
+        w: 0,
+        h: 0,
+        pixel_density: 0.,
+        refresh_rate: 0.,
+        refresh_rate_numerator: 0,
+        refresh_rate_denominator: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+    };
+    memset(
+        &raw mut mode as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_DisplayMode>() as usize,
+    );
+    mode.format = SDL_PIXELFORMAT_XRGB8888;
+    mode.w = 1024i32;
+    mode.h = 768i32;
+    if SDL_AddBasicVideoDisplay(&raw mut mode) == 0 as SDL_DisplayID {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn OFFSCREEN_SetDisplayMode(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_VideoDisplay display,
+    *mut SDL_DisplayMode mode,
+) -> bool {
+    return true;
+}
+unsafe extern "C" fn OFFSCREEN_VideoQuit(*mut SDL_VideoDevice _this) {}

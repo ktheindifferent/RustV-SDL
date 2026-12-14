@@ -1,0 +1,4075 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/wayland/SDL_waylandvideo.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn strerror(c_int __errnum) -> *mut c_char;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_qsort_REAL(
+        *mut c_void base,
+        usize nmemb,
+        usize size,
+        SDL_CompareCallback compare,
+    );
+    fn SDL_abs_REAL(c_int x) -> c_int;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strtok_r_REAL(
+        *mut c_char str,
+        *const c_char delim,
+        *mut *mut c_char saveptr,
+    ) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strcasecmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetGlobalProperties_REAL() -> SDL_PropertiesID;
+    fn SDL_CreateProperties_REAL() -> SDL_PropertiesID;
+    fn SDL_SetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_GetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_ClearProperty_REAL(SDL_PropertiesID props, *const c_char name) -> bool;
+    fn SDL_CreateThreadRuntime_REAL(
+        SDL_ThreadFunction r#fn,
+        *const c_char name,
+        *mut c_void data,
+        SDL_FunctionPointer pfnBeginThread,
+        SDL_FunctionPointer pfnEndThread,
+    ) -> *mut SDL_Thread;
+    fn SDL_WaitThread_REAL(*mut SDL_Thread thread, *mut c_int status);
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_AddVideoDisplay(
+        *const SDL_VideoDisplay display,
+        bool send_event,
+    ) -> SDL_DisplayID;
+    fn SDL_DelVideoDisplay(SDL_DisplayID display, bool send_event);
+    fn SDL_AddFullscreenDisplayMode(
+        *mut SDL_VideoDisplay display,
+        *const SDL_DisplayMode mode,
+    ) -> bool;
+    fn SDL_ResetFullscreenDisplayModes(*mut SDL_VideoDisplay display);
+    fn SDL_SetDesktopDisplayMode(
+        *mut SDL_VideoDisplay display,
+        *const SDL_DisplayMode mode,
+    );
+    fn SDL_SetDisplayContentScale(*mut SDL_VideoDisplay display, c_float scale);
+    fn SDL_GetVideoDisplay(SDL_DisplayID display) -> *mut SDL_VideoDisplay;
+    fn Wayland_ShowWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_HideWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_RaiseWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_SetWindowFullscreen(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_VideoDisplay _display,
+        SDL_FullscreenOp fullscreen,
+    ) -> SDL_FullscreenResult;
+    fn Wayland_MaximizeWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_MinimizeWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_SetWindowMouseRect(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn Wayland_SetWindowMouseGrab(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool grabbed,
+    ) -> bool;
+    fn Wayland_SetWindowKeyboardGrab(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool grabbed,
+    ) -> bool;
+    fn Wayland_RestoreWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_SetWindowBordered(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool bordered,
+    );
+    fn Wayland_SetWindowResizable(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool resizable,
+    );
+    fn Wayland_CreateWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_PropertiesID create_props,
+    ) -> bool;
+    fn Wayland_SetWindowPosition(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn Wayland_SetWindowSize(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_SetWindowMinimumSize(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    );
+    fn Wayland_SetWindowMaximumSize(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    );
+    fn Wayland_GetWindowSizeInPixels(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut c_int w,
+        *mut c_int h,
+    );
+    fn Wayland_GetDisplayForWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> SDL_DisplayID;
+    fn Wayland_SetWindowParent(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_Window parent_window,
+    ) -> bool;
+    fn Wayland_SetWindowModal(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool modal,
+    ) -> bool;
+    fn Wayland_SetWindowOpacity(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        c_float opacity,
+    ) -> bool;
+    fn Wayland_SetWindowTitle(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_ShowWindowSystemMenu(*mut SDL_Window window, c_int x, c_int y);
+    fn Wayland_DestroyWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_SuspendScreenSaver(*mut SDL_VideoDevice _this) -> bool;
+    fn Wayland_SetWindowIcon(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_Surface icon,
+    ) -> bool;
+    fn Wayland_SetWindowFocusable(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool focusable,
+    ) -> bool;
+    fn Wayland_GetWindowContentScale(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> c_float;
+    fn Wayland_GetWindowICCProfile(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut usize size,
+    ) -> *mut c_void;
+    fn Wayland_AcceptDragAndDrop(*mut SDL_Window window, bool accept);
+    fn Wayland_SetWindowHitTest(*mut SDL_Window window, bool enabled) -> bool;
+    fn Wayland_FlashWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_FlashOperation operation,
+    ) -> bool;
+    fn Wayland_SyncWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window) -> bool;
+    fn Wayland_ReconfigureWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_WindowFlags flags,
+    ) -> bool;
+    fn Wayland_RemoveOutputFromWindow(
+        *mut SDL_WindowData window,
+        *mut SDL_DisplayData display_data,
+    );
+    fn Wayland_PumpEvents(*mut SDL_VideoDevice _this);
+    fn Wayland_SendWakeupEvent(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn Wayland_WaitEventTimeout(*mut SDL_VideoDevice _this, i64 timeoutNS) -> c_int;
+    fn Wayland_DisplayInitInputTimestampManager(*mut SDL_VideoData display);
+    fn Wayland_DisplayInitCursorShapeManager(*mut SDL_VideoData display);
+    fn Wayland_DisplayInitPointerGestureManager(*mut SDL_VideoData display);
+    fn Wayland_DisplayInitTabletManager(*mut SDL_VideoData display);
+    fn Wayland_DisplayInitDataDeviceManager(*mut SDL_VideoData display);
+    fn Wayland_DisplayInitPrimarySelectionDeviceManager(*mut SDL_VideoData display);
+    fn Wayland_DisplayInitTextInputManager(*mut SDL_VideoData d, u32 id);
+    fn Wayland_DisplayCreateSeat(
+        *mut SDL_VideoData display,
+        *mut wl_seat wl_seat,
+        u32 id,
+    );
+    fn Wayland_SeatDestroy(*mut SDL_WaylandSeat seat, bool shutting_down);
+    fn SDL_WAYLAND_LoadSymbols() -> bool;
+    fn SDL_WAYLAND_UnloadSymbols();
+    fn SDL_EGL_GetProcAddressInternal(
+        *mut SDL_VideoDevice _this,
+        *const c_char proc_0,
+    ) -> SDL_FunctionPointer;
+    fn SDL_EGL_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn SDL_SystemTheme_Init() -> bool;
+    fn SDL_SystemTheme_Get() -> SDL_SystemTheme;
+    fn DBUS_ApplyWindowProgress(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn SDL_CanUseGtk() -> bool;
+    fn SDL_SendDisplayEvent(
+        *mut SDL_VideoDisplay display,
+        SDL_EventType displayevent,
+        c_int data1,
+        c_int data2,
+    );
+    fn SDL_SendQuit();
+    fn Wayland_GetTextMimeTypes(
+        *mut SDL_VideoDevice _this,
+        *mut usize num_mime_types,
+    ) -> *const *const c_char;
+    fn Wayland_SetClipboardData(*mut SDL_VideoDevice _this) -> bool;
+    fn Wayland_GetClipboardData(
+        *mut SDL_VideoDevice _this,
+        *const c_char mime_type,
+        *mut usize length,
+    ) -> *mut c_void;
+    fn Wayland_HasClipboardData(
+        *mut SDL_VideoDevice _this,
+        *const c_char mime_type,
+    ) -> bool;
+    fn Wayland_SetPrimarySelectionText(
+        *mut SDL_VideoDevice _this,
+        *const c_char text,
+    ) -> bool;
+    fn Wayland_GetPrimarySelectionText(*mut SDL_VideoDevice _this) -> *mut c_char;
+    fn Wayland_HasPrimarySelectionText(*mut SDL_VideoDevice _this) -> bool;
+    fn SDL_DBus_GetContext() -> *mut SDL_DBusContext;
+    fn Wayland_InitKeyboard(*mut SDL_VideoDevice _this) -> bool;
+    fn Wayland_QuitKeyboard(*mut SDL_VideoDevice _this);
+    fn Wayland_StartTextInput(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_PropertiesID props,
+    ) -> bool;
+    fn Wayland_StopTextInput(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn Wayland_UpdateTextInputArea(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn Wayland_HasScreenKeyboardSupport(*mut SDL_VideoDevice _this) -> bool;
+    fn SDL_LogDebug_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_LogInfo_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_LogError_REAL(c_int category, *const c_char fmt, ...);
+    fn Wayland_GLES_LoadLibrary(
+        *mut SDL_VideoDevice _this,
+        *const c_char path,
+    ) -> bool;
+    fn Wayland_GLES_CreateContext(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> SDL_GLContext;
+    fn Wayland_GLES_SetSwapInterval(
+        *mut SDL_VideoDevice _this,
+        c_int interval,
+    ) -> bool;
+    fn Wayland_GLES_GetSwapInterval(
+        *mut SDL_VideoDevice _this,
+        *mut c_int interval,
+    ) -> bool;
+    fn Wayland_GLES_SwapWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn Wayland_GLES_MakeCurrent(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_GLContext context,
+    ) -> bool;
+    fn Wayland_GLES_DestroyContext(
+        *mut SDL_VideoDevice _this,
+        SDL_GLContext context,
+    ) -> bool;
+    fn Wayland_GLES_GetEGLSurface(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> SDL_EGLSurface;
+    fn Wayland_ShowMessageBox(
+        *const SDL_MessageBoxData messageboxdata,
+        *mut c_int buttonID,
+    ) -> bool;
+    fn Wayland_InitMouse(*mut SDL_VideoData data);
+    fn Wayland_FiniMouse(*mut SDL_VideoData data);
+    fn Wayland_Vulkan_LoadLibrary(
+        *mut SDL_VideoDevice _this,
+        *const c_char path,
+    ) -> bool;
+    fn Wayland_Vulkan_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn Wayland_Vulkan_GetInstanceExtensions(
+        *mut SDL_VideoDevice _this,
+        *mut u32 count,
+    ) -> *const *const c_char;
+    fn Wayland_Vulkan_CreateSurface(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        VkInstance instance,
+        *const VkAllocationCallbacks allocator,
+        *mut VkSurfaceKHR surface,
+    ) -> bool;
+    fn Wayland_Vulkan_DestroySurface(
+        *mut SDL_VideoDevice _this,
+        VkInstance instance,
+        VkSurfaceKHR surface,
+        *const VkAllocationCallbacks allocator,
+    );
+    fn Wayland_Vulkan_GetPresentationSupport(
+        *mut SDL_VideoDevice _this,
+        VkInstance instance,
+        VkPhysicalDevice physicalDevice,
+        u32 queueFamilyIndex,
+    ) -> bool;
+    fn __errno_location() -> *mut c_int;
+    static wp_alpha_modifier_v1_interface: wl_interface;
+    static wp_cursor_shape_manager_v1_interface: wl_interface;
+    static wp_fractional_scale_manager_v1_interface: wl_interface;
+    static zwp_idle_inhibit_manager_v1_interface: wl_interface;
+    static zwp_input_timestamps_manager_v1_interface: wl_interface;
+    static frog_color_management_factory_v1_interface: wl_interface;
+    static mut WAYLAND_wl_proxy_destroy: SDL_DYNWAYLANDFN_wl_proxy_destroy;
+    static mut WAYLAND_wl_proxy_add_listener: SDL_DYNWAYLANDFN_wl_proxy_add_listener;
+    static mut WAYLAND_wl_proxy_get_user_data: SDL_DYNWAYLANDFN_wl_proxy_get_user_data;
+    static mut WAYLAND_wl_proxy_get_version: SDL_DYNWAYLANDFN_wl_proxy_get_version;
+    static mut WAYLAND_wl_display_connect: SDL_DYNWAYLANDFN_wl_display_connect;
+    static mut WAYLAND_wl_display_disconnect: SDL_DYNWAYLANDFN_wl_display_disconnect;
+    static mut WAYLAND_wl_display_roundtrip: SDL_DYNWAYLANDFN_wl_display_roundtrip;
+    static mut WAYLAND_wl_display_create_queue: SDL_DYNWAYLANDFN_wl_display_create_queue;
+    static mut WAYLAND_wl_list_init: SDL_DYNWAYLANDFN_wl_list_init;
+    static mut WAYLAND_wl_list_insert: SDL_DYNWAYLANDFN_wl_list_insert;
+    static mut WAYLAND_wl_list_remove: SDL_DYNWAYLANDFN_wl_list_remove;
+    static mut WAYLAND_wl_list_empty: SDL_DYNWAYLANDFN_wl_list_empty;
+    static mut WAYLAND_wl_proxy_set_tag: SDL_DYNWAYLANDFN_wl_proxy_set_tag;
+    static mut WAYLAND_wl_proxy_get_tag: SDL_DYNWAYLANDFN_wl_proxy_get_tag;
+    static mut WAYLAND_wl_proxy_marshal_flags: SDL_DYNWAYLANDFN_wl_proxy_marshal_flags;
+    static mut WAYLAND_wl_display_create_queue_with_name: SDL_DYNWAYLANDFN_wl_display_create_queue_with_name;
+    static mut WAYLAND_wl_seat_interface: *const wl_interface;
+    static mut WAYLAND_wl_registry_interface: *const wl_interface;
+    static mut WAYLAND_wl_compositor_interface: *const wl_interface;
+    static mut WAYLAND_wl_output_interface: *const wl_interface;
+    static mut WAYLAND_wl_shm_interface: *const wl_interface;
+    static mut WAYLAND_wl_data_device_manager_interface: *const wl_interface;
+    static mut WAYLAND_xkb_context_unref: SDL_DYNWAYLANDFN_xkb_context_unref;
+    static mut WAYLAND_xkb_context_new: SDL_DYNWAYLANDFN_xkb_context_new;
+    static mut SDL_WAYLAND_HAVE_WAYLAND_LIBDECOR: c_int;
+    static mut WAYLAND_libdecor_unref: SDL_DYNWAYLANDFN_libdecor_unref;
+    static mut WAYLAND_libdecor_new: SDL_DYNWAYLANDFN_libdecor_new;
+    static zwp_keyboard_shortcuts_inhibit_manager_v1_interface: wl_interface;
+    fn Wayland_FreeColorInfoState(*mut Wayland_ColorInfoState state);
+    fn Wayland_GetColorInfoForOutput(
+        *mut SDL_DisplayData display_data,
+        bool defer_event_processing,
+    );
+    static zwp_pointer_constraints_v1_interface: wl_interface;
+    static zwp_primary_selection_device_manager_v1_interface: wl_interface;
+    static zwp_relative_pointer_manager_v1_interface: wl_interface;
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    static zwp_tablet_manager_v2_interface: wl_interface;
+    static wp_viewporter_interface: wl_interface;
+    static xdg_activation_v1_interface: wl_interface;
+    static zwp_text_input_manager_v3_interface: wl_interface;
+    static zxdg_decoration_manager_v1_interface: wl_interface;
+    static xdg_wm_dialog_v1_interface: wl_interface;
+    static zxdg_output_manager_v1_interface: wl_interface;
+    static zxdg_output_v1_interface: wl_interface;
+    static xdg_wm_base_interface: wl_interface;
+    static xdg_toplevel_icon_manager_v1_interface: wl_interface;
+    static zxdg_exporter_v2_interface: wl_interface;
+    static wp_pointer_warp_v1_interface: wl_interface;
+    static wp_color_manager_v1_interface: wl_interface;
+    static wp_color_management_output_v1_interface: wl_interface;
+    static zwp_pointer_gestures_v1_interface: wl_interface;
+}
+pub const SDL_PIXELFORMAT_XRGB8888: SDL_PixelFormat = 370546692;
+pub const SDL_PIXELFORMAT_UNKNOWN: SDL_PixelFormat = 0;
+pub const SDL_ORIENTATION_PORTRAIT_FLIPPED: SDL_DisplayOrientation = 4;
+pub const SDL_ORIENTATION_PORTRAIT: SDL_DisplayOrientation = 3;
+pub const SDL_ORIENTATION_LANDSCAPE_FLIPPED: SDL_DisplayOrientation = 2;
+pub const SDL_ORIENTATION_LANDSCAPE: SDL_DisplayOrientation = 1;
+pub const SDL_EVENT_DISPLAY_ORIENTATION: SDL_EventType = 337;
+pub type SDL_waylandvideo_Layout_29 = c_uint;
+pub const VIDEO_DEVICE_CAPS_SENDS_HDR_CHANGES: SDL_waylandvideo_Layout_29 = 32;
+pub const VIDEO_DEVICE_CAPS_SENDS_DISPLAY_CHANGES: SDL_waylandvideo_Layout_29 = 16;
+pub const VIDEO_DEVICE_CAPS_SENDS_FULLSCREEN_DIMENSIONS: SDL_waylandvideo_Layout_29 = 4;
+pub const VIDEO_DEVICE_CAPS_HAS_POPUP_WINDOW_SUPPORT: SDL_waylandvideo_Layout_29 = 2;
+pub const VIDEO_DEVICE_CAPS_MODE_SWITCHING_EMULATED: SDL_waylandvideo_Layout_29 = 1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct VideoBootStrap {
+    pub *const c_char name,
+    pub *const c_char desc,
+    pub option<unsafe extern "C" fn() -> *mut SDL_VideoDevice> create,
+    pub option<
+        unsafe extern "C" fn(*const SDL_MessageBoxData, *mut c_int) -> bool,
+    > ShowMessageBox,
+    pub bool is_preferred,
+}
+pub type SDL_DYNWAYLANDFN_wl_display_disconnect = option<
+    unsafe extern "C" fn(*mut wl_display),
+>;
+pub const WL_OUTPUT_TRANSFORM_90: wl_output_transform = 1;
+pub type SDL_DYNWAYLANDFN_libdecor_unref = option<unsafe extern "C" fn(*mut libdecor)>;
+pub type SDL_DYNWAYLANDFN_xkb_context_unref = option<
+    unsafe extern "C" fn(*mut xkb_context),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct libdecor_interface {
+    pub option<
+        unsafe extern "C" fn(*mut libdecor, libdecor_error, *const c_char),
+    > error,
+    pub option<unsafe extern "C" fn()> reserved0,
+    pub option<unsafe extern "C" fn()> reserved1,
+    pub option<unsafe extern "C" fn()> reserved2,
+    pub option<unsafe extern "C" fn()> reserved3,
+    pub option<unsafe extern "C" fn()> reserved4,
+    pub option<unsafe extern "C" fn()> reserved5,
+    pub option<unsafe extern "C" fn()> reserved6,
+    pub option<unsafe extern "C" fn()> reserved7,
+    pub option<unsafe extern "C" fn()> reserved8,
+    pub option<unsafe extern "C" fn()> reserved9,
+}
+pub type libdecor_error = c_uint;
+pub type SDL_DYNWAYLANDFN_libdecor_new = option<
+    unsafe extern "C" fn(*mut wl_display, *const libdecor_interface) -> *mut libdecor,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct wl_registry_listener {
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wl_registry, u32, *const c_char, u32),
+    > global,
+    pub option<unsafe extern "C" fn(*mut c_void, *mut wl_registry, u32)> global_remove,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct wp_color_management_output_v1_listener {
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wp_color_management_output_v1),
+    > image_description_changed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct zxdg_output_v1_listener {
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1, i32, i32),
+    > logical_position,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1, i32, i32),
+    > logical_size,
+    pub option<unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1)> done,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1, *const c_char),
+    > name,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1, *const c_char),
+    > description,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct EmulatedMode {
+    pub c_int w,
+    pub c_int h,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct xdg_wm_base_listener {
+    pub option<unsafe extern "C" fn(*mut c_void, *mut xdg_wm_base, u32)> ping,
+}
+pub type SDL_DYNWAYLANDFN_wl_proxy_set_tag = option<
+    unsafe extern "C" fn(*mut wl_proxy, *const *const c_char),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct wl_output_listener {
+    pub option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *mut wl_output,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            *const c_char,
+            *const c_char,
+            i32,
+        ),
+    > geometry,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wl_output, u32, i32, i32, i32),
+    > mode,
+    pub option<unsafe extern "C" fn(*mut c_void, *mut wl_output)> done,
+    pub option<unsafe extern "C" fn(*mut c_void, *mut wl_output, i32)> scale,
+    pub option<unsafe extern "C" fn(*mut c_void, *mut wl_output, *const c_char)> name,
+    pub option<
+        unsafe extern "C" fn(*mut c_void, *mut wl_output, *const c_char),
+    > description,
+}
+pub const WL_OUTPUT_MODE_CURRENT: wl_output_mode = 1;
+pub type xkb_context_flags = c_uint;
+pub const XKB_CONTEXT_NO_FLAGS: xkb_context_flags = 0;
+pub type SDL_DYNWAYLANDFN_xkb_context_new = option<
+    unsafe extern "C" fn(xkb_context_flags) -> *mut xkb_context,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_WaylandPreferredData {
+    pub bool has_fifo_v1,
+    pub *mut wl_fixes wl_fixes,
+}
+pub type SDL_DYNWAYLANDFN_wl_display_connect = option<
+    unsafe extern "C" fn(*const c_char) -> *mut wl_display,
+>;
+pub type SDL_DYNWAYLANDFN_wl_proxy_get_tag = option<
+    unsafe extern "C" fn(*mut wl_proxy) -> *const *const c_char,
+>;
+pub type SDL_DYNWAYLANDFN_wl_display_create_queue_with_name = option<
+    unsafe extern "C" fn(*mut wl_display, *const c_char) -> *mut wl_event_queue,
+>;
+pub type wl_output_transform = c_uint;
+pub type wl_output_mode = c_uint;
+pub const SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"SDL.video.wayland.wl_display\0")
+};
+pub const SDL_PROP_DISPLAY_WAYLAND_WL_OUTPUT_POINTER: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"SDL.display.wayland.wl_output\0")
+};
+pub const WL_DISPLAY_GET_REGISTRY: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn wl_display_get_registry(
+    *mut wl_display wl_display,
+) -> *mut wl_registry {
+    let mut registry: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wl_display as *mut wl_proxy,
+        WL_DISPLAY_GET_REGISTRY as u32,
+        WAYLAND_wl_registry_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_display as *mut wl_proxy),
+        0u32,
+        NULL,
+    );
+    return registry as *mut wl_registry;
+}
+#[inline]
+unsafe extern "C" fn wl_registry_add_listener(
+    *mut wl_registry wl_registry,
+    *const wl_registry_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_registry as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+pub const WL_REGISTRY_BIND: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wl_registry_destroy(*mut wl_registry wl_registry) {
+    some(WAYLAND_wl_proxy_destroy.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_registry as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn wl_registry_bind(
+    *mut wl_registry wl_registry,
+    u32 name,
+    *const wl_interface interface,
+    u32 version,
+) -> *mut c_void {
+    let mut id: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wl_registry as *mut wl_proxy,
+        WL_REGISTRY_BIND as u32,
+        interface,
+        version,
+        0u32,
+        name,
+        (*interface).name,
+        version,
+        NULL,
+    );
+    return id as *mut c_void;
+}
+#[inline]
+unsafe extern "C" fn wl_compositor_destroy(*mut wl_compositor wl_compositor) {
+    some(WAYLAND_wl_proxy_destroy.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_compositor as *mut wl_proxy);
+}
+pub const WL_SHM_RELEASE: c_int = 1i32;
+pub const WL_SHM_RELEASE_SINCE_VERSION: c_int = 2i32;
+#[inline]
+unsafe extern "C" fn wl_shm_get_version(*mut wl_shm wl_shm) -> u32 {
+    return some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_shm as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn wl_shm_destroy(*mut wl_shm wl_shm) {
+    some(WAYLAND_wl_proxy_destroy.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_shm as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn wl_shm_release(*mut wl_shm wl_shm) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_shm as *mut wl_proxy,
+        WL_SHM_RELEASE as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_shm as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+#[inline]
+unsafe extern "C" fn wl_data_device_manager_destroy(
+    *mut wl_data_device_manager wl_data_device_manager,
+) {
+    some(WAYLAND_wl_proxy_destroy.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_data_device_manager as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn wl_surface_get_user_data(
+    *mut wl_surface wl_surface,
+) -> *mut c_void {
+    return some(WAYLAND_wl_proxy_get_user_data.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_surface as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn wl_output_add_listener(
+    *mut wl_output wl_output,
+    *const wl_output_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_output as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+pub const WL_OUTPUT_RELEASE: c_int = 0i32;
+pub const WL_OUTPUT_NAME_SINCE_VERSION: c_int = 4i32;
+pub const WL_OUTPUT_DESCRIPTION_SINCE_VERSION: c_int = 4i32;
+pub const WL_OUTPUT_RELEASE_SINCE_VERSION: c_int = 3i32;
+#[inline]
+unsafe extern "C" fn wl_output_get_version(*mut wl_output wl_output) -> u32 {
+    return some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_output as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn wl_output_destroy(*mut wl_output wl_output) {
+    some(WAYLAND_wl_proxy_destroy.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_output as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn wl_output_release(*mut wl_output wl_output) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_output as *mut wl_proxy,
+        WL_OUTPUT_RELEASE as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_output as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WL_FIXES_DESTROY: c_int = 0i32;
+pub const WL_FIXES_DESTROY_REGISTRY: c_int = 1i32;
+pub const WL_FIXES_ACK_GLOBAL_REMOVE: c_int = 2i32;
+pub const WL_FIXES_ACK_GLOBAL_REMOVE_SINCE_VERSION: c_int = 2i32;
+#[inline]
+unsafe extern "C" fn wl_fixes_get_version(*mut wl_fixes wl_fixes) -> u32 {
+    return some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_fixes as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn wl_fixes_destroy(*mut wl_fixes wl_fixes) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_fixes as *mut wl_proxy,
+        WL_FIXES_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_fixes as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+#[inline]
+unsafe extern "C" fn wl_fixes_destroy_registry(
+    *mut wl_fixes wl_fixes,
+    *mut wl_registry registry,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_fixes as *mut wl_proxy,
+        WL_FIXES_DESTROY_REGISTRY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_fixes as *mut wl_proxy),
+        0u32,
+        registry,
+    );
+}
+#[inline]
+unsafe extern "C" fn wl_fixes_ack_global_remove(
+    *mut wl_fixes wl_fixes,
+    *mut wl_registry registry,
+    u32 name,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_fixes as *mut wl_proxy,
+        WL_FIXES_ACK_GLOBAL_REMOVE as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_fixes as *mut wl_proxy),
+        0u32,
+        registry,
+        name,
+    );
+}
+pub const WAYLANDVID_DRIVER_NAME: [c_char; 8] = unsafe {
+    core::mem::transmute::<[u8; 8], [c_char; 8]>(*b"wayland\0")
+};
+pub const DISPLAY_INFO_NODE: [c_char; 31] = unsafe {
+    core::mem::transmute::<[u8; 31], [c_char; 31]>(*b"org.gnome.Mutter.DisplayConfig\0")
+};
+pub const DISPLAY_INFO_PATH: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"/org/gnome/Mutter/DisplayConfig\0")
+};
+pub const DISPLAY_INFO_METHOD: [c_char; 16] = unsafe {
+    core::mem::transmute::<[u8; 16], [c_char; 16]>(*b"GetCurrentState\0")
+};
+unsafe extern "C" fn Wayland_GetGNOMEPrimaryDisplayCoordinates(
+    mut *mut c_int x,
+    mut *mut c_int y,
+) -> bool {
+    let dbus: *mut SDL_DBusContext = SDL_DBus_GetContext();
+    if dbus.is_null() {
+        return false;
+    }
+    let mut reply: *mut DBusMessage = core::ptr::null_mut::<DBusMessage>();
+    let mut iter: [DBusMessageIter; 3] = [DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    }; 3];
+    let msg: *mut DBusMessage = (*dbus)
+        .message_new_method_call
+        .unwrap_or_else(|| abort_process())(
+        DISPLAY_INFO_NODE.as_ptr(),
+        DISPLAY_INFO_PATH.as_ptr(),
+        DISPLAY_INFO_NODE.as_ptr(),
+        DISPLAY_INFO_METHOD.as_ptr(),
+    );
+    if !msg.is_null() {
+        reply = (*dbus)
+            .connection_send_with_reply_and_block
+            .unwrap_or_else(|| abort_process())(
+            (*dbus).session_conn,
+            msg,
+            DBUS_TIMEOUT_USE_DEFAULT,
+            core::ptr::null_mut::<DBusError>(),
+        );
+        (*dbus).message_unref.unwrap_or_else(|| abort_process())(msg);
+    }
+    if !reply.is_null() {
+        (*dbus)
+            .message_iter_init
+            .unwrap_or_else(|| abort_process())(
+            reply,
+            (&raw mut iter as *mut DBusMessageIter).offset(0i32 as isize)
+                as *mut DBusMessageIter,
+        );
+        if !((*dbus)
+            .message_iter_get_arg_type
+            .unwrap_or_else(|| abort_process())(
+            (&raw mut iter as *mut DBusMessageIter).offset(0i32 as isize)
+                as *mut DBusMessageIter,
+        ) != DBUS_TYPE_UINT32)
+        {
+            (*dbus)
+                .message_iter_next
+                .unwrap_or_else(|| abort_process())(
+                (&raw mut iter as *mut DBusMessageIter).offset(0i32 as isize)
+                    as *mut DBusMessageIter,
+            );
+            if !((*dbus)
+                .message_iter_get_arg_type
+                .unwrap_or_else(|| abort_process())(
+                (&raw mut iter as *mut DBusMessageIter).offset(0i32 as isize)
+                    as *mut DBusMessageIter,
+            ) != DBUS_TYPE_ARRAY)
+            {
+                (*dbus)
+                    .message_iter_next
+                    .unwrap_or_else(|| abort_process())(
+                    (&raw mut iter as *mut DBusMessageIter).offset(0i32 as isize)
+                        as *mut DBusMessageIter,
+                );
+                if !((*dbus)
+                    .message_iter_get_arg_type
+                    .unwrap_or_else(|| abort_process())(
+                    (&raw mut iter as *mut DBusMessageIter).offset(0i32 as isize)
+                        as *mut DBusMessageIter,
+                ) != DBUS_TYPE_ARRAY)
+                {
+                    (*dbus)
+                        .message_iter_recurse
+                        .unwrap_or_else(|| abort_process())(
+                        (&raw mut iter as *mut DBusMessageIter).offset(0i32 as isize)
+                            as *mut DBusMessageIter,
+                        (&raw mut iter as *mut DBusMessageIter).offset(1i32 as isize)
+                            as *mut DBusMessageIter,
+                    );
+                    if !((*dbus)
+                        .message_iter_get_arg_type
+                        .unwrap_or_else(|| abort_process())(
+                        (&raw mut iter as *mut DBusMessageIter).offset(1i32 as isize)
+                            as *mut DBusMessageIter,
+                    ) != DBUS_TYPE_STRUCT)
+                    {
+                        loop {
+                            let mut logical_x: c_int = 0;
+                            let mut logical_y: c_int = 0;
+                            let mut primary: dbus_bool_t = 0;
+                            (*dbus)
+                                .message_iter_recurse
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(1i32 as isize) as *mut DBusMessageIter,
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            );
+                            if (*dbus)
+                                .message_iter_get_arg_type
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            ) != DBUS_TYPE_INT32
+                            {
+                                break;
+                            }
+                            (*dbus)
+                                .message_iter_get_basic
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                                &raw mut logical_x as *mut c_void,
+                            );
+                            (*dbus)
+                                .message_iter_next
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            );
+                            if (*dbus)
+                                .message_iter_get_arg_type
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            ) != DBUS_TYPE_INT32
+                            {
+                                break;
+                            }
+                            (*dbus)
+                                .message_iter_get_basic
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                                &raw mut logical_y as *mut c_void,
+                            );
+                            (*dbus)
+                                .message_iter_next
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            );
+                            if (*dbus)
+                                .message_iter_get_arg_type
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            ) != DBUS_TYPE_DOUBLE
+                            {
+                                break;
+                            }
+                            (*dbus)
+                                .message_iter_next
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            );
+                            if (*dbus)
+                                .message_iter_get_arg_type
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            ) != DBUS_TYPE_UINT32
+                            {
+                                break;
+                            }
+                            (*dbus)
+                                .message_iter_next
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            );
+                            if (*dbus)
+                                .message_iter_get_arg_type
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                            ) != DBUS_TYPE_BOOLEAN
+                            {
+                                break;
+                            }
+                            (*dbus)
+                                .message_iter_get_basic
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(2i32 as isize) as *mut DBusMessageIter,
+                                &raw mut primary as *mut c_void,
+                            );
+                            if primary != 0 {
+                                *x = logical_x;
+                                *y = logical_y;
+                                (*dbus)
+                                    .message_unref
+                                    .unwrap_or_else(|| abort_process())(reply);
+                                return true;
+                            }
+                            if !((*dbus)
+                                .message_iter_next
+                                .unwrap_or_else(|| abort_process())(
+                                (&raw mut iter as *mut DBusMessageIter)
+                                    .offset(1i32 as isize) as *mut DBusMessageIter,
+                            ) != 0)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !reply.is_null() {
+        (*dbus).message_unref.unwrap_or_else(|| abort_process())(reply);
+    }
+    return false;
+}
+unsafe extern "C" fn Wayland_DisplayPositionCompare(
+    *const c_void a,
+    *const c_void b,
+) -> c_int {
+    let da: *const SDL_DisplayData = *(a as *mut *mut SDL_DisplayData);
+    let db: *const SDL_DisplayData = *(b as *mut *mut SDL_DisplayData);
+    let a_at_origin: bool = (*da).x == 0i32 && (*da).y == 0i32;
+    let b_at_origin: bool = (*db).x == 0i32 && (*db).y == 0i32;
+    if a_at_origin as c_int != 0 && !b_at_origin {
+        return -(1i32);
+    }
+    if b_at_origin as c_int != 0 && !a_at_origin {
+        return 1i32;
+    }
+    if (*da).x < (*db).x {
+        return -(1i32);
+    }
+    if (*da).x > (*db).x {
+        return 1i32;
+    }
+    if (*da).y < (*db).y {
+        return -(1i32);
+    }
+    if (*da).y > (*db).y {
+        return 1i32;
+    }
+    if !(*da).wl_output_name.is_null() && !(*db).wl_output_name.is_null() {
+        return SDL_strcmp_REAL((*da).wl_output_name, (*db).wl_output_name);
+    }
+    return 0i32;
+}
+unsafe extern "C" fn Wayland_GetPrimaryDisplay(*mut SDL_VideoData vid) -> c_int {
+    static mut REFRESH_DELTA: c_int = 4000i32;
+    let mut x: c_int = 0;
+    let mut y: c_int = 0;
+    if Wayland_GetGNOMEPrimaryDisplayCoordinates(&raw mut x, &raw mut y) {
+        let mut i: c_int = 0i32;
+        while i < (*vid).output_count {
+            if (**(*vid).output_list.offset(i as isize)).x == x
+                && (**(*vid).output_list.offset(i as isize)).y == y
+            {
+                return i;
+            }
+            i += 1;
+        }
+    }
+    let mut best_width: c_int = 0i32;
+    let mut best_height: c_int = 0i32;
+    let mut best_scale: c_double = 0.0f64;
+    let mut best_headroom: c_float = 0.0f32;
+    let mut best_refresh: c_int = 0i32;
+    let mut best_is_landscape: bool = false;
+    let mut best_index: c_int = 0i32;
+    let mut i_0: c_int = 0i32;
+    while i_0 < (*vid).output_count {
+        let d: *const SDL_DisplayData = *(*vid).output_list.offset(i_0 as isize);
+        let is_landscape: bool = (*d).orientation as c_uint
+            != SDL_ORIENTATION_PORTRAIT as c_int as c_uint
+            && (*d).orientation as c_uint
+                != SDL_ORIENTATION_PORTRAIT_FLIPPED as c_int as c_uint;
+        let mut have_new_best: bool = false;
+        if !best_is_landscape && is_landscape as c_int != 0 {
+            have_new_best = true;
+        } else if !best_is_landscape || is_landscape as c_int != 0 {
+            if (*d).pixel_width > best_width || (*d).pixel_height > best_height {
+                have_new_best = true;
+            } else if (*d).pixel_width == best_width && (*d).pixel_height == best_height
+            {
+                if (*d).HDR.HDR_headroom > best_headroom {
+                    have_new_best = true;
+                } else if (*d).HDR.HDR_headroom == best_headroom {
+                    if (*d).refresh - best_refresh > REFRESH_DELTA {
+                        have_new_best = true;
+                    } else if (*d).scale_factor < best_scale
+                        && SDL_abs_REAL((*d).refresh - best_refresh) <= REFRESH_DELTA
+                    {
+                        have_new_best = true;
+                    }
+                }
+            }
+        }
+        if have_new_best {
+            best_width = (*d).pixel_width;
+            best_height = (*d).pixel_height;
+            best_scale = (*d).scale_factor;
+            best_headroom = (*d).HDR.HDR_headroom;
+            best_refresh = (*d).refresh;
+            best_is_landscape = is_landscape;
+            best_index = i_0;
+        }
+        i_0 += 1;
+    }
+    return best_index;
+}
+unsafe extern "C" fn Wayland_SortOutputsByPriorityHint(*mut SDL_VideoData vid) {
+    let name_hint: *const c_char = SDL_GetHint_REAL(
+        SDL_HINT_VIDEO_DISPLAY_PRIORITY.as_ptr(),
+    );
+    if !name_hint.is_null() {
+        let mut saveptr: *mut c_char = core::ptr::null_mut::<c_char>();
+        let str: *mut c_char = SDL_strdup_REAL(name_hint);
+        let sorted_list: *mut *mut SDL_DisplayData = SDL_malloc_REAL(
+            (core::mem::size_of::<*mut SDL_DisplayData>() as usize)
+                .wrapping_mul((*vid).output_count as usize),
+        ) as *mut *mut SDL_DisplayData;
+        if !str.is_null() && !sorted_list.is_null() {
+            let mut sorted_index: c_int = 0i32;
+            let mut token: *const c_char = SDL_strtok_r_REAL(
+                str,
+                c",".as_ptr(),
+                &raw mut saveptr,
+            );
+            while !token.is_null() {
+                let mut i: c_int = 0i32;
+                while i < (*vid).output_count {
+                    let d: *mut SDL_DisplayData = *(*vid).output_list.offset(i as isize);
+                    if !d.is_null() && !(*d).wl_output_name.is_null()
+                        && SDL_strcmp_REAL(token, (*d).wl_output_name) == 0i32
+                    {
+                        let fresh1 = sorted_index;
+                        sorted_index = sorted_index + 1;
+                        let ref mut fresh2 = *sorted_list.offset(fresh1 as isize);
+                        *fresh2 = d;
+                        let ref mut fresh3 = *(*vid).output_list.offset(i as isize);
+                        *fresh3 = core::ptr::null_mut::<SDL_DisplayData>();
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                token = SDL_strtok_r_REAL(
+                    core::ptr::null_mut::<c_char>(),
+                    c",".as_ptr(),
+                    &raw mut saveptr,
+                );
+            }
+            let mut i_0: c_int = 0i32;
+            while i_0 < (*vid).output_count {
+                if !(*(*vid).output_list.offset(i_0 as isize)).is_null() {
+                    let fresh4 = sorted_index;
+                    sorted_index = sorted_index + 1;
+                    let ref mut fresh5 = *sorted_list.offset(fresh4 as isize);
+                    *fresh5 = *(*vid).output_list.offset(i_0 as isize);
+                }
+                i_0 += 1;
+            }
+            memcpy(
+                (*vid).output_list as *mut c_void,
+                sorted_list as *const c_void,
+                (core::mem::size_of::<*mut SDL_DisplayData>() as usize)
+                    .wrapping_mul((*vid).output_count as usize),
+            );
+        }
+        SDL_free_REAL(str as *mut c_void);
+        SDL_free_REAL(sorted_list as *mut c_void);
+    }
+}
+unsafe extern "C" fn Wayland_SortOutputs(*mut SDL_VideoData vid) {
+    SDL_qsort_REAL(
+        (*vid).output_list as *mut c_void,
+        (*vid).output_count as usize,
+        core::mem::size_of::<*mut SDL_DisplayData>() as usize,
+        some(
+            Wayland_DisplayPositionCompare
+                as unsafe extern "C" fn(*const c_void, *const c_void) -> c_int,
+        ),
+    );
+    let primary_index: c_int = Wayland_GetPrimaryDisplay(vid) as c_int;
+    if primary_index != 0 {
+        let primary: *mut SDL_DisplayData = *(*vid)
+            .output_list
+            .offset(primary_index as isize);
+        memmove(
+            (*vid).output_list.offset(1i32 as isize) as *mut *mut SDL_DisplayData
+                as *mut c_void,
+            (*vid).output_list.offset(0i32 as isize) as *mut *mut SDL_DisplayData
+                as *const c_void,
+            (core::mem::size_of::<*mut SDL_DisplayData>() as usize)
+                .wrapping_mul(primary_index as usize),
+        );
+        let ref mut fresh0 = *(*vid).output_list.offset(0i32 as isize);
+        *fresh0 = primary;
+    }
+    Wayland_SortOutputsByPriorityHint(vid);
+}
+static mut SDL_WAYLAND_surface_tag: *const c_char = c"sdl-window".as_ptr();
+static mut SDL_WAYLAND_output_tag: *const c_char = c"sdl-output".as_ptr();
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WAYLAND_register_surface(*mut wl_surface surface) {
+    some(WAYLAND_wl_proxy_set_tag.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        surface as *mut wl_proxy,
+        &raw mut SDL_WAYLAND_surface_tag,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WAYLAND_register_output(*mut wl_output output) {
+    some(WAYLAND_wl_proxy_set_tag.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        output as *mut wl_proxy,
+        &raw mut SDL_WAYLAND_output_tag,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WAYLAND_own_surface(*mut wl_surface surface) -> bool {
+    return some(WAYLAND_wl_proxy_get_tag.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(surface as *mut wl_proxy)
+        == &raw mut SDL_WAYLAND_surface_tag as *const *const c_char;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WAYLAND_own_output(*mut wl_output output) -> bool {
+    return some(WAYLAND_wl_proxy_get_tag.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(output as *mut wl_proxy)
+        == &raw mut SDL_WAYLAND_output_tag as *const *const c_char;
+}
+static mut external_window_list: wl_list = wl_list {
+    prev: core::ptr::null::<wl_list>() as *mut wl_list,
+    next: core::ptr::null::<wl_list>() as *mut wl_list,
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_AddWindowDataToExternalList(
+    mut *mut SDL_WindowData data,
+) {
+    WAYLAND_wl_list_insert
+        .unwrap_or_else(|| abort_process())(
+        &raw mut external_window_list,
+        &raw mut (*data).external_window_list_link,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_RemoveWindowDataFromExternalList(
+    mut *mut SDL_WindowData data,
+) {
+    WAYLAND_wl_list_remove
+        .unwrap_or_else(|| abort_process())(
+        &raw mut (*data).external_window_list_link,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_GetWindowDataForOwnedSurface(
+    *mut wl_surface surface,
+) -> *mut SDL_WindowData {
+    if SDL_WAYLAND_own_surface(surface) {
+        return wl_surface_get_user_data(surface) as *mut SDL_WindowData
+    } else if WAYLAND_wl_list_empty
+        .unwrap_or_else(|| abort_process())(&raw mut external_window_list) == 0
+    {
+        let mut p: *mut SDL_WindowData = (external_window_list.next as *mut c_char)
+            .offset(-(416u64 as isize)) as *mut SDL_WindowData;
+        while &raw mut (*p).external_window_list_link != &raw mut external_window_list {
+            if (*p).surface == surface {
+                return p;
+            }
+            p = ((*p).external_window_list_link.next as *mut c_char)
+                .offset(-(416u64 as isize)) as *mut SDL_WindowData;
+        }
+    }
+    return core::ptr::null_mut::<SDL_WindowData>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_DisplayCreateQueue(
+    *mut wl_display display,
+    *const c_char name,
+) -> *mut wl_event_queue {
+    if is_some({ WAYLAND_wl_display_create_queue_with_name }) {
+        return WAYLAND_wl_display_create_queue_with_name
+            .unwrap_or_else(|| abort_process())(display, name);
+    }
+    return WAYLAND_wl_display_create_queue
+        .unwrap_or_else(|| abort_process())(display);
+}
+unsafe extern "C" fn Wayland_DeleteDevice(*mut SDL_VideoDevice device) {
+    let data: *mut SDL_VideoData = (*device).internal;
+    if !(*data).display.is_null() && !(*data).display_externally_owned {
+        WAYLAND_wl_display_disconnect
+            .unwrap_or_else(|| abort_process())((*data).display as *mut wl_display);
+        SDL_ClearProperty_REAL(
+            SDL_GetGlobalProperties_REAL(),
+            SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER.as_ptr(),
+        );
+    }
+    SDL_free_REAL(data as *mut c_void);
+    SDL_free_REAL(device as *mut c_void);
+    SDL_WAYLAND_UnloadSymbols();
+}
+unsafe extern "C" fn wayland_preferred_check_handle_global(
+    *mut c_void data,
+    *mut wl_registry registry,
+    u32 id,
+    *const c_char interface,
+    u32 version,
+) {
+    let mut d: *mut SDL_WaylandPreferredData = data as *mut SDL_WaylandPreferredData;
+    if SDL_strcmp_REAL(interface, c"wp_fifo_manager_v1".as_ptr()) == 0i32 {
+        (*d).has_fifo_v1 = true;
+    }
+}
+unsafe extern "C" fn wayland_preferred_check_remove_global(
+    *mut c_void data,
+    *mut wl_registry registry,
+    u32 id,
+) {
+    let d: *mut SDL_WaylandPreferredData = data as *mut SDL_WaylandPreferredData;
+    if !(*d).wl_fixes.is_null()
+        && wl_fixes_get_version((*d).wl_fixes)
+            >= WL_FIXES_ACK_GLOBAL_REMOVE_SINCE_VERSION as u32
+    {
+        wl_fixes_ack_global_remove((*d).wl_fixes, registry, id);
+    }
+}
+static mut preferred_registry_listener: wl_registry_listener = unsafe {
+    wl_registry_listener {
+        global: some(
+            wayland_preferred_check_handle_global
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wl_registry,
+                    u32,
+                    *const c_char,
+                    u32,
+                ),
+        ),
+        global_remove: some(
+            wayland_preferred_check_remove_global
+                as unsafe extern "C" fn(*mut c_void, *mut wl_registry, u32),
+        ),
+    }
+};
+unsafe extern "C" fn Wayland_IsPreferred(*mut wl_display display) -> bool {
+    let registry: *mut wl_registry = wl_display_get_registry(display);
+    let mut preferred_data: SDL_WaylandPreferredData = SDL_WaylandPreferredData {
+        has_fifo_v1: 0i32 != 0,
+        wl_fixes: core::ptr::null_mut::<wl_fixes>(),
+    };
+    if registry.is_null() {
+        SDL_SetError_REAL(c"Failed to get the Wayland registry".as_ptr());
+        return false;
+    }
+    wl_registry_add_listener(
+        registry,
+        &raw const preferred_registry_listener,
+        &raw mut preferred_data as *mut c_void,
+    );
+    WAYLAND_wl_display_roundtrip.unwrap_or_else(|| abort_process())(display);
+    if !preferred_data.wl_fixes.is_null() {
+        wl_fixes_destroy_registry(preferred_data.wl_fixes, registry);
+        wl_fixes_destroy(preferred_data.wl_fixes);
+    }
+    wl_registry_destroy(registry);
+    if !preferred_data.has_fifo_v1 {
+        SDL_LogInfo_REAL(
+            SDL_LOG_CATEGORY_VIDEO as c_int,
+            c"This compositor lacks support for the fifo-v1 protocol; falling back to XWayland for GPU performance reasons (set SDL_VIDEO_DRIVER=wayland to override)"
+                .as_ptr(),
+        );
+    }
+    return preferred_data.has_fifo_v1;
+}
+unsafe extern "C" fn Wayland_CreateDevice(
+    bool require_preferred_protocols,
+) -> *mut SDL_VideoDevice {
+    let mut device: *mut SDL_VideoDevice = core::ptr::null_mut::<SDL_VideoDevice>();
+    let mut data: *mut SDL_VideoData = core::ptr::null_mut::<SDL_VideoData>();
+    let mut display: *mut wl_display = SDL_GetPointerProperty_REAL(
+        SDL_GetGlobalProperties_REAL(),
+        SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER.as_ptr(),
+        NULL_0,
+    ) as *mut wl_display;
+    let display_is_external: bool = !display.is_null();
+    if SDL_getenv_REAL(c"WAYLAND_DISPLAY".as_ptr()).is_null() {
+        let session: *const c_char = SDL_getenv_REAL(c"XDG_SESSION_TYPE".as_ptr());
+        if !session.is_null()
+            && SDL_strcasecmp_REAL(session, c"wayland".as_ptr()) != 0i32
+        {
+            SDL_LogDebug_REAL(
+                SDL_LOG_CATEGORY_VIDEO as c_int,
+                c"Wayland initialization failed: no Wayland session available".as_ptr(),
+            );
+            return core::ptr::null_mut::<SDL_VideoDevice>();
+        }
+    }
+    if !SDL_WAYLAND_LoadSymbols() {
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    if display.is_null() {
+        display = WAYLAND_wl_display_connect
+            .unwrap_or_else(|| abort_process())(core::ptr::null::<c_char>());
+        if display.is_null() {
+            SDL_WAYLAND_UnloadSymbols();
+            SDL_LogDebug_REAL(
+                SDL_LOG_CATEGORY_VIDEO as c_int,
+                c"Failed to connect to the Wayland display server: %s".as_ptr(),
+                strerror(*__errno_location()),
+            );
+            return core::ptr::null_mut::<SDL_VideoDevice>();
+        }
+    }
+    if require_preferred_protocols as c_int != 0 && !Wayland_IsPreferred(display) {
+        if !display_is_external {
+            WAYLAND_wl_display_disconnect
+                .unwrap_or_else(|| abort_process())(display);
+        }
+        SDL_WAYLAND_UnloadSymbols();
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    data = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_VideoData>() as usize)
+        as *mut SDL_VideoData;
+    if data.is_null() {
+        if !display_is_external {
+            WAYLAND_wl_display_disconnect
+                .unwrap_or_else(|| abort_process())(display);
+        }
+        SDL_WAYLAND_UnloadSymbols();
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    (*data).initializing = true;
+    (*data).display = display as *mut wl_display;
+    (*data).display_externally_owned = display_is_external;
+    (*data).scale_to_display_enabled = SDL_GetHintBoolean_REAL(
+        SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY.as_ptr(),
+        false,
+    );
+    WAYLAND_wl_list_init
+        .unwrap_or_else(|| abort_process())(&raw mut (*data).seat_list);
+    WAYLAND_wl_list_init
+        .unwrap_or_else(|| abort_process())(&raw mut external_window_list);
+    device = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_VideoDevice>() as usize)
+        as *mut SDL_VideoDevice;
+    if device.is_null() {
+        SDL_free_REAL(data as *mut c_void);
+        if !display_is_external {
+            WAYLAND_wl_display_disconnect
+                .unwrap_or_else(|| abort_process())(display);
+        }
+        SDL_WAYLAND_UnloadSymbols();
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    if !display_is_external {
+        SDL_SetPointerProperty_REAL(
+            SDL_GetGlobalProperties_REAL(),
+            SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER.as_ptr(),
+            display as *mut c_void,
+        );
+    }
+    (*device).internal = data;
+    (*device).VideoInit = some(
+        Wayland_VideoInit as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).VideoQuit = some(
+        Wayland_VideoQuit as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).GetDisplayBounds = some(
+        Wayland_GetDisplayBounds
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_Rect,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_Rect,
+            ) -> bool,
+        >;
+    (*device).SuspendScreenSaver = some(
+        Wayland_SuspendScreenSaver as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).PumpEvents = some(
+        Wayland_PumpEvents as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).WaitEventTimeout = some(
+        Wayland_WaitEventTimeout
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, i64) -> c_int,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, i64) -> c_int>;
+    (*device).SendWakeupEvent = some(
+        Wayland_SendWakeupEvent
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).GL_SwapWindow = some(
+        Wayland_GLES_SwapWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).GL_GetSwapInterval = some(
+        Wayland_GLES_GetSwapInterval
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool>;
+    (*device).GL_SetSwapInterval = some(
+        Wayland_GLES_SetSwapInterval
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool>;
+    (*device).GL_MakeCurrent = some(
+        Wayland_GLES_MakeCurrent
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_GLContext,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_GLContext,
+            ) -> bool,
+        >;
+    (*device).GL_CreateContext = some(
+        Wayland_GLES_CreateContext
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+            ) -> SDL_GLContext,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_GLContext,
+        >;
+    (*device).GL_LoadLibrary = some(
+        Wayland_GLES_LoadLibrary
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).GL_UnloadLibrary = some(
+        SDL_EGL_UnloadLibrary as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).GL_GetProcAddress = some(
+        SDL_EGL_GetProcAddressInternal
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+            ) -> SDL_FunctionPointer,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+            ) -> SDL_FunctionPointer,
+        >;
+    (*device).GL_DestroyContext = some(
+        Wayland_GLES_DestroyContext
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool>;
+    (*device).GL_GetEGLSurface = some(
+        Wayland_GLES_GetEGLSurface
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+            ) -> SDL_EGLSurface,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_EGLSurface,
+        >;
+    (*device).CreateSDLWindow = some(
+        Wayland_CreateWindow
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+        >;
+    (*device).ShowWindow = some(
+        Wayland_ShowWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).HideWindow = some(
+        Wayland_HideWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).RaiseWindow = some(
+        Wayland_RaiseWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowFullscreen = some(
+        Wayland_SetWindowFullscreen
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_VideoDisplay,
+                SDL_FullscreenOp,
+            ) -> SDL_FullscreenResult,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_VideoDisplay,
+                SDL_FullscreenOp,
+            ) -> SDL_FullscreenResult,
+        >;
+    (*device).MaximizeWindow = some(
+        Wayland_MaximizeWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).MinimizeWindow = some(
+        Wayland_MinimizeWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowMouseRect = some(
+        Wayland_SetWindowMouseRect
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).SetWindowMouseGrab = some(
+        Wayland_SetWindowMouseGrab
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+        >;
+    (*device).SetWindowKeyboardGrab = some(
+        Wayland_SetWindowKeyboardGrab
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+        >;
+    (*device).RestoreWindow = some(
+        Wayland_RestoreWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowBordered = some(
+        Wayland_SetWindowBordered
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool)>;
+    (*device).SetWindowResizable = some(
+        Wayland_SetWindowResizable
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool)>;
+    (*device).SetWindowPosition = some(
+        Wayland_SetWindowPosition
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).SetWindowSize = some(
+        Wayland_SetWindowSize
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowMinimumSize = some(
+        Wayland_SetWindowMinimumSize
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowMaximumSize = some(
+        Wayland_SetWindowMaximumSize
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowParent = some(
+        Wayland_SetWindowParent
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Window,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Window,
+            ) -> bool,
+        >;
+    (*device).SetWindowModal = some(
+        Wayland_SetWindowModal
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+        >;
+    (*device).SetWindowOpacity = some(
+        Wayland_SetWindowOpacity
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                c_float,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, c_float) -> bool,
+        >;
+    (*device).SetWindowTitle = some(
+        Wayland_SetWindowTitle
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowIcon = some(
+        Wayland_SetWindowIcon
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Surface,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Surface,
+            ) -> bool,
+        >;
+    (*device).GetWindowSizeInPixels = some(
+        Wayland_GetWindowSizeInPixels
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut c_int,
+                *mut c_int,
+            ),
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut c_int,
+                *mut c_int,
+            ),
+        >;
+    (*device).GetWindowContentScale = some(
+        Wayland_GetWindowContentScale
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> c_float,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> c_float>;
+    (*device).GetWindowICCProfile = some(
+        Wayland_GetWindowICCProfile
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut usize,
+            ) -> *mut c_void,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut usize,
+            ) -> *mut c_void,
+        >;
+    (*device).GetDisplayForWindow = some(
+        Wayland_GetDisplayForWindow
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+            ) -> SDL_DisplayID,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_DisplayID,
+        >;
+    (*device).DestroyWindow = some(
+        Wayland_DestroyWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowHitTest = some(
+        Wayland_SetWindowHitTest as unsafe extern "C" fn(*mut SDL_Window, bool) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Window, bool) -> bool>;
+    (*device).FlashWindow = some(
+        Wayland_FlashWindow
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_FlashOperation,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_FlashOperation,
+            ) -> bool,
+        >;
+    (*device).ApplyWindowProgress = some(
+        DBUS_ApplyWindowProgress
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).HasScreenKeyboardSupport = some(
+        Wayland_HasScreenKeyboardSupport
+            as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).ShowWindowSystemMenu = some(
+        Wayland_ShowWindowSystemMenu
+            as unsafe extern "C" fn(*mut SDL_Window, c_int, c_int),
+    ) as option<unsafe extern "C" fn(*mut SDL_Window, c_int, c_int)>;
+    (*device).SyncWindow = some(
+        Wayland_SyncWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).SetWindowFocusable = some(
+        Wayland_SetWindowFocusable
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+        >;
+    (*device).ReconfigureWindow = some(
+        Wayland_ReconfigureWindow
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_WindowFlags,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_WindowFlags,
+            ) -> bool,
+        >;
+    (*device).AcceptDragAndDrop = some(
+        Wayland_AcceptDragAndDrop as unsafe extern "C" fn(*mut SDL_Window, bool),
+    ) as option<unsafe extern "C" fn(*mut SDL_Window, bool)>;
+    if SDL_SystemTheme_Init() {
+        (*device).system_theme = SDL_SystemTheme_Get();
+    }
+    (*device).GetTextMimeTypes = some(
+        Wayland_GetTextMimeTypes
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut usize,
+            ) -> *const *const c_char,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut usize,
+            ) -> *const *const c_char,
+        >;
+    (*device).SetClipboardData = some(
+        Wayland_SetClipboardData as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).GetClipboardData = some(
+        Wayland_GetClipboardData
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+                *mut usize,
+            ) -> *mut c_void,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+                *mut usize,
+            ) -> *mut c_void,
+        >;
+    (*device).HasClipboardData = some(
+        Wayland_HasClipboardData
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).StartTextInput = some(
+        Wayland_StartTextInput
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+        >;
+    (*device).StopTextInput = some(
+        Wayland_StopTextInput
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).UpdateTextInputArea = some(
+        Wayland_UpdateTextInputArea
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).Vulkan_LoadLibrary = some(
+        Wayland_Vulkan_LoadLibrary
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).Vulkan_UnloadLibrary = some(
+        Wayland_Vulkan_UnloadLibrary as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).Vulkan_GetInstanceExtensions = some(
+        Wayland_Vulkan_GetInstanceExtensions
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut u32,
+            ) -> *const *const c_char,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut u32) -> *const *const c_char,
+        >;
+    (*device).Vulkan_CreateSurface = some(
+        Wayland_Vulkan_CreateSurface
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                VkInstance,
+                *const VkAllocationCallbacks,
+                *mut VkSurfaceKHR,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                VkInstance,
+                *const VkAllocationCallbacks,
+                *mut VkSurfaceKHR,
+            ) -> bool,
+        >;
+    (*device).Vulkan_DestroySurface = some(
+        Wayland_Vulkan_DestroySurface
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkSurfaceKHR,
+                *const VkAllocationCallbacks,
+            ),
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkSurfaceKHR,
+                *const VkAllocationCallbacks,
+            ),
+        >;
+    (*device).Vulkan_GetPresentationSupport = some(
+        Wayland_Vulkan_GetPresentationSupport
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkPhysicalDevice,
+                u32,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkPhysicalDevice,
+                u32,
+            ) -> bool,
+        >;
+    (*device).free = some(
+        Wayland_DeleteDevice as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).device_caps = (VIDEO_DEVICE_CAPS_MODE_SWITCHING_EMULATED as c_int
+        | VIDEO_DEVICE_CAPS_HAS_POPUP_WINDOW_SUPPORT as c_int
+        | VIDEO_DEVICE_CAPS_SENDS_FULLSCREEN_DIMENSIONS as c_int
+        | VIDEO_DEVICE_CAPS_SENDS_DISPLAY_CHANGES as c_int
+        | VIDEO_DEVICE_CAPS_SENDS_HDR_CHANGES as c_int) as u32;
+    return device;
+}
+unsafe extern "C" fn Wayland_Preferred_CreateDevice() -> *mut SDL_VideoDevice {
+    return Wayland_CreateDevice(true);
+}
+unsafe extern "C" fn Wayland_Fallback_CreateDevice() -> *mut SDL_VideoDevice {
+    return Wayland_CreateDevice(false);
+}
+#[unsafe(no_mangle)]
+pub static mut Wayland_preferred_bootstrap: VideoBootStrap = unsafe {
+    VideoBootStrap {
+        name: WAYLANDVID_DRIVER_NAME.as_ptr(),
+        desc: c"SDL Wayland video driver".as_ptr(),
+        create: some(
+            Wayland_Preferred_CreateDevice
+                as unsafe extern "C" fn() -> *mut SDL_VideoDevice,
+        ),
+        ShowMessageBox: some(
+            Wayland_ShowMessageBox
+                as unsafe extern "C" fn(*const SDL_MessageBoxData, *mut c_int) -> bool,
+        ),
+        is_preferred: true,
+    }
+};
+#[unsafe(no_mangle)]
+pub static mut Wayland_bootstrap: VideoBootStrap = unsafe {
+    VideoBootStrap {
+        name: WAYLANDVID_DRIVER_NAME.as_ptr(),
+        desc: c"SDL Wayland video driver".as_ptr(),
+        create: some(
+            Wayland_Fallback_CreateDevice
+                as unsafe extern "C" fn() -> *mut SDL_VideoDevice,
+        ),
+        ShowMessageBox: some(
+            Wayland_ShowMessageBox
+                as unsafe extern "C" fn(*const SDL_MessageBoxData, *mut c_int) -> bool,
+        ),
+        is_preferred: false,
+    }
+};
+unsafe extern "C" fn handle_xdg_output_logical_position(
+    *mut c_void data,
+    *mut zxdg_output_v1 xdg_output,
+    mut i32 x,
+    mut i32 y,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    (*internal).x = x as c_int;
+    (*internal).y = y as c_int;
+    (*internal).has_logical_position = true;
+}
+unsafe extern "C" fn handle_xdg_output_logical_size(
+    *mut c_void data,
+    *mut zxdg_output_v1 xdg_output,
+    i32 width,
+    i32 height,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    (*internal).logical_width = width as c_int;
+    (*internal).logical_height = height as c_int;
+    (*internal).has_logical_size = true;
+}
+unsafe extern "C" fn handle_xdg_output_done(
+    *mut c_void data,
+    *mut zxdg_output_v1 xdg_output,
+) {
+    let internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    if zxdg_output_v1_get_version((*internal).xdg_output as *mut zxdg_output_v1) < 3u32 {
+        handle_wl_output_done(data, (*internal).output as *mut wl_output);
+    }
+}
+unsafe extern "C" fn handle_xdg_output_name(
+    *mut c_void data,
+    *mut zxdg_output_v1 xdg_output,
+    *const c_char name,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    if wl_output_get_version((*internal).output as *mut wl_output)
+        < WL_OUTPUT_NAME_SINCE_VERSION as u32
+        && (*internal).display == 0 as SDL_DisplayID
+    {
+        SDL_free_REAL((*internal).wl_output_name as *mut c_void);
+        (*internal).wl_output_name = SDL_strdup_REAL(name);
+    }
+}
+unsafe extern "C" fn handle_xdg_output_description(
+    *mut c_void data,
+    *mut zxdg_output_v1 xdg_output,
+    *const c_char description,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    if wl_output_get_version((*internal).output as *mut wl_output)
+        < WL_OUTPUT_DESCRIPTION_SINCE_VERSION as u32
+        && (*internal).display == 0 as SDL_DisplayID
+    {
+        SDL_free_REAL((*internal).placeholder.name as *mut c_void);
+        (*internal).placeholder.name = SDL_strdup_REAL(description);
+    }
+}
+static mut xdg_output_listener: zxdg_output_v1_listener = unsafe {
+    zxdg_output_v1_listener {
+        logical_position: some(
+            handle_xdg_output_logical_position
+                as unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1, i32, i32),
+        ),
+        logical_size: some(
+            handle_xdg_output_logical_size
+                as unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1, i32, i32),
+        ),
+        done: some(
+            handle_xdg_output_done
+                as unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1),
+        ),
+        name: some(
+            handle_xdg_output_name
+                as unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1, *const c_char),
+        ),
+        description: some(
+            handle_xdg_output_description
+                as unsafe extern "C" fn(*mut c_void, *mut zxdg_output_v1, *const c_char),
+        ),
+    }
+};
+unsafe extern "C" fn AddEmulatedModes(
+    mut *mut SDL_DisplayData dispdata,
+    c_int native_width,
+    c_int native_height,
+) {
+    let mode_list: [EmulatedMode; 31] = [
+        EmulatedMode {
+            w: 7680i32,
+            h: 4320i32,
+        },
+        EmulatedMode {
+            w: 6144i32,
+            h: 3160i32,
+        },
+        EmulatedMode {
+            w: 5120i32,
+            h: 2880i32,
+        },
+        EmulatedMode {
+            w: 4096i32,
+            h: 2304i32,
+        },
+        EmulatedMode {
+            w: 3840i32,
+            h: 2160i32,
+        },
+        EmulatedMode {
+            w: 3200i32,
+            h: 1800i32,
+        },
+        EmulatedMode {
+            w: 2880i32,
+            h: 1620i32,
+        },
+        EmulatedMode {
+            w: 2560i32,
+            h: 1440i32,
+        },
+        EmulatedMode {
+            w: 2048i32,
+            h: 1152i32,
+        },
+        EmulatedMode {
+            w: 1920i32,
+            h: 1080i32,
+        },
+        EmulatedMode {
+            w: 1600i32,
+            h: 900i32,
+        },
+        EmulatedMode {
+            w: 1368i32,
+            h: 768i32,
+        },
+        EmulatedMode {
+            w: 1280i32,
+            h: 720i32,
+        },
+        EmulatedMode {
+            w: 864i32,
+            h: 486i32,
+        },
+        EmulatedMode {
+            w: 2560i32,
+            h: 1600i32,
+        },
+        EmulatedMode {
+            w: 1920i32,
+            h: 1200i32,
+        },
+        EmulatedMode {
+            w: 1680i32,
+            h: 1050i32,
+        },
+        EmulatedMode {
+            w: 1440i32,
+            h: 900i32,
+        },
+        EmulatedMode {
+            w: 1280i32,
+            h: 800i32,
+        },
+        EmulatedMode {
+            w: 720i32,
+            h: 480i32,
+        },
+        EmulatedMode {
+            w: 2048i32,
+            h: 1536i32,
+        },
+        EmulatedMode {
+            w: 1920i32,
+            h: 1440i32,
+        },
+        EmulatedMode {
+            w: 1600i32,
+            h: 1200i32,
+        },
+        EmulatedMode {
+            w: 1440i32,
+            h: 1080i32,
+        },
+        EmulatedMode {
+            w: 1400i32,
+            h: 1050i32,
+        },
+        EmulatedMode {
+            w: 1280i32,
+            h: 1024i32,
+        },
+        EmulatedMode {
+            w: 1280i32,
+            h: 960i32,
+        },
+        EmulatedMode {
+            w: 1152i32,
+            h: 864i32,
+        },
+        EmulatedMode {
+            w: 1024i32,
+            h: 768i32,
+        },
+        EmulatedMode {
+            w: 800i32,
+            h: 600i32,
+        },
+        EmulatedMode {
+            w: 640i32,
+            h: 480i32,
+        },
+    ];
+    let mut i: c_int = 0;
+    let mut mode: SDL_DisplayMode = SDL_DisplayMode {
+        displayID: 0,
+        format: SDL_PIXELFORMAT_UNKNOWN,
+        w: 0,
+        h: 0,
+        pixel_density: 0.,
+        refresh_rate: 0.,
+        refresh_rate_numerator: 0,
+        refresh_rate_denominator: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+    };
+    let dpy: *mut SDL_VideoDisplay = if (*dispdata).display != 0 {
+        SDL_GetVideoDisplay((*dispdata).display)
+    } else {
+        &raw mut (*dispdata).placeholder
+    };
+    let rot_90: bool = native_width < native_height;
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[EmulatedMode; 31]>() as usize)
+            .wrapping_div(core::mem::size_of::<EmulatedMode>() as usize)
+    {
+        memset(
+            &raw mut mode as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_DisplayMode>() as usize,
+        );
+        mode.format = (*dpy).desktop_mode.format;
+        mode.refresh_rate_numerator = (*dpy).desktop_mode.refresh_rate_numerator;
+        mode.refresh_rate_denominator = (*dpy).desktop_mode.refresh_rate_denominator;
+        if rot_90 {
+            mode.w = mode_list[i as usize].h;
+            mode.h = mode_list[i as usize].w;
+        } else {
+            mode.w = mode_list[i as usize].w;
+            mode.h = mode_list[i as usize].h;
+        }
+        if mode.w < native_width && mode.h < native_height
+            || mode.w < native_width && mode.h == native_height
+            || mode.w == native_width && mode.h < native_height
+        {
+            SDL_AddFullscreenDisplayMode(dpy, &raw mut mode);
+        }
+        i += 1;
+    }
+}
+unsafe extern "C" fn handle_wl_output_geometry(
+    *mut c_void data,
+    *mut wl_output output,
+    mut c_int x,
+    mut c_int y,
+    c_int physical_width,
+    c_int physical_height,
+    c_int subpixel,
+    *const c_char make,
+    *const c_char model,
+    mut c_int transform,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    if !(*internal).has_logical_position {
+        (*internal).x = x;
+        (*internal).y = y;
+    }
+    (*internal).physical_width_mm = physical_width;
+    (*internal).physical_height_mm = physical_height;
+    if (*internal).display == 0 as SDL_DisplayID
+        && (*internal).placeholder.name.is_null()
+    {
+        (*internal).placeholder.name = SDL_strdup_REAL(model);
+    }
+    (*internal).transform = transform;
+    if (*internal).physical_width_mm >= (*internal).physical_height_mm {
+        match transform {
+            0 => {
+                (*internal).orientation = SDL_ORIENTATION_LANDSCAPE;
+            }
+            1 => {
+                (*internal).orientation = SDL_ORIENTATION_PORTRAIT;
+            }
+            2 => {
+                (*internal).orientation = SDL_ORIENTATION_LANDSCAPE_FLIPPED;
+            }
+            3 => {
+                (*internal).orientation = SDL_ORIENTATION_PORTRAIT_FLIPPED;
+            }
+            4 => {
+                (*internal).orientation = SDL_ORIENTATION_LANDSCAPE_FLIPPED;
+            }
+            5 => {
+                (*internal).orientation = SDL_ORIENTATION_PORTRAIT_FLIPPED;
+            }
+            6 => {
+                (*internal).orientation = SDL_ORIENTATION_LANDSCAPE;
+            }
+            7 => {
+                (*internal).orientation = SDL_ORIENTATION_PORTRAIT;
+            }
+            _ => {}
+        }
+    } else {
+        match transform {
+            0 => {
+                (*internal).orientation = SDL_ORIENTATION_PORTRAIT;
+            }
+            1 => {
+                (*internal).orientation = SDL_ORIENTATION_LANDSCAPE;
+            }
+            2 => {
+                (*internal).orientation = SDL_ORIENTATION_PORTRAIT_FLIPPED;
+            }
+            3 => {
+                (*internal).orientation = SDL_ORIENTATION_LANDSCAPE_FLIPPED;
+            }
+            4 => {
+                (*internal).orientation = SDL_ORIENTATION_PORTRAIT_FLIPPED;
+            }
+            5 => {
+                (*internal).orientation = SDL_ORIENTATION_LANDSCAPE_FLIPPED;
+            }
+            6 => {
+                (*internal).orientation = SDL_ORIENTATION_PORTRAIT;
+            }
+            7 => {
+                (*internal).orientation = SDL_ORIENTATION_LANDSCAPE;
+            }
+            _ => {}
+        }
+    };
+}
+unsafe extern "C" fn handle_wl_output_mode(
+    *mut c_void data,
+    *mut wl_output output,
+    u32 flags,
+    c_int width,
+    c_int height,
+    mut c_int refresh,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    if flags & WL_OUTPUT_MODE_CURRENT as c_int as u32 != 0 {
+        (*internal).pixel_width = width;
+        (*internal).pixel_height = height;
+        if !(*internal).has_logical_size {
+            (*internal).logical_width = width;
+            (*internal).logical_height = height;
+        }
+        (*internal).refresh = refresh;
+    }
+}
+unsafe extern "C" fn handle_wl_output_done(*mut c_void data, *mut wl_output output) {
+    let mode_emulation_enabled: bool = SDL_GetHintBoolean_REAL(
+        SDL_HINT_VIDEO_WAYLAND_MODE_EMULATION.as_ptr(),
+        true,
+    ) as bool;
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    let video: *mut SDL_VideoData = (*internal).videodata;
+    let mut native_mode: SDL_DisplayMode = SDL_DisplayMode {
+        displayID: 0,
+        format: SDL_PIXELFORMAT_UNKNOWN,
+        w: 0,
+        h: 0,
+        pixel_density: 0.,
+        refresh_rate: 0.,
+        refresh_rate_numerator: 0,
+        refresh_rate_denominator: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+    };
+    let mut desktop_mode: SDL_DisplayMode = SDL_DisplayMode {
+        displayID: 0,
+        format: SDL_PIXELFORMAT_UNKNOWN,
+        w: 0,
+        h: 0,
+        pixel_density: 0.,
+        refresh_rate: 0.,
+        refresh_rate_numerator: 0,
+        refresh_rate_denominator: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+    };
+    let event_await_count: c_int = 1i32
+        + ((*internal).xdg_output != NULL_0 as *mut zxdg_output_v1) as c_int;
+    (*internal).wl_output_done_count = if ((*internal).wl_output_done_count + 1i32)
+        < event_await_count + 1i32
+    {
+        (*internal).wl_output_done_count + 1i32
+    } else {
+        event_await_count + 1i32
+    };
+    if (*internal).wl_output_done_count < event_await_count {
+        return;
+    }
+    let mut dpy: *mut SDL_VideoDisplay = SDL_GetVideoDisplay((*internal).display);
+    if !dpy.is_null() {
+        SDL_ResetFullscreenDisplayModes(dpy);
+    }
+    memset(
+        &raw mut native_mode as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_DisplayMode>() as usize,
+    );
+    native_mode.format = SDL_PIXELFORMAT_XRGB8888;
+    if (*internal).transform & WL_OUTPUT_TRANSFORM_90 as c_int != 0 {
+        native_mode.w = (*internal).pixel_height;
+        native_mode.h = (*internal).pixel_width;
+    } else {
+        native_mode.w = (*internal).pixel_width;
+        native_mode.h = (*internal).pixel_height;
+    }
+    native_mode.refresh_rate_numerator = (*internal).refresh;
+    native_mode.refresh_rate_denominator = 1000i32;
+    if (*internal).has_logical_size {
+        if native_mode.w != (*internal).logical_width
+            || native_mode.h != (*internal).logical_height
+        {
+            if !(*video).viewporter.is_null() {
+                (*internal).scale_factor = native_mode.w as c_double
+                    / (*internal).logical_width as c_double;
+            } else {
+                (*internal).pixel_width = (*internal).logical_width
+                    * (*internal).scale_factor as c_int;
+                (*internal).pixel_height = (*internal).logical_height
+                    * (*internal).scale_factor as c_int;
+            }
+        } else {
+            (*internal).logical_width /= (*internal).scale_factor as c_int;
+            (*internal).logical_height /= (*internal).scale_factor as c_int;
+        }
+    } else {
+        (*internal).logical_width = native_mode.w / (*internal).scale_factor as c_int;
+        (*internal).logical_height = native_mode.h / (*internal).scale_factor as c_int;
+    }
+    memset(
+        &raw mut desktop_mode as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_DisplayMode>() as usize,
+    );
+    desktop_mode.format = SDL_PIXELFORMAT_XRGB8888;
+    if !(*video).scale_to_display_enabled {
+        desktop_mode.w = (*internal).logical_width;
+        desktop_mode.h = (*internal).logical_height;
+        desktop_mode.pixel_density = (*internal).scale_factor as c_float;
+    } else {
+        desktop_mode.w = native_mode.w;
+        desktop_mode.h = native_mode.h;
+        desktop_mode.pixel_density = 1.0f32;
+    }
+    desktop_mode.refresh_rate_numerator = (*internal).refresh;
+    desktop_mode.refresh_rate_denominator = 1000i32;
+    if (*internal).display > 0 as SDL_DisplayID {
+        dpy = SDL_GetVideoDisplay((*internal).display);
+    } else {
+        dpy = &raw mut (*internal).placeholder;
+    }
+    if (*video).scale_to_display_enabled {
+        SDL_SetDisplayContentScale(dpy, (*internal).scale_factor as c_float);
+    }
+    SDL_SetDesktopDisplayMode(dpy, &raw mut desktop_mode);
+    if (*internal).scale_factor == 1.0f64 || !(*video).viewporter.is_null() {
+        SDL_AddFullscreenDisplayMode(dpy, &raw mut native_mode);
+        if native_mode.w != desktop_mode.w || native_mode.h != desktop_mode.h {
+            SDL_AddFullscreenDisplayMode(dpy, &raw mut desktop_mode);
+        }
+    } else {
+        let mut i: c_int = 0;
+        desktop_mode.pixel_density = 1.0f32;
+        i = (*internal).scale_factor as c_int;
+        while i > 0i32 {
+            desktop_mode.w = (*internal).logical_width * i;
+            desktop_mode.h = (*internal).logical_height * i;
+            SDL_AddFullscreenDisplayMode(dpy, &raw mut desktop_mode);
+            i -= 1;
+        }
+    }
+    if !(*video).viewporter.is_null() && mode_emulation_enabled as c_int != 0 {
+        AddEmulatedModes(internal, native_mode.w, native_mode.h);
+    }
+    if (*internal).display == 0 as SDL_DisplayID {
+        if (*internal).physical_width_mm >= (*internal).physical_height_mm {
+            (*internal).placeholder.natural_orientation = SDL_ORIENTATION_LANDSCAPE;
+        } else {
+            (*internal).placeholder.natural_orientation = SDL_ORIENTATION_PORTRAIT;
+        }
+        (*internal).placeholder.current_orientation = (*internal).orientation;
+        (*internal).placeholder.internal = internal;
+        (*internal).placeholder.props = SDL_CreateProperties_REAL();
+        SDL_SetPointerProperty_REAL(
+            (*internal).placeholder.props,
+            SDL_PROP_DISPLAY_WAYLAND_WL_OUTPUT_POINTER.as_ptr(),
+            (*internal).output as *mut c_void,
+        );
+        if !(*video).initializing {
+            if !(*video).wp_color_manager_v1.is_null() {
+                Wayland_GetColorInfoForOutput(internal, false);
+            }
+            (*internal).display = SDL_AddVideoDisplay(
+                &raw mut (*internal).placeholder,
+                true,
+            );
+            SDL_free_REAL((*internal).placeholder.name as *mut c_void);
+            memset(
+                &raw mut (*internal).placeholder as *mut c_void,
+                0i32,
+                core::mem::size_of::<SDL_VideoDisplay>() as usize,
+            );
+        }
+    } else {
+        SDL_SendDisplayEvent(
+            dpy,
+            SDL_EVENT_DISPLAY_ORIENTATION,
+            (*internal).orientation as c_int,
+            0i32,
+        );
+    };
+}
+unsafe extern "C" fn handle_wl_output_scale(
+    *mut c_void data,
+    *mut wl_output output,
+    i32 factor,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    (*internal).scale_factor = factor as c_double;
+}
+unsafe extern "C" fn handle_wl_output_name(
+    *mut c_void data,
+    *mut wl_output wl_output,
+    *const c_char name,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    SDL_free_REAL((*internal).wl_output_name as *mut c_void);
+    (*internal).wl_output_name = SDL_strdup_REAL(name);
+}
+unsafe extern "C" fn handle_wl_output_description(
+    *mut c_void data,
+    *mut wl_output wl_output,
+    *const c_char description,
+) {
+    let mut internal: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    if (*internal).display == 0 as SDL_DisplayID {
+        SDL_free_REAL((*internal).placeholder.name as *mut c_void);
+        (*internal).placeholder.name = SDL_strdup_REAL(description);
+    }
+}
+static mut output_listener: wl_output_listener = unsafe {
+    wl_output_listener {
+        geometry: some(
+            handle_wl_output_geometry
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wl_output,
+                    c_int,
+                    c_int,
+                    c_int,
+                    c_int,
+                    c_int,
+                    *const c_char,
+                    *const c_char,
+                    c_int,
+                ),
+        ),
+        mode: some(
+            handle_wl_output_mode
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wl_output,
+                    u32,
+                    c_int,
+                    c_int,
+                    c_int,
+                ),
+        ),
+        done: some(
+            handle_wl_output_done as unsafe extern "C" fn(*mut c_void, *mut wl_output),
+        ),
+        scale: some(
+            handle_wl_output_scale
+                as unsafe extern "C" fn(*mut c_void, *mut wl_output, i32),
+        ),
+        name: some(
+            handle_wl_output_name
+                as unsafe extern "C" fn(*mut c_void, *mut wl_output, *const c_char),
+        ),
+        description: some(
+            handle_wl_output_description
+                as unsafe extern "C" fn(*mut c_void, *mut wl_output, *const c_char),
+        ),
+    }
+};
+unsafe extern "C" fn handle_output_image_description_changed(
+    *mut c_void data,
+    *mut wp_color_management_output_v1 wp_color_management_output_v1,
+) {
+    let display: *mut SDL_DisplayData = data as *mut SDL_DisplayData;
+    Wayland_GetColorInfoForOutput(display, false);
+}
+static mut wp_color_management_output_listener: wp_color_management_output_v1_listener = unsafe {
+    wp_color_management_output_v1_listener {
+        image_description_changed: some(
+            handle_output_image_description_changed
+                as unsafe extern "C" fn(*mut c_void, *mut wp_color_management_output_v1),
+        ),
+    }
+};
+unsafe extern "C" fn Wayland_add_display(
+    mut *mut SDL_VideoData d,
+    u32 id,
+    u32 version,
+) -> bool {
+    let mut output: *mut wl_output = core::ptr::null_mut::<wl_output>();
+    let mut data: *mut SDL_DisplayData = core::ptr::null_mut::<SDL_DisplayData>();
+    output = wl_registry_bind(
+        (*d).registry as *mut wl_registry,
+        id,
+        WAYLAND_wl_output_interface,
+        version,
+    ) as *mut wl_output;
+    if output.is_null() {
+        return SDL_SetError_REAL(c"Failed to retrieve output.".as_ptr());
+    }
+    data = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_DisplayData>() as usize)
+        as *mut SDL_DisplayData;
+    (*data).videodata = d;
+    (*data).output = output as *mut wl_output;
+    (*data).registry_id = id;
+    (*data).scale_factor = 1.0f64;
+    wl_output_add_listener(output, &raw const output_listener, data as *mut c_void);
+    SDL_WAYLAND_register_output(output);
+    if (*d).output_count == (*d).output_max {
+        (*d).output_max += 4i32;
+        (*d).output_list = SDL_realloc_REAL(
+            (*d).output_list as *mut c_void,
+            (core::mem::size_of::<*mut SDL_DisplayData>() as usize)
+                .wrapping_mul((*d).output_max as usize),
+        ) as *mut *mut SDL_DisplayData;
+    }
+    let fresh6 = (*d).output_count;
+    (*d).output_count = (*d).output_count + 1;
+    let ref mut fresh7 = *(*d).output_list.offset(fresh6 as isize);
+    *fresh7 = data;
+    if !(*(*data).videodata).xdg_output_manager.is_null() {
+        (*data).xdg_output = zxdg_output_manager_v1_get_xdg_output(
+            (*(*data).videodata).xdg_output_manager as *mut zxdg_output_manager_v1,
+            output,
+        ) as *mut zxdg_output_v1;
+        zxdg_output_v1_add_listener(
+            (*data).xdg_output as *mut zxdg_output_v1,
+            &raw const xdg_output_listener,
+            data as *mut c_void,
+        );
+    }
+    if !(*(*data).videodata).wp_color_manager_v1.is_null() {
+        (*data).wp_color_management_output = wp_color_manager_v1_get_output(
+            (*(*data).videodata).wp_color_manager_v1 as *mut wp_color_manager_v1,
+            output,
+        ) as *mut wp_color_management_output_v1;
+        wp_color_management_output_v1_add_listener(
+            (*data).wp_color_management_output as *mut wp_color_management_output_v1,
+            &raw const wp_color_management_output_listener,
+            data as *mut c_void,
+        );
+        if (*d).initializing {
+            Wayland_GetColorInfoForOutput(data, true);
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn Wayland_free_display(
+    *mut SDL_VideoDisplay display,
+    bool send_event,
+) {
+    if !display.is_null() {
+        let display_data: *mut SDL_DisplayData = (*display).internal;
+        let mut window: *mut SDL_Window = (*SDL_GetVideoDevice()).windows;
+        while !window.is_null() {
+            Wayland_RemoveOutputFromWindow((*window).internal, display_data);
+            window = (*window).next;
+        }
+        SDL_free_REAL((*display_data).wl_output_name as *mut c_void);
+        if !(*display_data).wp_color_management_output.is_null() {
+            Wayland_FreeColorInfoState((*display_data).color_info_state);
+            wp_color_management_output_v1_destroy(
+                (*display_data).wp_color_management_output
+                    as *mut wp_color_management_output_v1,
+            );
+        }
+        if !(*display_data).xdg_output.is_null() {
+            zxdg_output_v1_destroy((*display_data).xdg_output as *mut zxdg_output_v1);
+        }
+        if wl_output_get_version((*display_data).output as *mut wl_output)
+            >= WL_OUTPUT_RELEASE_SINCE_VERSION as u32
+        {
+            wl_output_release((*display_data).output as *mut wl_output);
+        } else {
+            wl_output_destroy((*display_data).output as *mut wl_output);
+        }
+        SDL_DelVideoDisplay((*display).id, send_event);
+    }
+}
+unsafe extern "C" fn Wayland_FinalizeDisplays(*mut SDL_VideoData vid) {
+    Wayland_SortOutputs(vid);
+    let mut i: c_int = 0i32;
+    while i < (*vid).output_count {
+        let mut d: *mut SDL_DisplayData = *(*vid).output_list.offset(i as isize);
+        (*d).display = SDL_AddVideoDisplay(&raw mut (*d).placeholder, false);
+        SDL_free_REAL((*d).placeholder.name as *mut c_void);
+        memset(
+            &raw mut (*d).placeholder as *mut c_void,
+            0i32,
+            core::mem::size_of::<SDL_VideoDisplay>() as usize,
+        );
+        i += 1;
+    }
+}
+unsafe extern "C" fn Wayland_init_xdg_output(*mut SDL_VideoData d) {
+    let mut i: c_int = 0i32;
+    while i < (*d).output_count {
+        let mut disp: *mut SDL_DisplayData = *(*d).output_list.offset(i as isize);
+        (*disp).xdg_output = zxdg_output_manager_v1_get_xdg_output(
+            (*(*disp).videodata).xdg_output_manager as *mut zxdg_output_manager_v1,
+            (*disp).output as *mut wl_output,
+        ) as *mut zxdg_output_v1;
+        zxdg_output_v1_add_listener(
+            (*disp).xdg_output as *mut zxdg_output_v1,
+            &raw const xdg_output_listener,
+            disp as *mut c_void,
+        );
+        i += 1;
+    }
+}
+unsafe extern "C" fn Wayland_InitColorManager(*mut SDL_VideoData d) {
+    let mut i: c_int = 0i32;
+    while i < (*d).output_count {
+        let mut disp: *mut SDL_DisplayData = *(*d).output_list.offset(i as isize);
+        (*disp).wp_color_management_output = wp_color_manager_v1_get_output(
+            (*(*disp).videodata).wp_color_manager_v1 as *mut wp_color_manager_v1,
+            (*disp).output as *mut wl_output,
+        ) as *mut wp_color_management_output_v1;
+        wp_color_management_output_v1_add_listener(
+            (*disp).wp_color_management_output as *mut wp_color_management_output_v1,
+            &raw const wp_color_management_output_listener,
+            disp as *mut c_void,
+        );
+        Wayland_GetColorInfoForOutput(disp, true);
+        i += 1;
+    }
+}
+unsafe extern "C" fn handle_xdg_wm_base_ping(
+    *mut c_void data,
+    *mut xdg_wm_base xdg,
+    u32 serial,
+) {
+    xdg_wm_base_pong(xdg, serial);
+}
+static mut _xdg_wm_base_listener: xdg_wm_base_listener = unsafe {
+    xdg_wm_base_listener {
+        ping: some(
+            handle_xdg_wm_base_ping
+                as unsafe extern "C" fn(*mut c_void, *mut xdg_wm_base, u32),
+        ),
+    }
+};
+unsafe extern "C" fn libdecor_error(
+    *mut libdecor context,
+    libdecor_error error,
+    *const c_char message,
+) {
+    SDL_LogError_REAL(
+        SDL_LOG_CATEGORY_VIDEO as c_int,
+        c"libdecor error (%d): %s".as_ptr(),
+        error as c_uint,
+        message,
+    );
+}
+static mut libdecor_interface: libdecor_interface = unsafe {
+    libdecor_interface {
+        error: some(
+            libdecor_error
+                as unsafe extern "C" fn(*mut libdecor, libdecor_error, *const c_char),
+        ),
+        reserved0: none(),
+        reserved1: none(),
+        reserved2: none(),
+        reserved3: none(),
+        reserved4: none(),
+        reserved5: none(),
+        reserved6: none(),
+        reserved7: none(),
+        reserved8: none(),
+        reserved9: none(),
+    }
+};
+unsafe extern "C" fn handle_registry_global(
+    *mut c_void data,
+    *mut wl_registry registry,
+    u32 id,
+    *const c_char interface,
+    mut u32 version,
+) {
+    let mut d: *mut SDL_VideoData = data as *mut SDL_VideoData;
+    if SDL_strcmp_REAL(interface, c"wl_compositor".as_ptr()) == 0i32 {
+        (*d).compositor = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            WAYLAND_wl_compositor_interface,
+            if (6u32) < version { 6u32 } else { version },
+        ) as *mut wl_compositor;
+    } else if SDL_strcmp_REAL(interface, c"wl_output".as_ptr()) == 0i32 {
+        Wayland_add_display(d, id, if version < 4u32 { version } else { 4u32 });
+    } else if SDL_strcmp_REAL(interface, c"wl_seat".as_ptr()) == 0i32 {
+        let seat: *mut wl_seat = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            WAYLAND_wl_seat_interface,
+            if (9u32) < version { 9u32 } else { version },
+        ) as *mut wl_seat;
+        Wayland_DisplayCreateSeat(d, seat, id as u32);
+    } else if SDL_strcmp_REAL(interface, c"xdg_wm_base".as_ptr()) == 0i32 {
+        (*d).shell.xdg = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const xdg_wm_base_interface,
+            if version < 7u32 { version } else { 7u32 },
+        ) as *mut xdg_wm_base;
+        xdg_wm_base_add_listener(
+            (*d).shell.xdg as *mut xdg_wm_base,
+            &raw const _xdg_wm_base_listener,
+            NULL_0,
+        );
+    } else if SDL_strcmp_REAL(interface, c"wl_shm".as_ptr()) == 0i32 {
+        (*d).shm = wl_registry_bind(
+            registry,
+            id,
+            WAYLAND_wl_shm_interface,
+            if (1u32) < version { 1u32 } else { version },
+        ) as *mut wl_shm;
+    } else if SDL_strcmp_REAL(interface, c"zwp_relative_pointer_manager_v1".as_ptr())
+        == 0i32
+    {
+        (*d).relative_pointer_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_relative_pointer_manager_v1_interface,
+            1u32,
+        ) as *mut zwp_relative_pointer_manager_v1;
+    } else if SDL_strcmp_REAL(interface, c"zwp_pointer_constraints_v1".as_ptr()) == 0i32
+    {
+        (*d).pointer_constraints = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_pointer_constraints_v1_interface,
+            1u32,
+        ) as *mut zwp_pointer_constraints_v1;
+    } else if SDL_strcmp_REAL(
+        interface,
+        c"zwp_keyboard_shortcuts_inhibit_manager_v1".as_ptr(),
+    ) == 0i32
+    {
+        (*d).key_inhibitor_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_keyboard_shortcuts_inhibit_manager_v1_interface,
+            1u32,
+        ) as *mut zwp_keyboard_shortcuts_inhibit_manager_v1;
+    } else if SDL_strcmp_REAL(interface, c"zwp_idle_inhibit_manager_v1".as_ptr()) == 0i32
+    {
+        (*d).idle_inhibit_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_idle_inhibit_manager_v1_interface,
+            1u32,
+        ) as *mut zwp_idle_inhibit_manager_v1;
+    } else if SDL_strcmp_REAL(interface, c"xdg_activation_v1".as_ptr()) == 0i32 {
+        (*d).activation_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const xdg_activation_v1_interface,
+            1u32,
+        ) as *mut xdg_activation_v1;
+    } else if SDL_strcmp_REAL(interface, c"zwp_text_input_manager_v3".as_ptr()) == 0i32 {
+        (*d).text_input_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_text_input_manager_v3_interface,
+            1u32,
+        ) as *mut zwp_text_input_manager_v3;
+        Wayland_DisplayInitTextInputManager(d, id);
+    } else if SDL_strcmp_REAL(interface, c"wl_data_device_manager".as_ptr()) == 0i32 {
+        (*d).data_device_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            WAYLAND_wl_data_device_manager_interface,
+            if (3u32) < version { 3u32 } else { version },
+        ) as *mut wl_data_device_manager;
+        Wayland_DisplayInitDataDeviceManager(d);
+    } else if SDL_strcmp_REAL(
+        interface,
+        c"zwp_primary_selection_device_manager_v1".as_ptr(),
+    ) == 0i32
+    {
+        (*d).primary_selection_device_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_primary_selection_device_manager_v1_interface,
+            1u32,
+        ) as *mut zwp_primary_selection_device_manager_v1;
+        Wayland_DisplayInitPrimarySelectionDeviceManager(d);
+    } else if SDL_strcmp_REAL(interface, c"zxdg_decoration_manager_v1".as_ptr()) == 0i32
+    {
+        (*d).decoration_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zxdg_decoration_manager_v1_interface,
+            1u32,
+        ) as *mut zxdg_decoration_manager_v1;
+    } else if SDL_strcmp_REAL(interface, c"zwp_tablet_manager_v2".as_ptr()) == 0i32 {
+        (*d).tablet_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_tablet_manager_v2_interface,
+            1u32,
+        ) as *mut zwp_tablet_manager_v2;
+        Wayland_DisplayInitTabletManager(d);
+    } else if SDL_strcmp_REAL(interface, c"zxdg_output_manager_v1".as_ptr()) == 0i32 {
+        version = if version < 3u32 { version } else { 3u32 };
+        (*d).xdg_output_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zxdg_output_manager_v1_interface,
+            version,
+        ) as *mut zxdg_output_manager_v1;
+        Wayland_init_xdg_output(d);
+    } else if SDL_strcmp_REAL(interface, c"wp_viewporter".as_ptr()) == 0i32 {
+        (*d).viewporter = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const wp_viewporter_interface,
+            1u32,
+        ) as *mut wp_viewporter;
+    } else if SDL_strcmp_REAL(interface, c"wp_fractional_scale_manager_v1".as_ptr())
+        == 0i32
+    {
+        (*d).fractional_scale_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const wp_fractional_scale_manager_v1_interface,
+            1u32,
+        ) as *mut wp_fractional_scale_manager_v1;
+    } else if SDL_strcmp_REAL(interface, c"zwp_input_timestamps_manager_v1".as_ptr())
+        == 0i32
+    {
+        (*d).input_timestamps_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_input_timestamps_manager_v1_interface,
+            1u32,
+        ) as *mut zwp_input_timestamps_manager_v1;
+        Wayland_DisplayInitInputTimestampManager(d);
+    } else if SDL_strcmp_REAL(interface, c"wp_cursor_shape_manager_v1".as_ptr()) == 0i32
+    {
+        (*d).cursor_shape_manager = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const wp_cursor_shape_manager_v1_interface,
+            1u32,
+        ) as *mut wp_cursor_shape_manager_v1;
+        Wayland_DisplayInitCursorShapeManager(d);
+    } else if SDL_strcmp_REAL(interface, c"zxdg_exporter_v2".as_ptr()) == 0i32 {
+        (*d).zxdg_exporter_v2 = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zxdg_exporter_v2_interface,
+            1u32,
+        ) as *mut zxdg_exporter_v2;
+    } else if SDL_strcmp_REAL(interface, c"xdg_wm_dialog_v1".as_ptr()) == 0i32 {
+        (*d).xdg_wm_dialog_v1 = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const xdg_wm_dialog_v1_interface,
+            1u32,
+        ) as *mut xdg_wm_dialog_v1;
+    } else if SDL_strcmp_REAL(interface, c"wp_alpha_modifier_v1".as_ptr()) == 0i32 {
+        (*d).wp_alpha_modifier_v1 = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const wp_alpha_modifier_v1_interface,
+            1u32,
+        ) as *mut wp_alpha_modifier_v1;
+    } else if SDL_strcmp_REAL(interface, c"xdg_toplevel_icon_manager_v1".as_ptr())
+        == 0i32
+    {
+        (*d).xdg_toplevel_icon_manager_v1 = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const xdg_toplevel_icon_manager_v1_interface,
+            1u32,
+        ) as *mut xdg_toplevel_icon_manager_v1;
+    } else if SDL_strcmp_REAL(interface, c"frog_color_management_factory_v1".as_ptr())
+        == 0i32
+    {
+        (*d).frog_color_management_factory_v1 = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const frog_color_management_factory_v1_interface,
+            1u32,
+        ) as *mut frog_color_management_factory_v1;
+    } else if SDL_strcmp_REAL(interface, c"wp_color_manager_v1".as_ptr()) == 0i32 {
+        (*d).wp_color_manager_v1 = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const wp_color_manager_v1_interface,
+            if version < 2u32 { version } else { 2u32 },
+        ) as *mut wp_color_manager_v1;
+        Wayland_InitColorManager(d);
+    } else if SDL_strcmp_REAL(interface, c"wp_pointer_warp_v1".as_ptr()) == 0i32 {
+        (*d).wp_pointer_warp_v1 = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const wp_pointer_warp_v1_interface,
+            1u32,
+        ) as *mut wp_pointer_warp_v1;
+    } else if SDL_strcmp_REAL(interface, c"zwp_pointer_gestures_v1".as_ptr()) == 0i32 {
+        (*d).zwp_pointer_gestures = wl_registry_bind(
+            (*d).registry as *mut wl_registry,
+            id,
+            &raw const zwp_pointer_gestures_v1_interface,
+            if version < 3u32 { version } else { 3u32 },
+        ) as *mut zwp_pointer_gestures_v1;
+        Wayland_DisplayInitPointerGestureManager(d);
+    }
+}
+unsafe extern "C" fn handle_registry_remove_global(
+    *mut c_void data,
+    *mut wl_registry registry,
+    u32 id,
+) {
+    let mut seat: *mut SDL_WaylandSeat = core::ptr::null_mut::<SDL_WaylandSeat>();
+    let mut temp: *mut SDL_WaylandSeat = core::ptr::null_mut::<SDL_WaylandSeat>();
+    let mut current_block: int;
+    let mut d: *mut SDL_VideoData = data as *mut SDL_VideoData;
+    let mut i: c_int = 0i32;
+    loop {
+        if !(i < (*d).output_count) {
+            current_block = 10886091980245723256;
+            break;
+        }
+        let disp: *mut SDL_DisplayData = *(*d).output_list.offset(i as isize);
+        if (*disp).registry_id == id {
+            Wayland_free_display(SDL_GetVideoDisplay((*disp).display), true);
+            if i < (*d).output_count {
+                memmove(
+                    (*d).output_list.offset(i as isize) as *mut *mut SDL_DisplayData
+                        as *mut c_void,
+                    (*d).output_list.offset((i + 1i32) as isize)
+                        as *mut *mut SDL_DisplayData as *const c_void,
+                    (core::mem::size_of::<*mut SDL_DisplayData>() as usize)
+                        .wrapping_mul(((*d).output_count - i - 1i32) as usize),
+                );
+            }
+            (*d).output_count -= 1;
+            current_block = 6381342016062585102;
+            break;
+        } else {
+            i += 1;
+        }
+    }
+    match current_block {
+        10886091980245723256 => {
+            seat = core::ptr::null_mut::<SDL_WaylandSeat>();
+            temp = core::ptr::null_mut::<SDL_WaylandSeat>();
+            seat = ((*d).seat_list.next as *mut c_char).offset(-(40u64 as isize))
+                as *mut SDL_WaylandSeat;
+            temp = ((*seat).link.next as *mut c_char).offset(-(40u64 as isize))
+                as *mut SDL_WaylandSeat;
+            while &raw mut (*seat).link != &raw mut (*d).seat_list {
+                if (*seat).registry_id == id {
+                    Wayland_SeatDestroy(seat, false);
+                    break;
+                } else {
+                    seat = temp;
+                    temp = ((*seat).link.next as *mut c_char).offset(-(40u64 as isize))
+                        as *mut SDL_WaylandSeat;
+                }
+            }
+        }
+        _ => {}
+    }
+    if !(*d).wl_fixes.is_null()
+        && wl_fixes_get_version((*d).wl_fixes as *mut wl_fixes)
+            >= WL_FIXES_ACK_GLOBAL_REMOVE_SINCE_VERSION as u32
+    {
+        wl_fixes_ack_global_remove((*d).wl_fixes as *mut wl_fixes, registry, id);
+    }
+}
+static mut registry_listener: wl_registry_listener = unsafe {
+    wl_registry_listener {
+        global: some(
+            handle_registry_global
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut wl_registry,
+                    u32,
+                    *const c_char,
+                    u32,
+                ),
+        ),
+        global_remove: some(
+            handle_registry_remove_global
+                as unsafe extern "C" fn(*mut c_void, *mut wl_registry, u32),
+        ),
+    }
+};
+unsafe extern "C" fn should_use_libdecor(
+    *mut SDL_VideoData data,
+    bool ignore_xdg,
+) -> bool {
+    if SDL_WAYLAND_HAVE_WAYLAND_LIBDECOR == 0 {
+        return false;
+    }
+    if SDL_GetHintBoolean_REAL(SDL_HINT_VIDEO_WAYLAND_PREFER_LIBDECOR.as_ptr(), false) {
+        return true;
+    }
+    if ignore_xdg {
+        return true;
+    }
+    if !(*data).decoration_manager.is_null() {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn LibdecorNew(mut *mut SDL_VideoData data) {
+    (*data).shell.libdecor = some(
+            WAYLAND_libdecor_new.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        (*data).display as *mut wl_display,
+        &raw mut libdecor_interface,
+    ) as *mut libdecor;
+}
+unsafe extern "C" fn LibdecorNewInThread(*mut c_void data) -> c_int {
+    LibdecorNew(data as *mut SDL_VideoData);
+    return 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_LoadLibdecor(
+    *mut SDL_VideoData data,
+    bool ignore_xdg,
+) -> bool {
+    if !(*data).shell.libdecor.is_null() {
+        return true;
+    }
+    if should_use_libdecor(data, ignore_xdg) {
+        if SDL_CanUseGtk() {
+            LibdecorNew(data);
+        } else {
+            let thread: *mut SDL_Thread = SDL_CreateThreadRuntime_REAL(
+                some(LibdecorNewInThread as unsafe extern "C" fn(*mut c_void) -> c_int),
+                c"SDL_LibdecorNew".as_ptr(),
+                data as *mut c_void,
+                core::mem::transmute::<
+                    *mut c_void,
+                    SDL_FunctionPointer,
+                >(core::ptr::null_mut::<c_void>()),
+                core::mem::transmute::<
+                    *mut c_void,
+                    SDL_FunctionPointer,
+                >(core::ptr::null_mut::<c_void>()),
+            );
+            SDL_WaitThread_REAL(thread, core::ptr::null_mut::<c_int>());
+        }
+        return !(*data).shell.libdecor.is_null();
+    }
+    return false;
+}
+unsafe extern "C" fn Wayland_VideoInit(mut *mut SDL_VideoDevice _this) -> bool {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    (*data).xkb_context = WAYLAND_xkb_context_new
+        .unwrap_or_else(|| abort_process())(XKB_CONTEXT_NO_FLAGS);
+    if (*data).xkb_context.is_null() {
+        return SDL_SetError_REAL(c"Failed to create XKB context".as_ptr());
+    }
+    (*data).registry = wl_display_get_registry((*data).display as *mut wl_display)
+        as *mut wl_registry;
+    if (*data).registry.is_null() {
+        return SDL_SetError_REAL(c"Failed to get the Wayland registry".as_ptr());
+    }
+    wl_registry_add_listener(
+        (*data).registry as *mut wl_registry,
+        &raw const registry_listener,
+        data as *mut c_void,
+    );
+    WAYLAND_wl_display_roundtrip
+        .unwrap_or_else(|| abort_process())((*data).display as *mut wl_display);
+    if (*data).scale_to_display_enabled {
+        if (*data).viewporter.is_null() {
+            SDL_LogError_REAL(
+                SDL_LOG_CATEGORY_VIDEO as c_int,
+                c"wayland: Display scaling requires the missing 'wp_viewporter' protocol: disabling"
+                    .as_ptr(),
+            );
+            (*data).scale_to_display_enabled = false;
+        }
+        if (*data).xdg_output_manager.is_null() {
+            SDL_LogError_REAL(
+                SDL_LOG_CATEGORY_VIDEO as c_int,
+                c"wayland: Display scaling requires the missing 'zxdg_output_manager_v1' protocol: disabling"
+                    .as_ptr(),
+            );
+            (*data).scale_to_display_enabled = false;
+        }
+    }
+    Wayland_LoadLibdecor(data, false);
+    WAYLAND_wl_display_roundtrip
+        .unwrap_or_else(|| abort_process())((*data).display as *mut wl_display);
+    Wayland_FinalizeDisplays(data);
+    Wayland_InitMouse(data);
+    Wayland_InitKeyboard(_this);
+    if !(*data).primary_selection_device_manager.is_null() {
+        (*_this).SetPrimarySelectionText = some(
+            Wayland_SetPrimarySelectionText
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+        (*_this).GetPrimarySelectionText = some(
+            Wayland_GetPrimarySelectionText
+                as unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char>;
+        (*_this).HasPrimarySelectionText = some(
+            Wayland_HasPrimarySelectionText
+                as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    }
+    (*data).initializing = false;
+    return true;
+}
+unsafe extern "C" fn Wayland_GetDisplayBounds(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_VideoDisplay display,
+    mut *mut SDL_Rect rect,
+) -> bool {
+    let viddata: *mut SDL_VideoData = (*_this).internal;
+    let internal: *mut SDL_DisplayData = (*display).internal;
+    (*rect).x = (*internal).x;
+    (*rect).y = (*internal).y;
+    if !(*display).fullscreen_window.is_null()
+        && (*(*display).fullscreen_window).fullscreen_exclusive as c_int != 0
+        && (*(*(*display).fullscreen_window).internal).active as c_int != 0
+        && (*(*display).fullscreen_window).current_fullscreen_mode.w != 0i32
+        && (*(*display).fullscreen_window).current_fullscreen_mode.h != 0i32
+    {
+        (*rect).w = (*(*display).fullscreen_window).current_fullscreen_mode.w;
+        (*rect).h = (*(*display).fullscreen_window).current_fullscreen_mode.h;
+    } else if !(*viddata).scale_to_display_enabled {
+        (*rect).w = (*(*display).current_mode).w;
+        (*rect).h = (*(*display).current_mode).h;
+    } else if (*internal).transform & WL_OUTPUT_TRANSFORM_90 as c_int != 0 {
+        (*rect).w = (*internal).pixel_height;
+        (*rect).h = (*internal).pixel_width;
+    } else {
+        (*rect).w = (*internal).pixel_width;
+        (*rect).h = (*internal).pixel_height;
+    }
+    return true;
+}
+unsafe extern "C" fn Wayland_VideoCleanup(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let mut seat: *mut SDL_WaylandSeat = core::ptr::null_mut::<SDL_WaylandSeat>();
+    let mut tmp: *mut SDL_WaylandSeat = core::ptr::null_mut::<SDL_WaylandSeat>();
+    let mut i: c_int = (*_this).num_displays - 1i32;
+    while i >= 0i32 {
+        let display: *mut SDL_VideoDisplay = *(*_this).displays.offset(i as isize);
+        Wayland_free_display(display, false);
+        i -= 1;
+    }
+    SDL_free_REAL((*data).output_list as *mut c_void);
+    seat = ((*data).seat_list.next as *mut c_char).offset(-(40u64 as isize))
+        as *mut SDL_WaylandSeat;
+    tmp = ((*seat).link.next as *mut c_char).offset(-(40u64 as isize))
+        as *mut SDL_WaylandSeat;
+    while &raw mut (*seat).link != &raw mut (*data).seat_list {
+        Wayland_SeatDestroy(seat, true);
+        seat = tmp;
+        tmp = ((*seat).link.next as *mut c_char).offset(-(40u64 as isize))
+            as *mut SDL_WaylandSeat;
+    }
+    Wayland_FiniMouse(data);
+    if !(*data).pointer_constraints.is_null() {
+        zwp_pointer_constraints_v1_destroy(
+            (*data).pointer_constraints as *mut zwp_pointer_constraints_v1,
+        );
+        (*data).pointer_constraints = core::ptr::null_mut::<
+            zwp_pointer_constraints_v1,
+        >();
+    }
+    if !(*data).relative_pointer_manager.is_null() {
+        zwp_relative_pointer_manager_v1_destroy(
+            (*data).relative_pointer_manager as *mut zwp_relative_pointer_manager_v1,
+        );
+        (*data).relative_pointer_manager = core::ptr::null_mut::<
+            zwp_relative_pointer_manager_v1,
+        >();
+    }
+    if !(*data).activation_manager.is_null() {
+        xdg_activation_v1_destroy((*data).activation_manager as *mut xdg_activation_v1);
+        (*data).activation_manager = core::ptr::null_mut::<xdg_activation_v1>();
+    }
+    if !(*data).idle_inhibit_manager.is_null() {
+        zwp_idle_inhibit_manager_v1_destroy(
+            (*data).idle_inhibit_manager as *mut zwp_idle_inhibit_manager_v1,
+        );
+        (*data).idle_inhibit_manager = core::ptr::null_mut::<
+            zwp_idle_inhibit_manager_v1,
+        >();
+    }
+    if !(*data).key_inhibitor_manager.is_null() {
+        zwp_keyboard_shortcuts_inhibit_manager_v1_destroy(
+            (*data).key_inhibitor_manager
+                as *mut zwp_keyboard_shortcuts_inhibit_manager_v1,
+        );
+        (*data).key_inhibitor_manager = core::ptr::null_mut::<
+            zwp_keyboard_shortcuts_inhibit_manager_v1,
+        >();
+    }
+    Wayland_QuitKeyboard(_this);
+    if !(*data).text_input_manager.is_null() {
+        zwp_text_input_manager_v3_destroy(
+            (*data).text_input_manager as *mut zwp_text_input_manager_v3,
+        );
+        (*data).text_input_manager = core::ptr::null_mut::<zwp_text_input_manager_v3>();
+    }
+    if !(*data).xkb_context.is_null() {
+        WAYLAND_xkb_context_unref
+            .unwrap_or_else(|| abort_process())((*data).xkb_context);
+        (*data).xkb_context = core::ptr::null_mut::<xkb_context>();
+    }
+    if !(*data).tablet_manager.is_null() {
+        zwp_tablet_manager_v2_destroy(
+            (*data).tablet_manager as *mut zwp_tablet_manager_v2,
+        );
+        (*data).tablet_manager = core::ptr::null_mut::<zwp_tablet_manager_v2>();
+    }
+    if !(*data).data_device_manager.is_null() {
+        wl_data_device_manager_destroy(
+            (*data).data_device_manager as *mut wl_data_device_manager,
+        );
+        (*data).data_device_manager = core::ptr::null_mut::<wl_data_device_manager>();
+    }
+    if !(*data).shm.is_null() {
+        if wl_shm_get_version((*data).shm as *mut wl_shm)
+            >= WL_SHM_RELEASE_SINCE_VERSION as u32
+        {
+            wl_shm_release((*data).shm as *mut wl_shm);
+        } else {
+            wl_shm_destroy((*data).shm as *mut wl_shm);
+        }
+        (*data).shm = core::ptr::null_mut::<wl_shm>();
+    }
+    if !(*data).shell.xdg.is_null() {
+        xdg_wm_base_destroy((*data).shell.xdg as *mut xdg_wm_base);
+        (*data).shell.xdg = core::ptr::null_mut::<xdg_wm_base>();
+    }
+    if !(*data).decoration_manager.is_null() {
+        zxdg_decoration_manager_v1_destroy(
+            (*data).decoration_manager as *mut zxdg_decoration_manager_v1,
+        );
+        (*data).decoration_manager = core::ptr::null_mut::<zxdg_decoration_manager_v1>();
+    }
+    if !(*data).xdg_output_manager.is_null() {
+        zxdg_output_manager_v1_destroy(
+            (*data).xdg_output_manager as *mut zxdg_output_manager_v1,
+        );
+        (*data).xdg_output_manager = core::ptr::null_mut::<zxdg_output_manager_v1>();
+    }
+    if !(*data).viewporter.is_null() {
+        wp_viewporter_destroy((*data).viewporter as *mut wp_viewporter);
+        (*data).viewporter = core::ptr::null_mut::<wp_viewporter>();
+    }
+    if !(*data).primary_selection_device_manager.is_null() {
+        zwp_primary_selection_device_manager_v1_destroy(
+            (*data).primary_selection_device_manager
+                as *mut zwp_primary_selection_device_manager_v1,
+        );
+        (*data).primary_selection_device_manager = core::ptr::null_mut::<
+            zwp_primary_selection_device_manager_v1,
+        >();
+    }
+    if !(*data).fractional_scale_manager.is_null() {
+        wp_fractional_scale_manager_v1_destroy(
+            (*data).fractional_scale_manager as *mut wp_fractional_scale_manager_v1,
+        );
+        (*data).fractional_scale_manager = core::ptr::null_mut::<
+            wp_fractional_scale_manager_v1,
+        >();
+    }
+    if !(*data).input_timestamps_manager.is_null() {
+        zwp_input_timestamps_manager_v1_destroy(
+            (*data).input_timestamps_manager as *mut zwp_input_timestamps_manager_v1,
+        );
+        (*data).input_timestamps_manager = core::ptr::null_mut::<
+            zwp_input_timestamps_manager_v1,
+        >();
+    }
+    if !(*data).cursor_shape_manager.is_null() {
+        wp_cursor_shape_manager_v1_destroy(
+            (*data).cursor_shape_manager as *mut wp_cursor_shape_manager_v1,
+        );
+        (*data).cursor_shape_manager = core::ptr::null_mut::<
+            wp_cursor_shape_manager_v1,
+        >();
+    }
+    if !(*data).zxdg_exporter_v2.is_null() {
+        zxdg_exporter_v2_destroy((*data).zxdg_exporter_v2 as *mut zxdg_exporter_v2);
+        (*data).zxdg_exporter_v2 = core::ptr::null_mut::<zxdg_exporter_v2>();
+    }
+    if !(*data).xdg_wm_dialog_v1.is_null() {
+        xdg_wm_dialog_v1_destroy((*data).xdg_wm_dialog_v1 as *mut xdg_wm_dialog_v1);
+        (*data).xdg_wm_dialog_v1 = core::ptr::null_mut::<xdg_wm_dialog_v1>();
+    }
+    if !(*data).wp_alpha_modifier_v1.is_null() {
+        wp_alpha_modifier_v1_destroy(
+            (*data).wp_alpha_modifier_v1 as *mut wp_alpha_modifier_v1,
+        );
+        (*data).wp_alpha_modifier_v1 = core::ptr::null_mut::<wp_alpha_modifier_v1>();
+    }
+    if !(*data).xdg_toplevel_icon_manager_v1.is_null() {
+        xdg_toplevel_icon_manager_v1_destroy(
+            (*data).xdg_toplevel_icon_manager_v1 as *mut xdg_toplevel_icon_manager_v1,
+        );
+        (*data).xdg_toplevel_icon_manager_v1 = core::ptr::null_mut::<
+            xdg_toplevel_icon_manager_v1,
+        >();
+    }
+    if !(*data).frog_color_management_factory_v1.is_null() {
+        frog_color_management_factory_v1_destroy(
+            (*data).frog_color_management_factory_v1
+                as *mut frog_color_management_factory_v1,
+        );
+        (*data).frog_color_management_factory_v1 = core::ptr::null_mut::<
+            frog_color_management_factory_v1,
+        >();
+    }
+    if !(*data).wp_color_manager_v1.is_null() {
+        wp_color_manager_v1_destroy(
+            (*data).wp_color_manager_v1 as *mut wp_color_manager_v1,
+        );
+        (*data).wp_color_manager_v1 = core::ptr::null_mut::<wp_color_manager_v1>();
+    }
+    if !(*data).wp_pointer_warp_v1.is_null() {
+        wp_pointer_warp_v1_destroy(
+            (*data).wp_pointer_warp_v1 as *mut wp_pointer_warp_v1,
+        );
+        (*data).wp_pointer_warp_v1 = core::ptr::null_mut::<wp_pointer_warp_v1>();
+    }
+    if !(*data).zwp_pointer_gestures.is_null() {
+        if zwp_pointer_gestures_v1_get_version(
+            (*data).zwp_pointer_gestures as *mut zwp_pointer_gestures_v1,
+        ) >= ZWP_POINTER_GESTURES_V1_RELEASE_SINCE_VERSION as u32
+        {
+            zwp_pointer_gestures_v1_release(
+                (*data).zwp_pointer_gestures as *mut zwp_pointer_gestures_v1,
+            );
+        } else {
+            zwp_pointer_gestures_v1_destroy(
+                (*data).zwp_pointer_gestures as *mut zwp_pointer_gestures_v1,
+            );
+        }
+        (*data).zwp_pointer_gestures = core::ptr::null_mut::<zwp_pointer_gestures_v1>();
+    }
+    if !(*data).compositor.is_null() {
+        wl_compositor_destroy((*data).compositor as *mut wl_compositor);
+        (*data).compositor = core::ptr::null_mut::<wl_compositor>();
+    }
+    if !(*data).registry.is_null() {
+        if !(*data).wl_fixes.is_null() {
+            wl_fixes_destroy_registry(
+                (*data).wl_fixes as *mut wl_fixes,
+                (*data).registry as *mut wl_registry,
+            );
+            wl_fixes_destroy((*data).wl_fixes as *mut wl_fixes);
+            (*data).wl_fixes = core::ptr::null_mut::<wl_fixes>();
+        }
+        wl_registry_destroy((*data).registry as *mut wl_registry);
+        (*data).registry = core::ptr::null_mut::<wl_registry>();
+    }
+}
+unsafe extern "C" fn Wayland_VideoReconnect(*mut SDL_VideoDevice _this) -> bool {
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_HandleDisplayDisconnected(
+    *mut SDL_VideoDevice _this,
+) -> bool {
+    let mut video_data: *mut SDL_VideoData = (*_this).internal;
+    if (*video_data).display_disconnected {
+        return false;
+    }
+    if Wayland_VideoReconnect(_this) {
+        return true;
+    }
+    (*video_data).display_disconnected = true;
+    SDL_LogError_REAL(
+        SDL_LOG_CATEGORY_VIDEO as c_int,
+        c"Wayland display connection closed by server (fatal)".as_ptr(),
+    );
+    SDL_SendQuit();
+    return false;
+}
+unsafe extern "C" fn Wayland_VideoQuit(*mut SDL_VideoDevice _this) {
+    Wayland_VideoCleanup(_this);
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    if !(*data).shell.libdecor.is_null() {
+        some(WAYLAND_libdecor_unref.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            (*data).shell.libdecor as *mut libdecor,
+        );
+        (*data).shell.libdecor = core::ptr::null_mut::<libdecor>();
+    }
+}
+pub const WP_ALPHA_MODIFIER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wp_alpha_modifier_v1_destroy(
+    *mut wp_alpha_modifier_v1 wp_alpha_modifier_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_alpha_modifier_v1 as *mut wl_proxy,
+        WP_ALPHA_MODIFIER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_alpha_modifier_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WP_CURSOR_SHAPE_MANAGER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wp_cursor_shape_manager_v1_destroy(
+    *mut wp_cursor_shape_manager_v1 wp_cursor_shape_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_cursor_shape_manager_v1 as *mut wl_proxy,
+        WP_CURSOR_SHAPE_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_cursor_shape_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wp_fractional_scale_manager_v1_destroy(
+    *mut wp_fractional_scale_manager_v1 wp_fractional_scale_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_fractional_scale_manager_v1 as *mut wl_proxy,
+        WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_fractional_scale_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_IDLE_INHIBIT_MANAGER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zwp_idle_inhibit_manager_v1_destroy(
+    *mut zwp_idle_inhibit_manager_v1 zwp_idle_inhibit_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_idle_inhibit_manager_v1 as *mut wl_proxy,
+        ZWP_IDLE_INHIBIT_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_idle_inhibit_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_INPUT_TIMESTAMPS_MANAGER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zwp_input_timestamps_manager_v1_destroy(
+    *mut zwp_input_timestamps_manager_v1 zwp_input_timestamps_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_input_timestamps_manager_v1 as *mut wl_proxy,
+        ZWP_INPUT_TIMESTAMPS_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_input_timestamps_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const FROG_COLOR_MANAGEMENT_FACTORY_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn frog_color_management_factory_v1_destroy(
+    *mut frog_color_management_factory_v1 frog_color_management_factory_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        frog_color_management_factory_v1 as *mut wl_proxy,
+        FROG_COLOR_MANAGEMENT_FACTORY_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            frog_color_management_factory_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zwp_keyboard_shortcuts_inhibit_manager_v1_destroy(
+    *mut zwp_keyboard_shortcuts_inhibit_manager_v1 zwp_keyboard_shortcuts_inhibit_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_keyboard_shortcuts_inhibit_manager_v1 as *mut wl_proxy,
+        ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_keyboard_shortcuts_inhibit_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_POINTER_CONSTRAINTS_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zwp_pointer_constraints_v1_destroy(
+    *mut zwp_pointer_constraints_v1 zwp_pointer_constraints_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_pointer_constraints_v1 as *mut wl_proxy,
+        ZWP_POINTER_CONSTRAINTS_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_pointer_constraints_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_DESTROY: c_int = 2i32;
+#[inline]
+unsafe extern "C" fn zwp_primary_selection_device_manager_v1_destroy(
+    *mut zwp_primary_selection_device_manager_v1 zwp_primary_selection_device_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_primary_selection_device_manager_v1 as *mut wl_proxy,
+        ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_primary_selection_device_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_RELATIVE_POINTER_MANAGER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zwp_relative_pointer_manager_v1_destroy(
+    *mut zwp_relative_pointer_manager_v1 zwp_relative_pointer_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_relative_pointer_manager_v1 as *mut wl_proxy,
+        ZWP_RELATIVE_POINTER_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_relative_pointer_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const SDL_HINT_VIDEO_DISPLAY_PRIORITY: [c_char; 27] = unsafe {
+    core::mem::transmute::<[u8; 27], [c_char; 27]>(*b"SDL_VIDEO_DISPLAY_PRIORITY\0")
+};
+pub const SDL_HINT_VIDEO_WAYLAND_MODE_EMULATION: [c_char; 33] = unsafe {
+    core::mem::transmute::<
+        [u8; 33],
+        [c_char; 33],
+    >(*b"SDL_VIDEO_WAYLAND_MODE_EMULATION\0")
+};
+pub const SDL_HINT_VIDEO_WAYLAND_PREFER_LIBDECOR: [c_char; 34] = unsafe {
+    core::mem::transmute::<
+        [u8; 34],
+        [c_char; 34],
+    >(*b"SDL_VIDEO_WAYLAND_PREFER_LIBDECOR\0")
+};
+pub const SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY: [c_char; 35] = unsafe {
+    core::mem::transmute::<
+        [u8; 35],
+        [c_char; 35],
+    >(*b"SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY\0")
+};
+pub const ZWP_TABLET_MANAGER_V2_DESTROY: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn zwp_tablet_manager_v2_destroy(
+    *mut zwp_tablet_manager_v2 zwp_tablet_manager_v2,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_tablet_manager_v2 as *mut wl_proxy,
+        ZWP_TABLET_MANAGER_V2_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_tablet_manager_v2 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WP_VIEWPORTER_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wp_viewporter_destroy(*mut wp_viewporter wp_viewporter) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_viewporter as *mut wl_proxy,
+        WP_VIEWPORTER_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wp_viewporter as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const XDG_ACTIVATION_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn xdg_activation_v1_destroy(
+    *mut xdg_activation_v1 xdg_activation_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_activation_v1 as *mut wl_proxy,
+        XDG_ACTIVATION_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(xdg_activation_v1 as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_TEXT_INPUT_MANAGER_V3_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zwp_text_input_manager_v3_destroy(
+    *mut zwp_text_input_manager_v3 zwp_text_input_manager_v3,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_text_input_manager_v3 as *mut wl_proxy,
+        ZWP_TEXT_INPUT_MANAGER_V3_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_text_input_manager_v3 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZXDG_DECORATION_MANAGER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zxdg_decoration_manager_v1_destroy(
+    *mut zxdg_decoration_manager_v1 zxdg_decoration_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zxdg_decoration_manager_v1 as *mut wl_proxy,
+        ZXDG_DECORATION_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zxdg_decoration_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const XDG_WM_DIALOG_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn xdg_wm_dialog_v1_destroy(*mut xdg_wm_dialog_v1 xdg_wm_dialog_v1) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_wm_dialog_v1 as *mut wl_proxy,
+        XDG_WM_DIALOG_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(xdg_wm_dialog_v1 as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZXDG_OUTPUT_MANAGER_V1_DESTROY: c_int = 0i32;
+pub const ZXDG_OUTPUT_MANAGER_V1_GET_XDG_OUTPUT: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn zxdg_output_manager_v1_destroy(
+    *mut zxdg_output_manager_v1 zxdg_output_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zxdg_output_manager_v1 as *mut wl_proxy,
+        ZXDG_OUTPUT_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zxdg_output_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+#[inline]
+unsafe extern "C" fn zxdg_output_manager_v1_get_xdg_output(
+    *mut zxdg_output_manager_v1 zxdg_output_manager_v1,
+    *mut wl_output output,
+) -> *mut zxdg_output_v1 {
+    let mut id: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        zxdg_output_manager_v1 as *mut wl_proxy,
+        ZXDG_OUTPUT_MANAGER_V1_GET_XDG_OUTPUT as u32,
+        &raw const zxdg_output_v1_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zxdg_output_manager_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        NULL_0,
+        output,
+    );
+    return id as *mut zxdg_output_v1;
+}
+#[inline]
+unsafe extern "C" fn zxdg_output_v1_add_listener(
+    *mut zxdg_output_v1 zxdg_output_v1,
+    *const zxdg_output_v1_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zxdg_output_v1 as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+pub const ZXDG_OUTPUT_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zxdg_output_v1_get_version(
+    *mut zxdg_output_v1 zxdg_output_v1,
+) -> u32 {
+    return some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(zxdg_output_v1 as *mut wl_proxy);
+}
+#[inline]
+unsafe extern "C" fn zxdg_output_v1_destroy(*mut zxdg_output_v1 zxdg_output_v1) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zxdg_output_v1 as *mut wl_proxy,
+        ZXDG_OUTPUT_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(zxdg_output_v1 as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+#[inline]
+unsafe extern "C" fn xdg_wm_base_add_listener(
+    *mut xdg_wm_base xdg_wm_base,
+    *const xdg_wm_base_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_wm_base as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+pub const XDG_WM_BASE_DESTROY: c_int = 0i32;
+pub const XDG_WM_BASE_PONG: c_int = 3i32;
+#[inline]
+unsafe extern "C" fn xdg_wm_base_destroy(*mut xdg_wm_base xdg_wm_base) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_wm_base as *mut wl_proxy,
+        XDG_WM_BASE_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(xdg_wm_base as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+#[inline]
+unsafe extern "C" fn xdg_wm_base_pong(*mut xdg_wm_base xdg_wm_base, u32 serial) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_wm_base as *mut wl_proxy,
+        XDG_WM_BASE_PONG as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(xdg_wm_base as *mut wl_proxy),
+        0u32,
+        serial,
+    );
+}
+pub const XDG_TOPLEVEL_ICON_MANAGER_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn xdg_toplevel_icon_manager_v1_destroy(
+    *mut xdg_toplevel_icon_manager_v1 xdg_toplevel_icon_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        xdg_toplevel_icon_manager_v1 as *mut wl_proxy,
+        XDG_TOPLEVEL_ICON_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            xdg_toplevel_icon_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZXDG_EXPORTER_V2_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zxdg_exporter_v2_destroy(*mut zxdg_exporter_v2 zxdg_exporter_v2) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zxdg_exporter_v2 as *mut wl_proxy,
+        ZXDG_EXPORTER_V2_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(zxdg_exporter_v2 as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WP_POINTER_WARP_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wp_pointer_warp_v1_destroy(
+    *mut wp_pointer_warp_v1 wp_pointer_warp_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_pointer_warp_v1 as *mut wl_proxy,
+        WP_POINTER_WARP_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wp_pointer_warp_v1 as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WP_COLOR_MANAGER_V1_DESTROY: c_int = 0i32;
+pub const WP_COLOR_MANAGER_V1_GET_OUTPUT: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn wp_color_manager_v1_destroy(
+    *mut wp_color_manager_v1 wp_color_manager_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_color_manager_v1 as *mut wl_proxy,
+        WP_COLOR_MANAGER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_color_manager_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+#[inline]
+unsafe extern "C" fn wp_color_manager_v1_get_output(
+    *mut wp_color_manager_v1 wp_color_manager_v1,
+    *mut wl_output output,
+) -> *mut wp_color_management_output_v1 {
+    let mut id: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wp_color_manager_v1 as *mut wl_proxy,
+        WP_COLOR_MANAGER_V1_GET_OUTPUT as u32,
+        &raw const wp_color_management_output_v1_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_color_manager_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        NULL_0,
+        output,
+    );
+    return id as *mut wp_color_management_output_v1;
+}
+#[inline]
+unsafe extern "C" fn wp_color_management_output_v1_add_listener(
+    *mut wp_color_management_output_v1 wp_color_management_output_v1,
+    *const wp_color_management_output_v1_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_color_management_output_v1 as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+pub const WP_COLOR_MANAGEMENT_OUTPUT_V1_DESTROY: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wp_color_management_output_v1_destroy(
+    *mut wp_color_management_output_v1 wp_color_management_output_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wp_color_management_output_v1 as *mut wl_proxy,
+        WP_COLOR_MANAGEMENT_OUTPUT_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            wp_color_management_output_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_POINTER_GESTURES_V1_RELEASE: c_int = 2i32;
+pub const ZWP_POINTER_GESTURES_V1_RELEASE_SINCE_VERSION: c_int = 2i32;
+#[inline]
+unsafe extern "C" fn zwp_pointer_gestures_v1_get_version(
+    *mut zwp_pointer_gestures_v1 zwp_pointer_gestures_v1,
+) -> u32 {
+    return some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_pointer_gestures_v1 as *mut wl_proxy,
+    );
+}
+#[inline]
+unsafe extern "C" fn zwp_pointer_gestures_v1_destroy(
+    *mut zwp_pointer_gestures_v1 zwp_pointer_gestures_v1,
+) {
+    some(WAYLAND_wl_proxy_destroy.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_pointer_gestures_v1 as *mut wl_proxy,
+    );
+}
+#[inline]
+unsafe extern "C" fn zwp_pointer_gestures_v1_release(
+    *mut zwp_pointer_gestures_v1 zwp_pointer_gestures_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_pointer_gestures_v1 as *mut wl_proxy,
+        ZWP_POINTER_GESTURES_V1_RELEASE as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_pointer_gestures_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const DBUS_TYPE_BOOLEAN: c_int = 'b' as i32;
+pub const DBUS_TYPE_UINT32: c_int = 'u' as i32;
+pub const DBUS_TYPE_DOUBLE: c_int = 'd' as i32;
+pub const DBUS_TYPE_ARRAY: c_int = 'a' as i32;
+pub const DBUS_TYPE_STRUCT: c_int = 'r' as i32;

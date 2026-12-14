@@ -1,0 +1,327 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/wayland/SDL_waylanddyn.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use core::ptr::null_mut;
+unsafe extern "C" {
+    fn SDL_LoadObject_REAL(*const c_char sofile) -> *mut SDL_SharedObject;
+    fn SDL_LoadFunction_REAL(
+        *mut SDL_SharedObject handle,
+        *const c_char name,
+    ) -> SDL_FunctionPointer;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_ClearError_REAL() -> bool;
+}
+static mut USERS: u32 = 0;
+static mut HANDLES: [*mut SDL_SharedObject; 5] = [null_mut(); 5];
+unsafe fn lookup(*const c_char name) -> *mut c_void {
+    for i in 0..5 {
+        let handle = HANDLES[i];
+        if !handle.is_null() {
+            if let some(symbol) = SDL_LoadFunction_REAL(handle, name) {
+                return symbol as *mut c_void;
+            }
+        }
+    }
+    null_mut()
+}
+const LIBRARIES: [*const c_char; 5] = [
+    c"libwayland-client.so.0".as_ptr(),
+    c"libwayland-egl.so.1".as_ptr(),
+    c"libwayland-cursor.so.0".as_ptr(),
+    c"libxkbcommon.so.0".as_ptr(),
+    c"libdecor-0.so.0".as_ptr(),
+];
+// Keep the linker-visible slots and availability flags in sync. Each
+// group records which symbols the driver requires and which are optional.
+macro_rules! wayland_symbols {
+    ($($group:ident { $($slot:ident => ($name:literal, $required:literal)),+ $(,)? })+) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub static mut $group: c_int = 0;
+            $(
+                #[unsafe(no_mangle)]
+                pub static mut $slot: *mut c_void = null_mut();
+            )+
+        )+
+
+        unsafe fn resolve() {
+            $(
+                $group = 1;
+                $(
+                    $slot = lookup($name.as_ptr());
+                    if $required && { $slot }.is_null() {
+                        $group = 0;
+                    }
+                )+
+            )+
+        }
+        unsafe fn clear() {
+            $(
+                $group = 0;
+                $($slot = null_mut();)+
+            )+
+        }
+    };
+}
+wayland_symbols! {
+    SDL_WAYLAND_HAVE_WAYLAND_CLIENT {
+        WAYLAND_wl_proxy_marshal => (c"wl_proxy_marshal", true),
+        WAYLAND_wl_proxy_create => (c"wl_proxy_create", true),
+        WAYLAND_wl_proxy_destroy => (c"wl_proxy_destroy", true),
+        WAYLAND_wl_proxy_add_listener => (c"wl_proxy_add_listener", true),
+        WAYLAND_wl_proxy_set_user_data => (c"wl_proxy_set_user_data", true),
+        WAYLAND_wl_proxy_get_user_data => (c"wl_proxy_get_user_data", true),
+        WAYLAND_wl_proxy_get_version => (c"wl_proxy_get_version", true),
+        WAYLAND_wl_proxy_get_id => (c"wl_proxy_get_id", true),
+        WAYLAND_wl_proxy_get_class => (c"wl_proxy_get_class", true),
+        WAYLAND_wl_proxy_set_queue => (c"wl_proxy_set_queue", true),
+        WAYLAND_wl_proxy_create_wrapper => (c"wl_proxy_create_wrapper", true),
+        WAYLAND_wl_proxy_wrapper_destroy => (c"wl_proxy_wrapper_destroy", true),
+        WAYLAND_wl_display_connect => (c"wl_display_connect", true),
+        WAYLAND_wl_display_connect_to_fd => (c"wl_display_connect_to_fd", true),
+        WAYLAND_wl_display_disconnect => (c"wl_display_disconnect", true),
+        WAYLAND_wl_display_get_fd => (c"wl_display_get_fd", true),
+        WAYLAND_wl_display_dispatch => (c"wl_display_dispatch", true),
+        WAYLAND_wl_display_dispatch_queue => (c"wl_display_dispatch_queue", true),
+        WAYLAND_wl_display_dispatch_queue_pending => (c"wl_display_dispatch_queue_pending", true),
+        WAYLAND_wl_display_dispatch_pending => (c"wl_display_dispatch_pending", true),
+        WAYLAND_wl_display_prepare_read => (c"wl_display_prepare_read", true),
+        WAYLAND_wl_display_prepare_read_queue => (c"wl_display_prepare_read_queue", true),
+        WAYLAND_wl_display_read_events => (c"wl_display_read_events", true),
+        WAYLAND_wl_display_cancel_read => (c"wl_display_cancel_read", true),
+        WAYLAND_wl_display_get_error => (c"wl_display_get_error", true),
+        WAYLAND_wl_display_flush => (c"wl_display_flush", true),
+        WAYLAND_wl_display_roundtrip => (c"wl_display_roundtrip", true),
+        WAYLAND_wl_display_create_queue => (c"wl_display_create_queue", true),
+        WAYLAND_wl_event_queue_destroy => (c"wl_event_queue_destroy", true),
+        WAYLAND_wl_log_set_handler_client => (c"wl_log_set_handler_client", true),
+        WAYLAND_wl_list_init => (c"wl_list_init", true),
+        WAYLAND_wl_list_insert => (c"wl_list_insert", true),
+        WAYLAND_wl_list_remove => (c"wl_list_remove", true),
+        WAYLAND_wl_list_length => (c"wl_list_length", true),
+        WAYLAND_wl_list_empty => (c"wl_list_empty", true),
+        WAYLAND_wl_list_insert_list => (c"wl_list_insert_list", true),
+        WAYLAND_wl_proxy_marshal_constructor => (c"wl_proxy_marshal_constructor", true),
+        WAYLAND_wl_proxy_marshal_constructor_versioned => (c"wl_proxy_marshal_constructor_versioned", true),
+        WAYLAND_wl_proxy_set_tag => (c"wl_proxy_set_tag", true),
+        WAYLAND_wl_proxy_get_tag => (c"wl_proxy_get_tag", true),
+        WAYLAND_wl_proxy_marshal_flags => (c"wl_proxy_marshal_flags", true),
+        WAYLAND_wl_proxy_marshal_array_flags => (c"wl_proxy_marshal_array_flags", true),
+        WAYLAND_wl_display_create_queue_with_name => (c"wl_display_create_queue_with_name", false),
+        WAYLAND_wl_seat_interface => (c"wl_seat_interface", true),
+        WAYLAND_wl_surface_interface => (c"wl_surface_interface", true),
+        WAYLAND_wl_shm_pool_interface => (c"wl_shm_pool_interface", true),
+        WAYLAND_wl_buffer_interface => (c"wl_buffer_interface", true),
+        WAYLAND_wl_registry_interface => (c"wl_registry_interface", true),
+        WAYLAND_wl_region_interface => (c"wl_region_interface", true),
+        WAYLAND_wl_pointer_interface => (c"wl_pointer_interface", true),
+        WAYLAND_wl_keyboard_interface => (c"wl_keyboard_interface", true),
+        WAYLAND_wl_compositor_interface => (c"wl_compositor_interface", true),
+        WAYLAND_wl_output_interface => (c"wl_output_interface", true),
+        WAYLAND_wl_shm_interface => (c"wl_shm_interface", true),
+        WAYLAND_wl_data_device_interface => (c"wl_data_device_interface", true),
+        WAYLAND_wl_data_source_interface => (c"wl_data_source_interface", true),
+        WAYLAND_wl_data_offer_interface => (c"wl_data_offer_interface", true),
+        WAYLAND_wl_data_device_manager_interface => (c"wl_data_device_manager_interface", true),
+    }
+    SDL_WAYLAND_HAVE_WAYLAND_EGL {
+        WAYLAND_wl_egl_window_create => (c"wl_egl_window_create", true),
+        WAYLAND_wl_egl_window_destroy => (c"wl_egl_window_destroy", true),
+        WAYLAND_wl_egl_window_resize => (c"wl_egl_window_resize", true),
+        WAYLAND_wl_egl_window_get_attached_size => (c"wl_egl_window_get_attached_size", true),
+    }
+    SDL_WAYLAND_HAVE_WAYLAND_CURSOR {
+        WAYLAND_wl_cursor_theme_load => (c"wl_cursor_theme_load", true),
+        WAYLAND_wl_cursor_theme_destroy => (c"wl_cursor_theme_destroy", true),
+        WAYLAND_wl_cursor_theme_get_cursor => (c"wl_cursor_theme_get_cursor", true),
+        WAYLAND_wl_cursor_image_get_buffer => (c"wl_cursor_image_get_buffer", true),
+        WAYLAND_wl_cursor_frame => (c"wl_cursor_frame", true),
+    }
+    SDL_WAYLAND_HAVE_WAYLAND_XKB {
+        WAYLAND_xkb_state_key_get_syms => (c"xkb_state_key_get_syms", true),
+        WAYLAND_xkb_keysym_to_utf8 => (c"xkb_keysym_to_utf8", true),
+        WAYLAND_xkb_keymap_new_from_string => (c"xkb_keymap_new_from_string", true),
+        WAYLAND_xkb_state_new => (c"xkb_state_new", true),
+        WAYLAND_xkb_keymap_key_repeats => (c"xkb_keymap_key_repeats", true),
+        WAYLAND_xkb_keymap_unref => (c"xkb_keymap_unref", true),
+        WAYLAND_xkb_state_unref => (c"xkb_state_unref", true),
+        WAYLAND_xkb_context_unref => (c"xkb_context_unref", true),
+        WAYLAND_xkb_context_new => (c"xkb_context_new", true),
+        WAYLAND_xkb_state_update_mask => (c"xkb_state_update_mask", true),
+        WAYLAND_xkb_compose_table_new_from_locale => (c"xkb_compose_table_new_from_locale", true),
+        WAYLAND_xkb_compose_state_reset => (c"xkb_compose_state_reset", true),
+        WAYLAND_xkb_compose_table_unref => (c"xkb_compose_table_unref", true),
+        WAYLAND_xkb_compose_state_new => (c"xkb_compose_state_new", true),
+        WAYLAND_xkb_compose_state_unref => (c"xkb_compose_state_unref", true),
+        WAYLAND_xkb_compose_state_feed => (c"xkb_compose_state_feed", true),
+        WAYLAND_xkb_compose_state_get_status => (c"xkb_compose_state_get_status", true),
+        WAYLAND_xkb_compose_state_get_one_sym => (c"xkb_compose_state_get_one_sym", true),
+        WAYLAND_xkb_keymap_key_for_each => (c"xkb_keymap_key_for_each", true),
+        WAYLAND_xkb_keymap_num_layouts => (c"xkb_keymap_num_layouts", true),
+        WAYLAND_xkb_keymap_key_get_syms_by_level => (c"xkb_keymap_key_get_syms_by_level", true),
+        WAYLAND_xkb_keymap_num_levels_for_key => (c"xkb_keymap_num_levels_for_key", true),
+        WAYLAND_xkb_keysym_to_utf32 => (c"xkb_keysym_to_utf32", true),
+        WAYLAND_xkb_keymap_mod_get_index => (c"xkb_keymap_mod_get_index", true),
+        WAYLAND_xkb_keymap_layout_get_name => (c"xkb_keymap_layout_get_name", true),
+        WAYLAND_xkb_keymap_key_get_mods_for_level => (c"xkb_keymap_key_get_mods_for_level", true),
+    }
+    SDL_WAYLAND_HAVE_WAYLAND_LIBDECOR {
+        WAYLAND_libdecor_unref => (c"libdecor_unref", true),
+        WAYLAND_libdecor_new => (c"libdecor_new", true),
+        WAYLAND_libdecor_decorate => (c"libdecor_decorate", true),
+        WAYLAND_libdecor_frame_unref => (c"libdecor_frame_unref", true),
+        WAYLAND_libdecor_frame_set_title => (c"libdecor_frame_set_title", true),
+        WAYLAND_libdecor_frame_set_app_id => (c"libdecor_frame_set_app_id", true),
+        WAYLAND_libdecor_frame_set_max_content_size => (c"libdecor_frame_set_max_content_size", true),
+        WAYLAND_libdecor_frame_set_min_content_size => (c"libdecor_frame_set_min_content_size", true),
+        WAYLAND_libdecor_frame_resize => (c"libdecor_frame_resize", true),
+        WAYLAND_libdecor_frame_move => (c"libdecor_frame_move", true),
+        WAYLAND_libdecor_frame_commit => (c"libdecor_frame_commit", true),
+        WAYLAND_libdecor_frame_set_minimized => (c"libdecor_frame_set_minimized", true),
+        WAYLAND_libdecor_frame_set_maximized => (c"libdecor_frame_set_maximized", true),
+        WAYLAND_libdecor_frame_unset_maximized => (c"libdecor_frame_unset_maximized", true),
+        WAYLAND_libdecor_frame_set_fullscreen => (c"libdecor_frame_set_fullscreen", true),
+        WAYLAND_libdecor_frame_unset_fullscreen => (c"libdecor_frame_unset_fullscreen", true),
+        WAYLAND_libdecor_frame_set_capabilities => (c"libdecor_frame_set_capabilities", true),
+        WAYLAND_libdecor_frame_unset_capabilities => (c"libdecor_frame_unset_capabilities", true),
+        WAYLAND_libdecor_frame_has_capability => (c"libdecor_frame_has_capability", true),
+        WAYLAND_libdecor_frame_set_visibility => (c"libdecor_frame_set_visibility", true),
+        WAYLAND_libdecor_frame_is_visible => (c"libdecor_frame_is_visible", true),
+        WAYLAND_libdecor_frame_is_floating => (c"libdecor_frame_is_floating", true),
+        WAYLAND_libdecor_frame_set_parent => (c"libdecor_frame_set_parent", true),
+        WAYLAND_libdecor_frame_show_window_menu => (c"libdecor_frame_show_window_menu", true),
+        WAYLAND_libdecor_frame_get_xdg_surface => (c"libdecor_frame_get_xdg_surface", true),
+        WAYLAND_libdecor_frame_get_xdg_toplevel => (c"libdecor_frame_get_xdg_toplevel", true),
+        WAYLAND_libdecor_frame_translate_coordinate => (c"libdecor_frame_translate_coordinate", true),
+        WAYLAND_libdecor_frame_map => (c"libdecor_frame_map", true),
+        WAYLAND_libdecor_state_new => (c"libdecor_state_new", true),
+        WAYLAND_libdecor_state_free => (c"libdecor_state_free", true),
+        WAYLAND_libdecor_configuration_get_content_size => (c"libdecor_configuration_get_content_size", true),
+        WAYLAND_libdecor_configuration_get_window_state => (c"libdecor_configuration_get_window_state", true),
+        WAYLAND_libdecor_dispatch => (c"libdecor_dispatch", true),
+        WAYLAND_libdecor_frame_get_min_content_size => (c"libdecor_frame_get_min_content_size", false),
+        WAYLAND_libdecor_frame_get_max_content_size => (c"libdecor_frame_get_max_content_size", false),
+        WAYLAND_libdecor_frame_get_wm_capabilities => (c"libdecor_frame_get_wm_capabilities", false),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WAYLAND_UnloadSymbols() {
+    if USERS == 0 {
+        return;
+    }
+    USERS -= 1;
+    if USERS != 0 {
+        return;
+    }
+    r#clear();
+    for index in 0..5 {
+        let handle = HANDLES[index];
+        if !handle.is_null() {
+            SDL_UnloadObject_REAL(handle);
+            HANDLES[index] = null_mut();
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WAYLAND_LoadSymbols() -> bool {
+    if USERS != 0 {
+        USERS += 1;
+        return true;
+    }
+    USERS = 1;
+    for (index, library) in LIBRARIES.iter().enumerate() {
+        if index != 4
+            || SDL_GetHintBoolean_REAL(
+                c"SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR".as_ptr(),
+                true,
+            )
+        {
+            HANDLES[index] = SDL_LoadObject_REAL(*library);
+        }
+    }
+    resolve();
+    if SDL_WAYLAND_HAVE_WAYLAND_CLIENT != 0 && SDL_WAYLAND_HAVE_WAYLAND_CURSOR != 0
+        && SDL_WAYLAND_HAVE_WAYLAND_EGL != 0 && SDL_WAYLAND_HAVE_WAYLAND_XKB != 0
+    {
+        SDL_ClearError_REAL();
+        return true;
+    }
+    SDL_WAYLAND_UnloadSymbols();
+    false
+}
+#[repr(C, align(4))]
+struct DynamicLibraryNote<const N: usize> {
+    u32 name_size,
+    u32 descriptor_size,
+    u32 kind,
+    [u8; 4] name,
+    [u8; N] descriptor,
+}
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static LIBRARY_NOTE_0: DynamicLibraryNote<125> = DynamicLibraryNote {
+    name_size: 4,
+    descriptor_size: 125,
+    kind: 0x407c0c0a,
+    name: *b"FDO\0",
+    descriptor: *b"[{\"feature\":\"wayland\",\"description\":\"Support for Wayland video\",\"priority\":\"suggested\",\"soname\":[\"libwayland-client.so.0\"]}]\0",
+};
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static LIBRARY_NOTE_1: DynamicLibraryNote<122> = DynamicLibraryNote {
+    name_size: 4,
+    descriptor_size: 122,
+    kind: 0x407c0c0a,
+    name: *b"FDO\0",
+    descriptor: *b"[{\"feature\":\"wayland\",\"description\":\"Support for Wayland video\",\"priority\":\"suggested\",\"soname\":[\"libwayland-egl.so.1\"]}]\0",
+};
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static LIBRARY_NOTE_2: DynamicLibraryNote<125> = DynamicLibraryNote {
+    name_size: 4,
+    descriptor_size: 125,
+    kind: 0x407c0c0a,
+    name: *b"FDO\0",
+    descriptor: *b"[{\"feature\":\"wayland\",\"description\":\"Support for Wayland video\",\"priority\":\"suggested\",\"soname\":[\"libwayland-cursor.so.0\"]}]\0",
+};
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static LIBRARY_NOTE_3: DynamicLibraryNote<120> = DynamicLibraryNote {
+    name_size: 4,
+    descriptor_size: 120,
+    kind: 0x407c0c0a,
+    name: *b"FDO\0",
+    descriptor: *b"[{\"feature\":\"wayland\",\"description\":\"Support for Wayland video\",\"priority\":\"suggested\",\"soname\":[\"libxkbcommon.so.0\"]}]\0",
+};
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static LIBRARY_NOTE_4: DynamicLibraryNote<118> = DynamicLibraryNote {
+    name_size: 4,
+    descriptor_size: 118,
+    kind: 0x407c0c0a,
+    name: *b"FDO\0",
+    descriptor: *b"[{\"feature\":\"wayland\",\"description\":\"Support for Wayland video\",\"priority\":\"suggested\",\"soname\":[\"libdecor-0.so.0\"]}]\0",
+};

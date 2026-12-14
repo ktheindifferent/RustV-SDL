@@ -1,0 +1,4710 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11toolkit.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strlcat_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strchr_REAL(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_StepUTF8_REAL(*mut *const c_char pstr, *mut usize pslen) -> u32;
+    fn SDL_UCS4ToUTF8_REAL(u32 codepoint, *mut c_char dst) -> *mut c_char;
+    fn SDL_asprintf_REAL(*mut *mut c_char strp, *const c_char fmt, ...) -> c_int;
+    fn SDL_ceilf_REAL(c_float x) -> c_float;
+    fn SDL_roundf_REAL(c_float x) -> c_float;
+    fn SDL_lroundf_REAL(c_float x) -> c_long;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateSurfaceFrom_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+        *mut c_void pixels,
+        c_int pitch,
+    ) -> *mut SDL_Surface;
+    fn SDL_DestroySurface_REAL(*mut SDL_Surface surface);
+    fn SDL_BlitSurfaceScaled_REAL(
+        *mut SDL_Surface src,
+        *const SDL_Rect srcrect,
+        *mut SDL_Surface dst,
+        *const SDL_Rect dstrect,
+        SDL_ScaleMode scaleMode,
+    ) -> bool;
+    fn X11_GetVisualInfoFromVisual(
+        *mut Display display,
+        *mut Visual visual,
+        *mut XVisualInfo vinfo,
+    ) -> bool;
+    fn X11_GetPixelFormatFromVisualInfo(
+        *mut Display display,
+        *mut XVisualInfo vinfo,
+    ) -> SDL_PixelFormat;
+    fn X11_GetGlobalContentScale(
+        *mut Display display,
+        *mut XSettingsClient client,
+    ) -> c_float;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_GetDisplayDriverDataForWindow(
+        *mut SDL_Window window,
+    ) -> *mut SDL_DisplayData;
+    fn SDL_X11_SetWindowTitle(
+        *mut Display display,
+        Window xwindow,
+        *mut c_char title,
+    ) -> bool;
+    fn SDL_GetPreferredLocales_REAL(*mut c_int count) -> *mut *mut SDL_Locale;
+    fn SDL_startswith(*const c_char string, *const c_char prefix) -> bool;
+    fn SDL_ListAdd(*mut *mut SDL_ListNode head, *mut c_void ent) -> bool;
+    fn SDL_ListClear(*mut *mut SDL_ListNode head);
+    fn xsettings_client_new(
+        *mut Display display,
+        c_int screen,
+        XSettingsNotifyFunc notify,
+        XSettingsWatchFunc watch,
+        *mut c_void cb_data,
+    ) -> *mut XSettingsClient;
+    fn xsettings_client_destroy(*mut XSettingsClient client);
+    fn xsettings_client_process_event(
+        *mut XSettingsClient client,
+        *const XEvent xev,
+    ) -> c_int;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn shmctl(c_int __shmid, c_int __cmd, *mut shmid_ds __buf) -> c_int;
+    fn shmget(key_t __key, usize __size, c_int __shmflg) -> c_int;
+    fn shmat(c_int __shmid, *const c_void __shmaddr, c_int __shmflg) -> *mut c_void;
+    fn shmdt(*const c_void __shmaddr) -> c_int;
+    fn SDL_X11_LoadSymbols() -> bool;
+    static mut X11_XAllocSizeHints: SDL_DYNX11FN_XAllocSizeHints;
+    static mut X11_XChangeProperty: SDL_DYNX11FN_XChangeProperty;
+    static mut X11_XCloseDisplay: SDL_DYNX11FN_XCloseDisplay;
+    static mut X11_XCreatePixmap: SDL_DYNX11FN_XCreatePixmap;
+    static mut X11_XCreateFontSet: SDL_DYNX11FN_XCreateFontSet;
+    static mut X11_XCreateGC: SDL_DYNX11FN_XCreateGC;
+    static mut X11_XSetFont: SDL_DYNX11FN_XSetFont;
+    static mut X11_XAllocColor: SDL_DYNX11FN_XAllocColor;
+    static mut X11_XCreateWindow: SDL_DYNX11FN_XCreateWindow;
+    static mut X11_XCopyArea: SDL_DYNX11FN_XCopyArea;
+    static mut X11_XDestroyWindow: SDL_DYNX11FN_XDestroyWindow;
+    static mut X11_XFontsOfFontSet: SDL_DYNX11FN_XFontsOfFontSet;
+    static mut X11_XFillArc: SDL_DYNX11FN_XFillArc;
+    static mut X11_XDrawString: SDL_DYNX11FN_XDrawString;
+    static mut X11_XFillRectangle: SDL_DYNX11FN_XFillRectangle;
+    static mut X11_XFilterEvent: SDL_DYNX11FN_XFilterEvent;
+    static mut X11_XFlush: SDL_DYNX11FN_XFlush;
+    static mut X11_XFree: SDL_DYNX11FN_XFree;
+    static mut X11_XFreeFontSet: SDL_DYNX11FN_XFreeFontSet;
+    static mut X11_XFreeGC: SDL_DYNX11FN_XFreeGC;
+    static mut X11_XFreeFont: SDL_DYNX11FN_XFreeFont;
+    static mut X11_XFreePixmap: SDL_DYNX11FN_XFreePixmap;
+    static mut X11_XFreeStringList: SDL_DYNX11FN_XFreeStringList;
+    static mut X11_XGetWindowAttributes: SDL_DYNX11FN_XGetWindowAttributes;
+    static mut X11_XIfEvent: SDL_DYNX11FN_XIfEvent;
+    static mut X11_XGrabKeyboard: SDL_DYNX11FN_XGrabKeyboard;
+    static mut X11_XGrabPointer: SDL_DYNX11FN_XGrabPointer;
+    static mut X11_XInternAtom: SDL_DYNX11FN_XInternAtom;
+    static mut X11_XLoadQueryFont: SDL_DYNX11FN_XLoadQueryFont;
+    static mut X11_XLookupKeysym: SDL_DYNX11FN_XLookupKeysym;
+    static mut X11_XMapRaised: SDL_DYNX11FN_XMapRaised;
+    static mut X11_XMoveWindow: SDL_DYNX11FN_XMoveWindow;
+    static mut X11_XOpenDisplay: SDL_DYNX11FN_XOpenDisplay;
+    static mut X11_XInitThreads: SDL_DYNX11FN_XInitThreads;
+    static mut X11_XPeekEvent: SDL_DYNX11FN_XPeekEvent;
+    static mut X11_XGetImage: SDL_DYNX11FN_XGetImage;
+    static mut X11_XPutImage: SDL_DYNX11FN_XPutImage;
+    static mut X11_XResizeWindow: SDL_DYNX11FN_XResizeWindow;
+    static mut X11_XSetErrorHandler: SDL_DYNX11FN_XSetErrorHandler;
+    static mut X11_XSetForeground: SDL_DYNX11FN_XSetForeground;
+    static mut X11_XSetTransientForHint: SDL_DYNX11FN_XSetTransientForHint;
+    static mut X11_XSetWMNormalHints: SDL_DYNX11FN_XSetWMNormalHints;
+    static mut X11_XSetWMProtocols: SDL_DYNX11FN_XSetWMProtocols;
+    static mut X11_XSync: SDL_DYNX11FN_XSync;
+    static mut X11_XTextExtents: SDL_DYNX11FN_XTextExtents;
+    static mut X11_XTranslateCoordinates: SDL_DYNX11FN_XTranslateCoordinates;
+    static mut X11_XUngrabKeyboard: SDL_DYNX11FN_XUngrabKeyboard;
+    static mut X11_XUngrabPointer: SDL_DYNX11FN_XUngrabPointer;
+    static mut X11_XWithdrawWindow: SDL_DYNX11FN_XWithdrawWindow;
+    static mut X11_Xutf8DrawString: SDL_DYNX11FN_Xutf8DrawString;
+    static mut X11_Xutf8TextExtents: SDL_DYNX11FN_Xutf8TextExtents;
+    static mut X11_XExtentsOfFontSet: SDL_DYNX11FN_XExtentsOfFontSet;
+    static mut X11_XContextDependentDrawing: SDL_DYNX11FN_XContextDependentDrawing;
+    static mut X11_XShmAttach: SDL_DYNX11FN_XShmAttach;
+    static mut X11_XShmDetach: SDL_DYNX11FN_XShmDetach;
+    static mut X11_XShmPutImage: SDL_DYNX11FN_XShmPutImage;
+    static mut X11_XShmGetImage: SDL_DYNX11FN_XShmGetImage;
+    static mut X11_XShmCreateImage: SDL_DYNX11FN_XShmCreateImage;
+    static mut X11_XShmCreatePixmap: SDL_DYNX11FN_XShmCreatePixmap;
+    static mut X11_XShmQueryExtension: SDL_DYNX11FN_XShmQueryExtension;
+    static mut X11_XShmQueryVersion: SDL_DYNX11FN_XShmQueryVersion;
+    static mut X11_XShmPixmapFormat: SDL_DYNX11FN_XShmPixmapFormat;
+    static mut X11_XdbeQueryExtension: SDL_DYNX11FN_XdbeQueryExtension;
+    static mut X11_XdbeAllocateBackBufferName: SDL_DYNX11FN_XdbeAllocateBackBufferName;
+    static mut X11_XdbeDeallocateBackBufferName: SDL_DYNX11FN_XdbeDeallocateBackBufferName;
+    static mut X11_XdbeSwapBuffers: SDL_DYNX11FN_XdbeSwapBuffers;
+    static mut X11_XdbeBeginIdiom: SDL_DYNX11FN_XdbeBeginIdiom;
+    static mut X11_XdbeEndIdiom: SDL_DYNX11FN_XdbeEndIdiom;
+    static mut X11_XRRQueryExtension: SDL_DYNX11FN_XRRQueryExtension;
+    static mut X11_XRRGetScreenResourcesCurrent: SDL_DYNX11FN_XRRGetScreenResourcesCurrent;
+    static mut X11_XRRFreeScreenResources: SDL_DYNX11FN_XRRFreeScreenResources;
+    static mut X11_XRRGetOutputInfo: SDL_DYNX11FN_XRRGetOutputInfo;
+    static mut X11_XRRFreeOutputInfo: SDL_DYNX11FN_XRRFreeOutputInfo;
+    static mut X11_XRRGetCrtcInfo: SDL_DYNX11FN_XRRGetCrtcInfo;
+    static mut X11_XRRFreeCrtcInfo: SDL_DYNX11FN_XRRFreeCrtcInfo;
+    static mut X11_XRRGetOutputPrimary: SDL_DYNX11FN_XRRGetOutputPrimary;
+    static mut SDL_X11_HAVE_UTF8: c_int;
+    static mut SDL_X11_HAVE_SHM: c_int;
+    static mut SDL_X11_HAVE_XDBE: c_int;
+    fn SDL_SystemTheme_Init() -> bool;
+    fn SDL_SystemTheme_Get() -> SDL_SystemTheme;
+    fn SDL_FriBidi_Create() -> *mut SDL_FriBidi;
+    fn SDL_FriBidi_Process(
+        *mut SDL_FriBidi fribidi,
+        *mut c_char utf8,
+        isize utf8_len,
+        bool shaping,
+        *mut FriBidiParType out_par_type,
+    ) -> *mut c_char;
+    fn SDL_FriBidi_Destroy(*mut SDL_FriBidi fribidi);
+    fn SDL_LibThai_Create() -> *mut SDL_LibThai;
+    fn SDL_LibThai_Destroy(*mut SDL_LibThai th);
+    fn setlocale(c_int __category, *const c_char __locale) -> *mut c_char;
+}
+pub const SDL_SYSTEM_THEME_LIGHT: SDL_SystemTheme = 1;
+pub const SDL_SYSTEM_THEME_UNKNOWN: SDL_SystemTheme = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Locale {
+    pub *const c_char language,
+    pub *const c_char country,
+}
+pub type SDL_MessageBoxColorType = c_uint;
+pub const SDL_MESSAGEBOX_COLOR_COUNT: SDL_MessageBoxColorType = 5;
+pub const SDL_MESSAGEBOX_COLOR_BUTTON_SELECTED: SDL_MessageBoxColorType = 4;
+pub const SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND: SDL_MessageBoxColorType = 3;
+pub const SDL_MESSAGEBOX_COLOR_BUTTON_BORDER: SDL_MessageBoxColorType = 2;
+pub const SDL_MESSAGEBOX_COLOR_TEXT: SDL_MessageBoxColorType = 1;
+pub const SDL_MESSAGEBOX_COLOR_BACKGROUND: SDL_MessageBoxColorType = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11toolkit_Layout_42 {
+    pub *mut XExtData ext_data,
+    pub *mut _XPrivate private1,
+    pub c_int fd,
+    pub c_int private2,
+    pub c_int proto_major_version,
+    pub c_int proto_minor_version,
+    pub *mut c_char vendor,
+    pub XID private3,
+    pub XID private4,
+    pub XID private5,
+    pub c_int private6,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> XID> resource_alloc,
+    pub c_int byte_order,
+    pub c_int bitmap_unit,
+    pub c_int bitmap_pad,
+    pub c_int bitmap_bit_order,
+    pub c_int nformats,
+    pub *mut ScreenFormat pixmap_format,
+    pub c_int private8,
+    pub c_int release,
+    pub *mut _XPrivate private9,
+    pub *mut _XPrivate private10,
+    pub c_int qlen,
+    pub c_ulong last_request_read,
+    pub c_ulong request,
+    pub XPointer private11,
+    pub XPointer private12,
+    pub XPointer private13,
+    pub XPointer private14,
+    pub c_uint max_request_size,
+    pub *mut _XrmHashBucketRec db,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> c_int> private15,
+    pub *mut c_char display_name,
+    pub c_int default_screen,
+    pub c_int nscreens,
+    pub *mut Screen screens,
+    pub c_ulong motion_buffer,
+    pub c_ulong private16,
+    pub c_int min_keycode,
+    pub c_int max_keycode,
+    pub XPointer private17,
+    pub XPointer private18,
+    pub c_int private19,
+    pub *mut c_char xdefaults,
+}
+pub type _XPrivDisplay = *mut SDL_x11toolkit_Layout_42;
+pub const FRIBIDI_PAR_ON: FriBidiParType = 64;
+pub const FRIBIDI_PAR_RTL: FriBidiParType = 273;
+pub const FRIBIDI_PAR_LTR: FriBidiParType = 272;
+pub const SDL_TOOLKIT_WINDOW_MODE_X11_TOOLTIP: SDL_ToolkitChildModeX11 = 3;
+pub const SDL_TOOLKIT_WINDOW_MODE_X11_MENU: SDL_ToolkitChildModeX11 = 2;
+pub const SDL_TOOLKIT_WINDOW_MODE_X11_CHILD: SDL_ToolkitChildModeX11 = 1;
+pub const SDL_TOOLKIT_THAI_ENCODING_X11_UNICODE: SDL_ToolkitThaiEncodingX11 = 5;
+pub const SDL_TOOLKIT_THAI_ENCODING_X11_8859: SDL_ToolkitThaiEncodingX11 = 4;
+pub const SDL_TOOLKIT_THAI_ENCODING_X11_TIS_MAC: SDL_ToolkitThaiEncodingX11 = 3;
+pub const SDL_TOOLKIT_THAI_ENCODING_X11_TIS_WIN: SDL_ToolkitThaiEncodingX11 = 2;
+pub const SDL_TOOLKIT_THAI_ENCODING_X11_TIS: SDL_ToolkitThaiEncodingX11 = 1;
+pub const SDL_TOOLKIT_THAI_ENCODING_X11_NONE: SDL_ToolkitThaiEncodingX11 = 0;
+pub const SDL_TOOLKIT_THAI_FONT_X11_CELL: SDL_ToolkitThaiFontX11 = 1;
+pub const SDL_TOOLKIT_THAI_FONT_X11_OFFSET: SDL_ToolkitThaiFontX11 = 0;
+pub const SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED_HELD: SDL_ToolkitControlStateX11 = 3;
+pub const SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED: SDL_ToolkitControlStateX11 = 2;
+pub const SDL_TOOLKIT_CONTROL_STATE_X11_HOVER: SDL_ToolkitControlStateX11 = 1;
+pub const SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL: SDL_ToolkitControlStateX11 = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_ToolkitIconControlX11 {
+    pub SDL_ToolkitControlX11 parent,
+    pub SDL_MessageBoxFlags flags,
+    pub c_char icon_char,
+    pub *mut XFontStruct icon_char_font,
+    pub c_int icon_char_x,
+    pub c_int icon_char_y,
+    pub c_int icon_char_a,
+    pub c_int icon_char_h,
+    pub XColor xcolor_black,
+    pub XColor xcolor_red,
+    pub XColor xcolor_red_darker,
+    pub XColor xcolor_white,
+    pub XColor xcolor_yellow,
+    pub XColor xcolor_blue,
+    pub XColor xcolor_bg_shadow,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_ToolkitLabelControlLineX11 {
+    pub *mut SDL_ListNode text,
+    pub SDL_Rect rect,
+    pub FriBidiParType par,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_ToolkitLabelControlX11 {
+    pub SDL_ToolkitControlX11 parent,
+    pub *mut SDL_ToolkitLabelControlLineX11 lines,
+    pub usize sz,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_ToolkitTextElementX11 {
+    pub SDL_ToolkitTextTypeX11 r#type,
+    pub *mut c_char str_0,
+    pub usize sz,
+    pub SDL_Rect rect,
+    pub c_int font_h,
+    pub option<unsafe extern "C" fn(*mut c_void)> str_free,
+    pub *mut SDL_ListNode thai_overlays,
+}
+pub type SDL_ToolkitTextTypeX11 = c_uint;
+pub const SDL_TOOLKIT_TEXT_TYPE_X11_THAI: SDL_ToolkitTextTypeX11 = 1;
+pub const SDL_TOOLKIT_TEXT_TYPE_X11_GENERIC: SDL_ToolkitTextTypeX11 = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_ToolkitThaiOverlayX11 {
+    pub bool top,
+    pub *mut c_char str_0,
+    pub usize sz,
+    pub SDL_Rect rect,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_ToolkitButtonControlX11 {
+    pub SDL_ToolkitControlX11 parent,
+    pub *const SDL_MessageBoxButtonData data,
+    pub *mut SDL_ListNode text,
+    pub SDL_Rect text_rect,
+    pub *mut c_void cb_data,
+    pub option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11, *mut c_void)> cb,
+}
+pub const KeyPress: c_int = 2;
+pub const KeyRelease: c_int = 3;
+pub const ClientMessage: c_int = 33;
+pub const CWSaveUnder: c_long = (1i64) << 10i32;
+pub const CWEventMask: c_long = (1i64) << 11i32;
+pub const GCForeground: c_long = (1i64) << 2i32;
+pub const GCBackground: c_long = (1i64) << 3i32;
+pub const GCFont: c_long = (1i64) << 14i32;
+pub const AllPlanes: c_ulong = !(0i64) as c_ulong;
+pub const USSize: c_long = (1i64) << 1i32;
+pub const SDL_MESSAGEBOX_ERROR: c_uint = 16;
+pub const SDL_MESSAGEBOX_WARNING: c_uint = 32;
+pub const SDL_MESSAGEBOX_INFORMATION: c_uint = 64;
+pub const SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT: c_uint = 0x1u32;
+pub const SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT: c_uint = 0x2u32;
+pub const SDL_TOOLKIT_X11_ELEMENT_PADDING: c_int = 4i32;
+static mut g_IconFont: *const c_char = c"-*-*-bold-r-normal-*-%d-*-*-*-*-*-iso8859-1[33 88 105]"
+    .as_ptr();
+pub const G_ICONFONT_SIZE: c_int = 22i32;
+static mut g_ToolkitFontLatin1: [c_char; 45] = unsafe {
+    core::mem::transmute::<
+        [u8; 45],
+        [c_char; 45],
+    >(*b"-*-*-medium-r-normal--0-%d-*-*-p-0-iso8859-1\0")
+};
+static mut g_ToolkitFontLatin1Fallback: [c_char; 34] = unsafe {
+    core::mem::transmute::<
+        [u8; 34],
+        [c_char; 34],
+    >(*b"-*-*-*-*-*--*-*-*-*-*-*-iso8859-1\0")
+};
+static mut g_ToolkitFont: [*const c_char; 9] = [
+    c"-*-*-medium-r-normal--*-%d-*-*-*-*-iso10646-1,*".as_ptr(),
+    c"-*-*-medium-r-*--*-%d-*-*-*-*-iso10646-1,*".as_ptr(),
+    c"-misc-*-*-*-*--*-*-*-*-*-*-iso10646-1,*".as_ptr(),
+    c"-*-*-*-*-*--*-*-*-*-*-*-iso10646-1,*".as_ptr(),
+    c"-*-*-medium-r-normal--*-%d-*-*-*-*-iso8859-1,*".as_ptr(),
+    c"-*-*-medium-r-*--*-%d-*-*-*-*-iso8859-1,*".as_ptr(),
+    c"-misc-*-*-*-*--*-*-*-*-*-*-iso8859-1,*".as_ptr(),
+    c"-*-*-*-*-*--*-*-*-*-*-*-iso8859-1,*".as_ptr(),
+    core::ptr::null::<c_char>(),
+];
+pub const G_TOOLKITFONT_SIZE: c_int = 140i32;
+static mut g_default_colors: [SDL_MessageBoxColor; 5] = [
+    SDL_MessageBoxColor {
+        r: 191u8,
+        g: 184u8,
+        b: 191u8,
+    },
+    SDL_MessageBoxColor {
+        r: 0u8,
+        g: 0u8,
+        b: 0u8,
+    },
+    SDL_MessageBoxColor {
+        r: 127u8,
+        g: 120u8,
+        b: 127u8,
+    },
+    SDL_MessageBoxColor {
+        r: 191u8,
+        g: 184u8,
+        b: 191u8,
+    },
+    SDL_MessageBoxColor {
+        r: 235u8,
+        g: 235u8,
+        b: 235u8,
+    },
+];
+static mut g_default_colors_dark: [SDL_MessageBoxColor; 5] = [
+    SDL_MessageBoxColor {
+        r: 20u8,
+        g: 20u8,
+        b: 20u8,
+    },
+    SDL_MessageBoxColor {
+        r: 192u8,
+        g: 192u8,
+        b: 192u8,
+    },
+    SDL_MessageBoxColor {
+        r: 12u8,
+        g: 12u8,
+        b: 12u8,
+    },
+    SDL_MessageBoxColor {
+        r: 20u8,
+        g: 20u8,
+        b: 20u8,
+    },
+    SDL_MessageBoxColor {
+        r: 36u8,
+        g: 36u8,
+        b: 36u8,
+    },
+];
+static mut g_shm_error: c_int = 0;
+static mut g_old_error_handler: option<
+    unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
+> = none();
+unsafe extern "C" fn X11Toolkit_SharedMemoryErrorHandler(
+    *mut Display d,
+    *mut XErrorEvent e,
+) -> c_int {
+    if (*e).error_code as c_int == BadAccess || (*e).error_code as c_int == BadRequest {
+        g_shm_error = True;
+        return 0i32;
+    }
+    return g_old_error_handler.unwrap_or_else(|| abort_process())(d, e);
+}
+unsafe extern "C" fn X11Toolkit_InitWindowPixmap(mut *mut SDL_ToolkitWindowX11 data) {
+    if (*data).pixmap {
+        if (*data).shm_pixmap == 0 {
+            (*data).drawable = X11_XCreatePixmap
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                (*data).window as Drawable,
+                (*data).pixmap_width as c_uint,
+                (*data).pixmap_height as c_uint,
+                (*data).depth as c_uint,
+            ) as Drawable;
+        }
+        if (*data).shm {
+            (*data).image = X11_XShmCreateImage
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                (*data).visual,
+                (*data).depth as c_uint,
+                ZPixmap,
+                core::ptr::null_mut::<c_char>(),
+                &raw mut (*data).shm_info,
+                (*data).pixmap_width as c_uint,
+                (*data).pixmap_height as c_uint,
+            );
+            if !(*data).image.is_null() {
+                (*data).shm_bytes_per_line = (*(*data).image).bytes_per_line;
+                (*data).shm_info.shmid = shmget(
+                    IPC_PRIVATE,
+                    ((*(*data).image).bytes_per_line * (*(*data).image).height) as usize,
+                    IPC_CREAT | 0o777i32,
+                );
+                if (*data).shm_info.shmid < 0i32 {
+                    some(
+                            (*(*data).image)
+                                .f
+                                .destroy_image
+                                .unwrap_or_else(|| abort_process()),
+                        )
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).image as *mut _XImage,
+                    );
+                    (*data).image = core::ptr::null_mut::<XImage>();
+                    (*data).shm = false;
+                    return;
+                }
+                (*data).shm_info.readOnly = False;
+                (*(*data).image).data = shmat(
+                    (*data).shm_info.shmid,
+                    core::ptr::null::<c_void>(),
+                    0i32,
+                ) as *mut c_char;
+                (*data).shm_info.shmaddr = (*(*data).image).data;
+                if (*data).shm_info.shmaddr as *mut c_schar == -(1i32) as *mut c_schar {
+                    some(
+                            (*(*data).image)
+                                .f
+                                .destroy_image
+                                .unwrap_or_else(|| abort_process()),
+                        )
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).image as *mut _XImage,
+                    );
+                    (*data).shm = false;
+                    (*data).image = core::ptr::null_mut::<XImage>();
+                    return;
+                }
+                g_shm_error = False;
+                g_old_error_handler = X11_XSetErrorHandler
+                    .unwrap_or_else(|| abort_process())(
+                    some(
+                        X11Toolkit_SharedMemoryErrorHandler
+                            as unsafe extern "C" fn(
+                                *mut Display,
+                                *mut XErrorEvent,
+                            ) -> c_int,
+                    ),
+                )
+                    as option<
+                        unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
+                    >;
+                X11_XShmAttach
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).display,
+                    &raw mut (*data).shm_info,
+                );
+                X11_XSync.unwrap_or_else(|| abort_process())((*data).display, False);
+                X11_XSetErrorHandler
+                    .unwrap_or_else(|| abort_process())(
+                    g_old_error_handler as XErrorHandler,
+                );
+                if g_shm_error != 0 {
+                    some(
+                            (*(*data).image)
+                                .f
+                                .destroy_image
+                                .unwrap_or_else(|| abort_process()),
+                        )
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).image as *mut _XImage,
+                    );
+                    shmdt((*data).shm_info.shmaddr as *const c_void);
+                    shmctl(
+                        (*data).shm_info.shmid,
+                        IPC_RMID,
+                        core::ptr::null_mut::<shmid_ds>(),
+                    );
+                    (*data).image = core::ptr::null_mut::<XImage>();
+                    (*data).shm = false;
+                    return;
+                }
+                if (*data).shm_pixmap != 0 {
+                    (*data).drawable = X11_XShmCreatePixmap
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).display,
+                        (*data).window as Drawable,
+                        (*data).shm_info.shmaddr,
+                        &raw mut (*data).shm_info,
+                        (*data).pixmap_width as c_uint,
+                        (*data).pixmap_height as c_uint,
+                        (*data).depth as c_uint,
+                    ) as Drawable;
+                    if (*data).drawable == None_0 as Drawable {
+                        (*data).shm_pixmap = False;
+                    } else {
+                        some(
+                                (*(*data).image)
+                                    .f
+                                    .destroy_image
+                                    .unwrap_or_else(|| abort_process()),
+                            )
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).image as *mut _XImage,
+                        );
+                        (*data).image = core::ptr::null_mut::<XImage>();
+                    }
+                }
+                shmctl(
+                    (*data).shm_info.shmid,
+                    IPC_RMID,
+                    core::ptr::null_mut::<shmid_ds>(),
+                );
+            } else {
+                (*data).shm = false;
+            }
+        }
+    }
+}
+unsafe extern "C" fn X11Toolkit_InitWindowFonts(mut *mut SDL_ToolkitWindowX11 window) {
+    let mut font_0: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut current_block: int;
+    (*window).thai_encoding = SDL_TOOLKIT_THAI_ENCODING_X11_NONE;
+    (*window).thai_font = SDL_TOOLKIT_THAI_FONT_X11_CELL;
+    (*window).utf8 = true;
+    (*window).font_set = core::ptr::null_mut::<_XOC>();
+    if SDL_X11_HAVE_UTF8 != 0 {
+        let mut missing: *mut *mut c_char = core::ptr::null_mut::<*mut c_char>();
+        let mut num_missing: c_int = 0i32;
+        let mut i_font: c_int = 0;
+        (*window).font_struct = core::ptr::null_mut::<XFontStruct>();
+        i_font = 0i32;
+        while !{ g_ToolkitFont[i_font as usize] }.is_null() {
+            let mut font: *mut c_char = core::ptr::null_mut::<c_char>();
+            if !{ SDL_strstr_REAL(g_ToolkitFont[i_font as usize], c"%d".as_ptr()) }
+                .is_null()
+            {
+                loop {
+                    SDL_asprintf_REAL(
+                        &raw mut font,
+                        g_ToolkitFont[i_font as usize],
+                        G_TOOLKITFONT_SIZE * (*window).iscale,
+                    );
+                    (*window).font_set = X11_XCreateFontSet
+                        .unwrap_or_else(|| abort_process())(
+                        (*window).display,
+                        font,
+                        &raw mut missing,
+                        &raw mut num_missing,
+                        core::ptr::null_mut::<*mut c_char>(),
+                    );
+                    SDL_free_REAL(font as *mut c_void);
+                    if !(*window).font_set.is_null() {
+                        break;
+                    }
+                    if (*window).scale != 0i32 as c_float && (*window).iscale > 0i32 {
+                        (*window).iscale = SDL_ceilf_REAL((*window).scale) as c_int;
+                        (*window).scale = 0i32 as c_float;
+                    } else {
+                        (*window).iscale -= 1;
+                    }
+                }
+            } else {
+                (*window).font_set = X11_XCreateFontSet
+                    .unwrap_or_else(|| abort_process())(
+                    (*window).display,
+                    g_ToolkitFont[i_font as usize],
+                    &raw mut missing,
+                    &raw mut num_missing,
+                    core::ptr::null_mut::<*mut c_char>(),
+                );
+            }
+            if !missing.is_null() {
+                X11_XFreeStringList.unwrap_or_else(|| abort_process())(missing);
+            }
+            if !(*window).font_set.is_null() {
+                break;
+            }
+            i_font += 1;
+        }
+        if (*window).font_set.is_null() {
+            current_block = 11217496830425709598;
+        } else {
+            let mut font_structs: *mut *mut XFontStruct = core::ptr::null_mut::<
+                *mut XFontStruct,
+            >();
+            let mut font_names: *mut *mut c_char = core::ptr::null_mut::<*mut c_char>();
+            let mut font_sz: c_int = 0;
+            let mut i: c_int = 0;
+            (*window).do_shaping = X11_XContextDependentDrawing
+                .unwrap_or_else(|| abort_process())((*window).font_set) == 0;
+            font_sz = X11_XFontsOfFontSet
+                .unwrap_or_else(|| abort_process())(
+                (*window).font_set,
+                &raw mut font_structs,
+                &raw mut font_names,
+            );
+            i = 0i32;
+            while i < font_sz {
+                let mut thai_encoding: SDL_ToolkitThaiEncodingX11 = SDL_TOOLKIT_THAI_ENCODING_X11_NONE;
+                thai_encoding = SDL_TOOLKIT_THAI_ENCODING_X11_NONE;
+                if !SDL_strstr_REAL(*font_names.offset(i as isize), c"tis620-0".as_ptr())
+                    .is_null()
+                {
+                    thai_encoding = SDL_TOOLKIT_THAI_ENCODING_X11_TIS;
+                } else if !SDL_strstr_REAL(
+                        *font_names.offset(i as isize),
+                        c"tis620-1".as_ptr(),
+                    )
+                    .is_null()
+                {
+                    thai_encoding = SDL_TOOLKIT_THAI_ENCODING_X11_TIS_MAC;
+                } else if !SDL_strstr_REAL(
+                        *font_names.offset(i as isize),
+                        c"tis620-2".as_ptr(),
+                    )
+                    .is_null()
+                {
+                    thai_encoding = SDL_TOOLKIT_THAI_ENCODING_X11_TIS_WIN;
+                } else if !SDL_strstr_REAL(
+                        *font_names.offset(i as isize),
+                        c"iso8859-11".as_ptr(),
+                    )
+                    .is_null()
+                {
+                    thai_encoding = SDL_TOOLKIT_THAI_ENCODING_X11_8859;
+                } else if !SDL_strstr_REAL(
+                        *font_names.offset(i as isize),
+                        c"iso10646-1".as_ptr(),
+                    )
+                    .is_null()
+                {
+                    thai_encoding = SDL_TOOLKIT_THAI_ENCODING_X11_UNICODE;
+                }
+                if thai_encoding as c_uint
+                    != SDL_TOOLKIT_THAI_ENCODING_X11_NONE as c_int as c_uint
+                {
+                    let mut font_struct: *mut XFontStruct = X11_XLoadQueryFont
+                        .unwrap_or_else(|| abort_process())(
+                        (*window).display,
+                        *font_names.offset(i as isize),
+                    );
+                    if !font_struct.is_null() {
+                        if !(*font_struct).per_char.is_null() {
+                            let mut glyphs_sz: c_int = 0;
+                            let mut j: c_int = 0;
+                            glyphs_sz = (*font_struct)
+                                .max_char_or_byte2
+                                .wrapping_sub((*font_struct).min_char_or_byte2)
+                                .wrapping_add(1u32)
+                                .wrapping_mul(
+                                    (*font_struct)
+                                        .max_byte1
+                                        .wrapping_sub((*font_struct).min_byte1)
+                                        .wrapping_add(1u32),
+                                ) as c_int;
+                            j = 0i32;
+                            while j < glyphs_sz {
+                                if ((*(*font_struct).per_char.offset(j as isize)).lbearing
+                                    as c_int) < 0i32
+                                {
+                                    (*window).thai_font = SDL_TOOLKIT_THAI_FONT_X11_OFFSET;
+                                }
+                                j += 1;
+                            }
+                        }
+                        X11_XFreeFont
+                            .unwrap_or_else(|| abort_process())(
+                            (*window).display,
+                            font_struct,
+                        );
+                    }
+                }
+                (*window).thai_encoding = thai_encoding;
+                i += 1;
+            }
+            current_block = 2723324002591448311;
+        }
+    } else {
+        font_0 = core::ptr::null_mut::<c_char>();
+        current_block = 11217496830425709598;
+    }
+    loop {
+        match current_block {
+            2723324002591448311 => {
+                return;
+            }
+            _ => {
+                (*window).utf8 = false;
+                SDL_asprintf_REAL(
+                    &raw mut font_0,
+                    &raw const g_ToolkitFontLatin1 as *const c_char,
+                    G_TOOLKITFONT_SIZE * (*window).iscale,
+                );
+                (*window).font_struct = X11_XLoadQueryFont
+                    .unwrap_or_else(|| abort_process())((*window).display, font_0);
+                SDL_free_REAL(font_0 as *mut c_void);
+                if !(*window).font_struct.is_null() {
+                    current_block = 2723324002591448311;
+                    continue;
+                }
+                if (*window).iscale > 0i32 {
+                    if (*window).scale != 0i32 as c_float {
+                        (*window).iscale = SDL_ceilf_REAL((*window).scale) as c_int;
+                        (*window).scale = 0i32 as c_float;
+                    } else {
+                        (*window).iscale -= 1;
+                    }
+                    current_block = 11217496830425709598;
+                } else {
+                    (*window).font_struct = X11_XLoadQueryFont
+                        .unwrap_or_else(|| abort_process())(
+                        (*window).display,
+                        &raw const g_ToolkitFontLatin1Fallback as *const c_char,
+                    );
+                    current_block = 2723324002591448311;
+                }
+            }
+        }
+    };
+}
+unsafe extern "C" fn X11Toolkit_SettingsNotify(
+    *const c_char name,
+    XSettingsAction action,
+    *mut XSettingsSetting setting,
+    *mut c_void data,
+) {
+    let mut window: *mut SDL_ToolkitWindowX11 = core::ptr::null_mut::<
+        SDL_ToolkitWindowX11,
+    >();
+    let mut i: c_int = 0;
+    window = data as *mut SDL_ToolkitWindowX11;
+    if (*window).xsettings_first_time {
+        return;
+    }
+    if SDL_strcmp_REAL(name, SDL_XSETTINGS_GDK_WINDOW_SCALING_FACTOR.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_XSETTINGS_GDK_UNSCALED_DPI.as_ptr()) == 0i32
+        || SDL_strcmp_REAL(name, SDL_XSETTINGS_XFT_DPI.as_ptr()) == 0i32
+    {
+        let mut dbe_already_setup: bool = false;
+        let mut pixmap_already_setup: bool = false;
+        if (*window).pixmap {
+            pixmap_already_setup = true;
+        } else {
+            dbe_already_setup = true;
+        }
+        (*window).scale = X11_GetGlobalContentScale(
+            (*window).display,
+            (*window).xsettings,
+        );
+        (*window).iscale = SDL_ceilf_REAL((*window).scale) as c_int;
+        if (*window).scale < 1i32 as c_float {
+            (*window).scale = 1i32 as c_float;
+        }
+        if SDL_roundf_REAL((*window).scale) == (*window).scale {
+            (*window).scale = 0i32 as c_float;
+        }
+        if !(*window).font_set.is_null() {
+            X11_XFreeFontSet
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).font_set,
+            );
+        }
+        if !(*window).font_struct.is_null() {
+            X11_XFreeFont
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).font_struct,
+            );
+        }
+        X11Toolkit_InitWindowFonts(window);
+        if (*window).scale != 0i32 as c_float {
+            (*window).window_width = SDL_lroundf_REAL(
+                ((*window).window_width / (*window).iscale) as c_float * (*window).scale,
+            ) as c_int;
+            (*window).window_height = SDL_lroundf_REAL(
+                ((*window).window_height / (*window).iscale) as c_float * (*window).scale,
+            ) as c_int;
+            (*window).pixmap_width = (*window).window_width;
+            (*window).pixmap_height = (*window).window_height;
+            (*window).pixmap = true;
+        } else {
+            (*window).pixmap = false;
+        }
+        if (*window).pixmap {
+            if !pixmap_already_setup {
+                if SDL_X11_HAVE_XDBE != 0 && (*window).xdbe as c_int != 0 {
+                    X11_XdbeDeallocateBackBufferName
+                        .unwrap_or_else(|| abort_process())(
+                        (*window).display,
+                        (*window).buf,
+                    );
+                }
+            }
+            X11_XFreePixmap
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).drawable as Pixmap,
+            );
+            X11Toolkit_InitWindowPixmap(window);
+        } else if !dbe_already_setup {
+            X11_XFreePixmap
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).drawable as Pixmap,
+            );
+            if !(*window).image.is_null() {
+                some(
+                        (*(*window).image)
+                            .f
+                            .destroy_image
+                            .unwrap_or_else(|| abort_process()),
+                    )
+                    .unwrap_or_else(|| abort_process())(
+                    (*window).image as *mut _XImage,
+                );
+                (*window).image = core::ptr::null_mut::<XImage>();
+            }
+            if SDL_X11_HAVE_XDBE != 0 && (*window).xdbe as c_int != 0 {
+                (*window).buf = X11_XdbeAllocateBackBufferName
+                    .unwrap_or_else(|| abort_process())(
+                    (*window).display,
+                    (*window).window,
+                    XdbeUndefined as XdbeSwapAction,
+                );
+                (*window).drawable = (*window).buf as Drawable;
+            }
+        }
+        i = 0i32;
+        while (i as usize) < (*window).controls_sz {
+            (**(*window).controls.offset(i as isize)).do_size = true;
+            if is_some((**(*window).controls.offset(i as isize)).func_on_scale_change) {
+                (**(*window).controls.offset(i as isize))
+                    .func_on_scale_change
+                    .unwrap_or_else(|| abort_process())(
+                    *(*window).controls.offset(i as isize),
+                );
+            }
+            if is_some((**(*window).controls.offset(i as isize)).func_calc_size) {
+                (**(*window).controls.offset(i as isize))
+                    .func_calc_size
+                    .unwrap_or_else(|| abort_process())(
+                    *(*window).controls.offset(i as isize),
+                );
+            }
+            (**(*window).controls.offset(i as isize)).do_size = false;
+            i += 1;
+        }
+        if is_some((*window).cb_on_scale_change) {
+            (*window)
+                .cb_on_scale_change
+                .unwrap_or_else(|| abort_process())(
+                window as *mut SDL_ToolkitWindowX11,
+                (*window).cb_data,
+            );
+        }
+        if !(*window).pixmap {
+            (*window).ev_iscale = 1i32 as c_float;
+            (*window).ev_scale = (*window).ev_iscale;
+        } else {
+            (*window).ev_scale = (*window).scale;
+            (*window).ev_iscale = (*window).iscale as c_float;
+        }
+    }
+}
+unsafe extern "C" fn X11Toolkit_GetTextWidthHeightForFont(
+    *mut XFontStruct font,
+    *const c_char str,
+    c_int nbytes,
+    mut *mut c_int pwidth,
+    mut *mut c_int pheight,
+    mut *mut c_int ascent,
+    mut *mut c_int font_height,
+) {
+    let mut text_structure: XCharStruct = XCharStruct {
+        lbearing: 0,
+        rbearing: 0,
+        width: 0,
+        ascent: 0,
+        descent: 0,
+        attributes: 0,
+    };
+    let mut font_direction: c_int = 0;
+    let mut font_ascent: c_int = 0;
+    let mut font_descent: c_int = 0;
+    X11_XTextExtents
+        .unwrap_or_else(|| abort_process())(
+        font,
+        str,
+        nbytes,
+        &raw mut font_direction,
+        &raw mut font_ascent,
+        &raw mut font_descent,
+        &raw mut text_structure,
+    );
+    *pwidth = text_structure.width as c_int;
+    *pheight = text_structure.ascent as c_int + text_structure.descent as c_int;
+    *ascent = text_structure.ascent as c_int;
+    if !font_height.is_null() {
+        *font_height = font_ascent + font_descent;
+    }
+}
+unsafe extern "C" fn X11Toolkit_GetTextWidthHeight(
+    *mut SDL_ToolkitWindowX11 data,
+    *const c_char str,
+    c_int nbytes,
+    mut *mut c_int pwidth,
+    mut *mut c_int pheight,
+    mut *mut c_int ascent,
+    mut *mut c_int descent,
+    mut *mut c_int font_height,
+) {
+    if (*data).utf8 {
+        let mut overall_ink: XRectangle = XRectangle {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        let mut overall_logical: XRectangle = XRectangle {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        X11_Xutf8TextExtents
+            .unwrap_or_else(|| abort_process())(
+            (*data).font_set,
+            str,
+            nbytes,
+            &raw mut overall_ink,
+            &raw mut overall_logical,
+        );
+        *pwidth = overall_logical.width as c_int;
+        *pheight = overall_logical.height as c_int;
+        *ascent = -(overall_logical.y as c_int);
+        *descent = overall_logical.height as c_int - *ascent;
+        if !font_height.is_null() {
+            let mut extents: *mut XFontSetExtents = X11_XExtentsOfFontSet
+                .unwrap_or_else(|| abort_process())((*data).font_set);
+            *font_height = (*extents).max_logical_extent.height as c_int;
+        }
+    } else {
+        let mut text_structure: XCharStruct = XCharStruct {
+            lbearing: 0,
+            rbearing: 0,
+            width: 0,
+            ascent: 0,
+            descent: 0,
+            attributes: 0,
+        };
+        let mut font_direction: c_int = 0;
+        let mut font_ascent: c_int = 0;
+        let mut font_descent: c_int = 0;
+        X11_XTextExtents
+            .unwrap_or_else(|| abort_process())(
+            (*data).font_struct,
+            str,
+            nbytes,
+            &raw mut font_direction,
+            &raw mut font_ascent,
+            &raw mut font_descent,
+            &raw mut text_structure,
+        );
+        *pwidth = text_structure.width as c_int;
+        *pheight = text_structure.ascent as c_int + text_structure.descent as c_int;
+        *ascent = text_structure.ascent as c_int;
+        *descent = text_structure.descent as c_int;
+        if !font_height.is_null() {
+            *font_height = font_ascent + font_descent;
+        }
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_MakeTextElements(
+    *mut SDL_ToolkitWindowX11 data,
+    mut *mut c_char txt,
+    mut usize sz,
+    mut *mut FriBidiParType par,
+) -> *mut SDL_ListNode {
+    let mut list: *mut SDL_ListNode = core::ptr::null_mut::<SDL_ListNode>();
+    let mut str: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut buffer: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut cp: u32 = 0;
+    let mut thai: bool = false;
+    let mut free_txt: bool = false;
+    list = core::ptr::null_mut::<SDL_ListNode>();
+    thai = 0i32 != 0;
+    str = txt;
+    buffer = SDL_malloc_REAL(1usize) as *mut c_char;
+    *buffer.offset(0i32 as isize) = 0i8;
+    if !par.is_null() {
+        *par = FRIBIDI_PAR_LTR;
+    }
+    if !(*data).fribidi.is_null() {
+        let mut fstr: *mut c_char = SDL_FriBidi_Process(
+            (*data).fribidi,
+            str,
+            sz as isize,
+            (*data).do_shaping,
+            par,
+        );
+        if !fstr.is_null() {
+            txt = fstr;
+            str = fstr;
+            sz = SDL_strlen_REAL(str);
+            free_txt = true;
+        }
+    }
+    loop {
+        let mut new: *mut c_char = core::ptr::null_mut::<c_char>();
+        let mut utf8: [c_char; 5] = [0; 5];
+        let mut csz: usize = 0;
+        let mut cond: bool = false;
+        memset(
+            &raw mut utf8 as *mut c_char as *mut c_void,
+            0i32,
+            core::mem::size_of::<[c_char; 5]>() as usize,
+        );
+        cp = SDL_StepUTF8_REAL(&raw mut str as *mut *const c_char, &raw mut sz);
+        cond = if 0xe00u32 <= cp && cp <= 0xe7fu32 { true_0 } else { false_0 } != 0;
+        if cp == 0u32
+            || cond as c_int == (if thai as c_int != 0 { false_0 } else { true_0 })
+        {
+            let mut element: *mut SDL_ToolkitTextElementX11 = SDL_malloc_REAL(
+                core::mem::size_of::<SDL_ToolkitTextElementX11>() as usize,
+            ) as *mut SDL_ToolkitTextElementX11;
+            if thai {
+                (*element).r#type = SDL_TOOLKIT_TEXT_TYPE_X11_THAI;
+            } else {
+                (*element).r#type = SDL_TOOLKIT_TEXT_TYPE_X11_GENERIC;
+            }
+            (*element).str_0 = SDL_strdup_REAL(buffer);
+            (*element).sz = SDL_strlen_REAL(buffer);
+            (*element).str_free = some(
+                SDL_free_REAL as unsafe extern "C" fn(*mut c_void),
+            ) as option<unsafe extern "C" fn(*mut c_void)>;
+            SDL_ListAdd(&raw mut list, element as *mut c_void);
+            SDL_free_REAL(buffer as *mut c_void);
+            buffer = SDL_malloc_REAL(1usize) as *mut c_char;
+            *buffer.offset(0i32 as isize) = 0i8;
+            thai = if thai as c_int != 0 { false_0 } else { true_0 } != 0;
+        }
+        if cp == 0 {
+            break;
+        }
+        SDL_UCS4ToUTF8_REAL(cp, &raw mut utf8 as *mut c_char);
+        csz = SDL_strlen_REAL(buffer)
+            .wrapping_add(SDL_strlen_REAL(&raw mut utf8 as *mut c_char))
+            .wrapping_add(1usize);
+        new = SDL_malloc_REAL(csz) as *mut c_char;
+        SDL_strlcpy_REAL(new, buffer, csz);
+        SDL_strlcat_REAL(new, &raw mut utf8 as *mut c_char, csz);
+        SDL_free_REAL(buffer as *mut c_void);
+        buffer = new;
+    }
+    SDL_free_REAL(buffer as *mut c_void);
+    if free_txt {
+        SDL_free_REAL(txt as *mut c_void);
+    }
+    return list;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_ShapeTextElements(
+    *mut SDL_ToolkitWindowX11 data,
+    *mut SDL_ListNode list,
+) {
+    let mut cursor: *mut SDL_ListNode = core::ptr::null_mut::<SDL_ListNode>();
+    let mut prev: *mut SDL_ToolkitTextElementX11 = core::ptr::null_mut::<
+        SDL_ToolkitTextElementX11,
+    >();
+    let mut temp: c_int = 0;
+    cursor = list;
+    while !cursor.is_null() {
+        let mut element: *mut SDL_ToolkitTextElementX11 = (*cursor).entry
+            as *mut SDL_ToolkitTextElementX11;
+        (*element).thai_overlays = core::ptr::null_mut::<SDL_ListNode>();
+        if (*element).r#type as c_uint
+            == SDL_TOOLKIT_TEXT_TYPE_X11_THAI as c_int as c_uint
+        {
+            if (*data).thai_font as c_uint
+                == SDL_TOOLKIT_THAI_FONT_X11_OFFSET as c_int as c_uint
+            {
+                X11Toolkit_GetTextWidthHeight(
+                    data,
+                    (*element).str_0,
+                    (*element).sz as c_int,
+                    &raw mut (*element).rect.w,
+                    &raw mut (*element).rect.h,
+                    &raw mut (*element).rect.y,
+                    &raw mut temp,
+                    core::ptr::null_mut::<c_int>(),
+                );
+            } else if !(*data).th.is_null() {
+                let mut cells: *mut thcell_t = core::ptr::null_mut::<thcell_t>();
+                let mut tis_str: *mut c_char = core::ptr::null_mut::<c_char>();
+                let mut base_tis_str: *mut c_char = core::ptr::null_mut::<c_char>();
+                let mut cells_sz: usize = 0;
+                let mut base_tis_str_sz: usize = 0;
+                let mut tis_str_sz: usize = 0;
+                tis_str = SDL_iconv_string_REAL(
+                    c"TIS-620".as_ptr(),
+                    c"UTF-8".as_ptr(),
+                    (*element).str_0,
+                    (*element).sz,
+                );
+                tis_str_sz = SDL_strlen_REAL(tis_str);
+                cells_sz = tis_str_sz;
+                cells = SDL_calloc_REAL(
+                    cells_sz,
+                    core::mem::size_of::<thcell_t>() as usize,
+                ) as *mut thcell_t;
+                (*(*data).th)
+                    .make_cells
+                    .unwrap_or_else(|| abort_process())(
+                    tis_str as *const thchar_t,
+                    tis_str_sz,
+                    cells as *mut thcell_t,
+                    &raw mut cells_sz,
+                    0i32,
+                );
+                base_tis_str_sz = cells_sz;
+                base_tis_str = SDL_malloc_REAL(base_tis_str_sz.wrapping_add(1usize))
+                    as *mut c_char;
+                temp = 0i32;
+                while (temp as usize) < cells_sz {
+                    *base_tis_str.offset(temp as isize) = (*cells.offset(temp as isize))
+                        .base as c_char;
+                    if (*cells.offset(temp as isize)).hilo != 0 {
+                        let mut overlay: *mut SDL_ToolkitThaiOverlayX11 = core::ptr::null_mut::<
+                            SDL_ToolkitThaiOverlayX11,
+                        >();
+                        let mut pre: *mut c_char = core::ptr::null_mut::<c_char>();
+                        let mut temp2: c_int = 0;
+                        overlay = SDL_malloc_REAL(
+                            core::mem::size_of::<SDL_ToolkitThaiOverlayX11>() as usize,
+                        ) as *mut SDL_ToolkitThaiOverlayX11;
+                        pre = SDL_iconv_string_REAL(
+                            c"UTF-8".as_ptr(),
+                            c"TIS-620".as_ptr(),
+                            base_tis_str,
+                            temp as usize,
+                        );
+                        (*overlay).str_0 = SDL_iconv_string_REAL(
+                            c"UTF-8".as_ptr(),
+                            c"TIS-620".as_ptr(),
+                            &raw mut (*cells.offset(temp as isize)).hilo
+                                as *const c_char,
+                            1usize,
+                        );
+                        (*overlay).sz = SDL_strlen_REAL((*overlay).str_0);
+                        (*overlay).top = false;
+                        X11Toolkit_GetTextWidthHeight(
+                            data,
+                            pre,
+                            SDL_strlen_REAL(pre) as c_int,
+                            &raw mut (*overlay).rect.x,
+                            &raw mut temp2,
+                            &raw mut temp2,
+                            &raw mut temp2,
+                            core::ptr::null_mut::<c_int>(),
+                        );
+                        X11Toolkit_GetTextWidthHeight(
+                            data,
+                            (*overlay).str_0,
+                            (*overlay).sz as c_int,
+                            &raw mut (*overlay).rect.w,
+                            &raw mut (*overlay).rect.h,
+                            &raw mut (*overlay).rect.y,
+                            &raw mut temp2,
+                            core::ptr::null_mut::<c_int>(),
+                        );
+                        SDL_ListAdd(
+                            &raw mut (*element).thai_overlays,
+                            overlay as *mut c_void,
+                        );
+                        SDL_free_REAL(pre as *mut c_void);
+                    }
+                    if (*cells.offset(temp as isize)).top != 0 {
+                        let mut overlay_0: *mut SDL_ToolkitThaiOverlayX11 = core::ptr::null_mut::<
+                            SDL_ToolkitThaiOverlayX11,
+                        >();
+                        let mut pre_0: *mut c_char = core::ptr::null_mut::<c_char>();
+                        let mut temp2_0: c_int = 0;
+                        overlay_0 = SDL_malloc_REAL(
+                            core::mem::size_of::<SDL_ToolkitThaiOverlayX11>() as usize,
+                        ) as *mut SDL_ToolkitThaiOverlayX11;
+                        pre_0 = SDL_iconv_string_REAL(
+                            c"UTF-8".as_ptr(),
+                            c"TIS-620".as_ptr(),
+                            base_tis_str,
+                            temp as usize,
+                        );
+                        (*overlay_0).str_0 = SDL_iconv_string_REAL(
+                            c"UTF-8".as_ptr(),
+                            c"TIS-620".as_ptr(),
+                            &raw mut (*cells.offset(temp as isize)).top as *const c_char,
+                            1usize,
+                        );
+                        (*overlay_0).sz = SDL_strlen_REAL((*overlay_0).str_0);
+                        (*overlay_0).top = true;
+                        X11Toolkit_GetTextWidthHeight(
+                            data,
+                            pre_0,
+                            SDL_strlen_REAL(pre_0) as c_int,
+                            &raw mut (*overlay_0).rect.x,
+                            &raw mut temp2_0,
+                            &raw mut temp2_0,
+                            &raw mut temp2_0,
+                            core::ptr::null_mut::<c_int>(),
+                        );
+                        X11Toolkit_GetTextWidthHeight(
+                            data,
+                            (*overlay_0).str_0,
+                            (*overlay_0).sz as c_int,
+                            &raw mut (*overlay_0).rect.w,
+                            &raw mut (*overlay_0).rect.h,
+                            &raw mut (*overlay_0).rect.y,
+                            &raw mut temp2_0,
+                            core::ptr::null_mut::<c_int>(),
+                        );
+                        SDL_ListAdd(
+                            &raw mut (*element).thai_overlays,
+                            overlay_0 as *mut c_void,
+                        );
+                        SDL_free_REAL(pre_0 as *mut c_void);
+                    }
+                    temp += 1;
+                }
+                *base_tis_str.offset(base_tis_str_sz as isize) = '\0' as i32 as c_char;
+                (*element)
+                    .str_free
+                    .unwrap_or_else(|| abort_process())(
+                    (*element).str_0 as *mut c_void,
+                );
+                (*element).str_0 = SDL_iconv_string_REAL(
+                    c"UTF-8".as_ptr(),
+                    c"TIS-620".as_ptr(),
+                    base_tis_str,
+                    base_tis_str_sz,
+                );
+                (*element).sz = SDL_strlen_REAL((*element).str_0);
+                X11Toolkit_GetTextWidthHeight(
+                    data,
+                    (*element).str_0,
+                    (*element).sz as c_int,
+                    &raw mut (*element).rect.w,
+                    &raw mut (*element).rect.h,
+                    &raw mut (*element).rect.y,
+                    &raw mut temp,
+                    &raw mut (*element).font_h,
+                );
+                SDL_free_REAL(tis_str as *mut c_void);
+                SDL_free_REAL(cells as *mut c_void);
+                SDL_free_REAL(base_tis_str as *mut c_void);
+            }
+        } else {
+            X11Toolkit_GetTextWidthHeight(
+                data,
+                (*element).str_0,
+                (*element).sz as c_int,
+                &raw mut (*element).rect.w,
+                &raw mut (*element).rect.h,
+                &raw mut (*element).rect.y,
+                &raw mut temp,
+                &raw mut (*element).font_h,
+            );
+        }
+        cursor = (*cursor).next as *mut SDL_ListNode;
+    }
+    prev = core::ptr::null_mut::<SDL_ToolkitTextElementX11>();
+    cursor = list;
+    while !cursor.is_null() {
+        let mut element_0: *mut SDL_ToolkitTextElementX11 = (*cursor).entry
+            as *mut SDL_ToolkitTextElementX11;
+        if !prev.is_null() {
+            (*element_0).rect.x = (*prev).rect.x + (*prev).rect.w;
+        } else {
+            (*element_0).rect.x = 0i32;
+        }
+        prev = element_0;
+        cursor = (*cursor).next as *mut SDL_ListNode;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_DrawTextElements(
+    *mut SDL_ToolkitWindowX11 data,
+    *mut SDL_ListNode list,
+    c_int x,
+    c_int y,
+) {
+    let mut cursor: *mut SDL_ListNode = list;
+    while !cursor.is_null() {
+        let mut element: *mut SDL_ToolkitTextElementX11 = (*cursor).entry
+            as *mut SDL_ToolkitTextElementX11;
+        if (*element).r#type as c_uint
+            == SDL_TOOLKIT_TEXT_TYPE_X11_THAI as c_int as c_uint
+        {
+            if (*data).thai_font as c_uint
+                == SDL_TOOLKIT_THAI_FONT_X11_OFFSET as c_int as c_uint
+            {
+                if (*data).utf8 {
+                    X11_Xutf8DrawString
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).display,
+                        (*data).drawable,
+                        (*data).font_set,
+                        (*data).ctx,
+                        x + (*element).rect.x,
+                        y + (*element).rect.y,
+                        (*element).str_0,
+                        (*element).sz as c_int,
+                    );
+                } else {
+                    X11_XDrawString
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).display,
+                        (*data).drawable,
+                        (*data).ctx,
+                        x + (*element).rect.x,
+                        y + (*element).rect.y,
+                        (*element).str_0,
+                        (*element).sz as c_int,
+                    );
+                }
+            } else {
+                let mut overlay_cursor: *mut SDL_ListNode = core::ptr::null_mut::<
+                    SDL_ListNode,
+                >();
+                if (*data).utf8 {
+                    X11_Xutf8DrawString
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).display,
+                        (*data).drawable,
+                        (*data).font_set,
+                        (*data).ctx,
+                        x + (*element).rect.x,
+                        y + (*element).rect.y,
+                        (*element).str_0,
+                        (*element).sz as c_int,
+                    );
+                } else {
+                    X11_XDrawString
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).display,
+                        (*data).drawable,
+                        (*data).ctx,
+                        x + (*element).rect.x,
+                        y + (*element).rect.y,
+                        (*element).str_0,
+                        (*element).sz as c_int,
+                    );
+                }
+                overlay_cursor = (*element).thai_overlays;
+                while !overlay_cursor.is_null() {
+                    let mut overlay: *mut SDL_ToolkitThaiOverlayX11 = (*overlay_cursor)
+                        .entry as *mut SDL_ToolkitThaiOverlayX11;
+                    if (*data).utf8 {
+                        X11_Xutf8DrawString
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).display,
+                            (*data).drawable,
+                            (*data).font_set,
+                            (*data).ctx,
+                            x + (*element).rect.x + (*overlay).rect.x,
+                            y + (*overlay).rect.y,
+                            (*overlay).str_0,
+                            (*overlay).sz as c_int,
+                        );
+                    } else {
+                        X11_XDrawString
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).display,
+                            (*data).drawable,
+                            (*data).ctx,
+                            x + (*element).rect.x + (*overlay).rect.x,
+                            y + (*element).rect.y + (*overlay).rect.y,
+                            (*overlay).str_0,
+                            (*overlay).sz as c_int,
+                        );
+                    }
+                    overlay_cursor = (*overlay_cursor).next as *mut SDL_ListNode;
+                }
+            }
+        } else if (*data).utf8 {
+            X11_Xutf8DrawString
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                (*data).drawable,
+                (*data).font_set,
+                (*data).ctx,
+                x + (*element).rect.x,
+                y + (*element).rect.y,
+                (*element).str_0,
+                (*element).sz as c_int,
+            );
+        } else {
+            X11_XDrawString
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                (*data).drawable,
+                (*data).ctx,
+                x + (*element).rect.x,
+                y + (*element).rect.y,
+                (*element).str_0,
+                (*element).sz as c_int,
+            );
+        }
+        cursor = (*cursor).next as *mut SDL_ListNode;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_GetTextElementsRect(
+    *mut SDL_ListNode list,
+    mut *mut SDL_Rect out,
+) -> c_int {
+    let mut cursor: *mut SDL_ListNode = core::ptr::null_mut::<SDL_ListNode>();
+    let mut ret: c_int = 0i32;
+    (*out).y = 0i32;
+    (*out).x = (*out).y;
+    (*out).h = 0i32;
+    (*out).w = (*out).h;
+    cursor = list;
+    while !cursor.is_null() {
+        let mut element: *mut SDL_ToolkitTextElementX11 = (*cursor).entry
+            as *mut SDL_ToolkitTextElementX11;
+        (*out).w += (*element).rect.w;
+        (*out).h = if (*out).h > (*element).rect.h {
+            (*out).h
+        } else {
+            (*element).rect.h
+        };
+        ret = if ret > (*element).font_h { ret } else { (*element).font_h };
+        cursor = (*cursor).next as *mut SDL_ListNode;
+    }
+    return ret;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_FreeTextElementsListContents(
+    *mut SDL_ListNode list,
+) {
+    let mut cursor: *mut SDL_ListNode = list;
+    while !cursor.is_null() {
+        let mut element: *mut SDL_ToolkitTextElementX11 = core::ptr::null_mut::<
+            SDL_ToolkitTextElementX11,
+        >();
+        let mut overlay_cursor: *mut SDL_ListNode = core::ptr::null_mut::<
+            SDL_ListNode,
+        >();
+        element = (*cursor).entry as *mut SDL_ToolkitTextElementX11;
+        if is_some((*element).str_free) {
+            (*element)
+                .str_free
+                .unwrap_or_else(|| abort_process())((*element).str_0 as *mut c_void);
+        }
+        overlay_cursor = (*element).thai_overlays;
+        while !overlay_cursor.is_null() {
+            let mut overlay: *mut SDL_ToolkitThaiOverlayX11 = (*overlay_cursor).entry
+                as *mut SDL_ToolkitThaiOverlayX11;
+            SDL_free_REAL((*overlay).str_0 as *mut c_void);
+            SDL_free_REAL(overlay as *mut c_void);
+            overlay_cursor = (*overlay_cursor).next as *mut SDL_ListNode;
+        }
+        SDL_ListClear(&raw mut (*element).thai_overlays);
+        SDL_free_REAL(element as *mut c_void);
+        cursor = (*cursor).next as *mut SDL_ListNode;
+    }
+}
+unsafe extern "C" fn X11Toolkit_ShouldFlipUI() -> bool {
+    let mut current_locales: *mut *mut SDL_Locale = core::ptr::null_mut::<
+        *mut SDL_Locale,
+    >();
+    static mut rtl_locales: [SDL_Locale; 11] = [
+        SDL_Locale {
+            language: c"ar".as_ptr(),
+            country: core::ptr::null::<c_char>(),
+        },
+        SDL_Locale {
+            language: c"fa".as_ptr(),
+            country: c"AF".as_ptr(),
+        },
+        SDL_Locale {
+            language: c"fa".as_ptr(),
+            country: c"IR".as_ptr(),
+        },
+        SDL_Locale {
+            language: c"he".as_ptr(),
+            country: core::ptr::null::<c_char>(),
+        },
+        SDL_Locale {
+            language: c"iw".as_ptr(),
+            country: core::ptr::null::<c_char>(),
+        },
+        SDL_Locale {
+            language: c"yi".as_ptr(),
+            country: core::ptr::null::<c_char>(),
+        },
+        SDL_Locale {
+            language: c"ur".as_ptr(),
+            country: core::ptr::null::<c_char>(),
+        },
+        SDL_Locale {
+            language: c"ug".as_ptr(),
+            country: core::ptr::null::<c_char>(),
+        },
+        SDL_Locale {
+            language: c"kd".as_ptr(),
+            country: core::ptr::null::<c_char>(),
+        },
+        SDL_Locale {
+            language: c"pk".as_ptr(),
+            country: c"PK".as_ptr(),
+        },
+        SDL_Locale {
+            language: c"ps".as_ptr(),
+            country: core::ptr::null::<c_char>(),
+        },
+    ];
+    let mut current_locales_sz: c_int = 0;
+    let mut i: c_int = 0;
+    current_locales = SDL_GetPreferredLocales_REAL(&raw mut current_locales_sz);
+    if current_locales_sz <= 0i32 {
+        return false;
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_Locale; 11]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_Locale>() as usize)
+    {
+        if SDL_startswith(
+            (**current_locales.offset(0i32 as isize)).language,
+            rtl_locales[i as usize].language,
+        ) {
+            if rtl_locales[i as usize].country.is_null() {
+                return true
+            } else {
+                return SDL_startswith(
+                    (**current_locales.offset(0i32 as isize)).country,
+                    rtl_locales[i as usize].country,
+                )
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_CreateWindowStruct(
+    mut *mut SDL_Window parent,
+    *mut SDL_ToolkitWindowX11 tkparent,
+    mut SDL_ToolkitWindowModeX11 mode,
+    mut *const SDL_MessageBoxColor colorhints,
+    bool create_new_display,
+) -> *mut SDL_ToolkitWindowX11 {
+    let mut window: *mut SDL_ToolkitWindowX11 = core::ptr::null_mut::<
+        SDL_ToolkitWindowX11,
+    >();
+    let mut i: c_int = 0;
+    let mut theme: SDL_SystemTheme = SDL_SYSTEM_THEME_UNKNOWN;
+    if !SDL_X11_LoadSymbols() {
+        return core::ptr::null_mut::<SDL_ToolkitWindowX11>();
+    }
+    X11_XInitThreads.unwrap_or_else(|| abort_process())();
+    window = SDL_malloc_REAL(core::mem::size_of::<SDL_ToolkitWindowX11>() as usize)
+        as *mut SDL_ToolkitWindowX11;
+    if window.is_null() {
+        SDL_SetError_REAL(c"Unable to allocate toolkit window structure".as_ptr());
+        return core::ptr::null_mut::<SDL_ToolkitWindowX11>();
+    }
+    (*window).mode = mode;
+    (*window).tk_parent = tkparent as *mut SDL_ToolkitWindowX11;
+    if mode as c_uint == SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG as c_int as c_uint {
+        (*window).origlocale = setlocale(LC_ALL, core::ptr::null::<c_char>());
+        if !(*window).origlocale.is_null() {
+            (*window).origlocale = SDL_strdup_REAL((*window).origlocale);
+            if (*window).origlocale.is_null() {
+                SDL_free_REAL(window as *mut c_void);
+                return core::ptr::null_mut::<SDL_ToolkitWindowX11>();
+            }
+            setlocale(LC_ALL, c"".as_ptr());
+        }
+    }
+    (*window).parent_device = core::ptr::null_mut::<SDL_VideoDevice>();
+    if create_new_display {
+        (*window).display = X11_XOpenDisplay
+            .unwrap_or_else(|| abort_process())(core::ptr::null::<c_char>());
+        (*window).display_close = true;
+        if (*window).display.is_null() {
+            SDL_SetError_REAL(c"Couldn't open X11 display".as_ptr());
+            SDL_free_REAL(window as *mut c_void);
+            return core::ptr::null_mut::<SDL_ToolkitWindowX11>();
+        }
+    } else if !parent.is_null() {
+        (*window).parent_device = SDL_GetVideoDevice();
+        (*window).display = (*(*(*window).parent_device).internal).display;
+        (*window).display_close = false;
+    } else if !tkparent.is_null() {
+        (*window).display = (*tkparent).display;
+        (*window).display_close = false;
+    } else {
+        (*window).display = X11_XOpenDisplay
+            .unwrap_or_else(|| abort_process())(core::ptr::null::<c_char>());
+        (*window).display_close = true;
+        if (*window).display.is_null() {
+            SDL_SetError_REAL(c"Couldn't open X11 display".as_ptr());
+            SDL_free_REAL(window as *mut c_void);
+            return core::ptr::null_mut::<SDL_ToolkitWindowX11>();
+        }
+    }
+    let mut xrandr_event_base: c_int = 0;
+    let mut xrandr_error_base: c_int = 0;
+    (*window).xrandr = X11_XRRQueryExtension
+        .unwrap_or_else(|| abort_process())(
+        (*window).display,
+        &raw mut xrandr_event_base,
+        &raw mut xrandr_error_base,
+    ) != 0;
+    (*window).shm_pixmap = False;
+    (*window).shm = if X11_XShmQueryExtension
+        .unwrap_or_else(|| abort_process())((*window).display) != 0
+    {
+        SDL_X11_HAVE_SHM
+    } else {
+        false_0
+    } != 0;
+    if (*window).shm {
+        let mut major: c_int = 0;
+        let mut minor: c_int = 0;
+        X11_XShmQueryVersion
+            .unwrap_or_else(|| abort_process())(
+            (*window).display,
+            &raw mut major,
+            &raw mut minor,
+            &raw mut (*window).shm_pixmap,
+        );
+        if (*window).shm_pixmap != 0 {
+            if X11_XShmPixmapFormat
+                .unwrap_or_else(|| abort_process())((*window).display) != ZPixmap
+            {
+                (*window).shm_pixmap = False;
+            }
+        }
+    }
+    (*window).pixmap = false;
+    (*window).xsettings_first_time = true;
+    (*window).xsettings = xsettings_client_new(
+        (*window).display,
+        (*((*window).display as _XPrivDisplay)).default_screen,
+        some(
+            X11Toolkit_SettingsNotify
+                as unsafe extern "C" fn(
+                    *const c_char,
+                    XSettingsAction,
+                    *mut XSettingsSetting,
+                    *mut c_void,
+                ),
+        ),
+        none(),
+        window as *mut c_void,
+    );
+    (*window).xsettings_first_time = false;
+    (*window).scale = X11_GetGlobalContentScale((*window).display, (*window).xsettings);
+    if (*window).scale < 1i32 as c_float {
+        (*window).scale = 1i32 as c_float;
+    }
+    (*window).iscale = SDL_ceilf_REAL((*window).scale) as c_int;
+    if SDL_roundf_REAL((*window).scale) == (*window).scale {
+        (*window).scale = 0i32 as c_float;
+    }
+    X11Toolkit_InitWindowFonts(window);
+    theme = SDL_SYSTEM_THEME_LIGHT;
+    if SDL_SystemTheme_Init() {
+        theme = SDL_SystemTheme_Get();
+    }
+    if colorhints.is_null() {
+        match theme as c_uint {
+            2 => {
+                colorhints = &raw const g_default_colors_dark
+                    as *const SDL_MessageBoxColor;
+            }
+            _ => {
+                colorhints = &raw const g_default_colors as *const SDL_MessageBoxColor;
+            }
+        }
+    }
+    (*window).color_hints = colorhints;
+    i = 0i32;
+    while i < SDL_MESSAGEBOX_COLOR_COUNT as c_int {
+        (*window).xcolor[i as usize].flags = (DoRed | DoGreen | DoBlue) as c_char;
+        (*window).xcolor[i as usize].red = ((*colorhints.offset(i as isize)).r as c_int
+            * 257i32) as c_ushort;
+        (*window).xcolor[i as usize].green = ((*colorhints.offset(i as isize)).g as c_int
+            * 257i32) as c_ushort;
+        (*window).xcolor[i as usize].blue = ((*colorhints.offset(i as isize)).b as c_int
+            * 257i32) as c_ushort;
+        i += 1;
+    }
+    (*window).xcolor_bevel_l1.flags = (DoRed | DoGreen | DoBlue) as c_char;
+    (*window).xcolor_bevel_l1.red = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .red as c_int + 12500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].red
+        as c_int + 12500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].red
+            as c_int + 12500i32
+    }) as c_ushort;
+    (*window).xcolor_bevel_l1.green = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .green as c_int + 12500i32) < 0i32
+    {
+        0i32
+    } else if (*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .green as c_int + 12500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].green
+            as c_int + 12500i32
+    }) as c_ushort;
+    (*window).xcolor_bevel_l1.blue = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .blue as c_int + 12500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].blue
+        as c_int + 12500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].blue
+            as c_int + 12500i32
+    }) as c_ushort;
+    (*window).xcolor_bevel_l2.flags = (DoRed | DoGreen | DoBlue) as c_char;
+    (*window).xcolor_bevel_l2.red = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .red as c_int + 32500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].red
+        as c_int + 32500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].red
+            as c_int + 32500i32
+    }) as c_ushort;
+    (*window).xcolor_bevel_l2.green = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .green as c_int + 32500i32) < 0i32
+    {
+        0i32
+    } else if (*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .green as c_int + 32500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].green
+            as c_int + 32500i32
+    }) as c_ushort;
+    (*window).xcolor_bevel_l2.blue = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .blue as c_int + 32500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].blue
+        as c_int + 32500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].blue
+            as c_int + 32500i32
+    }) as c_ushort;
+    (*window).xcolor_bevel_d.flags = (DoRed | DoGreen | DoBlue) as c_char;
+    (*window).xcolor_bevel_d.red = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .red as c_int - 22500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].red
+        as c_int - 22500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].red
+            as c_int - 22500i32
+    }) as c_ushort;
+    (*window).xcolor_bevel_d.green = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .green as c_int - 22500i32) < 0i32
+    {
+        0i32
+    } else if (*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .green as c_int - 22500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].green
+            as c_int - 22500i32
+    }) as c_ushort;
+    (*window).xcolor_bevel_d.blue = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+        .blue as c_int - 22500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].blue
+        as c_int - 22500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize].blue
+            as c_int - 22500i32
+    }) as c_ushort;
+    (*window).xcolor_pressed.flags = (DoRed | DoGreen | DoBlue) as c_char;
+    (*window).xcolor_pressed.red = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize]
+        .red as c_int - 12500i32) < 0i32
+    {
+        0i32
+    } else if (*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize]
+        .red as c_int - 12500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize].red
+            as c_int - 12500i32
+    }) as c_ushort;
+    (*window).xcolor_pressed.green = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize]
+        .green as c_int - 12500i32) < 0i32
+    {
+        0i32
+    } else if (*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize]
+        .green as c_int - 12500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize].green
+            as c_int - 12500i32
+    }) as c_ushort;
+    (*window).xcolor_pressed.blue = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize]
+        .blue as c_int - 12500i32) < 0i32
+    {
+        0i32
+    } else if (*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize]
+        .blue as c_int - 12500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize].blue
+            as c_int - 12500i32
+    }) as c_ushort;
+    (*window).xcolor_disabled_text.flags = (DoRed | DoGreen | DoBlue) as c_char;
+    (*window).xcolor_disabled_text.red = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize]
+        .red as c_int + 19500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].red as c_int
+        + 19500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].red as c_int
+            + 19500i32
+    }) as c_ushort;
+    (*window).xcolor_disabled_text.green = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize]
+        .green as c_int + 19500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].green
+        as c_int + 19500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].green as c_int
+            + 19500i32
+    }) as c_ushort;
+    (*window).xcolor_disabled_text.blue = (if ((*window)
+        .xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize]
+        .blue as c_int + 19500i32) < 0i32
+    {
+        0i32
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].blue as c_int
+        + 19500i32 > 65535i32
+    {
+        65535i32
+    } else {
+        (*window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].blue as c_int
+            + 19500i32
+    }) as c_ushort;
+    (*window).parent = parent;
+    if !parent.is_null() {
+        let displaydata: *mut SDL_DisplayData = SDL_GetDisplayDriverDataForWindow(
+            parent,
+        );
+        (*window).screen = (*displaydata).screen;
+    } else {
+        (*window).screen = (*((*window).display as _XPrivDisplay)).default_screen;
+    }
+    if mode as c_uint == SDL_TOOLKIT_WINDOW_MODE_X11_CHILD as c_int as c_uint {
+        (*window).visual = (*(*parent).internal).visual;
+        (*window).cmap = (*(*parent).internal).colormap;
+        X11_GetVisualInfoFromVisual(
+            (*window).display,
+            (*window).visual,
+            &raw mut (*window).vi,
+        );
+        (*window).depth = (*window).vi.depth;
+    } else {
+        (*window).visual = (*(*((*window).display as _XPrivDisplay))
+            .screens
+            .offset((*window).screen as isize))
+            .root_visual;
+        (*window).cmap = (*(*((*window).display as _XPrivDisplay))
+            .screens
+            .offset((*window).screen as isize))
+            .cmap;
+        (*window).depth = (*(*((*window).display as _XPrivDisplay))
+            .screens
+            .offset((*window).screen as isize))
+            .root_depth;
+        X11_GetVisualInfoFromVisual(
+            (*window).display,
+            (*window).visual,
+            &raw mut (*window).vi,
+        );
+    }
+    i = 0i32;
+    while i < SDL_MESSAGEBOX_COLOR_COUNT as c_int {
+        X11_XAllocColor
+            .unwrap_or_else(|| abort_process())(
+            (*window).display,
+            (*window).cmap,
+            (&raw mut (*window).xcolor as *mut XColor).offset(i as isize) as *mut XColor,
+        );
+        i += 1;
+    }
+    X11_XAllocColor
+        .unwrap_or_else(|| abort_process())(
+        (*window).display,
+        (*window).cmap,
+        &raw mut (*window).xcolor_bevel_l1,
+    );
+    X11_XAllocColor
+        .unwrap_or_else(|| abort_process())(
+        (*window).display,
+        (*window).cmap,
+        &raw mut (*window).xcolor_bevel_l2,
+    );
+    X11_XAllocColor
+        .unwrap_or_else(|| abort_process())(
+        (*window).display,
+        (*window).cmap,
+        &raw mut (*window).xcolor_bevel_d,
+    );
+    X11_XAllocColor
+        .unwrap_or_else(|| abort_process())(
+        (*window).display,
+        (*window).cmap,
+        &raw mut (*window).xcolor_pressed,
+    );
+    X11_XAllocColor
+        .unwrap_or_else(|| abort_process())(
+        (*window).display,
+        (*window).cmap,
+        &raw mut (*window).xcolor_disabled_text,
+    );
+    (*window).has_focus = false;
+    (*window).controls = core::ptr::null_mut::<*mut SDL_ToolkitControlX11>();
+    (*window).controls_sz = 0usize;
+    (*window).dyn_controls_sz = 0usize;
+    (*window).fiddled_control = core::ptr::null_mut::<SDL_ToolkitControlX11>();
+    (*window).dyn_controls = core::ptr::null_mut::<*mut SDL_ToolkitControlX11>();
+    (*window).popup_windows = core::ptr::null_mut::<SDL_ListNode>();
+    (*window).fribidi = SDL_FriBidi_Create();
+    (*window).th = SDL_LibThai_Create();
+    (*window).flip_interface = X11Toolkit_ShouldFlipUI();
+    return window;
+}
+unsafe extern "C" fn X11Toolkit_AddControlToWindow(
+    mut *mut SDL_ToolkitWindowX11 window,
+    *mut SDL_ToolkitControlX11 control,
+) {
+    (*window).controls_sz = (*window).controls_sz.wrapping_add(1);
+    if (*window).controls_sz == 1usize {
+        (*window).controls = SDL_malloc_REAL(
+            core::mem::size_of::<*mut SDL_ToolkitControlX11>() as usize,
+        ) as *mut *mut SDL_ToolkitControlX11;
+    } else {
+        (*window).controls = SDL_realloc_REAL(
+            (*window).controls as *mut c_void,
+            (core::mem::size_of::<*mut SDL_ToolkitControlX11>() as usize)
+                .wrapping_mul((*window).controls_sz),
+        ) as *mut *mut SDL_ToolkitControlX11;
+    }
+    let ref mut fresh4 = *(*window)
+        .controls
+        .offset((*window).controls_sz.wrapping_sub(1usize) as isize);
+    *fresh4 = control as *mut SDL_ToolkitControlX11;
+    if (*control).dynamic {
+        (*window).dyn_controls_sz = (*window).dyn_controls_sz.wrapping_add(1);
+        if (*window).dyn_controls_sz == 1usize {
+            (*window).dyn_controls = SDL_malloc_REAL(
+                core::mem::size_of::<*mut SDL_ToolkitControlX11>() as usize,
+            ) as *mut *mut SDL_ToolkitControlX11;
+        } else {
+            (*window).dyn_controls = SDL_realloc_REAL(
+                (*window).dyn_controls as *mut c_void,
+                (core::mem::size_of::<*mut SDL_ToolkitControlX11>() as usize)
+                    .wrapping_mul((*window).dyn_controls_sz),
+            ) as *mut *mut SDL_ToolkitControlX11;
+        }
+        let ref mut fresh5 = *(*window)
+            .dyn_controls
+            .offset((*window).dyn_controls_sz.wrapping_sub(1usize) as isize);
+        *fresh5 = control as *mut SDL_ToolkitControlX11;
+    }
+    if (*control).selected {
+        (*window).focused_control = control as *mut SDL_ToolkitControlX11;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_CreateWindowRes(
+    mut *mut SDL_ToolkitWindowX11 data,
+    c_int w,
+    c_int h,
+    c_int cx,
+    c_int cy,
+    *mut c_char title,
+) -> bool {
+    let mut current_block: int;
+    let mut x: c_int = 0;
+    let mut y: c_int = 0;
+    let mut sizehints: *mut XSizeHints = core::ptr::null_mut::<XSizeHints>();
+    let mut wnd_attr: XSetWindowAttributes = XSetWindowAttributes {
+        background_pixmap: 0,
+        background_pixel: 0,
+        border_pixmap: 0,
+        border_pixel: 0,
+        bit_gravity: 0,
+        win_gravity: 0,
+        backing_store: 0,
+        backing_planes: 0,
+        backing_pixel: 0,
+        save_under: 0,
+        event_mask: 0,
+        do_not_propagate_mask: 0,
+        override_redirect: 0,
+        colormap: 0,
+        cursor: 0,
+    };
+    let mut _NET_WM_WINDOW_TYPE: Atom = 0;
+    let mut _NET_WM_WINDOW_TYPE_DIALOG: Atom = 0;
+    let mut _NET_WM_WINDOW_TYPE_DROPDOWN_MENU: Atom = 0;
+    let mut _NET_WM_WINDOW_TYPE_TOOLTIP: Atom = 0;
+    let mut windowdata: *mut SDL_WindowData = core::ptr::null_mut::<SDL_WindowData>();
+    let display: *mut Display = (*data).display;
+    let mut ctx_vals: XGCValues = XGCValues {
+        function: 0,
+        plane_mask: 0,
+        foreground: 0,
+        background: 0,
+        line_width: 0,
+        line_style: 0,
+        cap_style: 0,
+        join_style: 0,
+        fill_style: 0,
+        fill_rule: 0,
+        arc_mode: 0,
+        tile: 0,
+        stipple: 0,
+        ts_x_origin: 0,
+        ts_y_origin: 0,
+        font: 0,
+        subwindow_mode: 0,
+        graphics_exposures: 0,
+        clip_x_origin: 0,
+        clip_y_origin: 0,
+        clip_mask: 0,
+        dash_offset: 0,
+        dashes: 0,
+    };
+    let mut root_win: Window = 0;
+    let mut parent_win: Window = 0;
+    let mut gcflags: c_ulong = (GCForeground | GCBackground) as c_ulong;
+    let mut valuemask: c_ulong = 0;
+    let use_xrandr_by_default: bool = true;
+    if (*data).scale == 0i32 as c_float {
+        (*data).window_width = w;
+        (*data).window_height = h;
+    } else {
+        (*data).window_width = SDL_lroundf_REAL(
+            (w / (*data).iscale) as c_float * (*data).scale,
+        ) as c_int;
+        (*data).window_height = SDL_lroundf_REAL(
+            (h / (*data).iscale) as c_float * (*data).scale,
+        ) as c_int;
+        (*data).pixmap_width = w;
+        (*data).pixmap_height = h;
+        (*data).pixmap = true;
+    }
+    if !(*data).parent.is_null() {
+        windowdata = (*(*data).parent).internal;
+    }
+    valuemask = (CWEventMask | CWColormap) as c_ulong;
+    (*data).event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask
+        | KeyPressMask | KeyReleaseMask | StructureNotifyMask | FocusChangeMask
+        | PointerMotionMask;
+    wnd_attr.event_mask = (*data).event_mask;
+    wnd_attr.colormap = (*data).cmap;
+    if (*data).mode as c_uint == SDL_TOOLKIT_WINDOW_MODE_X11_MENU as c_int as c_uint
+        || (*data).mode as c_uint
+            == SDL_TOOLKIT_WINDOW_MODE_X11_TOOLTIP as c_int as c_uint
+    {
+        valuemask |= (CWOverrideRedirect | CWSaveUnder) as c_ulong;
+        wnd_attr.save_under = True;
+        wnd_attr.override_redirect = True;
+    }
+    root_win = (*(*(display as _XPrivDisplay)).screens.offset((*data).screen as isize))
+        .root;
+    if (*data).mode as c_uint == SDL_TOOLKIT_WINDOW_MODE_X11_CHILD as c_int as c_uint {
+        parent_win = (*windowdata).xwindow;
+    } else {
+        parent_win = root_win;
+    }
+    (*data).window = X11_XCreateWindow
+        .unwrap_or_else(|| abort_process())(
+        display,
+        parent_win,
+        0i32,
+        0i32,
+        (*data).window_width as c_uint,
+        (*data).window_height as c_uint,
+        0u32,
+        (*data).depth,
+        InputOutput as c_uint,
+        (*data).visual,
+        valuemask,
+        &raw mut wnd_attr,
+    );
+    if (*data).window == None_0 as Window {
+        return SDL_SetError_REAL(c"Couldn't create X window".as_ptr());
+    }
+    if !windowdata.is_null()
+        && (*data).mode as c_uint
+            == SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG as c_int as c_uint
+    {
+        let _NET_WM_STATE: Atom = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_STATE".as_ptr(),
+            False,
+        );
+        let mut stateatoms: [Atom; 16] = [0; 16];
+        let mut statecount: usize = 0usize;
+        let fresh0 = statecount;
+        statecount = statecount.wrapping_add(1);
+        stateatoms[fresh0 as usize] = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_STATE_SKIP_TASKBAR".as_ptr(),
+            False,
+        );
+        let fresh1 = statecount;
+        statecount = statecount.wrapping_add(1);
+        stateatoms[fresh1 as usize] = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_STATE_SKIP_PAGER".as_ptr(),
+            False,
+        );
+        let fresh2 = statecount;
+        statecount = statecount.wrapping_add(1);
+        stateatoms[fresh2 as usize] = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_STATE_FOCUSED".as_ptr(),
+            False,
+        );
+        let fresh3 = statecount;
+        statecount = statecount.wrapping_add(1);
+        stateatoms[fresh3 as usize] = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_STATE_MODAL".as_ptr(),
+            False,
+        );
+        X11_XChangeProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).window,
+            _NET_WM_STATE,
+            XA_ATOM,
+            32i32,
+            PropModeReplace,
+            &raw mut stateatoms as *mut Atom as *mut c_uchar,
+            statecount as c_int,
+        );
+    }
+    if !windowdata.is_null()
+        && (*data).mode as c_uint != SDL_TOOLKIT_WINDOW_MODE_X11_CHILD as c_int as c_uint
+    {
+        X11_XSetTransientForHint
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).window,
+            (*windowdata).xwindow,
+        );
+    }
+    if !(*data).tk_parent.is_null() {
+        X11_XSetTransientForHint
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).window,
+            (*(*data).tk_parent).window,
+        );
+    }
+    SDL_X11_SetWindowTitle(display, (*data).window, title);
+    if (*data).mode as c_uint == SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG as c_int as c_uint {
+        _NET_WM_WINDOW_TYPE = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_WINDOW_TYPE".as_ptr(),
+            False,
+        );
+        _NET_WM_WINDOW_TYPE_DIALOG = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_WINDOW_TYPE_DIALOG".as_ptr(),
+            False,
+        );
+        X11_XChangeProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).window,
+            _NET_WM_WINDOW_TYPE,
+            XA_ATOM,
+            32i32,
+            PropModeReplace,
+            &raw mut _NET_WM_WINDOW_TYPE_DIALOG as *mut c_uchar,
+            1i32,
+        );
+    } else if (*data).mode as c_uint
+        == SDL_TOOLKIT_WINDOW_MODE_X11_MENU as c_int as c_uint
+    {
+        _NET_WM_WINDOW_TYPE = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_WINDOW_TYPE".as_ptr(),
+            False,
+        );
+        _NET_WM_WINDOW_TYPE_DROPDOWN_MENU = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_WINDOW_TYPE_DROPDOWN_MENU".as_ptr(),
+            False,
+        );
+        X11_XChangeProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).window,
+            _NET_WM_WINDOW_TYPE,
+            XA_ATOM,
+            32i32,
+            PropModeReplace,
+            &raw mut _NET_WM_WINDOW_TYPE_DROPDOWN_MENU as *mut c_uchar,
+            1i32,
+        );
+    } else if (*data).mode as c_uint
+        == SDL_TOOLKIT_WINDOW_MODE_X11_TOOLTIP as c_int as c_uint
+    {
+        _NET_WM_WINDOW_TYPE = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_WINDOW_TYPE".as_ptr(),
+            False,
+        );
+        _NET_WM_WINDOW_TYPE_TOOLTIP = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"_NET_WM_WINDOW_TYPE_TOOLTIP".as_ptr(),
+            False,
+        );
+        X11_XChangeProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).window,
+            _NET_WM_WINDOW_TYPE,
+            XA_ATOM,
+            32i32,
+            PropModeReplace,
+            &raw mut _NET_WM_WINDOW_TYPE_TOOLTIP as *mut c_uchar,
+            1i32,
+        );
+    }
+    (*data).wm_delete_message = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        display,
+        c"WM_DELETE_WINDOW".as_ptr(),
+        False,
+    );
+    X11_XSetWMProtocols
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*data).window,
+        &raw mut (*data).wm_delete_message,
+        1i32,
+    );
+    (*data).wm_protocols = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        display,
+        c"WM_PROTOCOLS".as_ptr(),
+        False,
+    );
+    if (*data).mode as c_uint == SDL_TOOLKIT_WINDOW_MODE_X11_MENU as c_int as c_uint
+        || (*data).mode as c_uint
+            == SDL_TOOLKIT_WINDOW_MODE_X11_TOOLTIP as c_int as c_uint
+    {
+        x = cx;
+        y = cy;
+    } else if !windowdata.is_null() {
+        let mut attrib: XWindowAttributes = XWindowAttributes {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            border_width: 0,
+            depth: 0,
+            visual: core::ptr::null_mut::<Visual>(),
+            root: 0,
+            class: 0,
+            bit_gravity: 0,
+            win_gravity: 0,
+            backing_store: 0,
+            backing_planes: 0,
+            backing_pixel: 0,
+            save_under: 0,
+            colormap: 0,
+            map_installed: 0,
+            map_state: 0,
+            all_event_masks: 0,
+            your_event_mask: 0,
+            do_not_propagate_mask: 0,
+            override_redirect: 0,
+            screen: core::ptr::null_mut::<Screen>(),
+        };
+        let mut dummy: Window = 0;
+        X11_XGetWindowAttributes
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*windowdata).xwindow,
+            &raw mut attrib,
+        );
+        x = attrib.x + (attrib.width - (*data).window_width) / 2i32;
+        y = attrib.y + (attrib.height - (*data).window_height) / 3i32;
+        X11_XTranslateCoordinates
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*windowdata).xwindow,
+            (*(*(display as _XPrivDisplay)).screens.offset((*data).screen as isize))
+                .root,
+            x,
+            y,
+            &raw mut x,
+            &raw mut y,
+            &raw mut dummy,
+        );
+    } else {
+        let dev: *const SDL_VideoDevice = SDL_GetVideoDevice();
+        if !dev.is_null() && !(*dev).displays.is_null() && (*dev).num_displays > 0i32 {
+            let dpy: *const SDL_VideoDisplay = *(*dev).displays.offset(0i32 as isize);
+            let dpydata: *const SDL_DisplayData = (*dpy).internal;
+            x = (*dpydata).x + ((*(*dpy).current_mode).w - (*data).window_width) / 2i32;
+            y = (*dpydata).y + ((*(*dpy).current_mode).h - (*data).window_height) / 3i32;
+        } else {
+            if SDL_GetHintBoolean_REAL(
+                SDL_HINT_VIDEO_X11_XRANDR.as_ptr(),
+                use_xrandr_by_default,
+            ) as c_int != 0 && (*data).xrandr as c_int != 0
+            {
+                let mut screen_res: *mut XRRScreenResources = core::ptr::null_mut::<
+                    XRRScreenResources,
+                >();
+                let mut crtc_info: *mut XRRCrtcInfo = core::ptr::null_mut::<
+                    XRRCrtcInfo,
+                >();
+                let mut default_out: RROutput = 0;
+                screen_res = X11_XRRGetScreenResourcesCurrent
+                    .unwrap_or_else(|| abort_process())(display, root_win);
+                if screen_res.is_null() {
+                    current_block = 7623141628609745465;
+                } else {
+                    default_out = X11_XRRGetOutputPrimary
+                        .unwrap_or_else(|| abort_process())(display, root_win);
+                    if default_out != None_0 as RROutput {
+                        let mut out_info: *mut XRROutputInfo = X11_XRRGetOutputInfo
+                            .unwrap_or_else(|| abort_process())(
+                            display,
+                            screen_res,
+                            default_out,
+                        );
+                        if (*out_info).connection as c_int != RR_Connected {
+                            X11_XRRFreeOutputInfo
+                                .unwrap_or_else(|| abort_process())(out_info);
+                            current_block = 14182832741433430589;
+                        } else {
+                            if (*out_info).crtc != None_0 as RRCrtc {
+                                crtc_info = X11_XRRGetCrtcInfo
+                                    .unwrap_or_else(|| abort_process())(
+                                    display,
+                                    screen_res,
+                                    (*out_info).crtc,
+                                );
+                            } else if (*out_info).ncrtc > 0i32 {
+                                crtc_info = X11_XRRGetCrtcInfo
+                                    .unwrap_or_else(|| abort_process())(
+                                    display,
+                                    screen_res,
+                                    *(*out_info).crtcs.offset(0i32 as isize),
+                                );
+                            } else {
+                                crtc_info = core::ptr::null_mut::<XRRCrtcInfo>();
+                            }
+                            if !crtc_info.is_null() {
+                                x = (*crtc_info)
+                                    .width
+                                    .wrapping_sub((*data).window_width as c_uint)
+                                    .wrapping_div(2u32) as c_int;
+                                y = (*crtc_info)
+                                    .height
+                                    .wrapping_sub((*data).window_height as c_uint)
+                                    .wrapping_div(3u32) as c_int;
+                                X11_XRRFreeOutputInfo
+                                    .unwrap_or_else(|| abort_process())(out_info);
+                                X11_XRRFreeCrtcInfo
+                                    .unwrap_or_else(|| abort_process())(crtc_info);
+                                X11_XRRFreeScreenResources
+                                    .unwrap_or_else(|| abort_process())(screen_res);
+                                current_block = 4924712157097411511;
+                            } else {
+                                X11_XRRFreeOutputInfo
+                                    .unwrap_or_else(|| abort_process())(out_info);
+                                current_block = 7623141628609745465;
+                            }
+                        }
+                    } else {
+                        current_block = 14182832741433430589;
+                    }
+                    match current_block {
+                        7623141628609745465 => {}
+                        4924712157097411511 => {}
+                        _ => {
+                            if (*screen_res).noutput > 0i32 {
+                                let mut out_info_0: *mut XRROutputInfo = X11_XRRGetOutputInfo
+                                    .unwrap_or_else(|| abort_process())(
+                                    display,
+                                    screen_res,
+                                    *(*screen_res).outputs.offset(0i32 as isize),
+                                );
+                                if out_info_0.is_null() {
+                                    current_block = 8750062111920641422;
+                                } else {
+                                    if (*out_info_0).crtc != None_0 as RRCrtc {
+                                        crtc_info = X11_XRRGetCrtcInfo
+                                            .unwrap_or_else(|| abort_process())(
+                                            display,
+                                            screen_res,
+                                            (*out_info_0).crtc,
+                                        );
+                                    } else if (*out_info_0).ncrtc > 0i32 {
+                                        crtc_info = X11_XRRGetCrtcInfo
+                                            .unwrap_or_else(|| abort_process())(
+                                            display,
+                                            screen_res,
+                                            *(*out_info_0).crtcs.offset(0i32 as isize),
+                                        );
+                                    } else {
+                                        crtc_info = core::ptr::null_mut::<XRRCrtcInfo>();
+                                    }
+                                    if crtc_info.is_null() {
+                                        X11_XRRFreeOutputInfo
+                                            .unwrap_or_else(|| abort_process())(out_info_0);
+                                        current_block = 8750062111920641422;
+                                    } else {
+                                        x = (*crtc_info)
+                                            .width
+                                            .wrapping_sub((*data).window_width as c_uint)
+                                            .wrapping_div(2u32) as c_int;
+                                        y = (*crtc_info)
+                                            .height
+                                            .wrapping_sub((*data).window_height as c_uint)
+                                            .wrapping_div(3u32) as c_int;
+                                        X11_XRRFreeOutputInfo
+                                            .unwrap_or_else(|| abort_process())(out_info_0);
+                                        X11_XRRFreeCrtcInfo
+                                            .unwrap_or_else(|| abort_process())(crtc_info);
+                                        X11_XRRFreeScreenResources
+                                            .unwrap_or_else(|| abort_process())(screen_res);
+                                        current_block = 4924712157097411511;
+                                    }
+                                }
+                            } else {
+                                current_block = 8750062111920641422;
+                            }
+                            match current_block {
+                                4924712157097411511 => {}
+                                _ => {
+                                    if (*screen_res).ncrtc == 0 {
+                                        X11_XRRFreeScreenResources
+                                            .unwrap_or_else(|| abort_process())(screen_res);
+                                        current_block = 7623141628609745465;
+                                    } else {
+                                        crtc_info = X11_XRRGetCrtcInfo
+                                            .unwrap_or_else(|| abort_process())(
+                                            display,
+                                            screen_res,
+                                            *(*screen_res).crtcs.offset(0i32 as isize),
+                                        );
+                                        if !crtc_info.is_null() {
+                                            x = (*crtc_info)
+                                                .width
+                                                .wrapping_sub((*data).window_width as c_uint)
+                                                .wrapping_div(2u32) as c_int;
+                                            y = (*crtc_info)
+                                                .height
+                                                .wrapping_sub((*data).window_height as c_uint)
+                                                .wrapping_div(3u32) as c_int;
+                                            X11_XRRFreeCrtcInfo
+                                                .unwrap_or_else(|| abort_process())(crtc_info);
+                                            X11_XRRFreeScreenResources
+                                                .unwrap_or_else(|| abort_process())(screen_res);
+                                            current_block = 4924712157097411511;
+                                        } else {
+                                            X11_XRRFreeScreenResources
+                                                .unwrap_or_else(|| abort_process())(screen_res);
+                                            current_block = 7623141628609745465;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                current_block = 7623141628609745465;
+            }
+            match current_block {
+                4924712157097411511 => {}
+                _ => {
+                    x = ((*(*(display as _XPrivDisplay))
+                        .screens
+                        .offset((*data).screen as isize))
+                        .width - (*data).window_width) / 2i32;
+                    y = ((*(*(display as _XPrivDisplay))
+                        .screens
+                        .offset((*data).screen as isize))
+                        .height - (*data).window_height) / 3i32;
+                }
+            }
+        }
+    }
+    X11_XMoveWindow
+        .unwrap_or_else(|| abort_process())(display, (*data).window, x, y);
+    (*data).window_x = x;
+    (*data).window_y = y;
+    sizehints = X11_XAllocSizeHints.unwrap_or_else(|| abort_process())();
+    if !sizehints.is_null() {
+        (*sizehints).flags = USPosition | USSize | PMaxSize | PMinSize;
+        (*sizehints).x = x;
+        (*sizehints).y = y;
+        (*sizehints).width = (*data).window_width;
+        (*sizehints).height = (*data).window_height;
+        (*sizehints).max_width = (*data).window_width;
+        (*sizehints).min_width = (*sizehints).max_width;
+        (*sizehints).max_height = (*data).window_height;
+        (*sizehints).min_height = (*sizehints).max_height;
+        X11_XSetWMNormalHints
+            .unwrap_or_else(|| abort_process())(display, (*data).window, sizehints);
+        X11_XFree.unwrap_or_else(|| abort_process())(sizehints as *mut c_void);
+    }
+    X11_XMapRaised.unwrap_or_else(|| abort_process())(display, (*data).window);
+    (*data).drawable = (*data).window as Drawable;
+    if SDL_X11_HAVE_XDBE != 0 && !(*data).pixmap {
+        let mut xdbe_major: c_int = 0;
+        let mut xdbe_minor: c_int = 0;
+        if X11_XdbeQueryExtension
+            .unwrap_or_else(|| abort_process())(
+            display,
+            &raw mut xdbe_major,
+            &raw mut xdbe_minor,
+        ) != 0i32
+        {
+            (*data).xdbe = true;
+            (*data).buf = X11_XdbeAllocateBackBufferName
+                .unwrap_or_else(|| abort_process())(
+                display,
+                (*data).window,
+                XdbeUndefined as XdbeSwapAction,
+            );
+            (*data).drawable = (*data).buf as Drawable;
+        } else {
+            (*data).xdbe = false;
+        }
+    }
+    X11Toolkit_InitWindowPixmap(data);
+    memset(
+        &raw mut ctx_vals as *mut c_void,
+        0i32,
+        core::mem::size_of::<XGCValues>() as usize,
+    );
+    ctx_vals.foreground = (*data)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+        .pixel;
+    ctx_vals.background = (*data)
+        .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+        .pixel;
+    if !(*data).utf8 {
+        gcflags |= GCFont as c_ulong;
+        ctx_vals.font = (*(*data).font_struct).fid;
+    }
+    (*data).ctx = X11_XCreateGC
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        (*data).drawable,
+        gcflags,
+        &raw mut ctx_vals,
+    );
+    if (*data).ctx.is_null() {
+        return SDL_SetError_REAL(c"Couldn't create graphics context".as_ptr());
+    }
+    (*data).close = false;
+    (*data).key_control_enter = core::ptr::null_mut::<SDL_ToolkitControlX11>();
+    (*data).key_control_esc = (*data).key_control_enter;
+    if !(*data).pixmap {
+        (*data).ev_iscale = 1i32 as c_float;
+        (*data).ev_scale = (*data).ev_iscale;
+    } else {
+        (*data).ev_scale = (*data).scale;
+        (*data).ev_iscale = (*data).iscale as c_float;
+    }
+    if (*data).mode as c_uint == SDL_TOOLKIT_WINDOW_MODE_X11_MENU as c_int as c_uint
+        || (*data).mode as c_uint
+            == SDL_TOOLKIT_WINDOW_MODE_X11_TOOLTIP as c_int as c_uint
+    {
+        X11_XGrabPointer
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).window,
+            False,
+            (ButtonPressMask | ButtonReleaseMask | PointerMotionMask) as c_uint,
+            GrabModeAsync,
+            GrabModeAsync,
+            None_0 as Window,
+            None_0 as Cursor,
+            CurrentTime as Time,
+        );
+        X11_XGrabKeyboard
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*data).window,
+            False,
+            GrabModeAsync,
+            GrabModeAsync,
+            CurrentTime as Time,
+        );
+    }
+    return true;
+}
+unsafe extern "C" fn X11Toolkit_DrawWindow(mut *mut SDL_ToolkitWindowX11 data) {
+    let mut rect: SDL_Rect = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+    let mut i: c_int = 0;
+    if SDL_X11_HAVE_XDBE != 0 && (*data).xdbe as c_int != 0 && !(*data).pixmap {
+        X11_XdbeBeginIdiom.unwrap_or_else(|| abort_process())((*data).display);
+    }
+    X11_XSetForeground
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        (*data).ctx,
+        (*data).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].pixel,
+    );
+    if (*data).pixmap {
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*data).drawable,
+            (*data).ctx,
+            0i32,
+            0i32,
+            (*data).pixmap_width as c_uint,
+            (*data).pixmap_height as c_uint,
+        );
+    } else {
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*data).drawable,
+            (*data).ctx,
+            0i32,
+            0i32,
+            (*data).window_width as c_uint,
+            (*data).window_height as c_uint,
+        );
+    }
+    i = 0i32;
+    while (i as usize) < (*data).controls_sz {
+        let mut control: *mut SDL_ToolkitControlX11 = *(*data)
+            .controls
+            .offset(i as isize) as *mut SDL_ToolkitControlX11;
+        if !control.is_null() {
+            if is_some((*control).func_draw) {
+                (*control)
+                    .func_draw
+                    .unwrap_or_else(|| abort_process())(
+                    control as *mut SDL_ToolkitControlX11,
+                );
+            }
+        }
+        i += 1;
+    }
+    if SDL_X11_HAVE_XDBE != 0 && (*data).xdbe as c_int != 0 && !(*data).pixmap {
+        let mut swap_info: XdbeSwapInfo = XdbeSwapInfo {
+            swap_window: 0,
+            swap_action: 0,
+        };
+        swap_info.swap_window = (*data).window;
+        swap_info.swap_action = XdbeUndefined as XdbeSwapAction;
+        X11_XdbeSwapBuffers
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            &raw mut swap_info,
+            1i32,
+        );
+        X11_XdbeEndIdiom.unwrap_or_else(|| abort_process())((*data).display);
+    }
+    if (*data).pixmap {
+        let mut scale_surface: *mut SDL_Surface = core::ptr::null_mut::<SDL_Surface>();
+        rect.y = 0i32;
+        rect.x = rect.y;
+        rect.w = (*data).window_width;
+        rect.h = (*data).window_height;
+        if (*data).shm {
+            if (*data).shm_pixmap != 0 {
+                X11_XFlush.unwrap_or_else(|| abort_process())((*data).display);
+                X11_XSync
+                    .unwrap_or_else(|| abort_process())((*data).display, false_0);
+                scale_surface = SDL_CreateSurfaceFrom_REAL(
+                    (*data).pixmap_width,
+                    (*data).pixmap_height,
+                    X11_GetPixelFormatFromVisualInfo(
+                        (*data).display,
+                        &raw mut (*data).vi,
+                    ),
+                    (*data).shm_info.shmaddr as *mut c_void,
+                    (*data).shm_bytes_per_line,
+                );
+                SDL_BlitSurfaceScaled_REAL(
+                    scale_surface,
+                    core::ptr::null::<SDL_Rect>(),
+                    scale_surface,
+                    &raw mut rect,
+                    SDL_SCALEMODE_LINEAR,
+                );
+                SDL_DestroySurface_REAL(scale_surface);
+                X11_XCopyArea
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).display,
+                    (*data).drawable,
+                    (*data).window as Drawable,
+                    (*data).ctx,
+                    0i32,
+                    0i32,
+                    (*data).window_width as c_uint,
+                    (*data).window_height as c_uint,
+                    0i32,
+                    0i32,
+                );
+            } else {
+                X11_XShmGetImage
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).display,
+                    (*data).drawable,
+                    (*data).image,
+                    0i32,
+                    0i32,
+                    AllPlanes,
+                );
+                scale_surface = SDL_CreateSurfaceFrom_REAL(
+                    (*data).pixmap_width,
+                    (*data).pixmap_height,
+                    X11_GetPixelFormatFromVisualInfo(
+                        (*data).display,
+                        &raw mut (*data).vi,
+                    ),
+                    (*(*data).image).data as *mut c_void,
+                    (*(*data).image).bytes_per_line,
+                );
+                SDL_BlitSurfaceScaled_REAL(
+                    scale_surface,
+                    core::ptr::null::<SDL_Rect>(),
+                    scale_surface,
+                    &raw mut rect,
+                    SDL_SCALEMODE_LINEAR,
+                );
+                X11_XShmPutImage
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).display,
+                    (*data).window as Drawable,
+                    (*data).ctx,
+                    (*data).image,
+                    0i32,
+                    0i32,
+                    0i32,
+                    0i32,
+                    (*data).window_width as c_uint,
+                    (*data).window_height as c_uint,
+                    False,
+                );
+            }
+        } else {
+            let mut image: *mut XImage = X11_XGetImage
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                (*data).drawable,
+                0i32,
+                0i32,
+                (*data).pixmap_width as c_uint,
+                (*data).pixmap_height as c_uint,
+                AllPlanes,
+                ZPixmap,
+            );
+            scale_surface = SDL_CreateSurfaceFrom_REAL(
+                (*data).pixmap_width,
+                (*data).pixmap_height,
+                X11_GetPixelFormatFromVisualInfo((*data).display, &raw mut (*data).vi),
+                (*image).data as *mut c_void,
+                (*image).bytes_per_line,
+            );
+            SDL_BlitSurfaceScaled_REAL(
+                scale_surface,
+                core::ptr::null::<SDL_Rect>(),
+                scale_surface,
+                &raw mut rect,
+                SDL_SCALEMODE_LINEAR,
+            );
+            X11_XPutImage
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                (*data).window as Drawable,
+                (*data).ctx,
+                image,
+                0i32,
+                0i32,
+                0i32,
+                0i32,
+                (*data).window_width as c_uint,
+                (*data).window_height as c_uint,
+            );
+            some((*image).f.destroy_image.unwrap_or_else(|| abort_process()))
+                .unwrap_or_else(|| abort_process())(image as *mut _XImage);
+            SDL_DestroySurface_REAL(scale_surface);
+        }
+    }
+    X11_XFlush.unwrap_or_else(|| abort_process())((*data).display);
+}
+unsafe extern "C" fn X11Toolkit_GetControlMouseIsOn(
+    mut *mut SDL_ToolkitWindowX11 data,
+    c_int x,
+    c_int y,
+) -> *mut SDL_ToolkitControlX11 {
+    let mut i: c_int = 0i32;
+    while (i as usize) < (*data).controls_sz {
+        let mut rect: *mut SDL_Rect = &raw mut (**(*data).controls.offset(i as isize))
+            .rect;
+        if x >= (*rect).x && x <= (*rect).x + (*rect).w && y >= (*rect).y
+            && y <= (*rect).y + (*rect).h
+        {
+            return *(*data).controls.offset(i as isize) as *mut SDL_ToolkitControlX11;
+        }
+        i += 1;
+    }
+    return core::ptr::null_mut::<SDL_ToolkitControlX11>();
+}
+unsafe extern "C" fn X11Toolkit_EventTest(
+    *mut Display display,
+    *mut XEvent event,
+    XPointer arg,
+) -> c_int {
+    let data: *mut SDL_ToolkitWindowX11 = arg as *mut SDL_ToolkitWindowX11;
+    if (*event).xany.display != (*data).display {
+        return False;
+    }
+    if (*event).xany.window == (*data).window {
+        return True;
+    }
+    return False;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_ProcessWindowEvents(
+    mut *mut SDL_ToolkitWindowX11 data,
+    mut *mut XEvent e,
+) {
+    if (*e).r#type != Expose
+        && X11_XFilterEvent.unwrap_or_else(|| abort_process())(e, None_0 as Window)
+            != 0
+    {
+        return;
+    }
+    (*data).draw = false;
+    (*data).e = e;
+    match (*e).r#type {
+        Expose => {
+            (*data).draw = true;
+        }
+        ClientMessage => {
+            if (*e).xclient.message_type == (*data).wm_protocols
+                && (*e).xclient.format == 32i32
+                && (*e).xclient.data.l[0i32 as usize] as Atom
+                    == (*data).wm_delete_message
+            {
+                (*data).close = true;
+            }
+        }
+        FocusIn => {
+            (*data).has_focus = true;
+        }
+        FocusOut => {
+            (*data).has_focus = false;
+            if !(*data).fiddled_control.is_null() {
+                (*(*data).fiddled_control).selected = false;
+            }
+            (*data).fiddled_control = core::ptr::null_mut::<SDL_ToolkitControlX11>();
+            (*data).ev_i = 0i32;
+            while ((*data).ev_i as usize) < (*data).controls_sz {
+                (**(*data).controls.offset((*data).ev_i as isize)).state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
+                (*data).ev_i += 1;
+            }
+        }
+        MotionNotify => {
+            if (*data).has_focus {
+                (*data).previous_control = (*data).fiddled_control;
+                (*data).fiddled_control = X11Toolkit_GetControlMouseIsOn(
+                    data,
+                    SDL_lroundf_REAL(
+                        (*e).xbutton.x as c_float / (*data).ev_scale * (*data).ev_iscale,
+                    ) as c_int,
+                    SDL_lroundf_REAL(
+                        (*e).xbutton.y as c_float / (*data).ev_scale * (*data).ev_iscale,
+                    ) as c_int,
+                ) as *mut SDL_ToolkitControlX11;
+                if !(*data).previous_control.is_null() {
+                    (*(*data).previous_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
+                    if is_some((*(*data).previous_control).func_on_state_change) {
+                        (*(*data).previous_control)
+                            .func_on_state_change
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).previous_control,
+                        );
+                    }
+                    (*data).draw = true;
+                }
+                if !(*data).fiddled_control.is_null() {
+                    if (*(*data).fiddled_control).dynamic {
+                        (*(*data).fiddled_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_HOVER;
+                        if is_some((*(*data).fiddled_control).func_on_state_change) {
+                            (*(*data).fiddled_control)
+                                .func_on_state_change
+                                .unwrap_or_else(|| abort_process())(
+                                (*data).fiddled_control,
+                            );
+                        }
+                        (*data).draw = true;
+                    } else {
+                        (*data).fiddled_control = core::ptr::null_mut::<
+                            SDL_ToolkitControlX11,
+                        >();
+                    }
+                }
+            }
+        }
+        ButtonPress => {
+            (*data).previous_control = (*data).fiddled_control;
+            if !(*data).previous_control.is_null() {
+                (*(*data).previous_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
+                if is_some((*(*data).previous_control).func_on_state_change) {
+                    (*(*data).previous_control)
+                        .func_on_state_change
+                        .unwrap_or_else(|| abort_process())(
+                        (*data).previous_control,
+                    );
+                }
+                (*data).draw = true;
+            }
+            if (*e).xbutton.button == Button1 as c_uint {
+                (*data).fiddled_control = X11Toolkit_GetControlMouseIsOn(
+                    data,
+                    SDL_lroundf_REAL(
+                        (*e).xbutton.x as c_float / (*data).ev_scale * (*data).ev_iscale,
+                    ) as c_int,
+                    SDL_lroundf_REAL(
+                        (*e).xbutton.y as c_float / (*data).ev_scale * (*data).ev_iscale,
+                    ) as c_int,
+                ) as *mut SDL_ToolkitControlX11;
+                if !(*data).fiddled_control.is_null() {
+                    (*(*data).fiddled_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED_HELD;
+                    if is_some((*(*data).fiddled_control).func_on_state_change) {
+                        (*(*data).fiddled_control)
+                            .func_on_state_change
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).fiddled_control,
+                        );
+                    }
+                    (*data).draw = true;
+                }
+            }
+        }
+        ButtonRelease => {
+            if (*data).mode as c_uint
+                == SDL_TOOLKIT_WINDOW_MODE_X11_MENU as c_int as c_uint
+                || (*data).mode as c_uint
+                    == SDL_TOOLKIT_WINDOW_MODE_X11_TOOLTIP as c_int as c_uint
+            {
+                let mut cx: c_int = 0;
+                let mut cy: c_int = 0;
+                cx = (*e).xbutton.x;
+                cy = (*e).xbutton.y;
+                if cy < 0i32 || cx < 0i32 {
+                    (*data).close = true;
+                }
+                if cy > (*data).window_height || cx > (*data).window_width {
+                    (*data).close = true;
+                }
+            }
+            if (*e).xbutton.button == Button1 as c_uint
+                && !(*data).fiddled_control.is_null()
+            {
+                let mut control: *mut SDL_ToolkitControlX11 = X11Toolkit_GetControlMouseIsOn(
+                    data,
+                    SDL_lroundf_REAL(
+                        (*e).xbutton.x as c_float / (*data).ev_scale * (*data).ev_iscale,
+                    ) as c_int,
+                    SDL_lroundf_REAL(
+                        (*e).xbutton.y as c_float / (*data).ev_scale * (*data).ev_iscale,
+                    ) as c_int,
+                );
+                if (*data).fiddled_control == control {
+                    (*(*data).fiddled_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED;
+                    if is_some((*(*data).fiddled_control).func_on_state_change) {
+                        (*(*data).fiddled_control)
+                            .func_on_state_change
+                            .unwrap_or_else(|| abort_process())(
+                            (*data).fiddled_control,
+                        );
+                    }
+                    (*(*data).fiddled_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
+                    (*data).draw = true;
+                }
+            }
+        }
+        KeyPress => {
+            (*data).last_key_pressed = X11_XLookupKeysym
+                .unwrap_or_else(|| abort_process())(&raw mut (*e).xkey, 0i32);
+            if (*data).last_key_pressed == XK_Escape as KeySym {
+                (*data).ev_i = 0i32;
+                while ((*data).ev_i as usize) < (*data).controls_sz {
+                    if (**(*data).controls.offset((*data).ev_i as isize)).is_default_esc
+                    {
+                        (**(*data).controls.offset((*data).ev_i as isize)).state = SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED;
+                        (*data).draw = true;
+                        (*data).key_control_esc = *(*data)
+                            .controls
+                            .offset((*data).ev_i as isize);
+                    }
+                    (*data).ev_i += 1;
+                }
+            } else if (*data).last_key_pressed == XK_Return as KeySym
+                || (*data).last_key_pressed == XK_KP_Enter as KeySym
+            {
+                (*data).ev_i = 0i32;
+                while ((*data).ev_i as usize) < (*data).controls_sz {
+                    if (**(*data).controls.offset((*data).ev_i as isize)).selected {
+                        (**(*data).controls.offset((*data).ev_i as isize)).state = SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED;
+                        (*data).draw = true;
+                        (*data).key_control_enter = *(*data)
+                            .controls
+                            .offset((*data).ev_i as isize);
+                    }
+                    (*data).ev_i += 1;
+                }
+            }
+        }
+        KeyRelease => {
+            let key: KeySym = X11_XLookupKeysym
+                .unwrap_or_else(|| abort_process())(&raw mut (*e).xkey, 0i32);
+            if !(key != (*data).last_key_pressed) {
+                if key == XK_Escape as KeySym {
+                    if !(*data).key_control_esc.is_null() {
+                        if is_some((*(*data).key_control_esc).func_on_state_change) {
+                            (*(*data).key_control_esc)
+                                .func_on_state_change
+                                .unwrap_or_else(|| abort_process())(
+                                (*data).key_control_esc,
+                            );
+                        }
+                    }
+                } else if key == XK_Return as KeySym || key == XK_KP_Enter as KeySym {
+                    if !(*data).key_control_enter.is_null() {
+                        if is_some((*(*data).key_control_enter).func_on_state_change) {
+                            (*(*data).key_control_enter)
+                                .func_on_state_change
+                                .unwrap_or_else(|| abort_process())(
+                                (*data).key_control_enter,
+                            );
+                        }
+                    }
+                } else if key == XK_Tab as KeySym || key == XK_Left as KeySym
+                    || key == XK_Right as KeySym
+                {
+                    if !(*data).focused_control.is_null() {
+                        (*(*data).focused_control).selected = false;
+                    }
+                    (*data).draw = true;
+                    (*data).ev_i = 0i32;
+                    while ((*data).ev_i as usize) < (*data).dyn_controls_sz {
+                        if *(*data).dyn_controls.offset((*data).ev_i as isize)
+                            == (*data).focused_control
+                        {
+                            let mut next_index: c_int = 0;
+                            if key == XK_Left as KeySym {
+                                next_index = (*data).ev_i - 1i32;
+                            } else {
+                                next_index = (*data).ev_i + 1i32;
+                            }
+                            if next_index as usize >= (*data).dyn_controls_sz
+                                || next_index < 0i32
+                            {
+                                if key == XK_Right as KeySym || key == XK_Left as KeySym {
+                                    next_index = (*data).ev_i;
+                                } else {
+                                    next_index = 0i32;
+                                }
+                            }
+                            (*data).focused_control = *(*data)
+                                .dyn_controls
+                                .offset(next_index as isize) as *mut SDL_ToolkitControlX11;
+                            (*(*data).focused_control).selected = true;
+                            break;
+                        } else {
+                            (*data).ev_i += 1;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if (*data).draw {
+        X11Toolkit_DrawWindow(data);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_DoWindowEventLoop(*mut SDL_ToolkitWindowX11 data) {
+    while !(*data).close {
+        let mut e: XEvent = _XEvent { r#type: 0 };
+        X11_XPeekEvent
+            .unwrap_or_else(|| abort_process())((*data).display, &raw mut e);
+        if !(*data).xsettings.is_null() {
+            xsettings_client_process_event((*data).xsettings, &raw mut e);
+        }
+        X11_XIfEvent
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            &raw mut e,
+            some(
+                X11Toolkit_EventTest
+                    as unsafe extern "C" fn(*mut Display, *mut XEvent, XPointer) -> c_int,
+            ),
+            data as XPointer,
+        );
+        X11Toolkit_ProcessWindowEvents(data, &raw mut e);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_ResizeWindow(
+    mut *mut SDL_ToolkitWindowX11 data,
+    c_int w,
+    c_int h,
+) {
+    if !(*data).pixmap {
+        (*data).window_width = w;
+        (*data).window_height = h;
+    } else {
+        (*data).window_width = SDL_lroundf_REAL(
+            (w / (*data).iscale) as c_float * (*data).scale,
+        ) as c_int;
+        (*data).window_height = SDL_lroundf_REAL(
+            (h / (*data).iscale) as c_float * (*data).scale,
+        ) as c_int;
+        (*data).pixmap_width = w;
+        (*data).pixmap_height = h;
+        X11_XFreePixmap
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*data).drawable as Pixmap,
+        );
+        X11Toolkit_InitWindowPixmap(data);
+    }
+    X11_XResizeWindow
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        (*data).window,
+        (*data).window_width as c_uint,
+        (*data).window_height as c_uint,
+    );
+}
+unsafe extern "C" fn X11Toolkit_DestroyIconControl(*mut SDL_ToolkitControlX11 control) {
+    let mut icon_control: *mut SDL_ToolkitIconControlX11 = control
+        as *mut SDL_ToolkitIconControlX11;
+    X11_XFreeFont
+        .unwrap_or_else(|| abort_process())(
+        (*(*control).window).display,
+        (*icon_control).icon_char_font,
+    );
+    SDL_free_REAL(control as *mut c_void);
+}
+unsafe extern "C" fn X11Toolkit_DrawIconControl(
+    mut *mut SDL_ToolkitControlX11 control,
+) {
+    let mut icon_control: *mut SDL_ToolkitIconControlX11 = control
+        as *mut SDL_ToolkitIconControlX11;
+    (*control).rect.w -= 2i32 * (*(*control).window).iscale;
+    (*control).rect.h -= 2i32 * (*(*control).window).iscale;
+    X11_XSetForeground
+        .unwrap_or_else(|| abort_process())(
+        (*(*control).window).display,
+        (*(*control).window).ctx,
+        (*icon_control).xcolor_bg_shadow.pixel,
+    );
+    X11_XFillArc
+        .unwrap_or_else(|| abort_process())(
+        (*(*control).window).display,
+        (*(*control).window).drawable,
+        (*(*control).window).ctx,
+        (*control).rect.x + 2i32 * (*(*control).window).iscale,
+        (*control).rect.y + 2i32 * (*(*control).window).iscale,
+        (*control).rect.w as c_uint,
+        (*control).rect.h as c_uint,
+        0i32,
+        360i32 * 64i32,
+    );
+    match (*icon_control).flags
+        & (SDL_MESSAGEBOX_ERROR as SDL_MessageBoxFlags
+            | SDL_MESSAGEBOX_WARNING as SDL_MessageBoxFlags
+            | SDL_MESSAGEBOX_INFORMATION as SDL_MessageBoxFlags)
+    {
+        SDL_MESSAGEBOX_ERROR => {
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_red_darker.pixel,
+            );
+            X11_XFillArc
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).drawable,
+                (*(*control).window).ctx,
+                (*control).rect.x,
+                (*control).rect.y,
+                (*control).rect.w as c_uint,
+                (*control).rect.h as c_uint,
+                0i32,
+                360i32 * 64i32,
+            );
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_red.pixel,
+            );
+            X11_XFillArc
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).drawable,
+                (*(*control).window).ctx,
+                (*control).rect.x + 1i32 * (*(*control).window).iscale,
+                (*control).rect.y + 1i32 * (*(*control).window).iscale,
+                ((*control).rect.w - 2i32 * (*(*control).window).iscale) as c_uint,
+                ((*control).rect.h - 2i32 * (*(*control).window).iscale) as c_uint,
+                0i32,
+                360i32 * 64i32,
+            );
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_white.pixel,
+            );
+        }
+        SDL_MESSAGEBOX_WARNING => {
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_black.pixel,
+            );
+            X11_XFillArc
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).drawable,
+                (*(*control).window).ctx,
+                (*control).rect.x,
+                (*control).rect.y,
+                (*control).rect.w as c_uint,
+                (*control).rect.h as c_uint,
+                0i32,
+                360i32 * 64i32,
+            );
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_yellow.pixel,
+            );
+            X11_XFillArc
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).drawable,
+                (*(*control).window).ctx,
+                (*control).rect.x + 1i32 * (*(*control).window).iscale,
+                (*control).rect.y + 1i32 * (*(*control).window).iscale,
+                ((*control).rect.w - 2i32 * (*(*control).window).iscale) as c_uint,
+                ((*control).rect.h - 2i32 * (*(*control).window).iscale) as c_uint,
+                0i32,
+                360i32 * 64i32,
+            );
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_black.pixel,
+            );
+        }
+        SDL_MESSAGEBOX_INFORMATION => {
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_white.pixel,
+            );
+            X11_XFillArc
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).drawable,
+                (*(*control).window).ctx,
+                (*control).rect.x,
+                (*control).rect.y,
+                (*control).rect.w as c_uint,
+                (*control).rect.h as c_uint,
+                0i32,
+                360i32 * 64i32,
+            );
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_blue.pixel,
+            );
+            X11_XFillArc
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).drawable,
+                (*(*control).window).ctx,
+                (*control).rect.x + 1i32 * (*(*control).window).iscale,
+                (*control).rect.y + 1i32 * (*(*control).window).iscale,
+                ((*control).rect.w - 2i32 * (*(*control).window).iscale) as c_uint,
+                ((*control).rect.h - 2i32 * (*(*control).window).iscale) as c_uint,
+                0i32,
+                360i32 * 64i32,
+            );
+            X11_XSetForeground
+                .unwrap_or_else(|| abort_process())(
+                (*(*control).window).display,
+                (*(*control).window).ctx,
+                (*icon_control).xcolor_white.pixel,
+            );
+        }
+        _ => {}
+    }
+    X11_XSetFont
+        .unwrap_or_else(|| abort_process())(
+        (*(*control).window).display,
+        (*(*control).window).ctx,
+        (*(*icon_control).icon_char_font).fid,
+    );
+    X11_XDrawString
+        .unwrap_or_else(|| abort_process())(
+        (*(*control).window).display,
+        (*(*control).window).drawable,
+        (*(*control).window).ctx,
+        (*control).rect.x + (*icon_control).icon_char_x,
+        (*control).rect.y + (*icon_control).icon_char_y,
+        &raw mut (*icon_control).icon_char,
+        1i32,
+    );
+    if !(*(*control).window).utf8 {
+        X11_XSetFont
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*(*control).window).font_struct).fid,
+        );
+    }
+    (*control).rect.w += 2i32 * (*(*control).window).iscale;
+    (*control).rect.h += 2i32 * (*(*control).window).iscale;
+}
+unsafe extern "C" fn X11Toolkit_CalculateIconControl(
+    mut *mut SDL_ToolkitControlX11 base_control,
+) {
+    let mut control: *mut SDL_ToolkitIconControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitIconControlX11,
+    >();
+    let mut icon_char_w: c_int = 0;
+    let mut icon_wh: c_int = 0;
+    control = base_control as *mut SDL_ToolkitIconControlX11;
+    X11Toolkit_GetTextWidthHeightForFont(
+        (*control).icon_char_font,
+        &raw mut (*control).icon_char,
+        1i32,
+        &raw mut icon_char_w,
+        &raw mut (*control).icon_char_h,
+        &raw mut (*control).icon_char_a,
+        core::ptr::null_mut::<c_int>(),
+    );
+    (*base_control).rect.w = icon_char_w;
+    (*base_control).rect.h = (*control).icon_char_h;
+    icon_wh = (if icon_char_w > (*control).icon_char_h {
+        icon_char_w
+    } else {
+        (*control).icon_char_h
+    }) + SDL_TOOLKIT_X11_ELEMENT_PADDING * 2i32 * (*(*base_control).window).iscale;
+    (*base_control).rect.w = icon_wh;
+    (*base_control).rect.h = icon_wh;
+    (*base_control).rect.y = 0i32;
+    (*base_control).rect.x = 0i32;
+    (*control).icon_char_y = (*control).icon_char_a
+        + ((*base_control).rect.h - (*control).icon_char_h) / 2i32;
+    (*control).icon_char_x = ((*base_control).rect.w - icon_char_w) / 2i32;
+    (*base_control).rect.w += 2i32 * (*(*base_control).window).iscale;
+    (*base_control).rect.h += 2i32 * (*(*base_control).window).iscale;
+}
+unsafe extern "C" fn X11Toolkit_OnIconControlScaleChange(
+    *mut SDL_ToolkitControlX11 base_control,
+) {
+    let mut control: *mut SDL_ToolkitIconControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitIconControlX11,
+    >();
+    let mut font: *mut c_char = core::ptr::null_mut::<c_char>();
+    control = base_control as *mut SDL_ToolkitIconControlX11;
+    X11_XFreeFont
+        .unwrap_or_else(|| abort_process())(
+        (*(*base_control).window).display,
+        (*control).icon_char_font,
+    );
+    SDL_asprintf_REAL(
+        &raw mut font,
+        g_IconFont,
+        G_ICONFONT_SIZE * (*(*base_control).window).iscale,
+    );
+    (*control).icon_char_font = X11_XLoadQueryFont
+        .unwrap_or_else(|| abort_process())((*(*base_control).window).display, font);
+    SDL_free_REAL(font as *mut c_void);
+    if (*control).icon_char_font.is_null() {
+        SDL_asprintf_REAL(
+            &raw mut font,
+            &raw const g_ToolkitFontLatin1 as *const c_char,
+            G_TOOLKITFONT_SIZE * (*(*base_control).window).iscale,
+        );
+        (*control).icon_char_font = X11_XLoadQueryFont
+            .unwrap_or_else(|| abort_process())(
+            (*(*base_control).window).display,
+            font,
+        );
+        SDL_free_REAL(font as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_CreateIconControl(
+    mut *mut SDL_ToolkitWindowX11 window,
+    mut SDL_MessageBoxFlags flags,
+) -> *mut SDL_ToolkitControlX11 {
+    let mut control: *mut SDL_ToolkitIconControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitIconControlX11,
+    >();
+    let mut base_control: *mut SDL_ToolkitControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitControlX11,
+    >();
+    let mut font: *mut c_char = core::ptr::null_mut::<c_char>();
+    control = SDL_malloc_REAL(core::mem::size_of::<SDL_ToolkitIconControlX11>() as usize)
+        as *mut SDL_ToolkitIconControlX11;
+    base_control = control as *mut SDL_ToolkitControlX11;
+    if control.is_null() {
+        SDL_SetError_REAL(c"Unable to allocate icon control structure".as_ptr());
+        return core::ptr::null_mut::<SDL_ToolkitControlX11>();
+    }
+    (*base_control).window = window;
+    (*base_control).func_draw = some(
+        X11Toolkit_DrawIconControl as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_free = some(
+        X11Toolkit_DestroyIconControl as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_on_state_change = none();
+    (*base_control).func_calc_size = some(
+        X11Toolkit_CalculateIconControl
+            as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_on_scale_change = some(
+        X11Toolkit_OnIconControlScaleChange
+            as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
+    (*base_control).selected = false;
+    (*base_control).dynamic = false;
+    (*base_control).is_default_enter = false;
+    (*base_control).is_default_esc = false;
+    (*control).flags = flags;
+    SDL_asprintf_REAL(&raw mut font, g_IconFont, G_ICONFONT_SIZE * (*window).iscale);
+    (*control).icon_char_font = X11_XLoadQueryFont
+        .unwrap_or_else(|| abort_process())((*window).display, font);
+    SDL_free_REAL(font as *mut c_void);
+    if (*control).icon_char_font.is_null() {
+        SDL_asprintf_REAL(
+            &raw mut font,
+            &raw const g_ToolkitFontLatin1 as *const c_char,
+            G_TOOLKITFONT_SIZE * (*window).iscale,
+        );
+        (*control).icon_char_font = X11_XLoadQueryFont
+            .unwrap_or_else(|| abort_process())((*window).display, font);
+        SDL_free_REAL(font as *mut c_void);
+        if (*control).icon_char_font.is_null() {
+            SDL_free_REAL(control as *mut c_void);
+            return core::ptr::null_mut::<SDL_ToolkitControlX11>();
+        }
+    }
+    match flags
+        & (SDL_MESSAGEBOX_ERROR as SDL_MessageBoxFlags
+            | SDL_MESSAGEBOX_WARNING as SDL_MessageBoxFlags
+            | SDL_MESSAGEBOX_INFORMATION as SDL_MessageBoxFlags)
+    {
+        SDL_MESSAGEBOX_ERROR => {
+            (*control).icon_char = 'X' as i32 as c_char;
+            (*control).xcolor_white.flags = (DoRed | DoGreen | DoBlue) as c_char;
+            (*control).xcolor_white.red = 65535u16;
+            (*control).xcolor_white.green = 65535u16;
+            (*control).xcolor_white.blue = 65535u16;
+            (*control).xcolor_red.flags = (DoRed | DoGreen | DoBlue) as c_char;
+            (*control).xcolor_red.red = 65535u16;
+            (*control).xcolor_red.green = 0u16;
+            (*control).xcolor_red.blue = 0u16;
+            (*control).xcolor_red_darker.flags = (DoRed | DoGreen | DoBlue) as c_char;
+            (*control).xcolor_red_darker.red = 40535u16;
+            (*control).xcolor_red_darker.green = 0u16;
+            (*control).xcolor_red_darker.blue = 0u16;
+            X11_XAllocColor
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).cmap,
+                &raw mut (*control).xcolor_white,
+            );
+            X11_XAllocColor
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).cmap,
+                &raw mut (*control).xcolor_red,
+            );
+            X11_XAllocColor
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).cmap,
+                &raw mut (*control).xcolor_red_darker,
+            );
+        }
+        SDL_MESSAGEBOX_WARNING => {
+            (*control).icon_char = '!' as i32 as c_char;
+            (*control).xcolor_black.flags = (DoRed | DoGreen | DoBlue) as c_char;
+            (*control).xcolor_black.red = 0u16;
+            (*control).xcolor_black.green = 0u16;
+            (*control).xcolor_black.blue = 0u16;
+            (*control).xcolor_yellow.flags = (DoRed | DoGreen | DoBlue) as c_char;
+            (*control).xcolor_yellow.red = 65535u16;
+            (*control).xcolor_yellow.green = 65535u16;
+            (*control).xcolor_yellow.blue = 0u16;
+            X11_XAllocColor
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).cmap,
+                &raw mut (*control).xcolor_black,
+            );
+            X11_XAllocColor
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).cmap,
+                &raw mut (*control).xcolor_yellow,
+            );
+        }
+        SDL_MESSAGEBOX_INFORMATION => {
+            (*control).icon_char = 'i' as i32 as c_char;
+            (*control).xcolor_white.flags = (DoRed | DoGreen | DoBlue) as c_char;
+            (*control).xcolor_white.red = 65535u16;
+            (*control).xcolor_white.green = 65535u16;
+            (*control).xcolor_white.blue = 65535u16;
+            (*control).xcolor_blue.flags = (DoRed | DoGreen | DoBlue) as c_char;
+            (*control).xcolor_blue.red = 0u16;
+            (*control).xcolor_blue.green = 0u16;
+            (*control).xcolor_blue.blue = 65535u16;
+            X11_XAllocColor
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).cmap,
+                &raw mut (*control).xcolor_white,
+            );
+            X11_XAllocColor
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*window).cmap,
+                &raw mut (*control).xcolor_blue,
+            );
+        }
+        _ => {
+            X11_XFreeFont
+                .unwrap_or_else(|| abort_process())(
+                (*window).display,
+                (*control).icon_char_font,
+            );
+            SDL_free_REAL(control as *mut c_void);
+            return core::ptr::null_mut::<SDL_ToolkitControlX11>();
+        }
+    }
+    (*control).xcolor_bg_shadow.flags = (DoRed | DoGreen | DoBlue) as c_char;
+    if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].red as c_int
+        > 32896i32
+    {
+        (*control).xcolor_bg_shadow.red = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .red as c_int - 12500i32) < 0i32
+        {
+            0i32
+        } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].red
+            as c_int - 12500i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].red
+                as c_int - 12500i32
+        }) as c_ushort;
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].red
+        as c_int == 0i32
+    {
+        (*control).xcolor_bg_shadow.red = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .red as c_int + 9000i32) < 0i32
+        {
+            0i32
+        } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].red
+            as c_int + 9000i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].red
+                as c_int + 9000i32
+        }) as c_ushort;
+    } else {
+        (*control).xcolor_bg_shadow.red = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .red as c_int - 3000i32) < 0i32
+        {
+            0i32
+        } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].red
+            as c_int - 3000i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].red
+                as c_int - 3000i32
+        }) as c_ushort;
+    }
+    if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].green as c_int
+        > 32896i32
+    {
+        (*control).xcolor_bg_shadow.green = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .green as c_int - 12500i32) < 0i32
+        {
+            0i32
+        } else if (*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .green as c_int - 12500i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].green
+                as c_int - 12500i32
+        }) as c_ushort;
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].green
+        as c_int == 0i32
+    {
+        (*control).xcolor_bg_shadow.green = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .green as c_int + 9000i32) < 0i32
+        {
+            0i32
+        } else if (*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .green as c_int + 9000i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].green
+                as c_int + 9000i32
+        }) as c_ushort;
+    } else {
+        (*control).xcolor_bg_shadow.green = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .green as c_int - 3000i32) < 0i32
+        {
+            0i32
+        } else if (*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .green as c_int - 3000i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].green
+                as c_int - 3000i32
+        }) as c_ushort;
+    }
+    if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].blue as c_int
+        > 32896i32
+    {
+        (*control).xcolor_bg_shadow.blue = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .blue as c_int - 12500i32) < 0i32
+        {
+            0i32
+        } else if (*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .blue as c_int - 12500i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].blue
+                as c_int - 12500i32
+        }) as c_ushort;
+    } else if (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].blue
+        as c_int == 0i32
+    {
+        (*control).xcolor_bg_shadow.blue = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .blue as c_int + 9000i32) < 0i32
+        {
+            0i32
+        } else if (*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .blue as c_int + 9000i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].blue
+                as c_int + 9000i32
+        }) as c_ushort;
+    } else {
+        (*control).xcolor_bg_shadow.blue = (if ((*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .blue as c_int - 3000i32) < 0i32
+        {
+            0i32
+        } else if (*window)
+            .xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize]
+            .blue as c_int - 3000i32 > 65535i32
+        {
+            65535i32
+        } else {
+            (*window).xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND as c_int as usize].blue
+                as c_int - 3000i32
+        }) as c_ushort;
+    }
+    X11_XAllocColor
+        .unwrap_or_else(|| abort_process())(
+        (*window).display,
+        (*window).cmap,
+        &raw mut (*control).xcolor_bg_shadow,
+    );
+    X11Toolkit_CalculateIconControl(base_control);
+    X11Toolkit_AddControlToWindow(window, base_control);
+    return base_control;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_NotifyControlOfSizeChange(
+    *mut SDL_ToolkitControlX11 control,
+) -> bool {
+    if is_some((*control).func_calc_size) {
+        (*control)
+            .func_calc_size
+            .unwrap_or_else(|| abort_process())(
+            control as *mut SDL_ToolkitControlX11,
+        );
+        return true;
+    } else {
+        return false
+    };
+}
+unsafe extern "C" fn X11Toolkit_CalculateButtonControl(
+    mut *mut SDL_ToolkitControlX11 control,
+) {
+    let mut button_control: *mut SDL_ToolkitButtonControlX11 = control
+        as *mut SDL_ToolkitButtonControlX11;
+    X11Toolkit_GetTextElementsRect(
+        (*button_control).text,
+        &raw mut (*button_control).text_rect,
+    );
+    if (*control).do_size {
+        (*control).rect.w = SDL_TOOLKIT_X11_ELEMENT_PADDING_3 * 2i32
+            * (*(*control).window).iscale + (*button_control).text_rect.w;
+        (*control).rect.h = SDL_TOOLKIT_X11_ELEMENT_PADDING_3 * 2i32
+            * (*(*control).window).iscale + (*button_control).text_rect.h;
+    }
+    (*button_control).text_rect.x = ((*control).rect.w - (*button_control).text_rect.w)
+        / 2i32;
+    (*button_control).text_rect.y = ((*control).rect.h - (*button_control).text_rect.h)
+        / 2i32;
+}
+unsafe extern "C" fn X11Toolkit_DrawButtonControl(*mut SDL_ToolkitControlX11 control) {
+    let mut button_control: *mut SDL_ToolkitButtonControlX11 = control
+        as *mut SDL_ToolkitButtonControlX11;
+    X11_XSetForeground
+        .unwrap_or_else(|| abort_process())(
+        (*(*control).window).display,
+        (*(*control).window).ctx,
+        (*(*control).window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].pixel,
+    );
+    if (*control).state as c_uint
+        == SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED as c_int as c_uint
+        || (*control).state as c_uint
+            == SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED_HELD as c_int as c_uint
+    {
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_d.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x,
+            (*control).rect.y,
+            (*control).rect.w as c_uint,
+            (*control).rect.h as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_l2.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x,
+            (*control).rect.y,
+            ((*control).rect.w - 1i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 1i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_l1.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 1i32 * (*(*control).window).iscale,
+            (*control).rect.y + 1i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 3i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 2i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window)
+                .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+                .pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 1i32 * (*(*control).window).iscale,
+            (*control).rect.y + 1i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 3i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 3i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_pressed.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 2i32 * (*(*control).window).iscale,
+            (*control).rect.y + 2i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 4i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 4i32 * (*(*control).window).iscale) as c_uint,
+        );
+    } else if (*control).selected {
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_d.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x,
+            (*control).rect.y,
+            (*control).rect.w as c_uint,
+            (*control).rect.h as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_l2.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 1i32 * (*(*control).window).iscale,
+            (*control).rect.y + 1i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 3i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 3i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window)
+                .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+                .pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 2i32 * (*(*control).window).iscale,
+            (*control).rect.y + 2i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 4i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 4i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_l1.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 2i32 * (*(*control).window).iscale,
+            (*control).rect.y + 2i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 5i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 5i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            if (*control).state as c_uint
+                == SDL_TOOLKIT_CONTROL_STATE_X11_HOVER as c_int as c_uint
+            {
+                (*(*control).window)
+                    .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_SELECTED as c_int as usize]
+                    .pixel
+            } else {
+                (*(*control).window)
+                    .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize]
+                    .pixel
+            },
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 3i32 * (*(*control).window).iscale,
+            (*control).rect.y + 3i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 6i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 6i32 * (*(*control).window).iscale) as c_uint,
+        );
+    } else {
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_d.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x,
+            (*control).rect.y,
+            (*control).rect.w as c_uint,
+            (*control).rect.h as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_l2.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x,
+            (*control).rect.y,
+            ((*control).rect.w - 1i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 1i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window)
+                .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BORDER as c_int as usize]
+                .pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 1i32 * (*(*control).window).iscale,
+            (*control).rect.y + 1i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 2i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 2i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            (*(*control).window).xcolor_bevel_l1.pixel,
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 1i32 * (*(*control).window).iscale,
+            (*control).rect.y + 1i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 3i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 3i32 * (*(*control).window).iscale) as c_uint,
+        );
+        X11_XSetForeground
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).ctx,
+            if (*control).state as c_uint
+                == SDL_TOOLKIT_CONTROL_STATE_X11_HOVER as c_int as c_uint
+            {
+                (*(*control).window)
+                    .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_SELECTED as c_int as usize]
+                    .pixel
+            } else {
+                (*(*control).window)
+                    .xcolor[SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND as c_int as usize]
+                    .pixel
+            },
+        );
+        X11_XFillRectangle
+            .unwrap_or_else(|| abort_process())(
+            (*(*control).window).display,
+            (*(*control).window).drawable,
+            (*(*control).window).ctx,
+            (*control).rect.x + 2i32 * (*(*control).window).iscale,
+            (*control).rect.y + 2i32 * (*(*control).window).iscale,
+            ((*control).rect.w - 4i32 * (*(*control).window).iscale) as c_uint,
+            ((*control).rect.h - 4i32 * (*(*control).window).iscale) as c_uint,
+        );
+    }
+    X11_XSetForeground
+        .unwrap_or_else(|| abort_process())(
+        (*(*control).window).display,
+        (*(*control).window).ctx,
+        (*(*control).window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].pixel,
+    );
+    X11Toolkit_DrawTextElements(
+        (*control).window,
+        (*button_control).text,
+        (*control).rect.x + (*button_control).text_rect.x,
+        (*control).rect.y + (*button_control).text_rect.y,
+    );
+}
+unsafe extern "C" fn X11Toolkit_OnButtonControlStateChange(
+    *mut SDL_ToolkitControlX11 control,
+) {
+    let mut button_control: *mut SDL_ToolkitButtonControlX11 = control
+        as *mut SDL_ToolkitButtonControlX11;
+    if is_some((*button_control).cb)
+        && (*control).state as c_uint
+            == SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED as c_int as c_uint
+    {
+        (*button_control)
+            .cb
+            .unwrap_or_else(|| abort_process())(
+            control as *mut SDL_ToolkitControlX11,
+            (*button_control).cb_data,
+        );
+    }
+}
+unsafe extern "C" fn X11Toolkit_DestroyButtonControl(
+    *mut SDL_ToolkitControlX11 control,
+) {
+    let mut button_control: *mut SDL_ToolkitButtonControlX11 = control
+        as *mut SDL_ToolkitButtonControlX11;
+    X11Toolkit_FreeTextElementsListContents((*button_control).text);
+    SDL_ListClear(&raw mut (*button_control).text);
+    SDL_free_REAL(control as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_CreateButtonControl(
+    mut *mut SDL_ToolkitWindowX11 window,
+    mut *const SDL_MessageBoxButtonData data,
+) -> *mut SDL_ToolkitControlX11 {
+    let mut control: *mut SDL_ToolkitButtonControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitButtonControlX11,
+    >();
+    let mut base_control: *mut SDL_ToolkitControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitControlX11,
+    >();
+    control = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_ToolkitButtonControlX11>() as usize,
+    ) as *mut SDL_ToolkitButtonControlX11;
+    base_control = control as *mut SDL_ToolkitControlX11;
+    if control.is_null() {
+        SDL_SetError_REAL(c"Unable to allocate button control structure".as_ptr());
+        return core::ptr::null_mut::<SDL_ToolkitControlX11>();
+    }
+    (*base_control).window = window;
+    (*base_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
+    (*base_control).func_calc_size = some(
+        X11Toolkit_CalculateButtonControl
+            as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_draw = some(
+        X11Toolkit_DrawButtonControl as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_on_state_change = some(
+        X11Toolkit_OnButtonControlStateChange
+            as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_free = some(
+        X11Toolkit_DestroyButtonControl
+            as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_on_scale_change = none();
+    (*base_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
+    (*base_control).selected = false;
+    (*base_control).dynamic = true;
+    (*base_control).is_default_enter = false;
+    (*base_control).is_default_esc = false;
+    if (*data).flags
+        & SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT as SDL_MessageBoxButtonFlags != 0
+    {
+        (*base_control).is_default_esc = true;
+    }
+    if (*data).flags
+        & SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT as SDL_MessageBoxButtonFlags != 0
+    {
+        (*base_control).is_default_enter = true;
+        (*base_control).selected = true;
+    }
+    (*control).cb = none();
+    (*control).data = data;
+    (*control).text = X11Toolkit_MakeTextElements(
+        (*base_control).window,
+        (*(*control).data).text as *mut c_char,
+        SDL_strlen_REAL((*(*control).data).text),
+        core::ptr::null_mut::<FriBidiParType>(),
+    );
+    X11Toolkit_ShapeTextElements((*base_control).window, (*control).text);
+    (*base_control).do_size = true;
+    X11Toolkit_CalculateButtonControl(base_control);
+    (*base_control).do_size = false;
+    X11Toolkit_AddControlToWindow(window, base_control);
+    return base_control;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_RegisterCallbackForButtonControl(
+    *mut SDL_ToolkitControlX11 control,
+    *mut c_void data,
+    mut option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11, *mut c_void)> cb,
+) {
+    let mut button_control: *mut SDL_ToolkitButtonControlX11 = control
+        as *mut SDL_ToolkitButtonControlX11;
+    (*button_control).cb_data = data;
+    (*button_control).cb = cb;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_GetButtonControlData(
+    *mut SDL_ToolkitControlX11 control,
+) -> *const SDL_MessageBoxButtonData {
+    let mut button_control: *mut SDL_ToolkitButtonControlX11 = control
+        as *mut SDL_ToolkitButtonControlX11;
+    return (*button_control).data;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_DestroyWindow(mut *mut SDL_ToolkitWindowX11 data) {
+    let mut i: c_int = 0;
+    if data.is_null() {
+        return;
+    }
+    if (*data).mode as c_uint == SDL_TOOLKIT_WINDOW_MODE_X11_MENU as c_int as c_uint
+        || (*data).mode as c_uint
+            == SDL_TOOLKIT_WINDOW_MODE_X11_TOOLTIP as c_int as c_uint
+    {
+        X11_XUngrabPointer
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            CurrentTime as Time,
+        );
+        X11_XUngrabKeyboard
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            CurrentTime as Time,
+        );
+    }
+    i = 0i32;
+    while (i as usize) < (*data).controls_sz {
+        if is_some((**(*data).controls.offset(i as isize)).func_free) {
+            (**(*data).controls.offset(i as isize))
+                .func_free
+                .unwrap_or_else(|| abort_process())(
+                *(*data).controls.offset(i as isize),
+            );
+        }
+        i += 1;
+    }
+    SDL_free_REAL((*data).controls as *mut c_void);
+    SDL_free_REAL((*data).dyn_controls as *mut c_void);
+    if !(*data).popup_windows.is_null() {
+        SDL_ListClear(&raw mut (*data).popup_windows);
+    }
+    if (*data).pixmap {
+        X11_XFreePixmap
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*data).drawable as Pixmap,
+        );
+    }
+    if (*data).pixmap as c_int != 0 && (*data).shm as c_int != 0 {
+        X11_XShmDetach
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            &raw mut (*data).shm_info,
+        );
+        if (*data).shm_pixmap == 0 {
+            some((*(*data).image).f.destroy_image.unwrap_or_else(|| abort_process()))
+                .unwrap_or_else(|| abort_process())((*data).image as *mut _XImage);
+        }
+        shmdt((*data).shm_info.shmaddr as *const c_void);
+    }
+    if !(*data).font_set.is_null() {
+        X11_XFreeFontSet
+            .unwrap_or_else(|| abort_process())((*data).display, (*data).font_set);
+        (*data).font_set = core::ptr::null_mut::<_XOC>();
+    }
+    if !(*data).font_struct.is_null() {
+        X11_XFreeFont
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*data).font_struct,
+        );
+        (*data).font_struct = core::ptr::null_mut::<XFontStruct>();
+    }
+    if SDL_X11_HAVE_XDBE != 0 && (*data).xdbe as c_int != 0 && !(*data).pixmap {
+        X11_XdbeDeallocateBackBufferName
+            .unwrap_or_else(|| abort_process())((*data).display, (*data).buf);
+    }
+    if !(*data).xsettings.is_null() {
+        xsettings_client_destroy((*data).xsettings);
+    }
+    X11_XFreeGC.unwrap_or_else(|| abort_process())((*data).display, (*data).ctx);
+    if !(*data).display.is_null() {
+        if (*data).window != None_0 as Window {
+            X11_XWithdrawWindow
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                (*data).window,
+                (*data).screen,
+            );
+            X11_XDestroyWindow
+                .unwrap_or_else(|| abort_process())((*data).display, (*data).window);
+            (*data).window = None_0 as Window;
+        }
+        if (*data).display_close {
+            X11_XCloseDisplay.unwrap_or_else(|| abort_process())((*data).display);
+        }
+        (*data).display = core::ptr::null_mut::<Display>();
+    }
+    if !(*data).origlocale.is_null()
+        && (*data).mode as c_uint
+            == SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG as c_int as c_uint
+    {
+        setlocale(LC_ALL, (*data).origlocale);
+        SDL_free_REAL((*data).origlocale as *mut c_void);
+    }
+    SDL_FriBidi_Destroy((*data).fribidi);
+    SDL_LibThai_Destroy((*data).th);
+    SDL_free_REAL(data as *mut c_void);
+}
+unsafe extern "C" fn X11Toolkit_CountLinesOfText(mut *const c_char text) -> c_int {
+    let mut result: c_int = 0i32;
+    while !text.is_null() && *text as c_int != 0 {
+        let lf: *const c_char = SDL_strchr_REAL(text, '\n' as i32);
+        result += 1;
+        text = if !lf.is_null() {
+            lf.offset(1i32 as isize)
+        } else {
+            core::ptr::null::<c_char>()
+        };
+    }
+    return result;
+}
+unsafe extern "C" fn X11Toolkit_DrawLabelControl(*mut SDL_ToolkitControlX11 control) {
+    let mut label_control: *mut SDL_ToolkitLabelControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitLabelControlX11,
+    >();
+    let mut i: c_int = 0;
+    label_control = control as *mut SDL_ToolkitLabelControlX11;
+    X11_XSetForeground
+        .unwrap_or_else(|| abort_process())(
+        (*(*control).window).display,
+        (*(*control).window).ctx,
+        (*(*control).window).xcolor[SDL_MESSAGEBOX_COLOR_TEXT as c_int as usize].pixel,
+    );
+    i = 0i32;
+    while (i as usize) < (*label_control).sz {
+        X11Toolkit_DrawTextElements(
+            (*control).window,
+            (*(*label_control).lines.offset(i as isize)).text,
+            (*control).rect.x + (*(*label_control).lines.offset(i as isize)).rect.x,
+            (*control).rect.y + (*(*label_control).lines.offset(i as isize)).rect.y,
+        );
+        i += 1;
+    }
+}
+unsafe extern "C" fn X11Toolkit_DestroyLabelControl(
+    *mut SDL_ToolkitControlX11 control,
+) {
+    let mut label_control: *mut SDL_ToolkitLabelControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitLabelControlX11,
+    >();
+    let mut i: c_int = 0;
+    label_control = control as *mut SDL_ToolkitLabelControlX11;
+    i = 0i32;
+    while (i as usize) < (*label_control).sz {
+        X11Toolkit_FreeTextElementsListContents(
+            (*(*label_control).lines.offset(i as isize)).text,
+        );
+        SDL_ListClear(&raw mut (*(*label_control).lines.offset(i as isize)).text);
+        i += 1;
+    }
+    SDL_free_REAL((*label_control).lines as *mut c_void);
+    SDL_free_REAL(label_control as *mut c_void);
+}
+unsafe extern "C" fn X11Toolkit_CalculateLabelControl(
+    mut *mut SDL_ToolkitControlX11 base_control,
+) {
+    let mut control: *mut SDL_ToolkitLabelControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitLabelControlX11,
+    >();
+    let mut i: c_int = 0;
+    control = base_control as *mut SDL_ToolkitLabelControlX11;
+    if (*base_control).do_size {
+        (*base_control).rect.w = 0i32;
+        (*base_control).rect.h = 0i32;
+    }
+    i = 0i32;
+    while (i as usize) < (*control).sz {
+        let mut font_h: c_int = X11Toolkit_GetTextElementsRect(
+            (*(*control).lines.offset(i as isize)).text,
+            &raw mut (*(*control).lines.offset(i as isize)).rect,
+        );
+        if (*base_control).do_size {
+            (*base_control).rect.w = if (*base_control).rect.w
+                > (*(*control).lines.offset(i as isize)).rect.w
+            {
+                (*base_control).rect.w
+            } else {
+                (*(*control).lines.offset(i as isize)).rect.w
+            };
+        }
+        if i > 0i32 {
+            (*(*control).lines.offset(i as isize)).rect.y = font_h
+                + (*(*control).lines.offset((i - 1i32) as isize)).rect.y;
+        } else {
+            (*(*control).lines.offset(i as isize)).rect.y = 0i32;
+        }
+        i += 1;
+    }
+    if !(*(*base_control).window).fribidi.is_null() {
+        let mut first_ndn_dir: FriBidiParType = 0 as FriBidiParType;
+        let mut last_ndn: c_int = 0;
+        first_ndn_dir = FRIBIDI_PAR_LTR;
+        i = 0i32;
+        while (i as usize) < (*control).sz {
+            if (*(*control).lines.offset(i as isize)).par as c_uint
+                != FRIBIDI_PAR_ON as c_int as c_uint
+            {
+                first_ndn_dir = (*(*control).lines.offset(i as isize)).par;
+            }
+            i += 1;
+        }
+        last_ndn = -(1i32);
+        i = 0i32;
+        while (i as usize) < (*control).sz {
+            match (*(*control).lines.offset(i as isize)).par as c_uint {
+                272 => {
+                    (*(*control).lines.offset(i as isize)).rect.x = 0i32;
+                    last_ndn = i;
+                }
+                273 => {
+                    (*(*control).lines.offset(i as isize)).rect.x = (*base_control)
+                        .rect
+                        .w - (*(*control).lines.offset(i as isize)).rect.w;
+                    last_ndn = i;
+                }
+                _ => {
+                    if last_ndn != -(1i32) {
+                        if (*(*control).lines.offset(last_ndn as isize)).par as c_uint
+                            == FRIBIDI_PAR_RTL as c_int as c_uint
+                        {
+                            (*(*control).lines.offset(i as isize)).rect.x = (*base_control)
+                                .rect
+                                .w - (*(*control).lines.offset(i as isize)).rect.w;
+                        } else {
+                            (*(*control).lines.offset(i as isize)).rect.x = 0i32;
+                        }
+                    } else if first_ndn_dir as c_uint
+                        == FRIBIDI_PAR_RTL as c_int as c_uint
+                    {
+                        (*(*control).lines.offset(i as isize)).rect.x = (*base_control)
+                            .rect
+                            .w - (*(*control).lines.offset(i as isize)).rect.w;
+                    } else {
+                        (*(*control).lines.offset(i as isize)).rect.x = 0i32;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    if (*base_control).do_size as c_int != 0 && (*control).sz != 0 {
+        (*base_control).rect.h = (*(*control)
+            .lines
+            .offset((*control).sz.wrapping_sub(1usize) as isize))
+            .rect
+            .y
+            + (*(*control).lines.offset((*control).sz.wrapping_sub(1usize) as isize))
+                .rect
+                .h;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_CreateLabelControl(
+    mut *mut SDL_ToolkitWindowX11 window,
+    mut *mut c_char utf8,
+) -> *mut SDL_ToolkitControlX11 {
+    let mut control: *mut SDL_ToolkitLabelControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitLabelControlX11,
+    >();
+    let mut base_control: *mut SDL_ToolkitControlX11 = core::ptr::null_mut::<
+        SDL_ToolkitControlX11,
+    >();
+    let mut i: c_int = 0;
+    if utf8.is_null() {
+        return core::ptr::null_mut::<SDL_ToolkitControlX11>();
+    }
+    if SDL_strcmp_REAL(utf8, c"".as_ptr()) == 0 {
+        return core::ptr::null_mut::<SDL_ToolkitControlX11>();
+    }
+    control = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_ToolkitLabelControlX11>() as usize,
+    ) as *mut SDL_ToolkitLabelControlX11;
+    base_control = control as *mut SDL_ToolkitControlX11;
+    if control.is_null() {
+        SDL_SetError_REAL(c"Unable to allocate label control structure".as_ptr());
+        return core::ptr::null_mut::<SDL_ToolkitControlX11>();
+    }
+    (*base_control).window = window;
+    (*base_control).func_draw = some(
+        X11Toolkit_DrawLabelControl as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_on_state_change = none();
+    (*base_control).func_calc_size = some(
+        X11Toolkit_CalculateLabelControl
+            as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_free = some(
+        X11Toolkit_DestroyLabelControl
+            as unsafe extern "C" fn(*mut SDL_ToolkitControlX11),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11)>;
+    (*base_control).func_on_scale_change = none();
+    (*base_control).state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
+    (*base_control).selected = false;
+    (*base_control).dynamic = false;
+    (*base_control).rect.w = 0i32;
+    (*base_control).rect.h = 0i32;
+    (*base_control).is_default_enter = false;
+    (*base_control).is_default_esc = false;
+    (*control).sz = X11Toolkit_CountLinesOfText(utf8) as usize;
+    (*control).lines = SDL_calloc_REAL(
+        (*control).sz,
+        core::mem::size_of::<SDL_ToolkitLabelControlLineX11>() as usize,
+    ) as *mut SDL_ToolkitLabelControlLineX11;
+    i = 0i32;
+    while (i as usize) < (*control).sz {
+        let lf: *const c_char = SDL_strchr_REAL(utf8, '\n' as i32);
+        let length: c_int = (if !lf.is_null() {
+            lf.offset_from(utf8) as c_long as usize
+        } else {
+            SDL_strlen_REAL(utf8)
+        }) as c_int;
+        let mut sz: c_int = length;
+        if !lf.is_null() && lf > utf8 as *const c_char
+            && *lf.offset(-(1i32) as isize) as c_int == '\r' as i32
+        {
+            sz -= 1;
+        }
+        let ref mut fresh6 = (*(*control).lines.offset(i as isize)).text;
+        *fresh6 = X11Toolkit_MakeTextElements(
+            (*base_control).window,
+            utf8,
+            sz as usize,
+            &raw mut (*(*control).lines.offset(i as isize)).par,
+        );
+        X11Toolkit_ShapeTextElements(
+            (*base_control).window,
+            (*(*control).lines.offset(i as isize)).text,
+        );
+        utf8 = utf8.offset((length + 1i32) as isize);
+        if lf.is_null() {
+            break;
+        }
+        i += 1;
+    }
+    (*base_control).do_size = true;
+    X11Toolkit_CalculateLabelControl(base_control);
+    (*base_control).do_size = false;
+    X11Toolkit_AddControlToWindow(window, base_control);
+    return base_control;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_GetLabelControlFirstLineHeight(
+    *mut SDL_ToolkitControlX11 control,
+) -> c_int {
+    let mut label_control: *mut SDL_ToolkitLabelControlX11 = control
+        as *mut SDL_ToolkitLabelControlX11;
+    return (*(*label_control).lines.offset(0i32 as isize)).rect.h;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11Toolkit_SignalWindowClose(
+    mut *mut SDL_ToolkitWindowX11 data,
+) {
+    (*data).close = true;
+}
+pub const XdbeUndefined: c_int = 0i32;
+pub const XK_Tab: c_int = 0xff09i32;
+pub const XK_Return: c_int = 0xff0di32;
+pub const XK_Escape: c_int = 0xff1bi32;
+pub const XK_Right: c_int = 0xff53i32;

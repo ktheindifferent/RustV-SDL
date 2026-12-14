@@ -1,0 +1,1645 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11video.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_strcasecmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn X11_InitModes(*mut SDL_VideoDevice _this) -> bool;
+    fn X11_GetDisplayModes(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_VideoDisplay display,
+    ) -> bool;
+    fn X11_SetDisplayMode(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_VideoDisplay display,
+        *mut SDL_DisplayMode mode,
+    ) -> bool;
+    fn X11_QuitModes(*mut SDL_VideoDevice _this);
+    fn X11_GetDisplayBounds(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_VideoDisplay sdl_display,
+        *mut SDL_Rect rect,
+    ) -> bool;
+    fn X11_GetDisplayUsableBounds(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_VideoDisplay sdl_display,
+        *mut SDL_Rect rect,
+    ) -> bool;
+    fn X11_CreateWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_PropertiesID create_props,
+    ) -> bool;
+    fn X11_SetWindowTitle(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_SetWindowIcon(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_Surface icon,
+    ) -> bool;
+    fn X11_SetWindowPosition(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn X11_SetWindowMinimumSize(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_SetWindowMaximumSize(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_SetWindowAspectRatio(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_GetWindowBordersSize(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut c_int top,
+        *mut c_int left,
+        *mut c_int bottom,
+        *mut c_int right,
+    ) -> bool;
+    fn X11_SetWindowOpacity(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        c_float opacity,
+    ) -> bool;
+    fn X11_SetWindowParent(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_Window parent,
+    ) -> bool;
+    fn X11_SetWindowModal(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool modal,
+    ) -> bool;
+    fn X11_SetWindowSize(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_ShowWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_HideWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_RaiseWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_MaximizeWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_MinimizeWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_RestoreWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_SetWindowBordered(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool bordered,
+    );
+    fn X11_SetWindowResizable(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool resizable,
+    );
+    fn X11_SetWindowAlwaysOnTop(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool on_top,
+    );
+    fn X11_SetWindowFullscreen(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_VideoDisplay display,
+        SDL_FullscreenOp fullscreen,
+    ) -> SDL_FullscreenResult;
+    fn X11_GetWindowICCProfile(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut usize size,
+    ) -> *mut c_void;
+    fn X11_SetWindowMouseGrab(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool grabbed,
+    ) -> bool;
+    fn X11_SetWindowKeyboardGrab(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool grabbed,
+    ) -> bool;
+    fn X11_DestroyWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_SetWindowHitTest(*mut SDL_Window window, bool enabled) -> bool;
+    fn X11_AcceptDragAndDrop(*mut SDL_Window window, bool accept);
+    fn X11_FlashWindow(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_FlashOperation operation,
+    ) -> bool;
+    fn X11_ShowWindowSystemMenu(*mut SDL_Window window, c_int x, c_int y);
+    fn X11_SyncWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window) -> bool;
+    fn X11_SetWindowFocusable(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        bool focusable,
+    ) -> bool;
+    fn X11_GetTextMimeTypes(
+        *mut SDL_VideoDevice _this,
+        *mut usize num_mime_types,
+    ) -> *const *const c_char;
+    fn X11_SetClipboardData(*mut SDL_VideoDevice _this) -> bool;
+    fn X11_GetClipboardData(
+        *mut SDL_VideoDevice _this,
+        *const c_char mime_type,
+        *mut usize length,
+    ) -> *mut c_void;
+    fn X11_HasClipboardData(
+        *mut SDL_VideoDevice _this,
+        *const c_char mime_type,
+    ) -> bool;
+    fn X11_SetPrimarySelectionText(
+        *mut SDL_VideoDevice _this,
+        *const c_char text,
+    ) -> bool;
+    fn X11_GetPrimarySelectionText(*mut SDL_VideoDevice _this) -> *mut c_char;
+    fn X11_HasPrimarySelectionText(*mut SDL_VideoDevice _this) -> bool;
+    fn X11_QuitClipboard(*mut SDL_VideoDevice _this);
+    fn GetWindow(*mut SDL_VideoDevice _this) -> Window;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn getpid() -> __pid_t;
+    fn SDL_SystemTheme_Init() -> bool;
+    fn SDL_SystemTheme_Get() -> SDL_SystemTheme;
+    fn X11_GL_LoadLibrary(*mut SDL_VideoDevice _this, *const c_char path) -> bool;
+    fn X11_GL_GetProcAddress(
+        *mut SDL_VideoDevice _this,
+        *const c_char proc_0,
+    ) -> SDL_FunctionPointer;
+    fn X11_GL_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn X11_GL_CreateContext(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> SDL_GLContext;
+    fn X11_GL_MakeCurrent(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_GLContext context,
+    ) -> bool;
+    fn X11_GL_SetSwapInterval(*mut SDL_VideoDevice _this, c_int interval) -> bool;
+    fn X11_GL_GetSwapInterval(*mut SDL_VideoDevice _this, *mut c_int interval) -> bool;
+    fn X11_GL_SwapWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window) -> bool;
+    fn X11_GL_DestroyContext(
+        *mut SDL_VideoDevice _this,
+        SDL_GLContext context,
+    ) -> bool;
+    fn SDL_EGL_GetProcAddressInternal(
+        *mut SDL_VideoDevice _this,
+        *const c_char proc_0,
+    ) -> SDL_FunctionPointer;
+    fn SDL_EGL_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn SDL_EGL_SetSwapInterval(*mut SDL_VideoDevice _this, c_int interval) -> bool;
+    fn SDL_EGL_GetSwapInterval(
+        *mut SDL_VideoDevice _this,
+        *mut c_int interval,
+    ) -> bool;
+    fn SDL_EGL_DestroyContext(
+        *mut SDL_VideoDevice _this,
+        SDL_GLContext context,
+    ) -> bool;
+    fn X11_GLES_LoadLibrary(*mut SDL_VideoDevice _this, *const c_char path) -> bool;
+    fn X11_GLES_CreateContext(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> SDL_GLContext;
+    fn X11_GLES_SwapWindow(*mut SDL_VideoDevice _this, *mut SDL_Window window) -> bool;
+    fn X11_GLES_MakeCurrent(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_GLContext context,
+    ) -> bool;
+    fn X11_GLES_GetEGLSurface(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> SDL_EGLSurface;
+    fn DBUS_ApplyWindowProgress(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn SDL_AddKeyboard(SDL_KeyboardID keyboardID, *const c_char name);
+    fn X11_CreateWindowFramebuffer(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_PixelFormat format,
+        *mut *mut c_void pixels,
+        *mut c_int pitch,
+    ) -> bool;
+    fn X11_UpdateWindowFramebuffer(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *const SDL_Rect rects,
+        c_int numrects,
+    ) -> bool;
+    fn X11_DestroyWindowFramebuffer(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    );
+    fn X11_InitMouse(*mut SDL_VideoDevice _this);
+    fn X11_QuitMouse(*mut SDL_VideoDevice _this);
+    fn X11_InitXsettings(*mut SDL_VideoDevice _this);
+    fn X11_QuitXsettings(*mut SDL_VideoDevice _this);
+    fn SDL_X11_LoadSymbols() -> bool;
+    fn SDL_X11_UnloadSymbols();
+    fn X11_PumpEvents(*mut SDL_VideoDevice _this);
+    fn X11_WaitEventTimeout(*mut SDL_VideoDevice _this, i64 timeoutNS) -> c_int;
+    fn X11_SendWakeupEvent(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_SuspendScreenSaver(*mut SDL_VideoDevice _this) -> bool;
+    static mut X11_XCloseDisplay: SDL_DYNX11FN_XCloseDisplay;
+    static mut X11_XConvertSelection: SDL_DYNX11FN_XConvertSelection;
+    static mut X11_XDestroyWindow: SDL_DYNX11FN_XDestroyWindow;
+    static mut X11_XFree: SDL_DYNX11FN_XFree;
+    static mut X11_XGetWindowProperty: SDL_DYNX11FN_XGetWindowProperty;
+    static mut X11_XInternAtom: SDL_DYNX11FN_XInternAtom;
+    static mut X11_XOpenDisplay: SDL_DYNX11FN_XOpenDisplay;
+    static mut X11_XInitThreads: SDL_DYNX11FN_XInitThreads;
+    static mut X11_XSetErrorHandler: SDL_DYNX11FN_XSetErrorHandler;
+    static mut X11_XSync: SDL_DYNX11FN_XSync;
+    static mut X11_XQueryExtension: SDL_DYNX11FN_XQueryExtension;
+    static mut X11_XCloseIM: SDL_DYNX11FN_XCloseIM;
+    fn X11_InitKeyboard(*mut SDL_VideoDevice _this) -> bool;
+    fn X11_QuitKeyboard(*mut SDL_VideoDevice _this);
+    fn X11_StartTextInput(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_PropertiesID props,
+    ) -> bool;
+    fn X11_StopTextInput(*mut SDL_VideoDevice _this, *mut SDL_Window window) -> bool;
+    fn X11_UpdateTextInputArea(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn X11_HasScreenKeyboardSupport(*mut SDL_VideoDevice _this) -> bool;
+    fn X11_ShowScreenKeyboard(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        SDL_PropertiesID props,
+    );
+    fn X11_HideScreenKeyboard(*mut SDL_VideoDevice _this, *mut SDL_Window window);
+    fn X11_InitPen(*mut SDL_VideoDevice _this);
+    fn X11_QuitPen(*mut SDL_VideoDevice _this);
+    fn X11_InitTouch(*mut SDL_VideoDevice _this);
+    fn X11_QuitTouch(*mut SDL_VideoDevice _this);
+    fn X11_ResetTouch(*mut SDL_VideoDevice _this);
+    fn X11_InitXinput2(*mut SDL_VideoDevice _this) -> bool;
+    fn X11_QuitXinput2(*mut SDL_VideoDevice _this);
+    fn X11_InitXfixes(*mut SDL_VideoDevice _this);
+    fn X11_SetWindowMouseRect(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+    ) -> bool;
+    fn X11_ShowMessageBox(
+        *const SDL_MessageBoxData messageboxdata,
+        *mut c_int buttonID,
+    ) -> bool;
+    fn X11_UpdateWindowShape(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        *mut SDL_Surface shape,
+    ) -> bool;
+    fn X11_InitXsync(*mut SDL_VideoDevice _this);
+    fn X11_Vulkan_LoadLibrary(*mut SDL_VideoDevice _this, *const c_char path) -> bool;
+    fn X11_Vulkan_UnloadLibrary(*mut SDL_VideoDevice _this);
+    fn X11_Vulkan_GetInstanceExtensions(
+        *mut SDL_VideoDevice _this,
+        *mut u32 count,
+    ) -> *const *const c_char;
+    fn X11_Vulkan_CreateSurface(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_Window window,
+        VkInstance instance,
+        *const VkAllocationCallbacks allocator,
+        *mut VkSurfaceKHR surface,
+    ) -> bool;
+    fn X11_Vulkan_DestroySurface(
+        *mut SDL_VideoDevice _this,
+        VkInstance instance,
+        VkSurfaceKHR surface,
+        *const VkAllocationCallbacks allocator,
+    );
+    fn X11_Vulkan_GetPresentationSupport(
+        *mut SDL_VideoDevice _this,
+        VkInstance instance,
+        VkPhysicalDevice physicalDevice,
+        u32 queueFamilyIndex,
+    ) -> bool;
+    fn SDL_LogDebug_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_LogInfo_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_AddMouse(SDL_MouseID mouseID, *const c_char name);
+}
+pub type SDL_x11video_Layout_42 = c_uint;
+pub const VIDEO_DEVICE_CAPS_SENDS_FULLSCREEN_DIMENSIONS: SDL_x11video_Layout_42 = 4;
+pub const VIDEO_DEVICE_CAPS_HAS_POPUP_WINDOW_SUPPORT: SDL_x11video_Layout_42 = 2;
+pub const VIDEO_DEVICE_CAPS_MODE_SWITCHING_EMULATED: SDL_x11video_Layout_42 = 1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct VideoBootStrap {
+    pub *const c_char name,
+    pub *const c_char desc,
+    pub option<unsafe extern "C" fn() -> *mut SDL_VideoDevice> create,
+    pub option<
+        unsafe extern "C" fn(*const SDL_MessageBoxData, *mut c_int) -> bool,
+    > ShowMessageBox,
+    pub bool is_preferred,
+}
+pub type _XPrivDisplay = *mut SDL_x11video_Layout_43;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11video_Layout_43 {
+    pub *mut XExtData ext_data,
+    pub *mut _XPrivate private1,
+    pub c_int fd,
+    pub c_int private2,
+    pub c_int proto_major_version,
+    pub c_int proto_minor_version,
+    pub *mut c_char vendor,
+    pub XID private3,
+    pub XID private4,
+    pub XID private5,
+    pub c_int private6,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> XID> resource_alloc,
+    pub c_int byte_order,
+    pub c_int bitmap_unit,
+    pub c_int bitmap_pad,
+    pub c_int bitmap_bit_order,
+    pub c_int nformats,
+    pub *mut ScreenFormat pixmap_format,
+    pub c_int private8,
+    pub c_int release,
+    pub *mut _XPrivate private9,
+    pub *mut _XPrivate private10,
+    pub c_int qlen,
+    pub c_ulong last_request_read,
+    pub c_ulong request,
+    pub XPointer private11,
+    pub XPointer private12,
+    pub XPointer private13,
+    pub XPointer private14,
+    pub c_uint max_request_size,
+    pub *mut _XrmHashBucketRec db,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> c_int> private15,
+    pub *mut c_char display_name,
+    pub c_int default_screen,
+    pub c_int nscreens,
+    pub *mut Screen screens,
+    pub c_ulong motion_buffer,
+    pub c_ulong private16,
+    pub c_int min_keycode,
+    pub c_int max_keycode,
+    pub XPointer private17,
+    pub XPointer private18,
+    pub c_int private19,
+    pub *mut c_char xdefaults,
+}
+pub const BadWindow: c_int = 3i32;
+pub const SDL_HINT_ENABLE_STEAM_SCREEN_KEYBOARD: [c_char; 33] = unsafe {
+    core::mem::transmute::<
+        [u8; 33],
+        [c_char; 33],
+    >(*b"SDL_ENABLE_STEAM_SCREEN_KEYBOARD\0")
+};
+pub const SDL_HINT_VIDEO_X11_NODIRECTCOLOR: [c_char; 28] = unsafe {
+    core::mem::transmute::<[u8; 28], [c_char; 28]>(*b"SDL_VIDEO_X11_NODIRECTCOLOR\0")
+};
+unsafe extern "C" fn X11_DeleteDevice(*mut SDL_VideoDevice device) {
+    let data: *mut SDL_VideoData = (*device).internal;
+    if !(*device).vulkan_config.loader_handle.is_null() {
+        (*device).Vulkan_UnloadLibrary.unwrap_or_else(|| abort_process())(device);
+    }
+    if !(*data).display.is_null() {
+        X11_XCloseDisplay.unwrap_or_else(|| abort_process())((*data).display);
+    }
+    if !(*data).request_display.is_null() {
+        X11_XCloseDisplay
+            .unwrap_or_else(|| abort_process())((*data).request_display);
+    }
+    SDL_free_REAL((*data).windowlist as *mut c_void);
+    SDL_free_REAL((*device).internal as *mut c_void);
+    SDL_free_REAL(device as *mut c_void);
+    SDL_X11_UnloadSymbols();
+}
+unsafe extern "C" fn X11_IsXWayland(*mut Display d) -> bool {
+    let mut opcode: c_int = 0;
+    let mut event: c_int = 0;
+    let mut error: c_int = 0;
+    return X11_XQueryExtension
+        .unwrap_or_else(|| abort_process())(
+        d,
+        c"XWAYLAND".as_ptr(),
+        &raw mut opcode,
+        &raw mut event,
+        &raw mut error,
+    ) == True;
+}
+unsafe extern "C" fn X11_CreateDevice() -> *mut SDL_VideoDevice {
+    let mut device: *mut SDL_VideoDevice = core::ptr::null_mut::<SDL_VideoDevice>();
+    let mut data: *mut SDL_VideoData = core::ptr::null_mut::<SDL_VideoData>();
+    let mut display: *const c_char = core::ptr::null::<c_char>();
+    let mut x11_display: *mut Display = core::ptr::null_mut::<Display>();
+    if !SDL_X11_LoadSymbols() {
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    X11_XInitThreads.unwrap_or_else(|| abort_process())();
+    x11_display = X11_XOpenDisplay.unwrap_or_else(|| abort_process())(display);
+    if x11_display.is_null() {
+        SDL_X11_UnloadSymbols();
+        let session: *const c_char = SDL_getenv_REAL(c"XDG_SESSION_TYPE".as_ptr());
+        if !session.is_null()
+            && SDL_strcasecmp_REAL(session, c"wayland".as_ptr()) == 0i32
+        {
+            SDL_LogDebug_REAL(
+                SDL_LOG_CATEGORY_VIDEO as c_int,
+                c"Failed to connect to the X11 (XWayland) display server".as_ptr(),
+            );
+        } else {
+            SDL_LogDebug_REAL(
+                SDL_LOG_CATEGORY_VIDEO as c_int,
+                c"Failed to connect to the X11 display server".as_ptr(),
+            );
+        }
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    device = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_VideoDevice>() as usize)
+        as *mut SDL_VideoDevice;
+    if device.is_null() {
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    data = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_VideoData>() as usize)
+        as *mut SDL_VideoData;
+    if data.is_null() {
+        SDL_free_REAL(device as *mut c_void);
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    (*device).internal = data;
+    (*data).global_mouse_changed = true;
+    (*data).active_cursor_confined_window = core::ptr::null_mut::<SDL_Window>();
+    (*data).display = x11_display;
+    (*data).request_display = X11_XOpenDisplay
+        .unwrap_or_else(|| abort_process())(display);
+    if (*data).request_display.is_null() {
+        X11_XCloseDisplay.unwrap_or_else(|| abort_process())((*data).display);
+        SDL_free_REAL((*device).internal as *mut c_void);
+        SDL_free_REAL(device as *mut c_void);
+        SDL_X11_UnloadSymbols();
+        return core::ptr::null_mut::<SDL_VideoDevice>();
+    }
+    (*data).use_steam_screen_keyboard = SDL_GetHintBoolean_REAL(
+        SDL_HINT_ENABLE_STEAM_SCREEN_KEYBOARD.as_ptr(),
+        false,
+    );
+    (*device).VideoInit = some(
+        X11_VideoInit as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).VideoQuit = some(
+        X11_VideoQuit as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).ResetTouch = some(
+        X11_ResetTouch as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).GetDisplayModes = some(
+        X11_GetDisplayModes
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_VideoDisplay) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_VideoDisplay) -> bool,
+        >;
+    (*device).GetDisplayBounds = some(
+        X11_GetDisplayBounds
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_Rect,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_Rect,
+            ) -> bool,
+        >;
+    (*device).GetDisplayUsableBounds = some(
+        X11_GetDisplayUsableBounds
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_Rect,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_Rect,
+            ) -> bool,
+        >;
+    (*device).GetWindowICCProfile = some(
+        X11_GetWindowICCProfile
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut usize,
+            ) -> *mut c_void,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut usize,
+            ) -> *mut c_void,
+        >;
+    (*device).SetDisplayMode = some(
+        X11_SetDisplayMode
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_DisplayMode,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_VideoDisplay,
+                *mut SDL_DisplayMode,
+            ) -> bool,
+        >;
+    (*device).SuspendScreenSaver = some(
+        X11_SuspendScreenSaver as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).PumpEvents = some(
+        X11_PumpEvents as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).WaitEventTimeout = some(
+        X11_WaitEventTimeout as unsafe extern "C" fn(*mut SDL_VideoDevice, i64) -> c_int,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, i64) -> c_int>;
+    (*device).SendWakeupEvent = some(
+        X11_SendWakeupEvent
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).CreateSDLWindow = some(
+        X11_CreateWindow
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+        >;
+    (*device).SetWindowTitle = some(
+        X11_SetWindowTitle as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowIcon = some(
+        X11_SetWindowIcon
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Surface,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Surface,
+            ) -> bool,
+        >;
+    (*device).SetWindowPosition = some(
+        X11_SetWindowPosition
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).SetWindowSize = some(
+        X11_SetWindowSize as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowMinimumSize = some(
+        X11_SetWindowMinimumSize
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowMaximumSize = some(
+        X11_SetWindowMaximumSize
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowAspectRatio = some(
+        X11_SetWindowAspectRatio
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).GetWindowBordersSize = some(
+        X11_GetWindowBordersSize
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut c_int,
+                *mut c_int,
+                *mut c_int,
+                *mut c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut c_int,
+                *mut c_int,
+                *mut c_int,
+                *mut c_int,
+            ) -> bool,
+        >;
+    (*device).SetWindowOpacity = some(
+        X11_SetWindowOpacity
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                c_float,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, c_float) -> bool,
+        >;
+    (*device).SetWindowParent = some(
+        X11_SetWindowParent
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Window,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Window,
+            ) -> bool,
+        >;
+    (*device).SetWindowModal = some(
+        X11_SetWindowModal
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+        >;
+    (*device).ShowWindow = some(
+        X11_ShowWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).HideWindow = some(
+        X11_HideWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).RaiseWindow = some(
+        X11_RaiseWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).MaximizeWindow = some(
+        X11_MaximizeWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).MinimizeWindow = some(
+        X11_MinimizeWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).RestoreWindow = some(
+        X11_RestoreWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowBordered = some(
+        X11_SetWindowBordered
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool)>;
+    (*device).SetWindowResizable = some(
+        X11_SetWindowResizable
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool)>;
+    (*device).SetWindowAlwaysOnTop = some(
+        X11_SetWindowAlwaysOnTop
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool)>;
+    (*device).SetWindowFullscreen = some(
+        X11_SetWindowFullscreen
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_VideoDisplay,
+                SDL_FullscreenOp,
+            ) -> SDL_FullscreenResult,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_VideoDisplay,
+                SDL_FullscreenOp,
+            ) -> SDL_FullscreenResult,
+        >;
+    (*device).SetWindowMouseGrab = some(
+        X11_SetWindowMouseGrab
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+        >;
+    (*device).SetWindowKeyboardGrab = some(
+        X11_SetWindowKeyboardGrab
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+        >;
+    (*device).DestroyWindow = some(
+        X11_DestroyWindow as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).CreateWindowFramebuffer = some(
+        X11_CreateWindowFramebuffer
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_PixelFormat,
+                *mut *mut c_void,
+                *mut c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_PixelFormat,
+                *mut *mut c_void,
+                *mut c_int,
+            ) -> bool,
+        >;
+    (*device).UpdateWindowFramebuffer = some(
+        X11_UpdateWindowFramebuffer
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *const SDL_Rect,
+                c_int,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *const SDL_Rect,
+                c_int,
+            ) -> bool,
+        >;
+    (*device).DestroyWindowFramebuffer = some(
+        X11_DestroyWindowFramebuffer
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).SetWindowHitTest = some(
+        X11_SetWindowHitTest as unsafe extern "C" fn(*mut SDL_Window, bool) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Window, bool) -> bool>;
+    (*device).AcceptDragAndDrop = some(
+        X11_AcceptDragAndDrop as unsafe extern "C" fn(*mut SDL_Window, bool),
+    ) as option<unsafe extern "C" fn(*mut SDL_Window, bool)>;
+    (*device).UpdateWindowShape = some(
+        X11_UpdateWindowShape
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Surface,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                *mut SDL_Surface,
+            ) -> bool,
+        >;
+    (*device).FlashWindow = some(
+        X11_FlashWindow
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_FlashOperation,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_FlashOperation,
+            ) -> bool,
+        >;
+    (*device).ApplyWindowProgress = some(
+        DBUS_ApplyWindowProgress
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).ShowWindowSystemMenu = some(
+        X11_ShowWindowSystemMenu as unsafe extern "C" fn(*mut SDL_Window, c_int, c_int),
+    ) as option<unsafe extern "C" fn(*mut SDL_Window, c_int, c_int)>;
+    (*device).SetWindowFocusable = some(
+        X11_SetWindowFocusable
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, bool) -> bool,
+        >;
+    (*device).SyncWindow = some(
+        X11_SyncWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).SetWindowMouseRect = some(
+        X11_SetWindowMouseRect
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).GL_LoadLibrary = some(
+        X11_GL_LoadLibrary
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).GL_GetProcAddress = some(
+        X11_GL_GetProcAddress
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+            ) -> SDL_FunctionPointer,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+            ) -> SDL_FunctionPointer,
+        >;
+    (*device).GL_UnloadLibrary = some(
+        X11_GL_UnloadLibrary as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).GL_CreateContext = some(
+        X11_GL_CreateContext
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+            ) -> SDL_GLContext,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> SDL_GLContext,
+        >;
+    (*device).GL_MakeCurrent = some(
+        X11_GL_MakeCurrent
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_GLContext,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_GLContext,
+            ) -> bool,
+        >;
+    (*device).GL_SetSwapInterval = some(
+        X11_GL_SetSwapInterval
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool>;
+    (*device).GL_GetSwapInterval = some(
+        X11_GL_GetSwapInterval
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool>;
+    (*device).GL_SwapWindow = some(
+        X11_GL_SwapWindow
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).GL_DestroyContext = some(
+        X11_GL_DestroyContext
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool>;
+    (*device).GL_GetEGLSurface = none();
+    if SDL_GetHintBoolean_REAL(SDL_HINT_VIDEO_FORCE_EGL.as_ptr(), false) {
+        (*device).GL_LoadLibrary = some(
+            X11_GLES_LoadLibrary
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+        (*device).GL_GetProcAddress = some(
+            SDL_EGL_GetProcAddressInternal
+                as unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *const c_char,
+                ) -> SDL_FunctionPointer,
+        )
+            as option<
+                unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *const c_char,
+                ) -> SDL_FunctionPointer,
+            >;
+        (*device).GL_UnloadLibrary = some(
+            SDL_EGL_UnloadLibrary as unsafe extern "C" fn(*mut SDL_VideoDevice),
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+        (*device).GL_CreateContext = some(
+            X11_GLES_CreateContext
+                as unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                ) -> SDL_GLContext,
+        )
+            as option<
+                unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                ) -> SDL_GLContext,
+            >;
+        (*device).GL_MakeCurrent = some(
+            X11_GLES_MakeCurrent
+                as unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                    SDL_GLContext,
+                ) -> bool,
+        )
+            as option<
+                unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                    SDL_GLContext,
+                ) -> bool,
+            >;
+        (*device).GL_SetSwapInterval = some(
+            SDL_EGL_SetSwapInterval
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, c_int) -> bool>;
+        (*device).GL_GetSwapInterval = some(
+            SDL_EGL_GetSwapInterval
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut c_int) -> bool>;
+        (*device).GL_SwapWindow = some(
+            X11_GLES_SwapWindow
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+        (*device).GL_DestroyContext = some(
+            SDL_EGL_DestroyContext
+                as unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool,
+        ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, SDL_GLContext) -> bool>;
+        (*device).GL_GetEGLSurface = some(
+            X11_GLES_GetEGLSurface
+                as unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                ) -> SDL_EGLSurface,
+        )
+            as option<
+                unsafe extern "C" fn(
+                    *mut SDL_VideoDevice,
+                    *mut SDL_Window,
+                ) -> SDL_EGLSurface,
+            >;
+    }
+    (*device).GetTextMimeTypes = some(
+        X11_GetTextMimeTypes
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut usize,
+            ) -> *const *const c_char,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut usize,
+            ) -> *const *const c_char,
+        >;
+    (*device).SetClipboardData = some(
+        X11_SetClipboardData as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).GetClipboardData = some(
+        X11_GetClipboardData
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+                *mut usize,
+            ) -> *mut c_void,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *const c_char,
+                *mut usize,
+            ) -> *mut c_void,
+        >;
+    (*device).HasClipboardData = some(
+        X11_HasClipboardData
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).SetPrimarySelectionText = some(
+        X11_SetPrimarySelectionText
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).GetPrimarySelectionText = some(
+        X11_GetPrimarySelectionText
+            as unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> *mut c_char>;
+    (*device).HasPrimarySelectionText = some(
+        X11_HasPrimarySelectionText as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).StartTextInput = some(
+        X11_StartTextInput
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ) -> bool,
+        >;
+    (*device).StopTextInput = some(
+        X11_StopTextInput
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).UpdateTextInputArea = some(
+        X11_UpdateTextInputArea
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window) -> bool>;
+    (*device).HasScreenKeyboardSupport = some(
+        X11_HasScreenKeyboardSupport
+            as unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice) -> bool>;
+    (*device).ShowScreenKeyboard = some(
+        X11_ShowScreenKeyboard
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                SDL_PropertiesID,
+            ),
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window, SDL_PropertiesID),
+        >;
+    (*device).HideScreenKeyboard = some(
+        X11_HideScreenKeyboard
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *mut SDL_Window)>;
+    (*device).free = some(X11_DeleteDevice as unsafe extern "C" fn(*mut SDL_VideoDevice))
+        as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).Vulkan_LoadLibrary = some(
+        X11_Vulkan_LoadLibrary
+            as unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice, *const c_char) -> bool>;
+    (*device).Vulkan_UnloadLibrary = some(
+        X11_Vulkan_UnloadLibrary as unsafe extern "C" fn(*mut SDL_VideoDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_VideoDevice)>;
+    (*device).Vulkan_GetInstanceExtensions = some(
+        X11_Vulkan_GetInstanceExtensions
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut u32,
+            ) -> *const *const c_char,
+    )
+        as option<
+            unsafe extern "C" fn(*mut SDL_VideoDevice, *mut u32) -> *const *const c_char,
+        >;
+    (*device).Vulkan_CreateSurface = some(
+        X11_Vulkan_CreateSurface
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                VkInstance,
+                *const VkAllocationCallbacks,
+                *mut VkSurfaceKHR,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                *mut SDL_Window,
+                VkInstance,
+                *const VkAllocationCallbacks,
+                *mut VkSurfaceKHR,
+            ) -> bool,
+        >;
+    (*device).Vulkan_DestroySurface = some(
+        X11_Vulkan_DestroySurface
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkSurfaceKHR,
+                *const VkAllocationCallbacks,
+            ),
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkSurfaceKHR,
+                *const VkAllocationCallbacks,
+            ),
+        >;
+    (*device).Vulkan_GetPresentationSupport = some(
+        X11_Vulkan_GetPresentationSupport
+            as unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkPhysicalDevice,
+                u32,
+            ) -> bool,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_VideoDevice,
+                VkInstance,
+                VkPhysicalDevice,
+                u32,
+            ) -> bool,
+        >;
+    if SDL_SystemTheme_Init() {
+        (*device).system_theme = SDL_SystemTheme_Get();
+    }
+    (*device).device_caps = VIDEO_DEVICE_CAPS_HAS_POPUP_WINDOW_SUPPORT as c_int as u32;
+    (*data).is_xwayland = X11_IsXWayland(x11_display);
+    if (*data).is_xwayland {
+        SDL_LogInfo_REAL(SDL_LOG_CATEGORY_VIDEO as c_int, c"Detected XWayland".as_ptr());
+        (*device).device_caps
+            |= (VIDEO_DEVICE_CAPS_MODE_SWITCHING_EMULATED as c_int
+                | VIDEO_DEVICE_CAPS_SENDS_FULLSCREEN_DIMENSIONS as c_int) as u32;
+    }
+    return device;
+}
+#[unsafe(no_mangle)]
+pub static mut X11_bootstrap: VideoBootStrap = unsafe {
+    VideoBootStrap {
+        name: c"x11".as_ptr(),
+        desc: c"SDL X11 video driver".as_ptr(),
+        create: some(X11_CreateDevice as unsafe extern "C" fn() -> *mut SDL_VideoDevice),
+        ShowMessageBox: some(
+            X11_ShowMessageBox
+                as unsafe extern "C" fn(*const SDL_MessageBoxData, *mut c_int) -> bool,
+        ),
+        is_preferred: false,
+    }
+};
+static mut handler: option<
+    unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
+> = none();
+unsafe extern "C" fn X11_CheckWindowManagerErrorHandler(
+    *mut Display d,
+    *mut XErrorEvent e,
+) -> c_int {
+    if (*e).error_code as c_int == BadWindow {
+        return 0i32
+    } else {
+        return handler.unwrap_or_else(|| abort_process())(d, e)
+    };
+}
+unsafe extern "C" fn X11_CheckWindowManager(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let display: *mut Display = (*data).display;
+    let mut _NET_SUPPORTING_WM_CHECK: Atom = 0;
+    let mut status: c_int = 0;
+    let mut real_format: c_int = 0;
+    let mut real_type: Atom = 0;
+    let mut items_read: c_ulong = 0u64;
+    let mut items_left: c_ulong = 0u64;
+    let mut propdata: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+    let mut wm_window: Window = 0 as Window;
+    X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+    handler = X11_XSetErrorHandler
+        .unwrap_or_else(|| abort_process())(
+        some(
+            X11_CheckWindowManagerErrorHandler
+                as unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
+        ),
+    ) as option<unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int>;
+    _NET_SUPPORTING_WM_CHECK = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        display,
+        c"_NET_SUPPORTING_WM_CHECK".as_ptr(),
+        False,
+    );
+    status = X11_XGetWindowProperty
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*(*(display as _XPrivDisplay))
+            .screens
+            .offset((*(display as _XPrivDisplay)).default_screen as isize))
+            .root,
+        _NET_SUPPORTING_WM_CHECK,
+        0i64,
+        1i64,
+        False,
+        XA_WINDOW,
+        &raw mut real_type,
+        &raw mut real_format,
+        &raw mut items_read,
+        &raw mut items_left,
+        &raw mut propdata,
+    );
+    if status == Success {
+        if items_read != 0 {
+            wm_window = *(propdata as *mut Window).offset(0i32 as isize);
+        }
+        if !propdata.is_null() {
+            X11_XFree.unwrap_or_else(|| abort_process())(propdata as *mut c_void);
+            propdata = core::ptr::null_mut::<c_uchar>();
+        }
+    }
+    if wm_window != 0 {
+        status = X11_XGetWindowProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            wm_window,
+            _NET_SUPPORTING_WM_CHECK,
+            0i64,
+            1i64,
+            False,
+            XA_WINDOW,
+            &raw mut real_type,
+            &raw mut real_format,
+            &raw mut items_read,
+            &raw mut items_left,
+            &raw mut propdata,
+        );
+        if status != Success || items_read == 0
+            || wm_window != *(propdata as *mut Window).offset(0i32 as isize)
+        {
+            wm_window = None_0 as Window;
+        }
+        if status == Success && !propdata.is_null() {
+            X11_XFree.unwrap_or_else(|| abort_process())(propdata as *mut c_void);
+            propdata = core::ptr::null_mut::<c_uchar>();
+        }
+    }
+    X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+    X11_XSetErrorHandler
+        .unwrap_or_else(|| abort_process())(handler as XErrorHandler);
+    if wm_window == 0 {
+        return;
+    }
+    (*data).net_wm = true;
+}
+unsafe extern "C" fn X11_VideoInit(*mut SDL_VideoDevice _this) -> bool {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    (*data).pid = getpid() as pid_t;
+    (*data).window_group = ((*data).pid as usize ^ _this as usize) as XID;
+    (*data).atoms.WM_PROTOCOLS = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"WM_PROTOCOLS".as_ptr(),
+        False,
+    );
+    (*data).atoms.WM_DELETE_WINDOW = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"WM_DELETE_WINDOW".as_ptr(),
+        False,
+    );
+    (*data).atoms.WM_TAKE_FOCUS = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"WM_TAKE_FOCUS".as_ptr(),
+        False,
+    );
+    (*data).atoms.WM_NAME = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"WM_NAME".as_ptr(),
+        False,
+    );
+    (*data).atoms.WM_TRANSIENT_FOR = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"WM_TRANSIENT_FOR".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_HIDDEN = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_HIDDEN".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_FOCUSED = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_FOCUSED".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_MAXIMIZED_VERT = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_MAXIMIZED_VERT".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_MAXIMIZED_HORZ = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_MAXIMIZED_HORZ".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_FULLSCREEN = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_FULLSCREEN".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_ABOVE = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_ABOVE".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_SKIP_TASKBAR = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_SKIP_TASKBAR".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_SKIP_PAGER = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_SKIP_PAGER".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_MOVERESIZE = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_MOVERESIZE".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_STATE_MODAL = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_STATE_MODAL".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_ALLOWED_ACTIONS = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_ALLOWED_ACTIONS".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_ACTION_FULLSCREEN = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_ACTION_FULLSCREEN".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_NAME = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_NAME".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_ICON_NAME = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_ICON_NAME".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_ICON = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_ICON".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_PING = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_PING".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_SYNC_REQUEST = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_SYNC_REQUEST".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_SYNC_REQUEST_COUNTER = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_SYNC_REQUEST_COUNTER".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_WINDOW_OPACITY = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_WINDOW_OPACITY".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_WM_USER_TIME = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_WM_USER_TIME".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_ACTIVE_WINDOW = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_ACTIVE_WINDOW".as_ptr(),
+        False,
+    );
+    (*data).atoms._NET_FRAME_EXTENTS = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_NET_FRAME_EXTENTS".as_ptr(),
+        False,
+    );
+    (*data).atoms._SDL_WAKEUP = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"_SDL_WAKEUP".as_ptr(),
+        False,
+    );
+    (*data).atoms.UTF8_STRING = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"UTF8_STRING".as_ptr(),
+        False,
+    );
+    (*data).atoms.PRIMARY = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"PRIMARY".as_ptr(),
+        False,
+    );
+    (*data).atoms.CLIPBOARD = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"CLIPBOARD".as_ptr(),
+        False,
+    );
+    (*data).atoms.INCR = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"INCR".as_ptr(),
+        False,
+    );
+    (*data).atoms.SDL_SELECTION = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"SDL_SELECTION".as_ptr(),
+        False,
+    );
+    (*data).atoms.TARGETS = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"TARGETS".as_ptr(),
+        False,
+    );
+    (*data).atoms.SDL_FORMATS = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"SDL_FORMATS".as_ptr(),
+        False,
+    );
+    (*data).atoms.RESOURCE_MANAGER = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"RESOURCE_MANAGER".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndAware = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndAware".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndEnter = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndEnter".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndLeave = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndLeave".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndPosition = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndPosition".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndStatus = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndStatus".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndTypeList = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndTypeList".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndActionCopy = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndActionCopy".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndDrop = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndDrop".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndFinished = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndFinished".as_ptr(),
+        False,
+    );
+    (*data).atoms.XdndSelection = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XdndSelection".as_ptr(),
+        False,
+    );
+    (*data).atoms.XKLAVIER_STATE = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        c"XKLAVIER_STATE".as_ptr(),
+        False,
+    );
+    X11_CheckWindowManager(_this);
+    if !X11_InitModes(_this) {
+        return false;
+    }
+    if !X11_InitXinput2(_this) {
+        SDL_AddKeyboard(
+            SDL_DEFAULT_KEYBOARD_ID as SDL_KeyboardID,
+            core::ptr::null::<c_char>(),
+        );
+        SDL_AddMouse(SDL_DEFAULT_MOUSE_ID as SDL_MouseID, core::ptr::null::<c_char>());
+    }
+    X11_InitXfixes(_this);
+    X11_InitXsettings(_this);
+    X11_InitXsync(_this);
+    if !X11_InitKeyboard(_this) {
+        return false;
+    }
+    X11_InitMouse(_this);
+    X11_InitTouch(_this);
+    X11_InitPen(_this);
+    X11_XConvertSelection
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        (*data).atoms.CLIPBOARD,
+        (*data).atoms.TARGETS,
+        (*data).atoms.SDL_FORMATS,
+        GetWindow(_this),
+        CurrentTime as Time,
+    );
+    return true;
+}
+unsafe extern "C" fn X11_VideoQuit(*mut SDL_VideoDevice _this) {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    if (*data).clipboard_window != 0 {
+        X11_XDestroyWindow
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*data).clipboard_window,
+        );
+    }
+    if (*data).xsettings_window != 0 {
+        X11_XDestroyWindow
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*data).xsettings_window,
+        );
+    }
+    if !(*data).im.is_null() {
+        X11_XCloseIM.unwrap_or_else(|| abort_process())((*data).im);
+    }
+    X11_QuitXinput2(_this);
+    X11_QuitModes(_this);
+    X11_QuitKeyboard(_this);
+    X11_QuitMouse(_this);
+    X11_QuitTouch(_this);
+    X11_QuitPen(_this);
+    X11_QuitClipboard(_this);
+    X11_QuitXsettings(_this);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_UseDirectColorVisuals() -> bool {
+    if SDL_GetHintBoolean_REAL(SDL_HINT_VIDEO_X11_NODIRECTCOLOR.as_ptr(), false) {
+        return false;
+    }
+    return true;
+}
+pub const SDL_DEFAULT_KEYBOARD_ID: c_int = 1i32;
+pub const XA_WINDOW: Atom = 33i32 as Atom;
+pub const SDL_DEFAULT_MOUSE_ID: c_int = 1i32;

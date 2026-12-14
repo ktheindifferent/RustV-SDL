@@ -12,6 +12,22 @@ For `SDL_LoadFileAsync`, SDL's public dynamic API dispatches to `SDL_LoadFileAsy
 
 The [fallback math functions](../port/adapter/math.rv) use the word order of the target ABI. They come from the [bundled math sources](../port/cmake/MathSources.cmake), including their original notices. The static SDL archive embeds `rustv_math.o`. The shared build can select the same object from `SDL_uclibc`. Public math calls still use the platform library when SDL enables it.
 
+## Desktop graphics
+
+A desktop build with the libraries listed in [Desktop.cmake](../port/cmake/Desktop.cmake) selects `X11`, `Wayland`, `Kms` and `Video` together. Check the `RustV-SDL Linux subsystems` line in CMake's output. For example, disabling X11 keeps SDL's configured video drivers. The combination matters because drivers share records and a registry of the enabled backends. The [video inputs](../port/cmake/VideoSources.cmake) include the shader data compiled into the renderers.
+
+[SDL_video.rv](../port/adapter/SDL_video.rv) selects a display driver. The [Wayland loader](../port/adapter/SDL_waylanddyn.rv) resolves required and optional functions, shares loaded libraries across callers and clears slots on the last unload. [RustV_render.rv](../port/adapter/RustV_render.rv) owns the renderer state and texture commands. The [variadic bridge](../port/adapter/bridge_RustV_render.h) passes a C argument list to the debug text formatter.
+
+Two rendering details are specific to this port. When nearest sampling at an exact even integer reduction lands on a texel boundary, the renderer selects the higher index consistently. When Vulkan offers an sRGB swapchain for a linear output, [readback](../port/adapter/SDL_render_vulkan.rv) decodes the packed format and returns a linear floating-point surface.
+
+Run the following in an X11 session. Use `SDL_VIDEO_DRIVER=wayland` for a Wayland session. These tests create windows. The [mock loader](../tests/wayland.c) in `tests/native_abi.py` needs no display. It compares all 129 dynamic slots with the original driver, including missing symbols and repeated load and unload calls.
+
+```sh
+SDL_VIDEO_DRIVER=x11 build/port/rustv-sdl-smoke
+SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy \
+  build/port/upstream/test/testautomation --seed RVSDL3414 --filter Render
+```
+
 ## Editing the drivers
 
 The files under `port/adapter` are the maintained source. RustV's native profile preserves FFI declarations, representation attributes and unsafe pointer operations. The initial migration used Clang and C2Rust 0.22.1 to translate the selected SDL 3.4.14 Linux code paths, consolidated shared declarations, replaced unsupported stack allocation and signal handling, and converted the result with `rustv1 project translate`. Each module records its upstream source. Original notices, including the XDG and keysym table notices, are preserved. Building this repository requires no C2Rust installation.

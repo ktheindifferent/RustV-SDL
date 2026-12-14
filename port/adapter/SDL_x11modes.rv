@@ -1,0 +1,1979 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11modes.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strtok_r_REAL(
+        *mut c_char str,
+        *const c_char delim,
+        *mut *mut c_char saveptr,
+    ) -> *mut c_char;
+    fn SDL_atoi_REAL(*const c_char str) -> c_int;
+    fn SDL_atof_REAL(*const c_char str) -> c_double;
+    fn SDL_strtol_REAL(
+        *const c_char str,
+        *mut *mut c_char endp,
+        c_int base,
+    ) -> c_long;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_sqrtf_REAL(c_float x) -> c_float;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetPixelFormatForMasks_REAL(
+        c_int bpp,
+        u32 Rmask,
+        u32 Gmask,
+        u32 Bmask,
+        u32 Amask,
+    ) -> SDL_PixelFormat;
+    fn SDL_GetRectIntersection_REAL(
+        *const SDL_Rect A,
+        *const SDL_Rect B,
+        *mut SDL_Rect result,
+    ) -> bool;
+    fn SDL_GetDisplays_REAL(*mut c_int count) -> *mut SDL_DisplayID;
+    fn SDL_AddVideoDisplay(
+        *const SDL_VideoDisplay display,
+        bool send_event,
+    ) -> SDL_DisplayID;
+    fn SDL_DelVideoDisplay(SDL_DisplayID display, bool send_event);
+    fn SDL_AddFullscreenDisplayMode(
+        *mut SDL_VideoDisplay display,
+        *const SDL_DisplayMode mode,
+    ) -> bool;
+    fn SDL_SetDesktopDisplayMode(
+        *mut SDL_VideoDisplay display,
+        *const SDL_DisplayMode mode,
+    );
+    fn SDL_SetDisplayContentScale(*mut SDL_VideoDisplay display, c_float scale);
+    fn SDL_GetVideoDisplay(SDL_DisplayID display) -> *mut SDL_VideoDisplay;
+    fn X11_UseDirectColorVisuals() -> bool;
+    fn SDL_GetTicks_REAL() -> int;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn X11_GetXsettingsClientIntKey(
+        *mut XSettingsClient client,
+        *const c_char key,
+        c_int fallback_value,
+    ) -> c_int;
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    static mut X11_XFree: SDL_DYNX11FN_XFree;
+    static mut X11_XGetVisualInfo: SDL_DYNX11FN_XGetVisualInfo;
+    static mut X11_XGetWindowProperty: SDL_DYNX11FN_XGetWindowProperty;
+    static mut X11_XGrabServer: SDL_DYNX11FN_XGrabServer;
+    static mut X11_XInternAtom: SDL_DYNX11FN_XInternAtom;
+    static mut X11_XListPixmapFormats: SDL_DYNX11FN_XListPixmapFormats;
+    static mut X11_XMatchVisualInfo: SDL_DYNX11FN_XMatchVisualInfo;
+    static mut X11_XSetErrorHandler: SDL_DYNX11FN_XSetErrorHandler;
+    static mut X11_XSync: SDL_DYNX11FN_XSync;
+    static mut X11_XUngrabServer: SDL_DYNX11FN_XUngrabServer;
+    static mut X11_XVisualIDFromVisual: SDL_DYNX11FN_XVisualIDFromVisual;
+    static mut X11_XrmInitialize: SDL_DYNX11FN_XrmInitialize;
+    static mut X11_XResourceManagerString: SDL_DYNX11FN_XResourceManagerString;
+    static mut X11_XrmGetStringDatabase: SDL_DYNX11FN_XrmGetStringDatabase;
+    static mut X11_XrmDestroyDatabase: SDL_DYNX11FN_XrmDestroyDatabase;
+    static mut X11_XrmGetResource: SDL_DYNX11FN_XrmGetResource;
+    static mut X11_XRRQueryVersion: SDL_DYNX11FN_XRRQueryVersion;
+    static mut X11_XRRQueryExtension: SDL_DYNX11FN_XRRQueryExtension;
+    static mut X11_XRRSetScreenSize: SDL_DYNX11FN_XRRSetScreenSize;
+    static mut X11_XRRGetScreenResources: SDL_DYNX11FN_XRRGetScreenResources;
+    static mut X11_XRRGetScreenResourcesCurrent: SDL_DYNX11FN_XRRGetScreenResourcesCurrent;
+    static mut X11_XRRFreeScreenResources: SDL_DYNX11FN_XRRFreeScreenResources;
+    static mut X11_XRRGetOutputInfo: SDL_DYNX11FN_XRRGetOutputInfo;
+    static mut X11_XRRFreeOutputInfo: SDL_DYNX11FN_XRRFreeOutputInfo;
+    static mut X11_XRRGetCrtcInfo: SDL_DYNX11FN_XRRGetCrtcInfo;
+    static mut X11_XRRFreeCrtcInfo: SDL_DYNX11FN_XRRFreeCrtcInfo;
+    static mut X11_XRRSetCrtcConfig: SDL_DYNX11FN_XRRSetCrtcConfig;
+    static mut X11_XRRListOutputProperties: SDL_DYNX11FN_XRRListOutputProperties;
+    static mut X11_XRRGetOutputProperty: SDL_DYNX11FN_XRRGetOutputProperty;
+    static mut X11_XRRGetOutputPrimary: SDL_DYNX11FN_XRRGetOutputPrimary;
+    static mut X11_XRRSelectInput: SDL_DYNX11FN_XRRSelectInput;
+    static mut X11_XRRGetCrtcTransform: SDL_DYNX11FN_XRRGetCrtcTransform;
+    static mut SDL_X11_HAVE_XRANDR: c_int;
+    fn SDL_SendDisplayEvent(
+        *mut SDL_VideoDisplay display,
+        SDL_EventType displayevent,
+        c_int data1,
+        c_int data2,
+    );
+    fn decode_edid(*const uchar data) -> *mut MonitorInfo;
+}
+pub const SDL_PIXELTYPE_INDEX2: SDL_PixelType = 12;
+pub const SDL_PIXELTYPE_INDEX8: SDL_PixelType = 3;
+pub const SDL_PIXELTYPE_INDEX4: SDL_PixelType = 2;
+pub const SDL_PIXELTYPE_INDEX1: SDL_PixelType = 1;
+pub const SDL_PIXELFORMAT_INDEX8: SDL_PixelFormat = 318769153;
+pub const SDL_PIXELFORMAT_INDEX4MSB: SDL_PixelFormat = 304088064;
+pub const SDL_PIXELFORMAT_INDEX4LSB: SDL_PixelFormat = 303039488;
+pub const SDL_PIXELFORMAT_INDEX1MSB: SDL_PixelFormat = 287310080;
+pub const SDL_PIXELFORMAT_INDEX1LSB: SDL_PixelFormat = 286261504;
+pub const SDL_ORIENTATION_UNKNOWN: SDL_DisplayOrientation = 0;
+pub const SDL_EVENT_DISPLAY_MOVED: SDL_EventType = 340;
+pub const SDL_EVENT_DISPLAY_ADDED: SDL_EventType = 338;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11modes_Layout_42 {
+    pub *mut XExtData ext_data,
+    pub *mut _XPrivate private1,
+    pub c_int fd,
+    pub c_int private2,
+    pub c_int proto_major_version,
+    pub c_int proto_minor_version,
+    pub *mut c_char vendor,
+    pub XID private3,
+    pub XID private4,
+    pub XID private5,
+    pub c_int private6,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> XID> resource_alloc,
+    pub c_int byte_order,
+    pub c_int bitmap_unit,
+    pub c_int bitmap_pad,
+    pub c_int bitmap_bit_order,
+    pub c_int nformats,
+    pub *mut ScreenFormat pixmap_format,
+    pub c_int private8,
+    pub c_int release,
+    pub *mut _XPrivate private9,
+    pub *mut _XPrivate private10,
+    pub c_int qlen,
+    pub c_ulong last_request_read,
+    pub c_ulong request,
+    pub XPointer private11,
+    pub XPointer private12,
+    pub XPointer private13,
+    pub XPointer private14,
+    pub c_uint max_request_size,
+    pub *mut _XrmHashBucketRec db,
+    pub option<unsafe extern "C" fn(*mut _XDisplay) -> c_int> private15,
+    pub *mut c_char display_name,
+    pub c_int default_screen,
+    pub c_int nscreens,
+    pub *mut Screen screens,
+    pub c_ulong motion_buffer,
+    pub c_ulong private16,
+    pub c_int min_keycode,
+    pub c_int max_keycode,
+    pub XPointer private17,
+    pub XPointer private18,
+    pub c_int private19,
+    pub *mut c_char xdefaults,
+}
+pub type _XPrivDisplay = *mut SDL_x11modes_Layout_42;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XRRNotifyEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Window window,
+    pub c_int subtype,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XRROutputChangeNotifyEvent {
+    pub c_int r#type,
+    pub c_ulong serial,
+    pub c_int send_event,
+    pub *mut Display display,
+    pub Window window,
+    pub c_int subtype,
+    pub RROutput output,
+    pub RRCrtc crtc,
+    pub RRMode mode,
+    pub Rotation rotation,
+    pub Connection connection,
+    pub SubpixelOrder subpixel_order,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct MonitorInfo {
+    pub c_int checksum,
+    pub [c_char; 4] manufacturer_code,
+    pub c_int product_code,
+    pub c_uint serial_number,
+    pub c_int production_week,
+    pub c_int production_year,
+    pub c_int model_year,
+    pub c_int major_version,
+    pub c_int minor_version,
+    pub c_int is_digital,
+    pub MonitorInfo_Ad ad,
+    pub c_int width_mm,
+    pub c_int height_mm,
+    pub c_double aspect_ratio,
+    pub c_double gamma,
+    pub c_int standby,
+    pub c_int suspend,
+    pub c_int active_off,
+    pub c_int srgb_is_standard,
+    pub c_int preferred_timing_includes_native,
+    pub c_int continuous_frequency,
+    pub c_double red_x,
+    pub c_double red_y,
+    pub c_double green_x,
+    pub c_double green_y,
+    pub c_double blue_x,
+    pub c_double blue_y,
+    pub c_double white_x,
+    pub c_double white_y,
+    pub [Timing; 24] established,
+    pub [Timing; 8] standard,
+    pub c_int n_detailed_timings,
+    pub [DetailedTiming; 4] detailed_timings,
+    pub [c_char; 14] dsc_serial_number,
+    pub [c_char; 14] dsc_product_name,
+    pub [c_char; 14] dsc_string,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DetailedTiming {
+    pub c_int pixel_clock,
+    pub c_int h_addr,
+    pub c_int h_blank,
+    pub c_int h_sync,
+    pub c_int h_front_porch,
+    pub c_int v_addr,
+    pub c_int v_blank,
+    pub c_int v_sync,
+    pub c_int v_front_porch,
+    pub c_int width_mm,
+    pub c_int height_mm,
+    pub c_int right_border,
+    pub c_int top_border,
+    pub c_int interlaced,
+    pub StereoType stereo,
+    pub c_int digital_sync,
+    pub DetailedTiming_Ad ad,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union DetailedTiming_Ad {
+    pub analog: DetailedTiming_Ad_Analog,
+    pub digital: DetailedTiming_Ad_Digital,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DetailedTiming_Ad_Digital {
+    pub c_int composite,
+    pub c_int serrations,
+    pub c_int negative_vsync,
+    pub c_int negative_hsync,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DetailedTiming_Ad_Analog {
+    pub c_int bipolar,
+    pub c_int serrations,
+    pub c_int sync_on_green,
+}
+pub type StereoType = c_uint;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Timing {
+    pub c_int width,
+    pub c_int height,
+    pub c_int frequency,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union MonitorInfo_Ad {
+    pub digital: MonitorInfo_Ad_Digital,
+    pub analog: MonitorInfo_Ad_Analog,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct MonitorInfo_Ad_Analog {
+    pub c_double video_signal_level,
+    pub c_double sync_signal_level,
+    pub c_double total_signal_level,
+    pub c_int blank_to_black,
+    pub c_int separate_hv_sync,
+    pub c_int composite_sync_on_h,
+    pub c_int composite_sync_on_green,
+    pub c_int serration_on_vsync,
+    pub ColorType color_type,
+}
+pub type ColorType = c_uint;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct MonitorInfo_Ad_Digital {
+    pub c_int bits_per_primary,
+    pub Interface interface,
+    pub c_int rgb444,
+    pub c_int ycrcb444,
+    pub c_int ycrcb422,
+}
+pub type Interface = c_uint;
+pub type uchar = c_uchar;
+pub const BadValue: c_int = 2i32;
+pub const BadMatch: c_int = 8i32;
+pub const StaticColor: c_int = 2i32;
+pub const PseudoColor: c_int = 3i32;
+pub const TrueColor: c_int = 4i32;
+pub const SDL_NS_PER_SECOND: c_longlong = 1000000000 as c_longlong;
+pub const SDL_HINT_VIDEO_DISPLAY_PRIORITY: [c_char; 27] = unsafe {
+    core::mem::transmute::<[u8; 27], [c_char; 27]>(*b"SDL_VIDEO_DISPLAY_PRIORITY\0")
+};
+pub const SDL_HINT_VIDEO_X11_SCALING_FACTOR: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"SDL_VIDEO_X11_SCALING_FACTOR\0")
+};
+pub const RROutputChangeNotifyMask: c_long = (1i64) << 2i32;
+pub const RRNotify_OutputChange: c_int = 1;
+pub const RR_Interlace: c_int = 0x10i32;
+pub const RR_DoubleScan: c_int = 0x20i32;
+pub const RR_Disconnected: c_int = 1i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetGlobalContentScale(
+    *mut Display display,
+    *mut XSettingsClient client,
+) -> c_float {
+    let mut scale_factor: c_double = 0.0f64;
+    let hint: *const c_char = SDL_GetHint_REAL(
+        SDL_HINT_VIDEO_X11_SCALING_FACTOR.as_ptr(),
+    );
+    if !hint.is_null() && *hint as c_int != 0 {
+        let value: c_double = SDL_atof_REAL(hint);
+        if value >= 1.0f64 && value <= 10.0f64 {
+            scale_factor = value;
+        }
+    }
+    if scale_factor <= 0.0f64 {
+        let mut status: c_int = 0;
+        let mut real_format: c_int = 0;
+        let mut real_type: Atom = 0;
+        let mut res_mgr: Atom = 0;
+        let mut items_read: c_ulong = 0;
+        let mut items_left: c_ulong = 0;
+        let mut resource_manager: *mut c_char = core::ptr::null_mut::<c_char>();
+        let mut owns_resource_manager: bool = false;
+        X11_XrmInitialize.unwrap_or_else(|| abort_process())();
+        res_mgr = X11_XInternAtom
+            .unwrap_or_else(|| abort_process())(
+            display,
+            c"RESOURCE_MANAGER".as_ptr(),
+            False,
+        );
+        status = X11_XGetWindowProperty
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*(*(display as _XPrivDisplay))
+                .screens
+                .offset((*(display as _XPrivDisplay)).default_screen as isize))
+                .root,
+            res_mgr,
+            0i64,
+            8192i64,
+            False,
+            XA_STRING,
+            &raw mut real_type,
+            &raw mut real_format,
+            &raw mut items_read,
+            &raw mut items_left,
+            &raw mut resource_manager as *mut *mut c_uchar,
+        );
+        if status == Success && !resource_manager.is_null() {
+            owns_resource_manager = true;
+        } else {
+            resource_manager = X11_XResourceManagerString
+                .unwrap_or_else(|| abort_process())(display);
+        }
+        if !resource_manager.is_null() {
+            let mut db: XrmDatabase = core::ptr::null_mut::<_XrmHashBucketRec>();
+            let mut value_0: XrmValue = XrmValue {
+                size: 0,
+                addr: core::ptr::null_mut::<c_char>(),
+            };
+            let mut r#type: *mut c_char = core::ptr::null_mut::<c_char>();
+            db = X11_XrmGetStringDatabase
+                .unwrap_or_else(|| abort_process())(resource_manager);
+            if X11_XrmGetResource
+                .unwrap_or_else(|| abort_process())(
+                db,
+                c"Xft.dpi".as_ptr() as *mut c_char,
+                c"String".as_ptr() as *mut c_char,
+                &raw mut r#type,
+                &raw mut value_0,
+            ) != 0
+            {
+                if !value_0.addr.is_null() && !r#type.is_null()
+                    && SDL_strcmp_REAL(r#type, c"String".as_ptr()) == 0i32
+                {
+                    let dpi: c_int = SDL_atoi_REAL(value_0.addr as *const c_char);
+                    scale_factor = dpi as c_double / 96.0f64;
+                }
+            }
+            X11_XrmDestroyDatabase.unwrap_or_else(|| abort_process())(db);
+            if owns_resource_manager {
+                X11_XFree
+                    .unwrap_or_else(|| abort_process())(
+                    resource_manager as *mut c_void,
+                );
+            }
+        }
+    }
+    if scale_factor <= 0.0f64 {
+        scale_factor = X11_GetXsettingsClientIntKey(
+            client,
+            c"Gdk/WindowScalingFactor".as_ptr(),
+            -(1i32),
+        ) as c_double;
+        if scale_factor <= 0.0f64 {
+            let dpi_0: c_int = X11_GetXsettingsClientIntKey(
+                client,
+                c"Xft/DPI".as_ptr(),
+                -(1i32),
+            );
+            if dpi_0 > 0i32 {
+                scale_factor = dpi_0 as c_double / 1024.0f64;
+                scale_factor /= 96.0f64;
+            }
+        }
+    }
+    if scale_factor <= 0.0f64 {
+        let scale_str: *const c_char = SDL_getenv_REAL(c"GDK_SCALE".as_ptr());
+        if !scale_str.is_null() {
+            scale_factor = SDL_atoi_REAL(scale_str) as c_double;
+        }
+    }
+    if scale_factor <= 0.0f64 {
+        scale_factor = 1.0f64;
+    }
+    return scale_factor as c_float;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetGlobalContentScaleForDevice(
+    *mut SDL_VideoDevice _this,
+) -> c_float {
+    return X11_GetGlobalContentScale(
+        (*(*_this).internal).display,
+        (*(*_this).internal).xsettings_data.xsettings,
+    );
+}
+unsafe extern "C" fn get_visualinfo(
+    *mut Display display,
+    c_int screen,
+    mut *mut XVisualInfo vinfo,
+) -> bool {
+    let visual_id: *const c_char = SDL_GetHint_REAL(
+        SDL_HINT_VIDEO_X11_VISUALID.as_ptr(),
+    );
+    let mut depth: c_int = 0;
+    if !visual_id.is_null() && *visual_id as c_int != 0 {
+        let mut vi: *mut XVisualInfo = core::ptr::null_mut::<XVisualInfo>();
+        let mut template: XVisualInfo = XVisualInfo {
+            visual: core::ptr::null_mut::<Visual>(),
+            visualid: 0,
+            screen: 0,
+            depth: 0,
+            class: 0,
+            red_mask: 0,
+            green_mask: 0,
+            blue_mask: 0,
+            colormap_size: 0,
+            bits_per_rgb: 0,
+        };
+        let mut nvis: c_int = 0;
+        memset(
+            &raw mut template as *mut c_void,
+            0i32,
+            core::mem::size_of::<XVisualInfo>() as usize,
+        );
+        template.visualid = SDL_strtol_REAL(
+            visual_id,
+            core::ptr::null_mut::<*mut c_char>(),
+            0i32,
+        ) as VisualID;
+        vi = X11_XGetVisualInfo
+            .unwrap_or_else(|| abort_process())(
+            display,
+            VisualIDMask as c_long,
+            &raw mut template,
+            &raw mut nvis,
+        );
+        if !vi.is_null() {
+            *vinfo = *vi;
+            X11_XFree.unwrap_or_else(|| abort_process())(vi as *mut c_void);
+            return true;
+        }
+    }
+    depth = (*(*(display as _XPrivDisplay)).screens.offset(screen as isize)).root_depth;
+    if X11_UseDirectColorVisuals() as c_int != 0
+        && X11_XMatchVisualInfo
+            .unwrap_or_else(|| abort_process())(
+            display,
+            screen,
+            depth,
+            DirectColor,
+            vinfo,
+        ) != 0
+        || X11_XMatchVisualInfo
+            .unwrap_or_else(|| abort_process())(
+            display,
+            screen,
+            depth,
+            TrueColor,
+            vinfo,
+        ) != 0
+        || X11_XMatchVisualInfo
+            .unwrap_or_else(|| abort_process())(
+            display,
+            screen,
+            depth,
+            PseudoColor,
+            vinfo,
+        ) != 0
+        || X11_XMatchVisualInfo
+            .unwrap_or_else(|| abort_process())(
+            display,
+            screen,
+            depth,
+            StaticColor,
+            vinfo,
+        ) != 0
+    {
+        return true;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetVisualInfoFromVisual(
+    *mut Display display,
+    *mut Visual visual,
+    mut *mut XVisualInfo vinfo,
+) -> bool {
+    let mut vi: *mut XVisualInfo = core::ptr::null_mut::<XVisualInfo>();
+    let mut nvis: c_int = 0;
+    (*vinfo).visualid = X11_XVisualIDFromVisual
+        .unwrap_or_else(|| abort_process())(visual);
+    vi = X11_XGetVisualInfo
+        .unwrap_or_else(|| abort_process())(
+        display,
+        VisualIDMask as c_long,
+        vinfo,
+        &raw mut nvis,
+    );
+    if !vi.is_null() {
+        *vinfo = *vi;
+        X11_XFree.unwrap_or_else(|| abort_process())(vi as *mut c_void);
+        return true;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetPixelFormatFromVisualInfo(
+    *mut Display display,
+    *mut XVisualInfo vinfo,
+) -> SDL_PixelFormat {
+    if (*vinfo).class == DirectColor || (*vinfo).class == TrueColor {
+        let mut bpp: c_int = 0;
+        let mut Rmask: u32 = 0;
+        let mut Gmask: u32 = 0;
+        let mut Bmask: u32 = 0;
+        let mut Amask: u32 = 0;
+        Rmask = (*(*vinfo).visual).red_mask as u32;
+        Gmask = (*(*vinfo).visual).green_mask as u32;
+        Bmask = (*(*vinfo).visual).blue_mask as u32;
+        if (*vinfo).depth == 32i32 {
+            Amask = 0xffffffffu32 & !(Rmask | Gmask | Bmask);
+        } else {
+            Amask = 0u32;
+        }
+        bpp = (*vinfo).depth;
+        if bpp == 24i32 {
+            let mut i: c_int = 0;
+            let mut n: c_int = 0;
+            let p: *mut XPixmapFormatValues = X11_XListPixmapFormats
+                .unwrap_or_else(|| abort_process())(display, &raw mut n);
+            if !p.is_null() {
+                i = 0i32;
+                while i < n {
+                    if (*p.offset(i as isize)).depth == 24i32 {
+                        bpp = (*p.offset(i as isize)).bits_per_pixel;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                X11_XFree.unwrap_or_else(|| abort_process())(p as *mut c_void);
+            }
+        }
+        return SDL_GetPixelFormatForMasks_REAL(bpp, Rmask, Gmask, Bmask, Amask);
+    }
+    if (*vinfo).class == PseudoColor || (*vinfo).class == StaticColor {
+        match (*vinfo).depth {
+            8 => return SDL_PIXELFORMAT_INDEX8,
+            4 => {
+                if (*(display as _XPrivDisplay)).bitmap_bit_order == LSBFirst {
+                    return SDL_PIXELFORMAT_INDEX4LSB
+                } else {
+                    return SDL_PIXELFORMAT_INDEX4MSB
+                }
+            }
+            1 => {
+                if (*(display as _XPrivDisplay)).bitmap_bit_order == LSBFirst {
+                    return SDL_PIXELFORMAT_INDEX1LSB
+                } else {
+                    return SDL_PIXELFORMAT_INDEX1MSB
+                }
+            }
+            _ => {}
+        }
+    }
+    return SDL_PIXELFORMAT_UNKNOWN;
+}
+unsafe extern "C" fn X11_AddGenericDisplay(
+    *mut SDL_VideoDevice _this,
+    bool send_event,
+) -> SDL_DisplayID {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let dpy: *mut Display = (*data).display;
+    let default_screen: c_int = (*(dpy as _XPrivDisplay)).default_screen;
+    let mut screen: *mut Screen = (*(dpy as _XPrivDisplay))
+        .screens
+        .offset(default_screen as isize) as *mut Screen;
+    let mut scanline_pad: c_int = 0;
+    let mut n: c_int = 0;
+    let mut i: c_int = 0;
+    let mut modedata: *mut SDL_DisplayModeData = core::ptr::null_mut::<
+        SDL_DisplayModeData,
+    >();
+    let mut displaydata: *mut SDL_DisplayData = core::ptr::null_mut::<SDL_DisplayData>();
+    let mut mode: SDL_DisplayMode = SDL_DisplayMode {
+        displayID: 0,
+        format: SDL_PIXELFORMAT_UNKNOWN,
+        w: 0,
+        h: 0,
+        pixel_density: 0.,
+        refresh_rate: 0.,
+        refresh_rate_numerator: 0,
+        refresh_rate_denominator: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+    };
+    let mut pixmapformats: *mut XPixmapFormatValues = core::ptr::null_mut::<
+        XPixmapFormatValues,
+    >();
+    let mut pixelformat: u32 = 0;
+    let mut vinfo: XVisualInfo = XVisualInfo {
+        visual: core::ptr::null_mut::<Visual>(),
+        visualid: 0,
+        screen: 0,
+        depth: 0,
+        class: 0,
+        red_mask: 0,
+        green_mask: 0,
+        blue_mask: 0,
+        colormap_size: 0,
+        bits_per_rgb: 0,
+    };
+    let mut display: SDL_VideoDisplay = SDL_VideoDisplay {
+        id: 0,
+        name: core::ptr::null_mut::<c_char>(),
+        max_fullscreen_modes: 0,
+        num_fullscreen_modes: 0,
+        fullscreen_modes: core::ptr::null_mut::<SDL_DisplayMode>(),
+        desktop_mode: SDL_DisplayMode {
+            displayID: 0,
+            format: SDL_PIXELFORMAT_UNKNOWN,
+            w: 0,
+            h: 0,
+            pixel_density: 0.,
+            refresh_rate: 0.,
+            refresh_rate_numerator: 0,
+            refresh_rate_denominator: 0,
+            internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+        },
+        current_mode: core::ptr::null::<SDL_DisplayMode>(),
+        natural_orientation: SDL_ORIENTATION_UNKNOWN,
+        current_orientation: SDL_ORIENTATION_UNKNOWN,
+        content_scale: 0.,
+        HDR: SDL_HDROutputProperties {
+            SDR_white_level: 0.,
+            HDR_headroom: 0.,
+        },
+        fullscreen_active: false,
+        fullscreen_window: core::ptr::null_mut::<SDL_Window>(),
+        device: core::ptr::null_mut::<SDL_VideoDevice>(),
+        props: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayData>(),
+    };
+    if !get_visualinfo(dpy, default_screen, &raw mut vinfo) {
+        return SDL_SetError_REAL(
+            c"Failed to find an X11 visual for the primary display".as_ptr(),
+        ) as SDL_DisplayID;
+    }
+    pixelformat = X11_GetPixelFormatFromVisualInfo(dpy, &raw mut vinfo) as u32;
+    if !(pixelformat != 0 && pixelformat >> 28i32 & 0xfu32 != 1u32)
+        && (pixelformat >> 24i32 & 0xfu32 == SDL_PIXELTYPE_INDEX1 as c_int as u32
+            || pixelformat >> 24i32 & 0xfu32 == SDL_PIXELTYPE_INDEX2 as c_int as u32
+            || pixelformat >> 24i32 & 0xfu32 == SDL_PIXELTYPE_INDEX4 as c_int as u32
+            || pixelformat >> 24i32 & 0xfu32 == SDL_PIXELTYPE_INDEX8 as c_int as u32)
+    {
+        return SDL_SetError_REAL(
+            c"Palettized video modes are no longer supported".as_ptr(),
+        ) as SDL_DisplayID;
+    }
+    memset(
+        &raw mut mode as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_DisplayMode>() as usize,
+    );
+    mode.w = (*screen).width;
+    mode.h = (*screen).height;
+    mode.format = pixelformat as SDL_PixelFormat;
+    displaydata = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_DisplayData>() as usize,
+    ) as *mut SDL_DisplayData;
+    if displaydata.is_null() {
+        return false_0 as SDL_DisplayID;
+    }
+    modedata = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_DisplayModeData>() as usize,
+    ) as *mut SDL_DisplayModeData;
+    if modedata.is_null() {
+        SDL_free_REAL(displaydata as *mut c_void);
+        return false_0 as SDL_DisplayID;
+    }
+    mode.internal = modedata;
+    (*displaydata).screen = default_screen;
+    (*displaydata).visual = vinfo.visual;
+    (*displaydata).depth = vinfo.depth;
+    scanline_pad = (if pixelformat != 0 && pixelformat >> 28i32 & 0xfu32 != 1u32 {
+        (if pixelformat == SDL_PIXELFORMAT_YUY2 as c_int as u32
+            || pixelformat == SDL_PIXELFORMAT_UYVY as c_int as u32
+            || pixelformat == SDL_PIXELFORMAT_YVYU as c_int as u32
+            || pixelformat == SDL_PIXELFORMAT_P010 as c_int as u32
+        {
+            2i32
+        } else {
+            1i32
+        }) as u32
+    } else {
+        pixelformat >> 0i32 & 0xffu32
+    })
+        .wrapping_mul(8u32) as c_int;
+    pixmapformats = X11_XListPixmapFormats
+        .unwrap_or_else(|| abort_process())(dpy, &raw mut n);
+    if !pixmapformats.is_null() {
+        i = 0i32;
+        while i < n {
+            if (*pixmapformats.offset(i as isize)).depth == vinfo.depth {
+                scanline_pad = (*pixmapformats.offset(i as isize)).scanline_pad;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        X11_XFree.unwrap_or_else(|| abort_process())(pixmapformats as *mut c_void);
+    }
+    (*displaydata).scanline_pad = scanline_pad;
+    (*displaydata).x = 0i32;
+    (*displaydata).y = 0i32;
+    (*displaydata).use_xrandr = false;
+    memset(
+        &raw mut display as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_VideoDisplay>() as usize,
+    );
+    display.name = c"Generic X11 Display".as_ptr() as *mut c_char;
+    display.desktop_mode = mode;
+    display.internal = displaydata;
+    display.content_scale = X11_GetGlobalContentScaleForDevice(_this);
+    return SDL_AddVideoDisplay(&raw mut display, send_event);
+}
+unsafe extern "C" fn X11_RemoveGenericDisplay(*mut SDL_VideoDevice _this) {
+    let displays: *mut SDL_DisplayID = SDL_GetDisplays_REAL(
+        core::ptr::null_mut::<c_int>(),
+    );
+    if !displays.is_null() {
+        let mut i: c_int = 0i32;
+        while *displays.offset(i as isize) != 0 {
+            let display: *mut SDL_VideoDisplay = SDL_GetVideoDisplay(
+                *displays.offset(i as isize),
+            );
+            let displaydata: *const SDL_DisplayData = (*display).internal;
+            if (*displaydata).xrandr_output == 0 {
+                SDL_DelVideoDisplay(*displays.offset(i as isize), true);
+            }
+            i += 1;
+        }
+        SDL_free_REAL(displays as *mut c_void);
+    }
+}
+unsafe extern "C" fn CheckXRandR(
+    *mut Display display,
+    mut *mut c_int major,
+    mut *mut c_int minor,
+) -> bool {
+    *minor = 0i32;
+    *major = *minor;
+    if !SDL_GetHintBoolean_REAL(SDL_HINT_VIDEO_X11_XRANDR.as_ptr(), true) {
+        return false;
+    }
+    if SDL_X11_HAVE_XRANDR == 0 {
+        return false;
+    }
+    *major = 1i32;
+    *minor = 3i32;
+    if X11_XRRQueryVersion.unwrap_or_else(|| abort_process())(display, major, minor)
+        == 0
+    {
+        *minor = 0i32;
+        *major = *minor;
+        return false;
+    }
+    return true;
+}
+pub const XRANDR_ROTATION_LEFT: c_int = (1i32) << 1i32;
+pub const XRANDR_ROTATION_RIGHT: c_int = (1i32) << 3i32;
+unsafe extern "C" fn CalculateXRandRRefreshRate(
+    *const XRRModeInfo info,
+    mut *mut c_int numerator,
+    mut *mut c_int denominator,
+) {
+    let mut vTotal: c_uint = (*info).vTotal;
+    if (*info).modeFlags & RR_DoubleScan as XRRModeFlags != 0 {
+        vTotal = vTotal.wrapping_mul(2u32);
+    }
+    if (*info).modeFlags & RR_Interlace as XRRModeFlags != 0 {
+        vTotal = vTotal.wrapping_div(2u32);
+    }
+    if (*info).hTotal != 0 && vTotal != 0 {
+        *numerator = (*info).dotClock as c_int;
+        *denominator = (*info).hTotal.wrapping_mul(vTotal) as c_int;
+    } else {
+        *numerator = 0i32;
+        *denominator = 0i32;
+    };
+}
+unsafe extern "C" fn SetXRandRModeInfo(
+    *mut Display display,
+    *mut XRRScreenResources res,
+    RRCrtc crtc,
+    RRMode modeID,
+    mut *mut SDL_DisplayMode mode,
+) -> bool {
+    let mut i: c_int = 0i32;
+    while i < (*res).nmode {
+        let info: *const XRRModeInfo = (*res).modes.offset(i as isize)
+            as *mut XRRModeInfo;
+        if (*info).id == modeID {
+            let mut crtcinfo: *mut XRRCrtcInfo = core::ptr::null_mut::<XRRCrtcInfo>();
+            let mut rotation: Rotation = 0 as Rotation;
+            let mut scale_w: XFixed = 0x10000 as XFixed;
+            let mut scale_h: XFixed = 0x10000 as XFixed;
+            let mut attr: *mut XRRCrtcTransformAttributes = core::ptr::null_mut::<
+                XRRCrtcTransformAttributes,
+            >();
+            crtcinfo = X11_XRRGetCrtcInfo
+                .unwrap_or_else(|| abort_process())(display, res, crtc);
+            if !crtcinfo.is_null() {
+                rotation = (*crtcinfo).rotation;
+                X11_XRRFreeCrtcInfo.unwrap_or_else(|| abort_process())(crtcinfo);
+            }
+            if X11_XRRGetCrtcTransform
+                .unwrap_or_else(|| abort_process())(display, crtc, &raw mut attr)
+                != 0 && !attr.is_null()
+            {
+                scale_w = (*attr).currentTransform.matrix[0i32 as usize][0i32 as usize];
+                scale_h = (*attr).currentTransform.matrix[1i32 as usize][1i32 as usize];
+                X11_XFree.unwrap_or_else(|| abort_process())(attr as *mut c_void);
+            }
+            if rotation as c_int & (XRANDR_ROTATION_LEFT | XRANDR_ROTATION_RIGHT) != 0 {
+                (*mode).w = ((*info)
+                    .height
+                    .wrapping_mul(scale_w as c_uint)
+                    .wrapping_add(0xffffu32) >> 16i32) as c_int;
+                (*mode).h = ((*info)
+                    .width
+                    .wrapping_mul(scale_h as c_uint)
+                    .wrapping_add(0xffffu32) >> 16i32) as c_int;
+            } else {
+                (*mode).w = ((*info)
+                    .width
+                    .wrapping_mul(scale_w as c_uint)
+                    .wrapping_add(0xffffu32) >> 16i32) as c_int;
+                (*mode).h = ((*info)
+                    .height
+                    .wrapping_mul(scale_h as c_uint)
+                    .wrapping_add(0xffffu32) >> 16i32) as c_int;
+            }
+            CalculateXRandRRefreshRate(
+                info,
+                &raw mut (*mode).refresh_rate_numerator,
+                &raw mut (*mode).refresh_rate_denominator,
+            );
+            (*(*mode).internal).xrandr_mode = modeID;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+unsafe extern "C" fn SetXRandRDisplayName(
+    *mut Display dpy,
+    Atom EDID,
+    *mut c_char name,
+    usize namelen,
+    RROutput output,
+    c_ulong widthmm,
+    c_ulong heightmm,
+) {
+    let mut inches: c_int = 0;
+    let mut nprop: c_int = 0;
+    let props: *mut Atom = X11_XRRListOutputProperties
+        .unwrap_or_else(|| abort_process())(dpy, output, &raw mut nprop);
+    let mut i: c_int = 0i32;
+    while i < nprop {
+        let mut prop: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+        let mut actual_format: c_int = 0;
+        let mut nitems: c_ulong = 0;
+        let mut bytes_after: c_ulong = 0;
+        let mut actual_type: Atom = 0;
+        if *props.offset(i as isize) == EDID {
+            if X11_XRRGetOutputProperty
+                .unwrap_or_else(|| abort_process())(
+                dpy,
+                output,
+                *props.offset(i as isize),
+                0i64,
+                100i64,
+                False,
+                False,
+                AnyPropertyType as Atom,
+                &raw mut actual_type,
+                &raw mut actual_format,
+                &raw mut nitems,
+                &raw mut bytes_after,
+                &raw mut prop,
+            ) == Success
+            {
+                let mut info: *mut MonitorInfo = decode_edid(prop);
+                if !info.is_null() {
+                    SDL_strlcpy_REAL(
+                        name,
+                        &raw mut (*info).dsc_product_name as *mut c_char,
+                        namelen,
+                    );
+                    SDL_free_REAL(info as *mut c_void);
+                }
+                X11_XFree.unwrap_or_else(|| abort_process())(prop as *mut c_void);
+            }
+            break;
+        } else {
+            i += 1;
+        }
+    }
+    if !props.is_null() {
+        X11_XFree.unwrap_or_else(|| abort_process())(props as *mut c_void);
+    }
+    inches = (SDL_sqrtf_REAL(
+        widthmm.wrapping_mul(widthmm).wrapping_add(heightmm.wrapping_mul(heightmm))
+            as c_float,
+    ) / 25.4f32 + 0.5f32) as c_int;
+    if *name as c_int != 0 && inches != 0 {
+        let len: usize = SDL_strlen_REAL(name) as usize;
+        SDL_snprintf_REAL(
+            name.offset(len as isize) as *mut c_char,
+            namelen.wrapping_sub(len),
+            b" %d\"\0" as *const u8 as *const c_char,
+            inches,
+        );
+    }
+}
+unsafe extern "C" fn X11_FillXRandRDisplayInfo(
+    *mut SDL_VideoDevice _this,
+    *mut Display dpy,
+    mut c_int screen,
+    RROutput outputid,
+    *mut XRRScreenResources res,
+    mut *mut SDL_VideoDisplay display,
+    *mut c_char display_name,
+    usize display_name_size,
+) -> bool {
+    let EDID: Atom = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(dpy, c"EDID".as_ptr(), False);
+    let mut output_info: *mut XRROutputInfo = core::ptr::null_mut::<XRROutputInfo>();
+    let mut display_x: c_int = 0;
+    let mut display_y: c_int = 0;
+    let mut display_mm_width: c_ulong = 0;
+    let mut display_mm_height: c_ulong = 0;
+    let mut displaydata: *mut SDL_DisplayData = core::ptr::null_mut::<SDL_DisplayData>();
+    let mut mode: SDL_DisplayMode = SDL_DisplayMode {
+        displayID: 0,
+        format: SDL_PIXELFORMAT_UNKNOWN,
+        w: 0,
+        h: 0,
+        pixel_density: 0.,
+        refresh_rate: 0.,
+        refresh_rate_numerator: 0,
+        refresh_rate_denominator: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+    };
+    let mut modedata: *mut SDL_DisplayModeData = core::ptr::null_mut::<
+        SDL_DisplayModeData,
+    >();
+    let mut modeID: RRMode = 0;
+    let mut output_crtc: RRCrtc = 0;
+    let mut crtc: *mut XRRCrtcInfo = core::ptr::null_mut::<XRRCrtcInfo>();
+    let mut vinfo: XVisualInfo = XVisualInfo {
+        visual: core::ptr::null_mut::<Visual>(),
+        visualid: 0,
+        screen: 0,
+        depth: 0,
+        class: 0,
+        red_mask: 0,
+        green_mask: 0,
+        blue_mask: 0,
+        colormap_size: 0,
+        bits_per_rgb: 0,
+    };
+    let mut pixelformat: u32 = 0;
+    let mut pixmapformats: *mut XPixmapFormatValues = core::ptr::null_mut::<
+        XPixmapFormatValues,
+    >();
+    let mut scanline_pad: c_int = 0;
+    let mut i: c_int = 0;
+    let mut n: c_int = 0;
+    if display.is_null() || display_name.is_null() {
+        return false;
+    }
+    if !get_visualinfo(dpy, screen, &raw mut vinfo) {
+        return false;
+    }
+    pixelformat = X11_GetPixelFormatFromVisualInfo(dpy, &raw mut vinfo) as u32;
+    if !(pixelformat != 0 && pixelformat >> 28i32 & 0xfu32 != 1u32)
+        && (pixelformat >> 24i32 & 0xfu32 == SDL_PIXELTYPE_INDEX1 as c_int as u32
+            || pixelformat >> 24i32 & 0xfu32 == SDL_PIXELTYPE_INDEX2 as c_int as u32
+            || pixelformat >> 24i32 & 0xfu32 == SDL_PIXELTYPE_INDEX4 as c_int as u32
+            || pixelformat >> 24i32 & 0xfu32 == SDL_PIXELTYPE_INDEX8 as c_int as u32)
+    {
+        return false;
+    }
+    scanline_pad = (if pixelformat != 0 && pixelformat >> 28i32 & 0xfu32 != 1u32 {
+        (if pixelformat == SDL_PIXELFORMAT_YUY2 as c_int as u32
+            || pixelformat == SDL_PIXELFORMAT_UYVY as c_int as u32
+            || pixelformat == SDL_PIXELFORMAT_YVYU as c_int as u32
+            || pixelformat == SDL_PIXELFORMAT_P010 as c_int as u32
+        {
+            2i32
+        } else {
+            1i32
+        }) as u32
+    } else {
+        pixelformat >> 0i32 & 0xffu32
+    })
+        .wrapping_mul(8u32) as c_int;
+    pixmapformats = X11_XListPixmapFormats
+        .unwrap_or_else(|| abort_process())(dpy, &raw mut n);
+    if !pixmapformats.is_null() {
+        i = 0i32;
+        while i < n {
+            if (*pixmapformats.offset(i as isize)).depth == vinfo.depth {
+                scanline_pad = (*pixmapformats.offset(i as isize)).scanline_pad;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        X11_XFree.unwrap_or_else(|| abort_process())(pixmapformats as *mut c_void);
+    }
+    output_info = X11_XRRGetOutputInfo
+        .unwrap_or_else(|| abort_process())(dpy, res, outputid);
+    if output_info.is_null() || (*output_info).crtc == 0
+        || (*output_info).connection as c_int == RR_Disconnected
+    {
+        X11_XRRFreeOutputInfo.unwrap_or_else(|| abort_process())(output_info);
+        return false;
+    }
+    SDL_strlcpy_REAL(display_name, (*output_info).name, display_name_size);
+    display_mm_width = (*output_info).mm_width;
+    display_mm_height = (*output_info).mm_height;
+    output_crtc = (*output_info).crtc;
+    X11_XRRFreeOutputInfo.unwrap_or_else(|| abort_process())(output_info);
+    crtc = X11_XRRGetCrtcInfo
+        .unwrap_or_else(|| abort_process())(dpy, res, output_crtc);
+    if crtc.is_null() {
+        return false;
+    }
+    memset(
+        &raw mut mode as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_DisplayMode>() as usize,
+    );
+    modeID = (*crtc).mode;
+    mode.w = (*crtc).width as c_int;
+    mode.h = (*crtc).height as c_int;
+    mode.format = pixelformat as SDL_PixelFormat;
+    display_x = (*crtc).x;
+    display_y = (*crtc).y;
+    X11_XRRFreeCrtcInfo.unwrap_or_else(|| abort_process())(crtc);
+    displaydata = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_DisplayData>() as usize,
+    ) as *mut SDL_DisplayData;
+    if displaydata.is_null() {
+        return false;
+    }
+    modedata = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_DisplayModeData>() as usize,
+    ) as *mut SDL_DisplayModeData;
+    if modedata.is_null() {
+        SDL_free_REAL(displaydata as *mut c_void);
+        return false;
+    }
+    (*modedata).xrandr_mode = modeID;
+    mode.internal = modedata;
+    (*displaydata).screen = screen;
+    (*displaydata).visual = vinfo.visual;
+    (*displaydata).depth = vinfo.depth;
+    (*displaydata).scanline_pad = scanline_pad;
+    (*displaydata).x = display_x;
+    (*displaydata).y = display_y;
+    (*displaydata).use_xrandr = true;
+    (*displaydata).xrandr_output = outputid;
+    SDL_strlcpy_REAL(
+        &raw mut (*displaydata).connector_name as *mut c_char,
+        display_name,
+        core::mem::size_of::<[c_char; 16]>() as usize,
+    );
+    SetXRandRModeInfo(dpy, res, output_crtc, modeID, &raw mut mode);
+    SetXRandRDisplayName(
+        dpy,
+        EDID,
+        display_name,
+        display_name_size,
+        outputid,
+        display_mm_width,
+        display_mm_height,
+    );
+    memset(
+        display as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_VideoDisplay>() as usize,
+    );
+    if *display_name != 0 {
+        (*display).name = display_name;
+    }
+    (*display).desktop_mode = mode;
+    (*display).content_scale = X11_GetGlobalContentScaleForDevice(_this);
+    (*display).internal = displaydata;
+    return true;
+}
+unsafe extern "C" fn X11_AddXRandRDisplay(
+    *mut SDL_VideoDevice _this,
+    *mut Display dpy,
+    c_int screen,
+    RROutput outputid,
+    *mut XRRScreenResources res,
+    bool send_event,
+) -> bool {
+    let mut display: SDL_VideoDisplay = SDL_VideoDisplay {
+        id: 0,
+        name: core::ptr::null_mut::<c_char>(),
+        max_fullscreen_modes: 0,
+        num_fullscreen_modes: 0,
+        fullscreen_modes: core::ptr::null_mut::<SDL_DisplayMode>(),
+        desktop_mode: SDL_DisplayMode {
+            displayID: 0,
+            format: SDL_PIXELFORMAT_UNKNOWN,
+            w: 0,
+            h: 0,
+            pixel_density: 0.,
+            refresh_rate: 0.,
+            refresh_rate_numerator: 0,
+            refresh_rate_denominator: 0,
+            internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+        },
+        current_mode: core::ptr::null::<SDL_DisplayMode>(),
+        natural_orientation: SDL_ORIENTATION_UNKNOWN,
+        current_orientation: SDL_ORIENTATION_UNKNOWN,
+        content_scale: 0.,
+        HDR: SDL_HDROutputProperties {
+            SDR_white_level: 0.,
+            HDR_headroom: 0.,
+        },
+        fullscreen_active: false,
+        fullscreen_window: core::ptr::null_mut::<SDL_Window>(),
+        device: core::ptr::null_mut::<SDL_VideoDevice>(),
+        props: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayData>(),
+    };
+    let mut display_name: [c_char; 128] = [0; 128];
+    if !X11_FillXRandRDisplayInfo(
+        _this,
+        dpy,
+        screen,
+        outputid,
+        res,
+        &raw mut display,
+        &raw mut display_name as *mut c_char,
+        core::mem::size_of::<[c_char; 128]>() as usize,
+    ) {
+        return true;
+    }
+    let displayID: SDL_DisplayID = SDL_AddVideoDisplay(&raw mut display, false);
+    if displayID == 0 as SDL_DisplayID {
+        return false;
+    }
+    X11_RemoveGenericDisplay(_this);
+    if send_event {
+        SDL_SendDisplayEvent(
+            SDL_GetVideoDisplay(displayID),
+            SDL_EVENT_DISPLAY_ADDED,
+            0i32,
+            0i32,
+        );
+    }
+    return true;
+}
+unsafe extern "C" fn X11_UpdateXRandRDisplay(
+    *mut SDL_VideoDevice _this,
+    *mut Display dpy,
+    c_int screen,
+    RROutput outputid,
+    *mut XRRScreenResources res,
+    mut *mut SDL_VideoDisplay existing_display,
+) -> bool {
+    let mut display: SDL_VideoDisplay = SDL_VideoDisplay {
+        id: 0,
+        name: core::ptr::null_mut::<c_char>(),
+        max_fullscreen_modes: 0,
+        num_fullscreen_modes: 0,
+        fullscreen_modes: core::ptr::null_mut::<SDL_DisplayMode>(),
+        desktop_mode: SDL_DisplayMode {
+            displayID: 0,
+            format: SDL_PIXELFORMAT_UNKNOWN,
+            w: 0,
+            h: 0,
+            pixel_density: 0.,
+            refresh_rate: 0.,
+            refresh_rate_numerator: 0,
+            refresh_rate_denominator: 0,
+            internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+        },
+        current_mode: core::ptr::null::<SDL_DisplayMode>(),
+        natural_orientation: SDL_ORIENTATION_UNKNOWN,
+        current_orientation: SDL_ORIENTATION_UNKNOWN,
+        content_scale: 0.,
+        HDR: SDL_HDROutputProperties {
+            SDR_white_level: 0.,
+            HDR_headroom: 0.,
+        },
+        fullscreen_active: false,
+        fullscreen_window: core::ptr::null_mut::<SDL_Window>(),
+        device: core::ptr::null_mut::<SDL_VideoDevice>(),
+        props: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayData>(),
+    };
+    let mut display_name: [c_char; 128] = [0; 128];
+    if !X11_FillXRandRDisplayInfo(
+        _this,
+        dpy,
+        screen,
+        outputid,
+        res,
+        &raw mut display,
+        &raw mut display_name as *mut c_char,
+        core::mem::size_of::<[c_char; 128]>() as usize,
+    ) {
+        return false;
+    }
+    SDL_SetDesktopDisplayMode(existing_display, &raw mut display.desktop_mode);
+    if (*(*existing_display).internal).x != (*display.internal).x
+        || (*(*existing_display).internal).y != (*display.internal).y
+    {
+        (*(*existing_display).internal).x = (*display.internal).x;
+        (*(*existing_display).internal).y = (*display.internal).y;
+        SDL_SendDisplayEvent(existing_display, SDL_EVENT_DISPLAY_MOVED, 0i32, 0i32);
+    }
+    SDL_SetDisplayContentScale(existing_display, display.content_scale);
+    SDL_free_REAL(display.internal as *mut c_void);
+    return true;
+}
+unsafe extern "C" fn X11_GetScreenResources(
+    *mut Display dpy,
+    c_int screen,
+) -> *mut XRRScreenResources {
+    let mut res: *mut XRRScreenResources = X11_XRRGetScreenResourcesCurrent
+        .unwrap_or_else(|| abort_process())(
+        dpy,
+        (*(*(dpy as _XPrivDisplay)).screens.offset(screen as isize)).root,
+    );
+    if res.is_null() || (*res).noutput == 0i32 {
+        if !res.is_null() {
+            X11_XRRFreeScreenResources.unwrap_or_else(|| abort_process())(res);
+        }
+        res = X11_XRRGetScreenResources
+            .unwrap_or_else(|| abort_process())(
+            dpy,
+            (*(*(dpy as _XPrivDisplay)).screens.offset(screen as isize)).root,
+        );
+    }
+    return res;
+}
+unsafe extern "C" fn X11_CheckDisplaysMoved(
+    *mut SDL_VideoDevice _this,
+    *mut Display dpy,
+) {
+    let screencount: c_int = (*(dpy as _XPrivDisplay)).nscreens;
+    let displays: *mut SDL_DisplayID = SDL_GetDisplays_REAL(
+        core::ptr::null_mut::<c_int>(),
+    );
+    if displays.is_null() {
+        return;
+    }
+    let mut screen: c_int = 0i32;
+    while screen < screencount {
+        let res: *mut XRRScreenResources = X11_GetScreenResources(dpy, screen);
+        if !res.is_null() {
+            let mut i: c_int = 0i32;
+            while *displays.offset(i as isize) != 0 {
+                let display: *mut SDL_VideoDisplay = SDL_GetVideoDisplay(
+                    *displays.offset(i as isize),
+                );
+                let displaydata: *const SDL_DisplayData = (*display).internal;
+                if (*displaydata).xrandr_output != 0 && (*displaydata).screen == screen {
+                    X11_UpdateXRandRDisplay(
+                        _this,
+                        dpy,
+                        screen,
+                        (*displaydata).xrandr_output,
+                        res,
+                        display,
+                    );
+                }
+                i += 1;
+            }
+            X11_XRRFreeScreenResources.unwrap_or_else(|| abort_process())(res);
+        }
+        screen += 1;
+    }
+    SDL_free_REAL(displays as *mut c_void);
+}
+unsafe extern "C" fn X11_CheckDisplaysRemoved(
+    *mut SDL_VideoDevice _this,
+    *mut Display dpy,
+) {
+    let screencount: c_int = (*(dpy as _XPrivDisplay)).nscreens;
+    let mut num_displays: c_int = 0i32;
+    let mut displays: *mut SDL_DisplayID = SDL_GetDisplays_REAL(&raw mut num_displays);
+    if displays.is_null() {
+        return;
+    }
+    let mut screen: c_int = 0i32;
+    while screen < screencount {
+        let res: *mut XRRScreenResources = X11_GetScreenResources(dpy, screen);
+        if !res.is_null() {
+            let mut output: c_int = 0i32;
+            while output < (*res).noutput {
+                let mut i: c_int = 0i32;
+                while i < num_displays {
+                    if !(*displays.offset(i as isize) == 0) {
+                        let display: *mut SDL_VideoDisplay = SDL_GetVideoDisplay(
+                            *displays.offset(i as isize),
+                        );
+                        let displaydata: *const SDL_DisplayData = (*display).internal;
+                        if (*displaydata).xrandr_output
+                            == *(*res).outputs.offset(output as isize)
+                        {
+                            *displays.offset(i as isize) = 0 as SDL_DisplayID;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                output += 1;
+            }
+            X11_XRRFreeScreenResources.unwrap_or_else(|| abort_process())(res);
+        }
+        screen += 1;
+    }
+    let mut i_0: c_int = 0i32;
+    while i_0 < num_displays {
+        if *displays.offset(i_0 as isize) != 0 {
+            let display_0: *mut SDL_VideoDisplay = SDL_GetVideoDisplay(
+                *displays.offset(i_0 as isize),
+            );
+            let displaydata_0: *const SDL_DisplayData = (*display_0).internal;
+            if (*displaydata_0).xrandr_output != 0 {
+                SDL_DelVideoDisplay(*displays.offset(i_0 as isize), true);
+            }
+        }
+        i_0 += 1;
+    }
+    SDL_free_REAL(displays as *mut c_void);
+}
+unsafe extern "C" fn X11_HandleXRandROutputChange(
+    *mut SDL_VideoDevice _this,
+    *const XRROutputChangeNotifyEvent ev,
+) {
+    let mut displays: *mut SDL_DisplayID = core::ptr::null_mut::<SDL_DisplayID>();
+    let mut display: *mut SDL_VideoDisplay = core::ptr::null_mut::<SDL_VideoDisplay>();
+    let mut i: c_int = 0;
+    X11_CheckDisplaysRemoved(_this, (*ev).display);
+    displays = SDL_GetDisplays_REAL(core::ptr::null_mut::<c_int>());
+    if !displays.is_null() {
+        i = 0i32;
+        while *displays.offset(i as isize) != 0 {
+            let thisdisplay: *mut SDL_VideoDisplay = SDL_GetVideoDisplay(
+                *displays.offset(i as isize),
+            );
+            let displaydata: *const SDL_DisplayData = (*thisdisplay).internal;
+            if (*displaydata).xrandr_output == (*ev).output {
+                display = thisdisplay;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        SDL_free_REAL(displays as *mut c_void);
+    }
+    if (*ev).connection as c_int == RR_Disconnected {
+        if !display.is_null() {
+            let mut generic_display: SDL_DisplayID = 0 as SDL_DisplayID;
+            if (*_this).num_displays == 1i32 {
+                generic_display = X11_AddGenericDisplay(_this, false);
+            }
+            SDL_DelVideoDisplay((*display).id, true);
+            if generic_display != 0 {
+                SDL_SendDisplayEvent(
+                    SDL_GetVideoDisplay(generic_display),
+                    SDL_EVENT_DISPLAY_ADDED,
+                    0i32,
+                    0i32,
+                );
+            }
+        }
+        X11_CheckDisplaysMoved(_this, (*ev).display);
+    } else if (*ev).connection as c_int == RR_Connected {
+        if display.is_null() {
+            let dpy: *mut Display = (*ev).display;
+            let screen: c_int = (*(dpy as _XPrivDisplay)).default_screen;
+            let res: *mut XRRScreenResources = X11_GetScreenResources(dpy, screen);
+            if !res.is_null() {
+                X11_AddXRandRDisplay(_this, dpy, screen, (*ev).output, res, true);
+                X11_XRRFreeScreenResources.unwrap_or_else(|| abort_process())(res);
+            }
+        }
+        X11_CheckDisplaysMoved(_this, (*ev).display);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HandleXRandREvent(
+    *mut SDL_VideoDevice _this,
+    *const XEvent xevent,
+) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    match (*(xevent as *const XRRNotifyEvent)).subtype {
+        RRNotify_OutputChange => {
+            X11_HandleXRandROutputChange(
+                _this,
+                xevent as *const XRROutputChangeNotifyEvent,
+            );
+        }
+        _ => {}
+    };
+}
+unsafe extern "C" fn X11_SortOutputsByPriorityHint(*mut SDL_VideoDevice _this) {
+    let name_hint: *const c_char = SDL_GetHint_REAL(
+        SDL_HINT_VIDEO_DISPLAY_PRIORITY.as_ptr(),
+    );
+    if !name_hint.is_null() {
+        let mut saveptr: *mut c_char = core::ptr::null_mut::<c_char>();
+        let str: *mut c_char = SDL_strdup_REAL(name_hint);
+        let sorted_list: *mut *mut SDL_VideoDisplay = SDL_malloc_REAL(
+            (core::mem::size_of::<*mut SDL_VideoDisplay>() as usize)
+                .wrapping_mul((*_this).num_displays as usize),
+        ) as *mut *mut SDL_VideoDisplay;
+        if !str.is_null() && !sorted_list.is_null() {
+            let mut sorted_index: c_int = 0i32;
+            let mut token: *const c_char = SDL_strtok_r_REAL(
+                str,
+                c",".as_ptr(),
+                &raw mut saveptr,
+            );
+            while !token.is_null() {
+                let mut i: c_int = 0i32;
+                while i < (*_this).num_displays {
+                    let d: *mut SDL_VideoDisplay = *(*_this).displays.offset(i as isize);
+                    if !d.is_null() {
+                        let mut data: *mut SDL_DisplayData = (*d).internal;
+                        if SDL_strcmp_REAL(
+                            token,
+                            &raw mut (*data).connector_name as *mut c_char,
+                        ) == 0i32
+                        {
+                            let fresh0 = sorted_index;
+                            sorted_index = sorted_index + 1;
+                            let ref mut fresh1 = *sorted_list.offset(fresh0 as isize);
+                            *fresh1 = d;
+                            let ref mut fresh2 = *(*_this).displays.offset(i as isize);
+                            *fresh2 = core::ptr::null_mut::<SDL_VideoDisplay>();
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                token = SDL_strtok_r_REAL(
+                    core::ptr::null_mut::<c_char>(),
+                    c",".as_ptr(),
+                    &raw mut saveptr,
+                );
+            }
+            let mut i_0: c_int = 0i32;
+            while i_0 < (*_this).num_displays {
+                if !(*(*_this).displays.offset(i_0 as isize)).is_null() {
+                    let fresh3 = sorted_index;
+                    sorted_index = sorted_index + 1;
+                    let ref mut fresh4 = *sorted_list.offset(fresh3 as isize);
+                    *fresh4 = *(*_this).displays.offset(i_0 as isize);
+                }
+                i_0 += 1;
+            }
+            memcpy(
+                (*_this).displays as *mut c_void,
+                sorted_list as *const c_void,
+                (core::mem::size_of::<*mut SDL_VideoDisplay>() as usize)
+                    .wrapping_mul((*_this).num_displays as usize),
+            );
+        }
+        SDL_free_REAL(str as *mut c_void);
+        SDL_free_REAL(sorted_list as *mut c_void);
+    }
+}
+unsafe extern "C" fn X11_InitModes_XRandR(*mut SDL_VideoDevice _this) -> bool {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let dpy: *mut Display = (*data).display;
+    let screencount: c_int = (*(dpy as _XPrivDisplay)).nscreens;
+    let default_screen: c_int = (*(dpy as _XPrivDisplay)).default_screen;
+    let primary: RROutput = X11_XRRGetOutputPrimary
+        .unwrap_or_else(|| abort_process())(
+        dpy,
+        (*(*(dpy as _XPrivDisplay)).screens.offset(default_screen as isize)).root,
+    );
+    let mut xrandr_error_base: c_int = 0i32;
+    let mut looking_for_primary: c_int = 0;
+    let mut output: c_int = 0;
+    let mut screen: c_int = 0;
+    if X11_XRRQueryExtension
+        .unwrap_or_else(|| abort_process())(
+        dpy,
+        &raw mut (*data).xrandr_event_base,
+        &raw mut xrandr_error_base,
+    ) == 0
+    {
+        return SDL_SetError_REAL(c"XRRQueryExtension failed".as_ptr());
+    }
+    looking_for_primary = 1i32;
+    while looking_for_primary >= 0i32 {
+        screen = 0i32;
+        while screen < screencount {
+            if !(looking_for_primary != 0 && screen != default_screen) {
+                let res: *mut XRRScreenResources = X11_GetScreenResources(dpy, screen);
+                if !res.is_null() {
+                    output = 0i32;
+                    while output < (*res).noutput {
+                        if !(looking_for_primary != 0
+                            && *(*res).outputs.offset(output as isize) != primary
+                            || looking_for_primary == 0 && screen == default_screen
+                                && *(*res).outputs.offset(output as isize) == primary)
+                        {
+                            if !X11_AddXRandRDisplay(
+                                _this,
+                                dpy,
+                                screen,
+                                *(*res).outputs.offset(output as isize),
+                                res,
+                                false,
+                            ) {
+                                break;
+                            }
+                        }
+                        output += 1;
+                    }
+                    X11_XRRFreeScreenResources
+                        .unwrap_or_else(|| abort_process())(res);
+                    X11_XRRSelectInput
+                        .unwrap_or_else(|| abort_process())(
+                        dpy,
+                        (*(*(dpy as _XPrivDisplay)).screens.offset(screen as isize))
+                            .root,
+                        RROutputChangeNotifyMask as c_int,
+                    );
+                }
+            }
+            screen += 1;
+        }
+        looking_for_primary -= 1;
+    }
+    if (*_this).num_displays == 0i32 {
+        return SDL_SetError_REAL(c"No available displays".as_ptr());
+    }
+    X11_SortOutputsByPriorityHint(_this);
+    return true;
+}
+unsafe extern "C" fn X11_InitModes_StdXlib(*mut SDL_VideoDevice _this) -> bool {
+    if X11_AddGenericDisplay(_this, true) == 0 as SDL_DisplayID {
+        return false;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitModes(*mut SDL_VideoDevice _this) -> bool {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let mut xrandr_major: c_int = 0;
+    let mut xrandr_minor: c_int = 0;
+    if CheckXRandR((*data).display, &raw mut xrandr_major, &raw mut xrandr_minor)
+        as c_int != 0
+        && (xrandr_major >= 2i32 || xrandr_major == 1i32 && xrandr_minor >= 3i32)
+        && X11_InitModes_XRandR(_this) as c_int != 0
+    {
+        return true;
+    }
+    return X11_InitModes_StdXlib(_this);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetDisplayModes(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_VideoDisplay sdl_display,
+) -> bool {
+    let data: *mut SDL_DisplayData = (*sdl_display).internal;
+    let mut mode: SDL_DisplayMode = SDL_DisplayMode {
+        displayID: 0,
+        format: SDL_PIXELFORMAT_UNKNOWN,
+        w: 0,
+        h: 0,
+        pixel_density: 0.,
+        refresh_rate: 0.,
+        refresh_rate_numerator: 0,
+        refresh_rate_denominator: 0,
+        internal: core::ptr::null_mut::<SDL_DisplayModeData>(),
+    };
+    memset(
+        &raw mut mode as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_DisplayMode>() as usize,
+    );
+    mode.format = (*sdl_display).desktop_mode.format;
+    if (*data).use_xrandr {
+        let display: *mut Display = (*(*_this).internal).display;
+        let mut res: *mut XRRScreenResources = X11_XRRGetScreenResources
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*(*(display as _XPrivDisplay)).screens.offset((*data).screen as isize)).root,
+        );
+        if !res.is_null() {
+            let mut modedata: *mut SDL_DisplayModeData = core::ptr::null_mut::<
+                SDL_DisplayModeData,
+            >();
+            let mut output_info: *mut XRROutputInfo = core::ptr::null_mut::<
+                XRROutputInfo,
+            >();
+            let mut i: c_int = 0;
+            output_info = X11_XRRGetOutputInfo
+                .unwrap_or_else(|| abort_process())(
+                display,
+                res,
+                (*data).xrandr_output,
+            );
+            if !output_info.is_null()
+                && (*output_info).connection as c_int != RR_Disconnected
+            {
+                i = 0i32;
+                while i < (*output_info).nmode {
+                    modedata = SDL_calloc_REAL(
+                        1usize,
+                        core::mem::size_of::<SDL_DisplayModeData>() as usize,
+                    ) as *mut SDL_DisplayModeData;
+                    if !modedata.is_null() {
+                        mode.internal = modedata;
+                        if !SetXRandRModeInfo(
+                            display,
+                            res,
+                            (*output_info).crtc,
+                            *(*output_info).modes.offset(i as isize),
+                            &raw mut mode,
+                        ) || !SDL_AddFullscreenDisplayMode(sdl_display, &raw mut mode)
+                        {
+                            SDL_free_REAL(modedata as *mut c_void);
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            X11_XRRFreeOutputInfo.unwrap_or_else(|| abort_process())(output_info);
+            X11_XRRFreeScreenResources.unwrap_or_else(|| abort_process())(res);
+        }
+    }
+    return true;
+}
+static mut PreXRRSetScreenSizeErrorHandler: option<
+    unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
+> = none();
+unsafe extern "C" fn SDL_XRRSetScreenSizeErrHandler(
+    *mut Display d,
+    *mut XErrorEvent e,
+) -> c_int {
+    if (*e).error_code as c_int == BadMatch || (*e).error_code as c_int == BadValue {
+        return 0i32;
+    }
+    return PreXRRSetScreenSizeErrorHandler.unwrap_or_else(|| abort_process())(d, e);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_SetDisplayMode(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_VideoDisplay sdl_display,
+    *mut SDL_DisplayMode mode,
+) -> bool {
+    let mut viddata: *mut SDL_VideoData = (*_this).internal;
+    let mut data: *mut SDL_DisplayData = (*sdl_display).internal;
+    (*viddata).last_mode_change_deadline = SDL_GetTicks_REAL()
+        .wrapping_add((PENDING_FOCUS_TIME * 2i32) as int);
+    if !(*viddata).is_xwayland {
+        if (*sdl_display).current_mode != mode as *const SDL_DisplayMode {
+            (*data).mode_switch_deadline_ns = (SDL_GetTicksNS_REAL() as c_ulonglong)
+                .wrapping_add((SDL_NS_PER_SECOND * 5 as c_longlong) as c_ulonglong)
+                as int;
+        } else {
+            (*data).mode_switch_deadline_ns = 0u64;
+        }
+    }
+    if (*data).use_xrandr {
+        let display: *mut Display = (*viddata).display;
+        let modedata: *mut SDL_DisplayModeData = (*mode).internal;
+        let mut mm_width: c_int = 0;
+        let mut mm_height: c_int = 0;
+        let mut res: *mut XRRScreenResources = core::ptr::null_mut::<
+            XRRScreenResources,
+        >();
+        let mut output_info: *mut XRROutputInfo = core::ptr::null_mut::<XRROutputInfo>();
+        let mut crtc: *mut XRRCrtcInfo = core::ptr::null_mut::<XRRCrtcInfo>();
+        let mut status: c_int = 0;
+        res = X11_XRRGetScreenResources
+            .unwrap_or_else(|| abort_process())(
+            display,
+            (*(*(display as _XPrivDisplay)).screens.offset((*data).screen as isize)).root,
+        );
+        if res.is_null() {
+            return SDL_SetError_REAL(c"Couldn't get XRandR screen resources".as_ptr());
+        }
+        output_info = X11_XRRGetOutputInfo
+            .unwrap_or_else(|| abort_process())(display, res, (*data).xrandr_output);
+        if output_info.is_null() || (*output_info).connection as c_int == RR_Disconnected
+        {
+            X11_XRRFreeScreenResources.unwrap_or_else(|| abort_process())(res);
+            return SDL_SetError_REAL(c"Couldn't get XRandR output info".as_ptr());
+        }
+        crtc = X11_XRRGetCrtcInfo
+            .unwrap_or_else(|| abort_process())(display, res, (*output_info).crtc);
+        if crtc.is_null() {
+            X11_XRRFreeOutputInfo.unwrap_or_else(|| abort_process())(output_info);
+            X11_XRRFreeScreenResources.unwrap_or_else(|| abort_process())(res);
+            return SDL_SetError_REAL(c"Couldn't get XRandR crtc info".as_ptr());
+        }
+        if (*crtc).mode == (*modedata).xrandr_mode {
+            status = Success;
+        } else {
+            X11_XGrabServer.unwrap_or_else(|| abort_process())(display);
+            status = X11_XRRSetCrtcConfig
+                .unwrap_or_else(|| abort_process())(
+                display,
+                res,
+                (*output_info).crtc,
+                CurrentTime as Time,
+                0i32,
+                0i32,
+                None_0 as RRMode,
+                (*crtc).rotation,
+                core::ptr::null_mut::<RROutput>(),
+                0i32,
+            );
+            if !(status != Success) {
+                mm_width = (*mode).w
+                    * (*(*(display as _XPrivDisplay))
+                        .screens
+                        .offset((*data).screen as isize))
+                        .mwidth
+                    / (*(*(display as _XPrivDisplay))
+                        .screens
+                        .offset((*data).screen as isize))
+                        .width;
+                mm_height = (*mode).h
+                    * (*(*(display as _XPrivDisplay))
+                        .screens
+                        .offset((*data).screen as isize))
+                        .mheight
+                    / (*(*(display as _XPrivDisplay))
+                        .screens
+                        .offset((*data).screen as isize))
+                        .height;
+                X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+                PreXRRSetScreenSizeErrorHandler = X11_XSetErrorHandler
+                    .unwrap_or_else(|| abort_process())(
+                    some(
+                        SDL_XRRSetScreenSizeErrHandler
+                            as unsafe extern "C" fn(
+                                *mut Display,
+                                *mut XErrorEvent,
+                            ) -> c_int,
+                    ),
+                )
+                    as option<
+                        unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
+                    >;
+                X11_XRRSetScreenSize
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    (*(*(display as _XPrivDisplay))
+                        .screens
+                        .offset((*data).screen as isize))
+                        .root,
+                    (*mode).w,
+                    (*mode).h,
+                    mm_width,
+                    mm_height,
+                );
+                X11_XSync.unwrap_or_else(|| abort_process())(display, False);
+                X11_XSetErrorHandler
+                    .unwrap_or_else(|| abort_process())(
+                    PreXRRSetScreenSizeErrorHandler as XErrorHandler,
+                );
+                status = X11_XRRSetCrtcConfig
+                    .unwrap_or_else(|| abort_process())(
+                    display,
+                    res,
+                    (*output_info).crtc,
+                    CurrentTime as Time,
+                    (*crtc).x,
+                    (*crtc).y,
+                    (*modedata).xrandr_mode,
+                    (*crtc).rotation,
+                    &raw mut (*data).xrandr_output,
+                    1i32,
+                );
+            }
+            X11_XUngrabServer.unwrap_or_else(|| abort_process())(display);
+        }
+        X11_XRRFreeCrtcInfo.unwrap_or_else(|| abort_process())(crtc);
+        X11_XRRFreeOutputInfo.unwrap_or_else(|| abort_process())(output_info);
+        X11_XRRFreeScreenResources.unwrap_or_else(|| abort_process())(res);
+        if status != Success {
+            return SDL_SetError_REAL(c"X11_XRRSetCrtcConfig failed".as_ptr());
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_QuitModes(*mut SDL_VideoDevice _this) {}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetDisplayBounds(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_VideoDisplay sdl_display,
+    mut *mut SDL_Rect rect,
+) -> bool {
+    let data: *mut SDL_DisplayData = (*sdl_display).internal;
+    (*rect).x = (*data).x;
+    (*rect).y = (*data).y;
+    (*rect).w = (*(*sdl_display).current_mode).w;
+    (*rect).h = (*(*sdl_display).current_mode).h;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_GetDisplayUsableBounds(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_VideoDisplay sdl_display,
+    *mut SDL_Rect rect,
+) -> bool {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let display: *mut Display = (*data).display;
+    let mut _NET_WORKAREA: Atom = 0;
+    let mut real_format: c_int = 0;
+    let mut real_type: Atom = 0;
+    let mut items_read: c_ulong = 0u64;
+    let mut items_left: c_ulong = 0u64;
+    let mut propdata: *mut c_uchar = core::ptr::null_mut::<c_uchar>();
+    let mut result: bool = false;
+    if !X11_GetDisplayBounds(_this, sdl_display, rect) {
+        return false;
+    }
+    _NET_WORKAREA = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())(
+        display,
+        c"_NET_WORKAREA".as_ptr(),
+        False,
+    );
+    let status: c_int = X11_XGetWindowProperty
+        .unwrap_or_else(|| abort_process())(
+        display,
+        (*(*(display as _XPrivDisplay))
+            .screens
+            .offset((*(display as _XPrivDisplay)).default_screen as isize))
+            .root,
+        _NET_WORKAREA,
+        0i64,
+        4i64,
+        False,
+        XA_CARDINAL,
+        &raw mut real_type,
+        &raw mut real_format,
+        &raw mut items_read,
+        &raw mut items_left,
+        &raw mut propdata,
+    );
+    if status == Success && items_read >= 4u64 {
+        let p: *const c_long = propdata as *mut c_long;
+        let usable: SDL_Rect = SDL_Rect {
+            x: *p.offset(0i32 as isize) as c_int,
+            y: *p.offset(1i32 as isize) as c_int,
+            w: *p.offset(2i32 as isize) as c_int,
+            h: *p.offset(3i32 as isize) as c_int,
+        };
+        result = true;
+        if !SDL_GetRectIntersection_REAL(rect, &raw const usable, rect) {
+            memset(rect as *mut c_void, 0i32, core::mem::size_of::<SDL_Rect>() as usize);
+        }
+    }
+    if !propdata.is_null() {
+        X11_XFree.unwrap_or_else(|| abort_process())(propdata as *mut c_void);
+    }
+    return result;
+}

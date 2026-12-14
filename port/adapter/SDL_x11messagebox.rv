@@ -1,0 +1,419 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11messagebox.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_Zenity_ShowMessageBox(
+        *const SDL_MessageBoxData messageboxdata,
+        *mut c_int buttonID,
+    ) -> bool;
+    fn X11Toolkit_CreateWindowStruct(
+        *mut SDL_Window parent,
+        *mut SDL_ToolkitWindowX11 tkparent,
+        SDL_ToolkitWindowModeX11 mode,
+        *const SDL_MessageBoxColor colorhints,
+        bool create_new_display,
+    ) -> *mut SDL_ToolkitWindowX11;
+    fn X11Toolkit_CreateWindowRes(
+        *mut SDL_ToolkitWindowX11 data,
+        c_int w,
+        c_int h,
+        c_int cx,
+        c_int cy,
+        *mut c_char title,
+    ) -> bool;
+    fn X11Toolkit_DoWindowEventLoop(*mut SDL_ToolkitWindowX11 data);
+    fn X11Toolkit_ResizeWindow(*mut SDL_ToolkitWindowX11 data, c_int w, c_int h);
+    fn X11Toolkit_DestroyWindow(*mut SDL_ToolkitWindowX11 data);
+    fn X11Toolkit_SignalWindowClose(*mut SDL_ToolkitWindowX11 data);
+    fn X11Toolkit_NotifyControlOfSizeChange(*mut SDL_ToolkitControlX11 control) -> bool;
+    fn X11Toolkit_CreateIconControl(
+        *mut SDL_ToolkitWindowX11 window,
+        SDL_MessageBoxFlags flags,
+    ) -> *mut SDL_ToolkitControlX11;
+    fn X11Toolkit_CreateLabelControl(
+        *mut SDL_ToolkitWindowX11 window,
+        *mut c_char utf8,
+    ) -> *mut SDL_ToolkitControlX11;
+    fn X11Toolkit_GetLabelControlFirstLineHeight(
+        *mut SDL_ToolkitControlX11 control,
+    ) -> c_int;
+    fn X11Toolkit_CreateButtonControl(
+        *mut SDL_ToolkitWindowX11 window,
+        *const SDL_MessageBoxButtonData data,
+    ) -> *mut SDL_ToolkitControlX11;
+    fn X11Toolkit_RegisterCallbackForButtonControl(
+        *mut SDL_ToolkitControlX11 control,
+        *mut c_void data,
+        option<unsafe extern "C" fn(*mut SDL_ToolkitControlX11, *mut c_void)> cb,
+    );
+    fn X11Toolkit_GetButtonControlData(
+        *mut SDL_ToolkitControlX11 control,
+    ) -> *const SDL_MessageBoxButtonData;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_MessageBoxX11 {
+    pub *mut SDL_ToolkitWindowX11 window,
+    pub *mut SDL_ToolkitControlX11 icon,
+    pub *mut SDL_ToolkitControlX11 message,
+    pub *mut *mut SDL_ToolkitControlX11 buttons,
+    pub *const SDL_MessageBoxData messageboxdata,
+    pub *mut c_int buttonID,
+}
+unsafe extern "C" fn X11_MessageBoxButtonCallback(
+    *mut SDL_ToolkitControlX11 control,
+    *mut c_void data,
+) {
+    let mut cbdata: *mut SDL_MessageBoxX11 = data as *mut SDL_MessageBoxX11;
+    *(*cbdata).buttonID = (*X11Toolkit_GetButtonControlData(control)).buttonID;
+    X11Toolkit_SignalWindowClose((*cbdata).window);
+}
+unsafe extern "C" fn X11_PositionMessageBox(
+    mut *mut SDL_MessageBoxX11 controls,
+    mut *mut c_int wp,
+    mut *mut c_int hp,
+) {
+    let mut first_line_width: c_int = 0;
+    let mut first_line_height: c_int = 0;
+    let mut second_line_width: c_int = 0;
+    let mut second_line_height: c_int = 0;
+    let mut max_button_width: c_int = 0;
+    let mut max_button_height: c_int = 0;
+    let mut window_width: c_int = 0;
+    let mut window_height: c_int = 0;
+    let mut i: c_int = 0;
+    let mut rtl: bool = false;
+    window_width = 1i32;
+    window_height = 1i32;
+    if (*(*controls).messageboxdata).flags
+        & SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT as SDL_MessageBoxFlags != 0
+    {
+        rtl = true;
+    } else if (*(*controls).messageboxdata).flags
+        & SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT as SDL_MessageBoxFlags != 0
+    {
+        rtl = false;
+    } else {
+        rtl = (*(*controls).window).flip_interface;
+    }
+    first_line_height = 0i32;
+    first_line_width = first_line_height;
+    if !(*controls).icon.is_null() && !(*controls).message.is_null() {
+        (*(*controls).icon).rect.y = 0i32;
+        first_line_width = (*(*controls).icon).rect.w
+            + SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale
+            + (*(*controls).message).rect.w;
+        if !(*(*controls).window).flip_interface {
+            (*(*controls).message).rect.x = (*(*controls).icon).rect.w
+                + SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale;
+            (*(*controls).icon).rect.x = 0i32;
+        } else {
+            (*(*controls).message).rect.x = 0i32;
+            (*(*controls).icon).rect.x = (*(*controls).message).rect.w
+                + SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale;
+        }
+        if (*(*controls).message).rect.h > (*(*controls).icon).rect.h {
+            (*(*controls).message).rect.y = ((*(*controls).icon).rect.h
+                - X11Toolkit_GetLabelControlFirstLineHeight((*controls).message)) / 2i32;
+            first_line_height = (*(*controls).message).rect.y
+                + (*(*controls).message).rect.h;
+        } else {
+            (*(*controls).message).rect.y = ((*(*controls).icon).rect.h
+                - (*(*controls).message).rect.h) / 2i32;
+            first_line_height = (*(*controls).icon).rect.h;
+        }
+    } else if (*controls).icon.is_null() && !(*controls).message.is_null() {
+        first_line_width = (*(*controls).message).rect.w;
+        first_line_height = (*(*controls).message).rect.h;
+        (*(*controls).message).rect.x = 0i32;
+        (*(*controls).message).rect.y = 0i32;
+    } else if !(*controls).icon.is_null() && (*controls).message.is_null() {
+        first_line_width = (*(*controls).icon).rect.w;
+        first_line_height = (*(*controls).icon).rect.h;
+        (*(*controls).icon).rect.x = 0i32;
+        (*(*controls).icon).rect.y = 0i32;
+    }
+    max_button_width = 50i32;
+    max_button_height = 0i32;
+    second_line_height = 0i32;
+    second_line_width = second_line_height;
+    i = 0i32;
+    while i < (*(*controls).messageboxdata).numbuttons {
+        max_button_width = if max_button_width
+            > (**(*controls).buttons.offset(i as isize)).rect.w
+        {
+            max_button_width
+        } else {
+            (**(*controls).buttons.offset(i as isize)).rect.w
+        };
+        max_button_height = if max_button_height
+            > (**(*controls).buttons.offset(i as isize)).rect.h
+        {
+            max_button_height
+        } else {
+            (**(*controls).buttons.offset(i as isize)).rect.h
+        };
+        (**(*controls).buttons.offset(i as isize)).rect.x = 0i32;
+        (**(*controls).buttons.offset(i as isize)).rect.y = 0i32;
+        i += 1;
+    }
+    if rtl {
+        i = (*(*controls).messageboxdata).numbuttons - 1i32;
+        while i != -(1i32) {
+            (**(*controls).buttons.offset(i as isize)).rect.w = max_button_width;
+            (**(*controls).buttons.offset(i as isize)).rect.h = max_button_height;
+            X11Toolkit_NotifyControlOfSizeChange(
+                *(*controls).buttons.offset(i as isize),
+            );
+            if first_line_height != 0 {
+                (**(*controls).buttons.offset(i as isize)).rect.y = first_line_height
+                    + SDL_TOOLKIT_X11_ELEMENT_PADDING_4 * (*(*controls).window).iscale;
+                second_line_height = max_button_height
+                    + SDL_TOOLKIT_X11_ELEMENT_PADDING_4 * (*(*controls).window).iscale;
+            } else {
+                second_line_height = max_button_height;
+            }
+            if (i + 1i32) < (*(*controls).messageboxdata).numbuttons {
+                (**(*controls).buttons.offset(i as isize)).rect.x = (**(*controls)
+                    .buttons
+                    .offset((i + 1i32) as isize))
+                    .rect
+                    .x + (**(*controls).buttons.offset((i + 1i32) as isize)).rect.w
+                    + SDL_TOOLKIT_X11_ELEMENT_PADDING_3 * (*(*controls).window).iscale;
+            }
+            i -= 1;
+        }
+    } else {
+        i = 0i32;
+        while i < (*(*controls).messageboxdata).numbuttons {
+            (**(*controls).buttons.offset(i as isize)).rect.w = max_button_width;
+            (**(*controls).buttons.offset(i as isize)).rect.h = max_button_height;
+            X11Toolkit_NotifyControlOfSizeChange(
+                *(*controls).buttons.offset(i as isize),
+            );
+            if first_line_height != 0 {
+                (**(*controls).buttons.offset(i as isize)).rect.y = first_line_height
+                    + SDL_TOOLKIT_X11_ELEMENT_PADDING_4 * (*(*controls).window).iscale;
+                second_line_height = max_button_height
+                    + SDL_TOOLKIT_X11_ELEMENT_PADDING_4 * (*(*controls).window).iscale;
+            } else {
+                second_line_height = max_button_height;
+            }
+            if i != 0 {
+                (**(*controls).buttons.offset(i as isize)).rect.x = (**(*controls)
+                    .buttons
+                    .offset((i - 1i32) as isize))
+                    .rect
+                    .x + (**(*controls).buttons.offset((i - 1i32) as isize)).rect.w
+                    + SDL_TOOLKIT_X11_ELEMENT_PADDING_3 * (*(*controls).window).iscale;
+            }
+            i += 1;
+        }
+    }
+    if (*(*controls).messageboxdata).numbuttons != 0 {
+        if rtl {
+            second_line_width = (**(*controls).buttons.offset(0i32 as isize)).rect.x
+                + (**(*controls).buttons.offset(0i32 as isize)).rect.w;
+        } else {
+            second_line_width = (**(*controls)
+                .buttons
+                .offset(((*(*controls).messageboxdata).numbuttons - 1i32) as isize))
+                .rect
+                .x
+                + (**(*controls)
+                    .buttons
+                    .offset(((*(*controls).messageboxdata).numbuttons - 1i32) as isize))
+                    .rect
+                    .w;
+        }
+    }
+    if second_line_width > first_line_width {
+        let mut pad: c_int = (second_line_width - first_line_width) / 2i32;
+        if !(*controls).message.is_null() {
+            (*(*controls).message).rect.x += pad;
+        }
+        if !(*controls).icon.is_null() {
+            (*(*controls).icon).rect.x += pad;
+        }
+    } else {
+        let mut pad_0: c_int = (first_line_width - second_line_width) / 2i32;
+        i = 0i32;
+        while i < (*(*controls).messageboxdata).numbuttons {
+            (**(*controls).buttons.offset(i as isize)).rect.x += pad_0;
+            i += 1;
+        }
+    }
+    window_width = (if first_line_width > second_line_width {
+        first_line_width
+    } else {
+        second_line_width
+    }) + SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * 2i32 * (*(*controls).window).iscale;
+    window_height = first_line_height + second_line_height
+        + SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * 2i32 * (*(*controls).window).iscale;
+    *wp = window_width;
+    *hp = window_height;
+    if !(*controls).message.is_null() {
+        (*(*controls).message).rect.x
+            += SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale;
+        (*(*controls).message).rect.y
+            += SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale;
+    }
+    if !(*controls).icon.is_null() {
+        (*(*controls).icon).rect.x
+            += SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale;
+        (*(*controls).icon).rect.y
+            += SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale;
+    }
+    i = 0i32;
+    while i < (*(*controls).messageboxdata).numbuttons {
+        (**(*controls).buttons.offset(i as isize)).rect.x
+            += SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale;
+        (**(*controls).buttons.offset(i as isize)).rect.y
+            += SDL_TOOLKIT_X11_ELEMENT_PADDING_2 * (*(*controls).window).iscale;
+        i += 1;
+    }
+}
+unsafe extern "C" fn X11_OnMessageBoxScaleChange(
+    *mut SDL_ToolkitWindowX11 window,
+    *mut c_void data,
+) {
+    let mut controls: *mut SDL_MessageBoxX11 = core::ptr::null_mut::<
+        SDL_MessageBoxX11,
+    >();
+    let mut w: c_int = 0;
+    let mut h: c_int = 0;
+    controls = data as *mut SDL_MessageBoxX11;
+    X11_PositionMessageBox(controls, &raw mut w, &raw mut h);
+    X11Toolkit_ResizeWindow(window, w, h);
+}
+unsafe extern "C" fn X11_ShowMessageBoxImpl(
+    mut *const SDL_MessageBoxData messageboxdata,
+    mut *mut c_int buttonID,
+) -> bool {
+    let video: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let mut parent_window: *mut SDL_Window = core::ptr::null_mut::<SDL_Window>();
+    let mut controls: SDL_MessageBoxX11 = SDL_MessageBoxX11 {
+        window: core::ptr::null_mut::<SDL_ToolkitWindowX11>(),
+        icon: core::ptr::null_mut::<SDL_ToolkitControlX11>(),
+        message: core::ptr::null_mut::<SDL_ToolkitControlX11>(),
+        buttons: core::ptr::null_mut::<*mut SDL_ToolkitControlX11>(),
+        messageboxdata: core::ptr::null::<SDL_MessageBoxData>(),
+        buttonID: core::ptr::null_mut::<c_int>(),
+    };
+    let mut colorhints: *const SDL_MessageBoxColor = core::ptr::null::<
+        SDL_MessageBoxColor,
+    >();
+    let mut i: c_int = 0;
+    let mut w: c_int = 0;
+    let mut h: c_int = 0;
+    controls.messageboxdata = messageboxdata;
+    if !(*messageboxdata).colorScheme.is_null() {
+        colorhints = &raw const (*(*messageboxdata).colorScheme).colors
+            as *const SDL_MessageBoxColor;
+    } else {
+        colorhints = core::ptr::null::<SDL_MessageBoxColor>();
+    }
+    if !(*messageboxdata).window.is_null() && !video.is_null()
+        && SDL_strcmp_REAL((*video).name, c"x11".as_ptr()) == 0i32
+    {
+        parent_window = (*messageboxdata).window;
+    }
+    controls.window = X11Toolkit_CreateWindowStruct(
+        parent_window,
+        core::ptr::null_mut::<SDL_ToolkitWindowX11>(),
+        SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG,
+        colorhints,
+        false,
+    );
+    if controls.window.is_null() {
+        return false;
+    }
+    (*controls.window).cb_data = &raw mut controls as *mut c_void;
+    (*controls.window).cb_on_scale_change = some(
+        X11_OnMessageBoxScaleChange
+            as unsafe extern "C" fn(*mut SDL_ToolkitWindowX11, *mut c_void),
+    ) as option<unsafe extern "C" fn(*mut SDL_ToolkitWindowX11, *mut c_void)>;
+    controls.buttonID = buttonID;
+    controls.buttons = SDL_calloc_REAL(
+        (*messageboxdata).numbuttons as usize,
+        core::mem::size_of::<*mut SDL_ToolkitControlX11>() as usize,
+    ) as *mut *mut SDL_ToolkitControlX11;
+    controls.icon = X11Toolkit_CreateIconControl(
+        controls.window,
+        (*messageboxdata).flags,
+    );
+    controls.message = X11Toolkit_CreateLabelControl(
+        controls.window,
+        (*messageboxdata).message as *mut c_char,
+    );
+    i = 0i32;
+    while i < (*messageboxdata).numbuttons {
+        let ref mut fresh0 = *controls.buttons.offset(i as isize);
+        *fresh0 = X11Toolkit_CreateButtonControl(
+            controls.window,
+            (*messageboxdata).buttons.offset(i as isize)
+                as *const SDL_MessageBoxButtonData,
+        );
+        X11Toolkit_RegisterCallbackForButtonControl(
+            *controls.buttons.offset(i as isize),
+            &raw mut controls as *mut c_void,
+            some(
+                X11_MessageBoxButtonCallback
+                    as unsafe extern "C" fn(*mut SDL_ToolkitControlX11, *mut c_void),
+            ),
+        );
+        i += 1;
+    }
+    X11_PositionMessageBox(&raw mut controls, &raw mut w, &raw mut h);
+    X11Toolkit_CreateWindowRes(
+        controls.window,
+        w,
+        h,
+        0i32,
+        0i32,
+        (*messageboxdata).title as *mut c_char,
+    );
+    X11Toolkit_DoWindowEventLoop(controls.window);
+    X11Toolkit_DestroyWindow(controls.window);
+    SDL_free_REAL(controls.buttons as *mut c_void);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_ShowMessageBox(
+    *const SDL_MessageBoxData messageboxdata,
+    *mut c_int buttonID,
+) -> bool {
+    if SDL_Zenity_ShowMessageBox(messageboxdata, buttonID) {
+        return true;
+    }
+    return X11_ShowMessageBoxImpl(messageboxdata, buttonID);
+}
+pub const SDL_TOOLKIT_X11_ELEMENT_PADDING_2: c_int = 12i32;
+pub const SDL_TOOLKIT_X11_ELEMENT_PADDING_4: c_int = 16i32;
+pub const SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT: c_uint = 0x80u32;
+pub const SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT: c_uint = 0x100u32;

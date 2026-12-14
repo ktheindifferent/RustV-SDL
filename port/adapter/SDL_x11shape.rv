@@ -1,0 +1,178 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11shape.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_CreateSurface_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+    ) -> *mut SDL_Surface;
+    fn SDL_DestroySurface_REAL(*mut SDL_Surface surface);
+    fn SDL_StretchSurface_REAL(
+        *mut SDL_Surface src,
+        *const SDL_Rect srcrect,
+        *mut SDL_Surface dst,
+        *const SDL_Rect dstrect,
+        SDL_ScaleMode scaleMode,
+    ) -> bool;
+    static mut X11_XCreateBitmapFromData: SDL_DYNX11FN_XCreateBitmapFromData;
+    static mut X11_XCreateRegion: SDL_DYNX11FN_XCreateRegion;
+    static mut X11_XUnionRectWithRegion: SDL_DYNX11FN_XUnionRectWithRegion;
+    static mut X11_XDestroyRegion: SDL_DYNX11FN_XDestroyRegion;
+    static mut X11_XShapeCombineMask: SDL_DYNX11FN_XShapeCombineMask;
+    static mut X11_XShapeCombineRegion: SDL_DYNX11FN_XShapeCombineRegion;
+}
+pub const SDL_PIXELFORMAT_ARGB32: SDL_PixelFormat = 377888772;
+pub const SDL_ALPHA_TRANSPARENT: c_int = 0i32;
+unsafe extern "C" fn GenerateShapeMask(*mut SDL_Surface shape) -> *mut u8 {
+    let mut x: c_int = 0;
+    let mut y: c_int = 0;
+    let ppb: usize = 8usize;
+    let bytes_per_scanline: usize = ((*shape).w as usize)
+        .wrapping_add(ppb.wrapping_sub(1usize))
+        .wrapping_div(ppb);
+    let mut a: *const u8 = core::ptr::null::<u8>();
+    let mut mask: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut mask_scanline: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut mask_value: u8 = 0;
+    mask = SDL_calloc_REAL(
+        1usize,
+        ((*shape).h as usize).wrapping_mul(bytes_per_scanline),
+    ) as *mut u8;
+    if !mask.is_null() {
+        y = 0i32;
+        while y < (*shape).h {
+            a = ((*shape).pixels as *const u8).offset((y * (*shape).pitch) as isize);
+            mask_scanline = mask
+                .offset((y as usize).wrapping_mul(bytes_per_scanline) as isize);
+            x = 0i32;
+            while x < (*shape).w {
+                mask_value = (if *a as c_int == SDL_ALPHA_TRANSPARENT {
+                    0i32
+                } else {
+                    1i32
+                }) as u8;
+                let ref mut fresh0 = *mask_scanline
+                    .offset((x as usize).wrapping_div(ppb) as isize);
+                *fresh0 = (*fresh0 as c_int
+                    | (mask_value as c_int) << (x as usize).wrapping_rem(ppb)) as u8;
+                a = a.offset(4i32 as isize);
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    return mask;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_UpdateWindowShape(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    mut *mut SDL_Surface shape,
+) -> bool {
+    let mut result: bool = false;
+    let windowdata: *mut SDL_WindowData = (*window).internal;
+    if !shape.is_null() {
+        let mut stretched: *mut SDL_Surface = core::ptr::null_mut::<SDL_Surface>();
+        let mut mask: *mut u8 = core::ptr::null_mut::<u8>();
+        let mut pixmap: Pixmap = 0;
+        if (*shape).w != (*window).w || (*shape).h != (*window).h {
+            stretched = SDL_CreateSurface_REAL(
+                (*window).w,
+                (*window).h,
+                SDL_PIXELFORMAT_ARGB32,
+            );
+            if stretched.is_null() {
+                return false;
+            }
+            if !SDL_StretchSurface_REAL(
+                shape,
+                core::ptr::null::<SDL_Rect>(),
+                stretched,
+                core::ptr::null::<SDL_Rect>(),
+                SDL_SCALEMODE_LINEAR,
+            ) {
+                SDL_DestroySurface_REAL(stretched);
+                return false;
+            }
+            shape = stretched;
+        }
+        mask = GenerateShapeMask(shape);
+        if !mask.is_null() {
+            pixmap = X11_XCreateBitmapFromData
+                .unwrap_or_else(|| abort_process())(
+                (*(*windowdata).videodata).display,
+                (*windowdata).xwindow as Drawable,
+                mask as *const c_char,
+                (*shape).w as c_uint,
+                (*shape).h as c_uint,
+            );
+            X11_XShapeCombineMask
+                .unwrap_or_else(|| abort_process())(
+                (*(*windowdata).videodata).display,
+                (*windowdata).xwindow,
+                ShapeInput,
+                0i32,
+                0i32,
+                pixmap,
+                ShapeSet,
+            );
+            SDL_free_REAL(mask as *mut c_void);
+            result = true;
+        }
+        if !stretched.is_null() {
+            SDL_DestroySurface_REAL(stretched);
+        }
+    } else {
+        let region: Region = X11_XCreateRegion.unwrap_or_else(|| abort_process())();
+        let mut rect: XRectangle = XRectangle {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        rect.x = 0i16;
+        rect.y = 0i16;
+        rect.width = (*window).w as c_ushort;
+        rect.height = (*window).h as c_ushort;
+        X11_XUnionRectWithRegion
+            .unwrap_or_else(|| abort_process())(&raw mut rect, region, region);
+        X11_XShapeCombineRegion
+            .unwrap_or_else(|| abort_process())(
+            (*(*windowdata).videodata).display,
+            (*windowdata).xwindow,
+            ShapeInput,
+            0i32,
+            0i32,
+            region,
+            ShapeSet,
+        );
+        X11_XDestroyRegion.unwrap_or_else(|| abort_process())(region);
+        result = true;
+    }
+    return result;
+}

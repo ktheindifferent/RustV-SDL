@@ -4,13 +4,15 @@ import argparse
 from collections import defaultdict
 import ctypes as c
 import math
+import os
+import shlex
 from pathlib import Path
 import random
 import subprocess
 from tempfile import TemporaryDirectory
 
 from audio import compile_probe
-from binding import RUSTV_OBJECTS, linux_members
+from binding import DESKTOP, RUSTV_OBJECTS, linux_members, overlay_members
 
 
 def symbols(library, *options):
@@ -45,25 +47,35 @@ def check_link(reference, port):
     provided = new["rustv_native.o"]
     if required - provided:
         raise AssertionError(f"missing native symbols {required - provided}")
-    def check_group(group, member):
+
+    def check_group(group, member, extra=()):
         expected = set()
-        for name in linux_members(group):
+        bridges = overlay_members(group)
+        for name in linux_members(group) | bridges.keys():
             if name not in old or name in new:
                 raise AssertionError(f"unexpected archive membership for {name}")
             expected.update(old[name])
-        supplied = new[member]
+        supplied = new[member].copy()
+        for bridge in bridges.values():
+            if not new[bridge]:
+                raise AssertionError(f"missing ABI bridge {bridge}")
+            supplied.update(new[bridge])
+        expected.update(extra)
         if expected != supplied:
             raise AssertionError(f"{member} missing {expected - supplied}, added {supplied - expected}")
-        return len(expected)
+        return len(expected) - len(extra)
 
     platform = check_group("Linux", "rustv_platform.o")
     math_count = check_group("Math", "rustv_math.o")
+    extra = {"Video": ("RustV_RenderDebugTextV", "RustV_NextString")}
+    desktop = sum(check_group(group, f"rustv_{group.lower()}.o", extra.get(group, ()))
+                  for group in DESKTOP)
     for line in symbols(port / "libSDL3.a", "-A", "-u"):
         if (line.rsplit(":", 2)[1] in RUSTV_OBJECTS
                 and line.split()[-1].startswith(("_R", "_ZN", "rust_"))):
             raise AssertionError(f"unresolved Rust runtime dependency {line}")
-    print(f"Matched {len(want)} shared symbols, {len(required)} native, {platform} Linux "
-          f"and {math_count} fallback math replacements")
+    print(f"Matched {len(want)} shared symbols, {len(required)} native, {platform} Linux, "
+          f"{math_count} fallback math and {desktop} desktop replacements")
 
 
 def compare(libraries):
@@ -141,12 +153,35 @@ def compare_fallback_math(reference, port):
     print("Matched all 728,024 fallback math values bit for bit")
 
 
+def compare_wayland_loader(reference, port):
+    # Isolate the driver from SDL's real loader so the test controls every
+    # missing symbol. Section collection discards unrelated Wayland calls.
+    with TemporaryDirectory() as temp:
+        def run(path, member):
+            obj, exe = Path(temp) / "driver.o", Path(temp) / "loader"
+            obj.write_bytes(subprocess.check_output(["ar", "p", path / "libSDL3.a", member]))
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c99", "-O2",
+                            "-Wall", "-Wextra", "-Werror", Path(__file__).with_name("wayland.c"),
+                            obj, "-Wl,--gc-sections", "-o", exe], check=True)
+            return subprocess.check_output([exe], timeout=15).splitlines()
+
+        old = run(reference, "SDL_waylanddyn.c.o")
+        new = run(port, "rustv_wayland.o")
+        if len(old) != 260 or len(new) != len(old):
+            raise AssertionError("incomplete Wayland symbol transcript")
+        for original, current in zip(old, new):
+            if original != current:
+                raise AssertionError(f"Wayland loader expected {original!r}, got {current!r}")
+        print("Matched 260 Wayland loader cases across all 129 symbols")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="original SDL build directory")
     parser.add_argument("port", type=Path, help="RustV-SDL build directory containing libSDL3.so")
     args = parser.parse_args()
     check_link(args.reference, args.port)
+    compare_wayland_loader(args.reference, args.port)
     compare_hash_tables(args.reference, args.port)
     compare_fallback_math(args.reference, args.port)
     compare([c.CDLL(str((path / "libSDL3.so").resolve())) for path in (args.reference, args.port)])

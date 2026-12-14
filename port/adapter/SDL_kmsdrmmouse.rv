@@ -1,0 +1,872 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/kmsdrm/SDL_kmsdrmmouse.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn strerror(c_int __errnum) -> *mut c_char;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_roundf_REAL(c_float x) -> c_float;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_PremultiplyAlpha_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat src_format,
+        *const c_void src,
+        c_int src_pitch,
+        SDL_PixelFormat dst_format,
+        *mut c_void dst,
+        c_int dst_pitch,
+        bool linear,
+    ) -> bool;
+    fn SDL_GetDisplays_REAL(*mut c_int count) -> *mut SDL_DisplayID;
+    fn KMSDRM_FBFromBO(
+        *mut SDL_VideoDevice _this,
+        *mut gbm_bo bo,
+    ) -> *mut KMSDRM_FBInfo;
+    fn drm_atomic_set_plane_props(
+        *mut SDL_DisplayData dispdata,
+        *mut KMSDRM_PlaneInfo info,
+    );
+    fn drm_atomic_commit(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_DisplayData dispdata,
+        bool blocking,
+        bool allow_modeset,
+    ) -> c_int;
+    fn add_plane_property(
+        *mut drmModeAtomicReq req,
+        *mut KMSDRM_plane plane,
+        *const c_char name,
+        int value,
+    ) -> c_int;
+    fn setup_plane(
+        *mut SDL_VideoDevice _this,
+        *mut SDL_DisplayData dispdata,
+        *mut *mut KMSDRM_plane plane,
+        u32 plane_type,
+    ) -> bool;
+    fn free_plane(*mut *mut KMSDRM_plane plane);
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_GetVideoDisplay(SDL_DisplayID display) -> *mut SDL_VideoDisplay;
+    fn SDL_GetVideoDisplayForWindow(*mut SDL_Window window) -> *mut SDL_VideoDisplay;
+    fn SDL_GetDisplayDriverDataForWindow(
+        *mut SDL_Window window,
+    ) -> *mut SDL_DisplayData;
+    static mut KMSDRM_drmGetCap: SDL_DYNKMSDRMFN_drmGetCap;
+    static mut KMSDRM_drmModeSetCursor: SDL_DYNKMSDRMFN_drmModeSetCursor;
+    static mut KMSDRM_drmModeSetCursor2: SDL_DYNKMSDRMFN_drmModeSetCursor2;
+    static mut KMSDRM_drmModeMoveCursor: SDL_DYNKMSDRMFN_drmModeMoveCursor;
+    static mut KMSDRM_gbm_device_is_format_supported: SDL_DYNKMSDRMFN_gbm_device_is_format_supported;
+    static mut KMSDRM_gbm_bo_get_stride: SDL_DYNKMSDRMFN_gbm_bo_get_stride;
+    static mut KMSDRM_gbm_bo_get_handle: SDL_DYNKMSDRMFN_gbm_bo_get_handle;
+    static mut KMSDRM_gbm_bo_write: SDL_DYNKMSDRMFN_gbm_bo_write;
+    static mut KMSDRM_gbm_bo_destroy: SDL_DYNKMSDRMFN_gbm_bo_destroy;
+    static mut KMSDRM_gbm_bo_create: SDL_DYNKMSDRMFN_gbm_bo_create;
+    static mut KMSDRM_drmModeAtomicAlloc: SDL_DYNKMSDRMFN_drmModeAtomicAlloc;
+    fn SDL_GetMouse() -> *mut SDL_Mouse;
+    fn SDL_SetDefaultCursor(*mut SDL_Cursor cursor);
+    fn SDL_SendMouseMotion(
+        int timestamp,
+        *mut SDL_Window window,
+        SDL_MouseID mouseID,
+        bool relative,
+        c_float x,
+        c_float y,
+    );
+    fn SDL_CreateCursor_REAL(
+        *const u8 data,
+        *const u8 mask,
+        c_int w,
+        c_int h,
+        c_int hot_x,
+        c_int hot_y,
+    ) -> *mut SDL_Cursor;
+}
+pub type SDL_MouseID = u32;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Cursor {
+    pub *mut SDL_CursorAnimation animation,
+    pub *mut SDL_CursorData internal,
+    pub *mut SDL_Cursor next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_CursorData {
+    pub c_int hot_x,
+    pub c_int hot_y,
+    pub c_int w,
+    pub c_int h,
+    pub *mut u32 buffer,
+    pub usize buffer_size,
+    pub usize buffer_pitch,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_CursorAnimation {
+    pub int last_update,
+    pub c_int num_frames,
+    pub c_int current_frame,
+    pub *mut *mut SDL_Cursor frames,
+    pub *mut u32 durations,
+}
+pub type SDL_SystemCursor = c_uint;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_CursorFrameInfo {
+    pub *mut SDL_Surface surface,
+    pub u32 duration,
+}
+pub type SDL_MouseButtonFlags = u32;
+pub type SDL_MouseMotionTransformCallback = option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        int,
+        *mut SDL_Window,
+        SDL_MouseID,
+        *mut c_float,
+        *mut c_float,
+    ),
+>;
+pub const GBM_BO_USE_LINEAR: gbm_bo_flags = 16;
+pub const GBM_BO_USE_WRITE: gbm_bo_flags = 8;
+pub const GBM_BO_USE_CURSOR: gbm_bo_flags = 2;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Mouse {
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Surface, c_int, c_int) -> *mut SDL_Cursor,
+    > CreateCursor,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_CursorFrameInfo,
+            c_int,
+            c_int,
+            c_int,
+        ) -> *mut SDL_Cursor,
+    > CreateAnimatedCursor,
+    pub option<
+        unsafe extern "C" fn(SDL_SystemCursor) -> *mut SDL_Cursor,
+    > CreateSystemCursor,
+    pub option<unsafe extern "C" fn(*mut SDL_Cursor) -> bool> ShowCursor,
+    pub option<unsafe extern "C" fn(*mut SDL_Cursor) -> bool> MoveCursor,
+    pub option<unsafe extern "C" fn(*mut SDL_Cursor)> FreeCursor,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Window, c_float, c_float) -> bool,
+    > WarpMouse,
+    pub option<unsafe extern "C" fn(c_float, c_float) -> bool> WarpMouseGlobal,
+    pub option<unsafe extern "C" fn(bool) -> bool> SetRelativeMouseMode,
+    pub option<unsafe extern "C" fn(*mut SDL_Window) -> bool> CaptureMouse,
+    pub option<
+        unsafe extern "C" fn(*mut c_float, *mut c_float) -> SDL_MouseButtonFlags,
+    > GetGlobalMouseState,
+    pub SDL_MouseMotionTransformCallback ApplySystemScale,
+    pub *mut c_void system_scale_data,
+    pub SDL_MouseMotionTransformCallback InputTransform,
+    pub *mut c_void input_transform_data,
+    pub u8 integer_mode_flags,
+    pub c_float integer_mode_residual_motion_x,
+    pub c_float integer_mode_residual_motion_y,
+    pub *mut SDL_Window focus,
+    pub c_float x,
+    pub c_float y,
+    pub c_float x_accu,
+    pub c_float y_accu,
+    pub c_float last_x,
+    pub c_float last_y,
+    pub c_float residual_scroll_x,
+    pub c_float residual_scroll_y,
+    pub c_double click_motion_x,
+    pub c_double click_motion_y,
+    pub bool has_position,
+    pub bool relative_mode,
+    pub bool relative_mode_warp_motion,
+    pub bool relative_mode_hide_cursor,
+    pub bool relative_mode_center,
+    pub bool warp_emulation_hint,
+    pub bool warp_emulation_active,
+    pub bool warp_emulation_prohibited,
+    pub int last_center_warp_time_ns,
+    pub bool enable_normal_speed_scale,
+    pub c_float normal_speed_scale,
+    pub bool enable_relative_speed_scale,
+    pub c_float relative_speed_scale,
+    pub bool enable_relative_system_scale,
+    pub u32 double_click_time,
+    pub c_int double_click_radius,
+    pub bool touch_mouse_events,
+    pub bool mouse_touch_events,
+    pub bool pen_mouse_events,
+    pub bool pen_touch_events,
+    pub bool was_touch_mouse_events,
+    pub bool added_mouse_touch_device,
+    pub bool added_pen_touch_device,
+    pub bool auto_capture,
+    pub bool capture_desired,
+    pub *mut SDL_Window capture_window,
+    pub c_int num_sources,
+    pub *mut SDL_MouseInputSource sources,
+    pub *mut SDL_Cursor cursors,
+    pub *mut SDL_Cursor def_cursor,
+    pub *mut SDL_Cursor cur_cursor,
+    pub bool cursor_visible,
+    pub *mut c_void internal,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_MouseInputSource {
+    pub SDL_MouseID mouseID,
+    pub u32 buttonstate,
+    pub c_int num_clickstates,
+    pub *mut SDL_MouseClickState clickstate,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_MouseClickState {
+    pub int last_timestamp,
+    pub c_double click_motion_x,
+    pub c_double click_motion_y,
+    pub u8 click_count,
+}
+pub const DRM_PLANE_TYPE_CURSOR: c_int = 2i32;
+pub const DRM_CAP_CURSOR_WIDTH: c_int = 0x8i32;
+pub const DRM_CAP_CURSOR_HEIGHT: c_int = 0x9i32;
+pub const USE_ATOMIC_CURSOR: c_int = 0i32;
+unsafe extern "C" fn KMSDRM_CreateDefaultCursor() -> *mut SDL_Cursor {
+    return SDL_CreateCursor_REAL(
+        &raw const default_cdata as *const u8,
+        &raw const default_cmask as *const u8,
+        DEFAULT_CWIDTH,
+        DEFAULT_CHEIGHT,
+        DEFAULT_CHOTX,
+        DEFAULT_CHOTY,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_DestroyCursorBO(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_VideoDisplay display,
+) {
+    let mut dispdata: *mut SDL_DisplayData = (*display).internal;
+    if !(*dispdata).cursor_bo.is_null() {
+        let viddata: *mut SDL_VideoData = (*_this).internal;
+        if USE_ATOMIC_CURSOR != 0 && (*viddata).is_atomic as c_int != 0 {
+            if !(*dispdata).cursor_plane.is_null() {
+                let mut info: KMSDRM_PlaneInfo = KMSDRM_PlaneInfo {
+                    plane: core::ptr::null_mut::<KMSDRM_plane>(),
+                    fb_id: 0,
+                    crtc_id: 0,
+                    src_x: 0,
+                    src_y: 0,
+                    src_w: 0,
+                    src_h: 0,
+                    crtc_x: 0,
+                    crtc_y: 0,
+                    crtc_w: 0,
+                    crtc_h: 0,
+                };
+                memset(
+                    &raw mut info as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<KMSDRM_PlaneInfo>() as usize,
+                );
+                info.plane = (*dispdata).cursor_plane as *mut KMSDRM_plane;
+                drm_atomic_set_plane_props(dispdata, &raw mut info);
+                if drm_atomic_commit(_this, dispdata, true, false) != 0 {
+                    SDL_SetError_REAL(
+                        c"Failed atomic commit in KMSDRM_DenitMouse.".as_ptr(),
+                    );
+                }
+                free_plane(&raw mut (*dispdata).cursor_plane);
+            }
+        }
+        KMSDRM_gbm_bo_destroy
+            .unwrap_or_else(|| abort_process())((*dispdata).cursor_bo);
+        (*dispdata).cursor_bo = core::ptr::null_mut::<gbm_bo>();
+        (*dispdata).cursor_bo_drm_fd = -(1i32);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_CreateCursorBO(*mut SDL_VideoDisplay display) -> bool {
+    let dev: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let viddata: *mut SDL_VideoData = (*dev).internal;
+    let mut dispdata: *mut SDL_DisplayData = (*display).internal;
+    if USE_ATOMIC_CURSOR != 0 && (*viddata).is_atomic as c_int != 0 {
+        setup_plane(
+            dev,
+            dispdata,
+            &raw mut (*dispdata).cursor_plane,
+            DRM_PLANE_TYPE_CURSOR as u32,
+        );
+    }
+    if KMSDRM_gbm_device_is_format_supported
+        .unwrap_or_else(|| abort_process())(
+        (*viddata).gbm_dev,
+        GBM_FORMAT_ARGB8888,
+        (GBM_BO_USE_CURSOR as c_int | GBM_BO_USE_WRITE as c_int) as u32,
+    ) == 0
+    {
+        return SDL_SetError_REAL(c"Unsupported pixel format for cursor".as_ptr());
+    }
+    if KMSDRM_drmGetCap
+        .unwrap_or_else(|| abort_process())(
+        (*viddata).drm_fd,
+        DRM_CAP_CURSOR_WIDTH as int,
+        &raw mut (*dispdata).cursor_w,
+    ) != 0
+        || KMSDRM_drmGetCap
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).drm_fd,
+            DRM_CAP_CURSOR_HEIGHT as int,
+            &raw mut (*dispdata).cursor_h,
+        ) != 0
+    {
+        return SDL_SetError_REAL(
+            c"Could not get the recommended GBM cursor size".as_ptr(),
+        );
+    }
+    if (*dispdata).cursor_w == 0u64 || (*dispdata).cursor_h == 0u64 {
+        return SDL_SetError_REAL(c"Could not get an usable GBM cursor size".as_ptr());
+    }
+    (*dispdata).cursor_bo = KMSDRM_gbm_bo_create
+        .unwrap_or_else(|| abort_process())(
+        (*viddata).gbm_dev,
+        (*dispdata).cursor_w as u32,
+        (*dispdata).cursor_h as u32,
+        GBM_FORMAT_ARGB8888,
+        (GBM_BO_USE_CURSOR as c_int | GBM_BO_USE_WRITE as c_int
+            | GBM_BO_USE_LINEAR as c_int) as u32,
+    );
+    if (*dispdata).cursor_bo.is_null() {
+        return SDL_SetError_REAL(c"Could not create GBM cursor BO".as_ptr());
+    }
+    (*dispdata).cursor_bo_drm_fd = (*viddata).drm_fd;
+    return true;
+}
+unsafe extern "C" fn KMSDRM_RemoveCursorFromBO(*mut SDL_VideoDisplay display) -> bool {
+    let mut result: bool = true;
+    let dispdata: *mut SDL_DisplayData = (*display).internal;
+    let video_device: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let viddata: *mut SDL_VideoData = (*video_device).internal;
+    if USE_ATOMIC_CURSOR != 0 && (*viddata).is_atomic as c_int != 0 {
+        if !(*dispdata).cursor_plane.is_null() {
+            let mut info: KMSDRM_PlaneInfo = KMSDRM_PlaneInfo {
+                plane: core::ptr::null_mut::<KMSDRM_plane>(),
+                fb_id: 0,
+                crtc_id: 0,
+                src_x: 0,
+                src_y: 0,
+                src_w: 0,
+                src_h: 0,
+                crtc_x: 0,
+                crtc_y: 0,
+                crtc_w: 0,
+                crtc_h: 0,
+            };
+            memset(
+                &raw mut info as *mut c_void,
+                0i32,
+                core::mem::size_of::<KMSDRM_PlaneInfo>() as usize,
+            );
+            info.plane = (*dispdata).cursor_plane as *mut KMSDRM_plane;
+            drm_atomic_set_plane_props(dispdata, &raw mut info);
+            if drm_atomic_commit(video_device, dispdata, true, false) != 0 {
+                result = SDL_SetError_REAL(
+                    c"Failed atomic commit in KMSDRM_ShowCursor.".as_ptr(),
+                );
+            }
+        }
+    } else {
+        let rc: c_int = KMSDRM_drmModeSetCursor
+            .unwrap_or_else(|| abort_process())(
+            (*viddata).drm_fd,
+            (*(*dispdata).crtc.crtc).crtc_id,
+            0u32,
+            0u32,
+            0u32,
+        ) as c_int;
+        if rc < 0i32 {
+            result = SDL_SetError_REAL(
+                c"drmModeSetCursor() failed: %s".as_ptr(),
+                strerror(-rc),
+            );
+        }
+    }
+    return result;
+}
+unsafe extern "C" fn KMSDRM_DumpCursorToBO(
+    *mut SDL_VideoDisplay display,
+    *mut SDL_Mouse mouse,
+    *mut SDL_Cursor cursor,
+) -> bool {
+    let dispdata: *mut SDL_DisplayData = (*display).internal;
+    let curdata: *mut SDL_CursorData = (*cursor).internal;
+    let video_device: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let viddata: *mut SDL_VideoData = (*video_device).internal;
+    let mut bo_handle: u32 = 0;
+    let mut bo_stride: usize = 0;
+    let mut bufsize: usize = 0;
+    let mut ready_buffer: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut src_row: *mut u8 = core::ptr::null_mut::<u8>();
+    let mut i: c_int = 0;
+    let mut rc: c_int = 0;
+    let mut result: bool = true;
+    if curdata.is_null() || (*dispdata).cursor_bo.is_null() {
+        return SDL_SetError_REAL(
+            c"Cursor or display not initialized properly.".as_ptr(),
+        );
+    }
+    bo_stride = KMSDRM_gbm_bo_get_stride
+        .unwrap_or_else(|| abort_process())((*dispdata).cursor_bo) as usize;
+    bufsize = bo_stride.wrapping_mul((*dispdata).cursor_h as usize);
+    ready_buffer = SDL_calloc_REAL(1usize, bufsize) as *mut u8;
+    if ready_buffer.is_null() {
+        result = false;
+    } else {
+        i = 0i32;
+        while i < (*curdata).h {
+            src_row = ((*curdata).buffer as *mut u8)
+                .offset((i * (*curdata).w * 4i32) as isize) as *mut u8;
+            memcpy(
+                ready_buffer.offset((i as usize).wrapping_mul(bo_stride) as isize)
+                    as *mut c_void,
+                src_row as *const c_void,
+                (4i32 as usize).wrapping_mul((*curdata).w as usize),
+            );
+            i += 1;
+        }
+        if KMSDRM_gbm_bo_write
+            .unwrap_or_else(|| abort_process())(
+            (*dispdata).cursor_bo,
+            ready_buffer as *const c_void,
+            bufsize,
+        ) != 0
+        {
+            result = SDL_SetError_REAL(c"Could not write to GBM cursor BO".as_ptr());
+        } else if USE_ATOMIC_CURSOR != 0 && (*viddata).is_atomic as c_int != 0 {
+            let fb: *mut KMSDRM_FBInfo = KMSDRM_FBFromBO(
+                video_device,
+                (*dispdata).cursor_bo,
+            );
+            let mut info: KMSDRM_PlaneInfo = KMSDRM_PlaneInfo {
+                plane: core::ptr::null_mut::<KMSDRM_plane>(),
+                fb_id: 0,
+                crtc_id: 0,
+                src_x: 0,
+                src_y: 0,
+                src_w: 0,
+                src_h: 0,
+                crtc_x: 0,
+                crtc_y: 0,
+                crtc_w: 0,
+                crtc_h: 0,
+            };
+            if fb.is_null() {
+                result = SDL_SetError_REAL(c"Failed to get cursor FB from BO".as_ptr());
+            } else {
+                memset(
+                    &raw mut info as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<KMSDRM_PlaneInfo>() as usize,
+                );
+                info.plane = (*dispdata).cursor_plane as *mut KMSDRM_plane;
+                info.crtc_id = (*(*dispdata).crtc.crtc).crtc_id;
+                info.fb_id = (*fb).fb_id;
+                info.src_w = (*dispdata).cursor_w as i32;
+                info.src_h = (*dispdata).cursor_h as i32;
+                info.crtc_x = SDL_roundf_REAL((*mouse).x) as i32
+                    - (*curdata).hot_x as i32;
+                info.crtc_y = SDL_roundf_REAL((*mouse).y) as i32
+                    - (*curdata).hot_y as i32;
+                info.crtc_w = (*curdata).w as i32;
+                info.crtc_h = (*curdata).h as i32;
+                drm_atomic_set_plane_props(dispdata, &raw mut info);
+                if drm_atomic_commit(video_device, dispdata, true, false) != 0 {
+                    result = SDL_SetError_REAL(
+                        c"Failed atomic commit in KMSDRM_ShowCursor.".as_ptr(),
+                    );
+                }
+            }
+        } else {
+            bo_handle = KMSDRM_gbm_bo_get_handle
+                .unwrap_or_else(|| abort_process())((*dispdata).cursor_bo)
+                .u32_0;
+            if (*curdata).hot_x == 0i32 && (*curdata).hot_y == 0i32 {
+                rc = KMSDRM_drmModeSetCursor
+                    .unwrap_or_else(|| abort_process())(
+                    (*viddata).drm_fd,
+                    (*(*dispdata).crtc.crtc).crtc_id,
+                    bo_handle,
+                    (*dispdata).cursor_w as u32,
+                    (*dispdata).cursor_h as u32,
+                );
+            } else {
+                rc = KMSDRM_drmModeSetCursor2
+                    .unwrap_or_else(|| abort_process())(
+                    (*viddata).drm_fd,
+                    (*(*dispdata).crtc.crtc).crtc_id,
+                    bo_handle,
+                    (*dispdata).cursor_w as u32,
+                    (*dispdata).cursor_h as u32,
+                    (*curdata).hot_x as i32,
+                    (*curdata).hot_y as i32,
+                );
+            }
+            if rc < 0i32 {
+                result = SDL_SetError_REAL(
+                    c"Failed to set DRM cursor: %s".as_ptr(),
+                    strerror(-rc),
+                );
+            }
+        }
+    }
+    SDL_free_REAL(ready_buffer as *mut c_void);
+    return result;
+}
+unsafe extern "C" fn KMSDRM_FreeCursor(*mut SDL_Cursor cursor) {
+    let mut curdata: *mut SDL_CursorData = core::ptr::null_mut::<SDL_CursorData>();
+    if !cursor.is_null() {
+        curdata = (*cursor).internal;
+        if !(*curdata).buffer.is_null() {
+            SDL_free_REAL((*curdata).buffer as *mut c_void);
+            (*curdata).buffer = core::ptr::null_mut::<u32>();
+        }
+        SDL_free_REAL((*cursor).internal as *mut c_void);
+        SDL_free_REAL(cursor as *mut c_void);
+    }
+}
+unsafe extern "C" fn KMSDRM_CreateCursor(
+    *mut SDL_Surface surface,
+    mut c_int hot_x,
+    mut c_int hot_y,
+) -> *mut SDL_Cursor {
+    let mut curdata: *mut SDL_CursorData = core::ptr::null_mut::<SDL_CursorData>();
+    let mut cursor: *mut SDL_Cursor = core::ptr::null_mut::<SDL_Cursor>();
+    let mut result: *mut SDL_Cursor = core::ptr::null_mut::<SDL_Cursor>();
+    curdata = core::ptr::null_mut::<SDL_CursorData>();
+    result = core::ptr::null_mut::<SDL_Cursor>();
+    cursor = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_Cursor>() as usize)
+        as *mut SDL_Cursor;
+    if !cursor.is_null() {
+        curdata = SDL_calloc_REAL(
+            1usize,
+            core::mem::size_of::<SDL_CursorData>() as usize,
+        ) as *mut SDL_CursorData;
+        if !curdata.is_null() {
+            (*curdata).hot_x = hot_x;
+            (*curdata).hot_y = hot_y;
+            (*curdata).w = (*surface).w;
+            (*curdata).h = (*surface).h;
+            (*curdata).buffer = core::ptr::null_mut::<u32>();
+            (*curdata).buffer_pitch = (*surface).w as usize;
+            (*curdata).buffer_size = ((*surface).w as usize)
+                .wrapping_mul((*surface).h as usize)
+                .wrapping_mul(4usize);
+            (*curdata).buffer = SDL_malloc_REAL((*curdata).buffer_size) as *mut u32;
+            if !(*curdata).buffer.is_null() {
+                SDL_PremultiplyAlpha_REAL(
+                    (*surface).w,
+                    (*surface).h,
+                    (*surface).format,
+                    (*surface).pixels,
+                    (*surface).pitch,
+                    SDL_PIXELFORMAT_ARGB8888,
+                    (*curdata).buffer as *mut c_void,
+                    (*surface).w * 4i32,
+                    true,
+                );
+                (*cursor).internal = curdata;
+                result = cursor;
+            }
+        }
+    }
+    if result.is_null() {
+        if !curdata.is_null() {
+            SDL_free_REAL((*curdata).buffer as *mut c_void);
+            SDL_free_REAL(curdata as *mut c_void);
+        }
+        SDL_free_REAL(cursor as *mut c_void);
+    }
+    return result;
+}
+unsafe extern "C" fn KMSDRM_ShowCursor(*mut SDL_Cursor cursor) -> bool {
+    let mut display: *mut SDL_VideoDisplay = core::ptr::null_mut::<SDL_VideoDisplay>();
+    let mut window: *mut SDL_Window = core::ptr::null_mut::<SDL_Window>();
+    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+    let mut i: c_int = 0;
+    let mut result: bool = true;
+    window = (*mouse).focus;
+    if window.is_null() || cursor.is_null() {
+        let displays: *mut SDL_DisplayID = SDL_GetDisplays_REAL(
+            core::ptr::null_mut::<c_int>(),
+        );
+        if !displays.is_null() {
+            i = 0i32;
+            while (i as SDL_DisplayID) < *displays.offset(i as isize) {
+                display = SDL_GetVideoDisplay(*displays.offset(i as isize));
+                result = KMSDRM_RemoveCursorFromBO(display);
+                i += 1;
+            }
+            SDL_free_REAL(displays as *mut c_void);
+        }
+    } else {
+        display = SDL_GetVideoDisplayForWindow(window);
+        if !display.is_null() {
+            if !cursor.is_null() {
+                result = KMSDRM_DumpCursorToBO(display, mouse, cursor);
+            } else {
+                result = KMSDRM_RemoveCursorFromBO(display);
+            }
+        }
+    }
+    return result;
+}
+unsafe extern "C" fn drm_atomic_movecursor(
+    mut *mut SDL_DisplayData dispdata,
+    *const SDL_CursorData curdata,
+    u16 x,
+    u16 y,
+) {
+    if !(*dispdata).cursor_plane.is_null() {
+        if (*dispdata).atomic_req.is_null() {
+            (*dispdata).atomic_req = KMSDRM_drmModeAtomicAlloc
+                .unwrap_or_else(|| abort_process())() as *mut drmModeAtomicReq;
+        }
+        add_plane_property(
+            (*dispdata).atomic_req,
+            (*dispdata).cursor_plane as *mut KMSDRM_plane,
+            c"CRTC_X".as_ptr(),
+            (x as c_int - (*curdata).hot_x) as int,
+        );
+        add_plane_property(
+            (*dispdata).atomic_req,
+            (*dispdata).cursor_plane as *mut KMSDRM_plane,
+            c"CRTC_Y".as_ptr(),
+            (y as c_int - (*curdata).hot_y) as int,
+        );
+    }
+}
+unsafe extern "C" fn KMSDRM_WarpMouseGlobal(c_float x, c_float y) -> bool {
+    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+    if !mouse.is_null() && !(*mouse).cur_cursor.is_null() && !(*mouse).focus.is_null() {
+        let window: *mut SDL_Window = (*mouse).focus;
+        let dispdata: *mut SDL_DisplayData = SDL_GetDisplayDriverDataForWindow(window);
+        SDL_SendMouseMotion(
+            0u64,
+            (*mouse).focus,
+            SDL_GLOBAL_MOUSE_ID as SDL_MouseID,
+            false,
+            x,
+            y,
+        );
+        if !(*dispdata).cursor_bo.is_null() {
+            let dev: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+            let viddata: *mut SDL_VideoData = (*dev).internal;
+            if USE_ATOMIC_CURSOR != 0 && (*viddata).is_atomic as c_int != 0 {
+                let curdata: *const SDL_CursorData = (*(*mouse).cur_cursor).internal
+                    as *const SDL_CursorData;
+                drm_atomic_movecursor(
+                    dispdata,
+                    curdata,
+                    x as c_int as u16,
+                    y as c_int as u16,
+                );
+            } else {
+                let rc: c_int = KMSDRM_drmModeMoveCursor
+                    .unwrap_or_else(|| abort_process())(
+                    (*dispdata).cursor_bo_drm_fd,
+                    (*(*dispdata).crtc.crtc).crtc_id,
+                    x as c_int,
+                    y as c_int,
+                ) as c_int;
+                if rc < 0i32 {
+                    return SDL_SetError_REAL(
+                        c"drmModeMoveCursor() failed: %s".as_ptr(),
+                        strerror(-rc),
+                    );
+                }
+            }
+        } else {
+            return SDL_SetError_REAL(c"Cursor not initialized properly.".as_ptr())
+        }
+    } else {
+        return SDL_SetError_REAL(c"No mouse or current cursor.".as_ptr())
+    }
+    return true;
+}
+unsafe extern "C" fn KMSDRM_WarpMouse(
+    *mut SDL_Window window,
+    c_float x,
+    c_float y,
+) -> bool {
+    return KMSDRM_WarpMouseGlobal(x, y);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_InitMouse(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_VideoDisplay display,
+) {
+    let mut mouse: *mut SDL_Mouse = SDL_GetMouse();
+    let mut dispdata: *mut SDL_DisplayData = (*display).internal;
+    (*mouse).CreateCursor = some(
+        KMSDRM_CreateCursor
+            as unsafe extern "C" fn(*mut SDL_Surface, c_int, c_int) -> *mut SDL_Cursor,
+    ) as option<unsafe extern "C" fn(*mut SDL_Surface, c_int, c_int) -> *mut SDL_Cursor>;
+    (*mouse).ShowCursor = some(
+        KMSDRM_ShowCursor as unsafe extern "C" fn(*mut SDL_Cursor) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Cursor) -> bool>;
+    (*mouse).MoveCursor = some(
+        KMSDRM_MoveCursor as unsafe extern "C" fn(*mut SDL_Cursor) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Cursor) -> bool>;
+    (*mouse).FreeCursor = some(
+        KMSDRM_FreeCursor as unsafe extern "C" fn(*mut SDL_Cursor),
+    ) as option<unsafe extern "C" fn(*mut SDL_Cursor)>;
+    (*mouse).WarpMouse = some(
+        KMSDRM_WarpMouse
+            as unsafe extern "C" fn(*mut SDL_Window, c_float, c_float) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Window, c_float, c_float) -> bool>;
+    (*mouse).WarpMouseGlobal = some(
+        KMSDRM_WarpMouseGlobal as unsafe extern "C" fn(c_float, c_float) -> bool,
+    ) as option<unsafe extern "C" fn(c_float, c_float) -> bool>;
+    if !(*dispdata).default_cursor_init {
+        SDL_SetDefaultCursor(KMSDRM_CreateDefaultCursor());
+        (*dispdata).default_cursor_init = true;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn KMSDRM_QuitMouse(*mut SDL_VideoDevice _this) {}
+unsafe extern "C" fn KMSDRM_MoveCursor(*mut SDL_Cursor cursor) -> bool {
+    let mouse: *mut SDL_Mouse = SDL_GetMouse();
+    if !mouse.is_null() && !(*mouse).cur_cursor.is_null() && !(*mouse).focus.is_null() {
+        let window: *mut SDL_Window = (*mouse).focus;
+        let dispdata: *mut SDL_DisplayData = SDL_GetDisplayDriverDataForWindow(window);
+        let dev: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+        let viddata: *mut SDL_VideoData = (*dev).internal;
+        if (*dispdata).cursor_bo.is_null() {
+            return SDL_SetError_REAL(c"Cursor not initialized properly.".as_ptr());
+        }
+        if USE_ATOMIC_CURSOR != 0 && (*viddata).is_atomic as c_int != 0 {
+            let curdata: *const SDL_CursorData = (*(*mouse).cur_cursor).internal
+                as *const SDL_CursorData;
+            drm_atomic_movecursor(
+                dispdata,
+                curdata,
+                (*mouse).x as c_int as u16,
+                (*mouse).y as c_int as u16,
+            );
+        } else {
+            let rc: c_int = KMSDRM_drmModeMoveCursor
+                .unwrap_or_else(|| abort_process())(
+                (*dispdata).cursor_bo_drm_fd,
+                (*(*dispdata).crtc.crtc).crtc_id,
+                (*mouse).x as c_int,
+                (*mouse).y as c_int,
+            ) as c_int;
+            if rc < 0i32 {
+                return SDL_SetError_REAL(
+                    c"drmModeMoveCursor() failed: %s".as_ptr(),
+                    strerror(-rc),
+                );
+            }
+        }
+    }
+    return true;
+}
+pub const DEFAULT_CWIDTH: c_int = 16i32;
+pub const DEFAULT_CHEIGHT: c_int = 16i32;
+pub const DEFAULT_CHOTX: c_int = 0i32;
+pub const DEFAULT_CHOTY: c_int = 0i32;
+static mut default_cdata: [c_uchar; 32] = [
+    0i32 as c_uchar,
+    0i32 as c_uchar,
+    0x40i32 as c_uchar,
+    0i32 as c_uchar,
+    0x60i32 as c_uchar,
+    0i32 as c_uchar,
+    0x70i32 as c_uchar,
+    0i32 as c_uchar,
+    0x78i32 as c_uchar,
+    0i32 as c_uchar,
+    0x7ci32 as c_uchar,
+    0i32 as c_uchar,
+    0x7ei32 as c_uchar,
+    0i32 as c_uchar,
+    0x7fi32 as c_uchar,
+    0i32 as c_uchar,
+    0x7fi32 as c_uchar,
+    0x80i32 as c_uchar,
+    0x7ci32 as c_uchar,
+    0i32 as c_uchar,
+    0x6ci32 as c_uchar,
+    0i32 as c_uchar,
+    0x46i32 as c_uchar,
+    0i32 as c_uchar,
+    0x6i32 as c_uchar,
+    0i32 as c_uchar,
+    0x3i32 as c_uchar,
+    0i32 as c_uchar,
+    0x3i32 as c_uchar,
+    0i32 as c_uchar,
+    0i32 as c_uchar,
+    0i32 as c_uchar,
+];
+static mut default_cmask: [c_uchar; 32] = [
+    0xc0i32 as c_uchar,
+    0i32 as c_uchar,
+    0xe0i32 as c_uchar,
+    0i32 as c_uchar,
+    0xf0i32 as c_uchar,
+    0i32 as c_uchar,
+    0xf8i32 as c_uchar,
+    0i32 as c_uchar,
+    0xfci32 as c_uchar,
+    0i32 as c_uchar,
+    0xfei32 as c_uchar,
+    0i32 as c_uchar,
+    0xffi32 as c_uchar,
+    0i32 as c_uchar,
+    0xffi32 as c_uchar,
+    0x80i32 as c_uchar,
+    0xffi32 as c_uchar,
+    0xc0i32 as c_uchar,
+    0xffi32 as c_uchar,
+    0xe0i32 as c_uchar,
+    0xfei32 as c_uchar,
+    0i32 as c_uchar,
+    0xefi32 as c_uchar,
+    0i32 as c_uchar,
+    0xcfi32 as c_uchar,
+    0i32 as c_uchar,
+    0x87i32 as c_uchar,
+    0x80i32 as c_uchar,
+    0x7i32 as c_uchar,
+    0x80i32 as c_uchar,
+    0x3i32 as c_uchar,
+    0i32 as c_uchar,
+];
+pub const SDL_GLOBAL_MOUSE_ID: c_int = 0i32;

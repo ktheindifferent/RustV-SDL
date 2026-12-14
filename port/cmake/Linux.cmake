@@ -125,3 +125,5 @@ endif()
 if(TARGET SDL3-static)
     target_sources(SDL3-static PRIVATE "${rustv_math_object}")
 endif()
+
+include("${rustv_port}/cmake/Desktop.cmake")

@@ -1,0 +1,1273 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/wayland/SDL_waylanddatamanager.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn stpcpy(*mut c_char __dest, *const c_char __src) -> *mut c_char;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strncmp_REAL(
+        *const c_char str1,
+        *const c_char str2,
+        usize maxlen,
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    static wl_callback_interface: wl_interface;
+    static mut WAYLAND_wl_proxy_destroy: SDL_DYNWAYLANDFN_wl_proxy_destroy;
+    static mut WAYLAND_wl_proxy_add_listener: SDL_DYNWAYLANDFN_wl_proxy_add_listener;
+    static mut WAYLAND_wl_proxy_get_version: SDL_DYNWAYLANDFN_wl_proxy_get_version;
+    static mut WAYLAND_wl_display_flush: SDL_DYNWAYLANDFN_wl_display_flush;
+    static mut WAYLAND_wl_list_insert: SDL_DYNWAYLANDFN_wl_list_insert;
+    static mut WAYLAND_wl_proxy_marshal_flags: SDL_DYNWAYLANDFN_wl_proxy_marshal_flags;
+    fn SDL_LogTrace_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_LogError_REAL(c_int category, *const c_char fmt, ...);
+    fn close(c_int __fd) -> c_int;
+    fn read(c_int __fd, *mut c_void __buf, usize __nbytes) -> isize;
+    fn write(c_int __fd, *const c_void __buf, usize __n) -> isize;
+    fn pipe2(*mut c_int __pipedes, c_int __flags) -> c_int;
+    fn sigemptyset(*mut sigset_t __set) -> c_int;
+    fn sigaddset(*mut sigset_t __set, c_int __signo) -> c_int;
+    fn sigtimedwait(
+        *const sigset_t __set,
+        *mut siginfo_t __info,
+        *const timespec __timeout,
+    ) -> c_int;
+    fn pthread_sigmask(
+        c_int __how,
+        *const __sigset_t __newmask,
+        *mut __sigset_t __oldmask,
+    ) -> c_int;
+    fn SDL_IOReady(c_int fd, c_int flags, i64 timeoutNS) -> c_int;
+    fn SDL_SendClipboardUpdate(
+        bool owner,
+        *mut *mut c_char mime_types,
+        usize num_mime_types,
+    );
+    fn SDL_AllocateTemporaryMemory(usize size) -> *mut c_void;
+    fn SDL_CancelClipboardData(u32 sequence);
+}
+pub type __uid_t = c_uint;
+pub type __clock_t = c_long;
+pub type __time_t = c_long;
+pub type __syscall_slong_t = c_long;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct timespec {
+    pub __time_t tv_sec,
+    pub __syscall_slong_t tv_nsec,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union sigval {
+    pub sival_int: c_int,
+    pub sival_ptr: *mut c_void,
+}
+pub type __sigval_t = sigval;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t {
+    pub c_int si_signo,
+    pub c_int si_errno,
+    pub c_int si_code,
+    pub c_int __pad0,
+    pub siginfo_t_Sifields _sifields,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union siginfo_t_Sifields {
+    pub _pad: [c_int; 28],
+    pub _kill: siginfo_t_Sifields_Kill,
+    pub _timer: siginfo_t_Sifields_Timer,
+    pub _rt: siginfo_t_Sifields_Rt,
+    pub _sigchld: siginfo_t_Sifields_Sigchld,
+    pub _sigfault: siginfo_t_Sifields_Sigfault,
+    pub _sigpoll: siginfo_t_Sifields_Sigpoll,
+    pub _sigsys: siginfo_t_Sifields_Sigsys,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigsys {
+    pub *mut c_void _call_addr,
+    pub c_int _syscall,
+    pub c_uint _arch,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigpoll {
+    pub c_long si_band,
+    pub c_int si_fd,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigfault {
+    pub *mut c_void si_addr,
+    pub c_short si_addr_lsb,
+    pub siginfo_t_Sifields_Sigfault_Bounds _bounds,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union siginfo_t_Sifields_Sigfault_Bounds {
+    pub _addr_bnd: siginfo_t_Sifields_Sigfault_Bounds_AddrBnd,
+    pub _pkey: u32,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigfault_Bounds_AddrBnd {
+    pub *mut c_void _lower,
+    pub *mut c_void _upper,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Sigchld {
+    pub __pid_t si_pid,
+    pub __uid_t si_uid,
+    pub c_int si_status,
+    pub __clock_t si_utime,
+    pub __clock_t si_stime,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Rt {
+    pub __pid_t si_pid,
+    pub __uid_t si_uid,
+    pub __sigval_t si_sigval,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Timer {
+    pub c_int si_tid,
+    pub c_int si_overrun,
+    pub __sigval_t si_sigval,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct siginfo_t_Sifields_Kill {
+    pub __pid_t si_pid,
+    pub __uid_t si_uid,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_MimeDataList {
+    pub *mut c_char mime_type,
+    pub *mut c_void data,
+    pub usize length,
+    pub wl_list link,
+}
+pub const SDL_DATA_ORIGIN_MIME: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"application/x-sdl3-source-id\0")
+};
+#[inline]
+unsafe extern "C" fn wl_display_sync(*mut wl_display wl_display) -> *mut wl_callback {
+    let mut callback: *mut wl_proxy = some(
+            WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()),
+        )
+        .unwrap_or_else(|| abort_process())(
+        wl_display as *mut wl_proxy,
+        WL_DISPLAY_SYNC as u32,
+        &raw const wl_callback_interface,
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_display as *mut wl_proxy),
+        0u32,
+        NULL,
+    );
+    return callback as *mut wl_callback;
+}
+#[inline]
+unsafe extern "C" fn wl_callback_add_listener(
+    *mut wl_callback wl_callback,
+    *const wl_callback_listener listener,
+    *mut c_void data,
+) -> c_int {
+    return some(WAYLAND_wl_proxy_add_listener.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_callback as *mut wl_proxy,
+        listener as *mut option<unsafe extern "C" fn()>,
+        data,
+    );
+}
+#[inline]
+unsafe extern "C" fn wl_callback_destroy(*mut wl_callback wl_callback) {
+    some(WAYLAND_wl_proxy_destroy.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(wl_callback as *mut wl_proxy);
+}
+pub const WL_DATA_OFFER_RECEIVE: c_int = 1i32;
+pub const WL_DATA_OFFER_DESTROY: c_int = 2i32;
+#[inline]
+unsafe extern "C" fn wl_data_offer_receive(
+    *mut wl_data_offer wl_data_offer,
+    *const c_char mime_type,
+    i32 fd,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_data_offer as *mut wl_proxy,
+        WL_DATA_OFFER_RECEIVE as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_data_offer as *mut wl_proxy),
+        0u32,
+        mime_type,
+        fd,
+    );
+}
+#[inline]
+unsafe extern "C" fn wl_data_offer_destroy(*mut wl_data_offer wl_data_offer) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_data_offer as *mut wl_proxy,
+        WL_DATA_OFFER_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_data_offer as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WL_DATA_SOURCE_OFFER: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn wl_data_source_offer(
+    *mut wl_data_source wl_data_source,
+    *const c_char mime_type,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_data_source as *mut wl_proxy,
+        WL_DATA_SOURCE_OFFER as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_data_source as *mut wl_proxy),
+        0u32,
+        mime_type,
+    );
+}
+#[inline]
+unsafe extern "C" fn wl_data_source_destroy(*mut wl_data_source wl_data_source) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_data_source as *mut wl_proxy,
+        WL_DATA_SOURCE_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_data_source as *mut wl_proxy),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const WL_DATA_DEVICE_SET_SELECTION: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn wl_data_device_set_selection(
+    *mut wl_data_device wl_data_device,
+    *mut wl_data_source source,
+    u32 serial,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        wl_data_device as *mut wl_proxy,
+        WL_DATA_DEVICE_SET_SELECTION as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(wl_data_device as *mut wl_proxy),
+        0u32,
+        source,
+        serial,
+    );
+}
+pub const O_NONBLOCK: c_int = 0o4000i32;
+pub const DEFAULT_PIPE_TIMEOUT_NS: int = (14i32 as int)
+    .wrapping_mul(SDL_NS_PER_MS as int);
+pub const EXTENDED_PIPE_TIMEOUT_NS: int = (5000i32 as int)
+    .wrapping_mul(SDL_NS_PER_MS as int);
+unsafe extern "C" fn write_pipe(
+    c_int fd,
+    *const c_void buffer,
+    usize total_length,
+    mut *mut usize pos,
+) -> isize {
+    let mut ready: c_int = 0i32;
+    let mut bytes_written: isize = 0isize;
+    let length: isize = total_length.wrapping_sub(*pos) as isize;
+    let mut sig_set: sigset_t = __sigset_t { __val: [0; 16] };
+    let mut old_sig_set: sigset_t = __sigset_t { __val: [0; 16] };
+    let mut zerotime: timespec = timespec {
+        tv_sec: 0 as __time_t,
+        tv_nsec: 0,
+    };
+    ready = SDL_IOReady(fd, SDL_IOR_WRITE, DEFAULT_PIPE_TIMEOUT_NS as i64);
+    sigemptyset(&raw mut sig_set);
+    sigaddset(&raw mut sig_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &raw mut sig_set, &raw mut old_sig_set);
+    if ready == 0i32 {
+        bytes_written = SDL_SetError_REAL(c"Pipe timeout".as_ptr()) as isize;
+    } else if ready < 0i32 {
+        bytes_written = SDL_SetError_REAL(c"Pipe select error".as_ptr()) as isize;
+    } else {
+        if length > 0isize {
+            bytes_written = write(
+                fd,
+                (buffer as *mut u8).offset(*pos as isize) as *const c_void,
+                (if length < 4096isize { length } else { 4096isize }) as usize,
+            );
+        }
+        if bytes_written > 0isize {
+            *pos = (*pos).wrapping_add(bytes_written as usize);
+        }
+    }
+    sigtimedwait(
+        &raw mut sig_set,
+        core::ptr::null_mut::<siginfo_t>(),
+        &raw mut zerotime,
+    );
+    pthread_sigmask(
+        SIG_SETMASK,
+        &raw mut old_sig_set,
+        core::ptr::null_mut::<__sigset_t>(),
+    );
+    return bytes_written;
+}
+unsafe extern "C" fn read_pipe(
+    c_int fd,
+    mut *mut *mut c_void buffer,
+    mut *mut usize total_length,
+    i64 timeout_ns,
+) -> isize {
+    let mut ready: c_int = 0i32;
+    let mut output_buffer: *mut c_void = NULL;
+    let mut temp: [c_char; 4096] = [0; 4096];
+    let mut new_buffer_length: usize = 0usize;
+    let mut bytes_read: isize = 0isize;
+    let mut pos: usize = 0usize;
+    ready = SDL_IOReady(fd, SDL_IOR_READ, timeout_ns);
+    if ready == 0i32 {
+        bytes_read = SDL_SetError_REAL(c"Pipe timeout".as_ptr()) as isize;
+    } else if ready < 0i32 {
+        bytes_read = SDL_SetError_REAL(c"Pipe select error".as_ptr()) as isize;
+    } else {
+        bytes_read = read(
+            fd,
+            &raw mut temp as *mut c_char as *mut c_void,
+            core::mem::size_of::<[c_char; 4096]>() as usize,
+        );
+    }
+    if bytes_read > 0isize {
+        pos = *total_length;
+        *total_length = (*total_length).wrapping_add(bytes_read as usize);
+        new_buffer_length = (*total_length)
+            .wrapping_add(core::mem::size_of::<u32>() as usize);
+        if (*buffer).is_null() {
+            output_buffer = SDL_malloc_REAL(new_buffer_length);
+        } else {
+            output_buffer = SDL_realloc_REAL(*buffer, new_buffer_length);
+        }
+        if output_buffer.is_null() {
+            bytes_read = -(1i32) as isize;
+        } else {
+            memcpy(
+                (output_buffer as *mut u8).offset(pos as isize) as *mut c_void,
+                &raw mut temp as *mut c_char as *const c_void,
+                bytes_read as usize,
+            );
+            memset(
+                (output_buffer as *mut u8)
+                    .offset(
+                        new_buffer_length
+                            .wrapping_sub(core::mem::size_of::<u32>() as usize) as isize,
+                    ) as *mut c_void,
+                0i32,
+                core::mem::size_of::<u32>() as usize,
+            );
+            *buffer = output_buffer;
+        }
+    }
+    return bytes_read;
+}
+unsafe extern "C" fn mime_data_list_find(
+    *mut wl_list list,
+    *const c_char mime_type,
+) -> *mut SDL_MimeDataList {
+    let mut found: *mut SDL_MimeDataList = core::ptr::null_mut::<SDL_MimeDataList>();
+    let mut item: *mut SDL_MimeDataList = ((*list).next as *mut c_char)
+        .offset(-(24u64 as isize)) as *mut SDL_MimeDataList;
+    while &raw mut (*item).link != list {
+        if !(*item).mime_type.is_null() {
+            if SDL_strcmp_REAL((*item).mime_type, mime_type) == 0i32 {
+                found = item;
+                break;
+            }
+        }
+        item = ((*item).link.next as *mut c_char).offset(-(24u64 as isize))
+            as *mut SDL_MimeDataList;
+    }
+    return found;
+}
+unsafe extern "C" fn mime_data_list_add(
+    *mut wl_list list,
+    mut *const c_char mime_type,
+    *const c_void buffer,
+    mut usize length,
+) -> bool {
+    let mut result: bool = true;
+    let mut mime_type_length: usize = 0usize;
+    let mut mime_data: *mut SDL_MimeDataList = core::ptr::null_mut::<SDL_MimeDataList>();
+    let mut internal_buffer: *mut c_void = NULL;
+    if !buffer.is_null() {
+        internal_buffer = SDL_malloc_REAL(length);
+        if internal_buffer.is_null() {
+            return false;
+        }
+        memcpy(internal_buffer, buffer, length);
+    }
+    mime_data = mime_data_list_find(list, mime_type);
+    if mime_data.is_null() {
+        mime_data = SDL_calloc_REAL(
+            1usize,
+            core::mem::size_of::<SDL_MimeDataList>() as usize,
+        ) as *mut SDL_MimeDataList;
+        if mime_data.is_null() {
+            result = false;
+        } else {
+            WAYLAND_wl_list_insert
+                .unwrap_or_else(|| abort_process())(
+                list,
+                &raw mut (*mime_data).link,
+            );
+            mime_type_length = SDL_strlen_REAL(mime_type).wrapping_add(1usize);
+            (*mime_data).mime_type = SDL_malloc_REAL(mime_type_length) as *mut c_char;
+            if (*mime_data).mime_type.is_null() {
+                result = false;
+            } else {
+                memcpy(
+                    (*mime_data).mime_type as *mut c_void,
+                    mime_type as *const c_void,
+                    mime_type_length,
+                );
+            }
+        }
+    }
+    if !mime_data.is_null() && !buffer.is_null() && length > 0usize {
+        SDL_free_REAL((*mime_data).data);
+        (*mime_data).data = internal_buffer;
+        (*mime_data).length = length;
+    } else {
+        SDL_free_REAL(internal_buffer);
+    }
+    return result;
+}
+unsafe extern "C" fn mime_data_list_free(*mut wl_list list) {
+    let mut mime_data: *mut SDL_MimeDataList = core::ptr::null_mut::<SDL_MimeDataList>();
+    let mut next: *mut SDL_MimeDataList = core::ptr::null_mut::<SDL_MimeDataList>();
+    mime_data = ((*list).next as *mut c_char).offset(-(24u64 as isize))
+        as *mut SDL_MimeDataList;
+    next = ((*mime_data).link.next as *mut c_char).offset(-(24u64 as isize))
+        as *mut SDL_MimeDataList;
+    while &raw mut (*mime_data).link != list {
+        SDL_free_REAL((*mime_data).data);
+        SDL_free_REAL((*mime_data).mime_type as *mut c_void);
+        SDL_free_REAL(mime_data as *mut c_void);
+        mime_data = next;
+        next = ((*mime_data).link.next as *mut c_char).offset(-(24u64 as isize))
+            as *mut SDL_MimeDataList;
+    }
+}
+unsafe extern "C" fn Wayland_send_data(
+    *const c_void data,
+    usize length,
+    c_int fd,
+) -> usize {
+    let mut result: usize = 0usize;
+    if length > 0usize && !data.is_null() {
+        while write_pipe(fd, data, length, &raw mut result) > 0isize {}
+    }
+    close(fd);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_source_send(
+    *mut SDL_WaylandDataSource source,
+    *const c_char mime_type,
+    c_int fd,
+) -> isize {
+    let mut data: *const c_void = core::ptr::null::<c_void>();
+    let mut length: usize = 0usize;
+    if SDL_strcmp_REAL(mime_type, SDL_DATA_ORIGIN_MIME.as_ptr()) == 0i32 {
+        data = (*(*source).data_device).id_str as *const c_void;
+        length = SDL_strlen_REAL((*(*source).data_device).id_str);
+    } else if is_some((*source).callback) {
+        data = (*source)
+            .callback
+            .unwrap_or_else(|| abort_process())(
+            (*source).userdata.data,
+            mime_type,
+            &raw mut length,
+        );
+    }
+    return Wayland_send_data(data, length, fd) as isize;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_source_send(
+    *mut SDL_WaylandPrimarySelectionSource source,
+    *const c_char mime_type,
+    c_int fd,
+) -> isize {
+    let mut data: *const c_void = core::ptr::null::<c_void>();
+    let mut length: usize = 0usize;
+    if is_some((*source).callback) {
+        data = (*source)
+            .callback
+            .unwrap_or_else(|| abort_process())(
+            (*source).userdata.data,
+            mime_type,
+            &raw mut length,
+        );
+    }
+    return Wayland_send_data(data, length, fd) as isize;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_source_set_callback(
+    mut *mut SDL_WaylandDataSource source,
+    mut SDL_ClipboardDataCallback callback,
+    mut *mut c_void userdata,
+    mut u32 sequence,
+) {
+    if !source.is_null() {
+        (*source).callback = callback;
+        (*source).userdata.sequence = sequence;
+        (*source).userdata.data = userdata;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_source_set_callback(
+    mut *mut SDL_WaylandPrimarySelectionSource source,
+    mut SDL_ClipboardDataCallback callback,
+    mut *mut c_void userdata,
+) {
+    if !source.is_null() {
+        (*source).callback = callback;
+        (*source).userdata.sequence = 0u32;
+        (*source).userdata.data = userdata;
+    }
+}
+unsafe extern "C" fn Wayland_clone_data_buffer(
+    *const c_void buffer,
+    *const usize len,
+) -> *mut c_void {
+    let mut clone: *mut c_void = NULL;
+    if *len > 0usize && !buffer.is_null() {
+        clone = SDL_malloc_REAL(
+            (*len).wrapping_add(core::mem::size_of::<u32>() as usize),
+        );
+        if !clone.is_null() {
+            memcpy(clone, buffer, *len);
+            memset(
+                (clone as *mut u8).offset(*len as isize) as *mut c_void,
+                0i32,
+                core::mem::size_of::<u32>() as usize,
+            );
+        }
+    }
+    return clone;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_source_get_data(
+    *mut SDL_WaylandDataSource source,
+    *const c_char mime_type,
+    mut *mut usize length,
+) -> *mut c_void {
+    let mut buffer: *mut c_void = NULL;
+    let mut internal_buffer: *const c_void = core::ptr::null::<c_void>();
+    *length = 0usize;
+    if source.is_null() {
+        SDL_SetError_REAL(c"Invalid data source".as_ptr());
+    } else if is_some((*source).callback) {
+        internal_buffer = (*source)
+            .callback
+            .unwrap_or_else(|| abort_process())(
+            (*source).userdata.data,
+            mime_type,
+            length,
+        );
+        buffer = Wayland_clone_data_buffer(internal_buffer, length);
+    }
+    return buffer;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_source_get_data(
+    *mut SDL_WaylandPrimarySelectionSource source,
+    *const c_char mime_type,
+    mut *mut usize length,
+) -> *mut c_void {
+    let mut buffer: *mut c_void = NULL;
+    let mut internal_buffer: *const c_void = core::ptr::null::<c_void>();
+    *length = 0usize;
+    if source.is_null() {
+        SDL_SetError_REAL(c"Invalid primary selection source".as_ptr());
+    } else if is_some((*source).callback) {
+        internal_buffer = (*source)
+            .callback
+            .unwrap_or_else(|| abort_process())(
+            (*source).userdata.data,
+            mime_type,
+            length,
+        );
+        buffer = Wayland_clone_data_buffer(internal_buffer, length);
+    }
+    return buffer;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_source_destroy(
+    *mut SDL_WaylandDataSource source,
+) {
+    if !source.is_null() {
+        let mut data_device: *mut SDL_WaylandDataDevice = (*source).data_device;
+        if !data_device.is_null() && (*data_device).selection_source == source {
+            (*data_device).selection_source = core::ptr::null_mut::<
+                SDL_WaylandDataSource,
+            >();
+        }
+        wl_data_source_destroy((*source).source);
+        if (*source).userdata.sequence != 0 {
+            SDL_CancelClipboardData((*source).userdata.sequence);
+        } else {
+            SDL_free_REAL((*source).userdata.data);
+        }
+        SDL_free_REAL(source as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_source_destroy(
+    *mut SDL_WaylandPrimarySelectionSource source,
+) {
+    if !source.is_null() {
+        let mut primary_selection_device: *mut SDL_WaylandPrimarySelectionDevice = (*source)
+            .primary_selection_device;
+        if !primary_selection_device.is_null()
+            && (*primary_selection_device).selection_source == source
+        {
+            (*primary_selection_device).selection_source = core::ptr::null_mut::<
+                SDL_WaylandPrimarySelectionSource,
+            >();
+        }
+        zwp_primary_selection_source_v1_destroy(
+            (*source).source as *mut zwp_primary_selection_source_v1,
+        );
+        if (*source).userdata.sequence == 0u32 {
+            SDL_free_REAL((*source).userdata.data);
+        }
+        SDL_free_REAL(source as *mut c_void);
+    }
+}
+unsafe extern "C" fn offer_source_done_handler(
+    *mut c_void data,
+    mut *mut wl_callback callback,
+    u32 callback_data,
+) {
+    if callback.is_null() {
+        return;
+    }
+    let mut offer: *mut SDL_WaylandDataOffer = data as *mut SDL_WaylandDataOffer;
+    let mut id: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut length: usize = 0usize;
+    wl_callback_destroy((*offer).callback);
+    (*offer).callback = core::ptr::null_mut::<wl_callback>();
+    while read_pipe(
+        (*offer).read_fd,
+        &raw mut id as *mut *mut c_void,
+        &raw mut length,
+        DEFAULT_PIPE_TIMEOUT_NS as i64,
+    ) > 0isize
+    {}
+    close((*offer).read_fd);
+    (*offer).read_fd = -(1i32);
+    if !id.is_null() {
+        let source_is_external: bool = SDL_strncmp_REAL(
+            (*(*offer).data_device).id_str,
+            id,
+            length,
+        ) != 0i32;
+        SDL_free_REAL(id as *mut c_void);
+        if source_is_external {
+            Wayland_data_offer_notify_from_mimes(offer, false);
+        } else {
+            let mut data_device: *mut SDL_WaylandDataDevice = (*offer).data_device;
+            Wayland_data_offer_destroy(offer);
+            (*data_device).selection_offer = core::ptr::null_mut::<
+                SDL_WaylandDataOffer,
+            >();
+        }
+    }
+}
+static mut offer_source_listener: wl_callback_listener = unsafe {
+    wl_callback_listener {
+        done: some(
+            offer_source_done_handler
+                as unsafe extern "C" fn(*mut c_void, *mut wl_callback, u32),
+        ),
+    }
+};
+unsafe extern "C" fn Wayland_data_offer_check_source(
+    mut *mut SDL_WaylandDataOffer offer,
+    *const c_char mime_type,
+) {
+    let mut data_device: *mut SDL_WaylandDataDevice = core::ptr::null_mut::<
+        SDL_WaylandDataDevice,
+    >();
+    let mut pipefd: [c_int; 2] = [0; 2];
+    if offer.is_null() {
+        SDL_SetError_REAL(c"Invalid data offer".as_ptr());
+        return;
+    }
+    data_device = (*offer).data_device;
+    if data_device.is_null() {
+        SDL_SetError_REAL(c"Data device not initialized".as_ptr());
+    } else if pipe2(&raw mut pipefd as *mut c_int, O_CLOEXEC | O_NONBLOCK) == -(1i32) {
+        SDL_SetError_REAL(c"Could not read pipe".as_ptr());
+    } else {
+        if !(*offer).callback.is_null() {
+            wl_callback_destroy((*offer).callback);
+        }
+        if (*offer).read_fd >= 0i32 {
+            close((*offer).read_fd);
+        }
+        (*offer).read_fd = pipefd[0i32 as usize];
+        wl_data_offer_receive((*offer).offer, mime_type, pipefd[1i32 as usize]);
+        close(pipefd[1i32 as usize]);
+        (*offer).callback = wl_display_sync(
+            (*(*(*(*offer).data_device).seat).display).display as *mut wl_display,
+        );
+        wl_callback_add_listener(
+            (*offer).callback,
+            &raw mut offer_source_listener,
+            offer as *mut c_void,
+        );
+        WAYLAND_wl_display_flush
+            .unwrap_or_else(|| abort_process())(
+            (*(*(*data_device).seat).display).display as *mut wl_display,
+        );
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_offer_notify_from_mimes(
+    mut *mut SDL_WaylandDataOffer offer,
+    bool check_origin,
+) {
+    let mut nformats: c_int = 0i32;
+    let mut new_mime_types: *mut *mut c_char = core::ptr::null_mut::<*mut c_char>();
+    if !offer.is_null() {
+        let mut alloc_size: usize = 0usize;
+        let mut item: *mut SDL_MimeDataList = ((*offer).mimes.next as *mut c_char)
+            .offset(-(24u64 as isize)) as *mut SDL_MimeDataList;
+        while &raw mut (*item).link != &raw mut (*offer).mimes {
+            if !(*item).mime_type.is_null() {
+                if check_origin as c_int != 0
+                    && SDL_strcmp_REAL((*item).mime_type, SDL_DATA_ORIGIN_MIME.as_ptr())
+                        == 0i32
+                {
+                    Wayland_data_offer_check_source(offer, (*item).mime_type);
+                    return;
+                }
+                nformats += 1;
+                alloc_size = alloc_size
+                    .wrapping_add(
+                        SDL_strlen_REAL((*item).mime_type).wrapping_add(1usize),
+                    );
+            }
+            item = ((*item).link.next as *mut c_char).offset(-(24u64 as isize))
+                as *mut SDL_MimeDataList;
+        }
+        alloc_size = (alloc_size as c_ulong)
+            .wrapping_add(
+                ((nformats + 1i32) as usize)
+                    .wrapping_mul(core::mem::size_of::<*mut c_char>() as usize)
+                    as c_ulong,
+            ) as usize;
+        new_mime_types = SDL_AllocateTemporaryMemory(alloc_size) as *mut *mut c_char;
+        if new_mime_types.is_null() {
+            SDL_LogError_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c"unable to allocate new_mime_types".as_ptr(),
+            );
+            return;
+        }
+        let mut strPtr: *mut c_char = new_mime_types
+            .offset(nformats as isize)
+            .offset(1i32 as isize) as *mut c_char;
+        item = core::ptr::null_mut::<SDL_MimeDataList>();
+        let mut i: c_int = 0i32;
+        item = ((*offer).mimes.next as *mut c_char).offset(-(24u64 as isize))
+            as *mut SDL_MimeDataList;
+        while &raw mut (*item).link != &raw mut (*offer).mimes {
+            if !(*item).mime_type.is_null() {
+                let ref mut fresh0 = *new_mime_types.offset(i as isize);
+                *fresh0 = strPtr;
+                strPtr = stpcpy(strPtr, (*item).mime_type).offset(1i32 as isize);
+                i += 1;
+            }
+            item = ((*item).link.next as *mut c_char).offset(-(24u64 as isize))
+                as *mut SDL_MimeDataList;
+        }
+        let ref mut fresh1 = *new_mime_types.offset(nformats as isize);
+        *fresh1 = core::ptr::null_mut::<c_char>();
+    }
+    SDL_SendClipboardUpdate(false, new_mime_types, nformats as usize);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_offer_receive(
+    *mut SDL_WaylandDataOffer offer,
+    *const c_char mime_type,
+    mut *mut usize length,
+    bool extended_timeout,
+) -> *mut c_void {
+    let mut data_device: *mut SDL_WaylandDataDevice = core::ptr::null_mut::<
+        SDL_WaylandDataDevice,
+    >();
+    let timeout: i64 = (if extended_timeout as c_int != 0 {
+        EXTENDED_PIPE_TIMEOUT_NS
+    } else {
+        DEFAULT_PIPE_TIMEOUT_NS
+    }) as i64;
+    let mut pipefd: [c_int; 2] = [0; 2];
+    let mut buffer: *mut c_void = NULL;
+    *length = 0usize;
+    if offer.is_null() {
+        SDL_SetError_REAL(c"Invalid data offer".as_ptr());
+        return NULL;
+    }
+    data_device = (*offer).data_device;
+    if data_device.is_null() {
+        SDL_SetError_REAL(c"Data device not initialized".as_ptr());
+    } else if pipe2(&raw mut pipefd as *mut c_int, O_CLOEXEC | O_NONBLOCK) == -(1i32) {
+        SDL_SetError_REAL(c"Could not read pipe".as_ptr());
+    } else {
+        wl_data_offer_receive((*offer).offer, mime_type, pipefd[1i32 as usize]);
+        close(pipefd[1i32 as usize]);
+        WAYLAND_wl_display_flush
+            .unwrap_or_else(|| abort_process())(
+            (*(*(*data_device).seat).display).display as *mut wl_display,
+        );
+        while read_pipe(pipefd[0i32 as usize], &raw mut buffer, length, timeout) > 0isize
+        {}
+        close(pipefd[0i32 as usize]);
+    }
+    SDL_LogTrace_REAL(
+        SDL_LOG_CATEGORY_INPUT as c_int,
+        c". In Wayland_data_offer_receive for '%s', buffer (%zu) at %p".as_ptr(),
+        mime_type,
+        *length,
+        buffer,
+    );
+    return buffer;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_offer_receive(
+    *mut SDL_WaylandPrimarySelectionOffer offer,
+    *const c_char mime_type,
+    mut *mut usize length,
+) -> *mut c_void {
+    let mut primary_selection_device: *mut SDL_WaylandPrimarySelectionDevice = core::ptr::null_mut::<
+        SDL_WaylandPrimarySelectionDevice,
+    >();
+    let mut pipefd: [c_int; 2] = [0; 2];
+    let mut buffer: *mut c_void = NULL;
+    *length = 0usize;
+    if offer.is_null() {
+        SDL_SetError_REAL(c"Invalid data offer".as_ptr());
+        return NULL;
+    }
+    primary_selection_device = (*offer).primary_selection_device;
+    if primary_selection_device.is_null() {
+        SDL_SetError_REAL(c"Primary selection device not initialized".as_ptr());
+    } else if pipe2(&raw mut pipefd as *mut c_int, O_CLOEXEC | O_NONBLOCK) == -(1i32) {
+        SDL_SetError_REAL(c"Could not read pipe".as_ptr());
+    } else {
+        zwp_primary_selection_offer_v1_receive(
+            (*offer).offer as *mut zwp_primary_selection_offer_v1,
+            mime_type,
+            pipefd[1i32 as usize],
+        );
+        close(pipefd[1i32 as usize]);
+        WAYLAND_wl_display_flush
+            .unwrap_or_else(|| abort_process())(
+            (*(*(*primary_selection_device).seat).display).display as *mut wl_display,
+        );
+        while read_pipe(
+            pipefd[0i32 as usize],
+            &raw mut buffer,
+            length,
+            EXTENDED_PIPE_TIMEOUT_NS as i64,
+        ) > 0isize
+        {}
+        close(pipefd[0i32 as usize]);
+    }
+    SDL_LogTrace_REAL(
+        SDL_LOG_CATEGORY_INPUT as c_int,
+        c". In Wayland_primary_selection_offer_receive for '%s', buffer (%zu) at %p"
+            .as_ptr(),
+        mime_type,
+        *length,
+        buffer,
+    );
+    return buffer;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_offer_add_mime(
+    mut *mut SDL_WaylandDataOffer offer,
+    *const c_char mime_type,
+) -> bool {
+    return mime_data_list_add(
+        &raw mut (*offer).mimes,
+        mime_type,
+        core::ptr::null::<c_void>(),
+        0usize,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_offer_add_mime(
+    mut *mut SDL_WaylandPrimarySelectionOffer offer,
+    *const c_char mime_type,
+) -> bool {
+    return mime_data_list_add(
+        &raw mut (*offer).mimes,
+        mime_type,
+        core::ptr::null::<c_void>(),
+        0usize,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_offer_has_mime(
+    mut *mut SDL_WaylandDataOffer offer,
+    *const c_char mime_type,
+) -> bool {
+    let mut found: bool = false;
+    if !offer.is_null() {
+        found = !mime_data_list_find(&raw mut (*offer).mimes, mime_type).is_null();
+    }
+    return found;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_offer_has_mime(
+    mut *mut SDL_WaylandPrimarySelectionOffer offer,
+    *const c_char mime_type,
+) -> bool {
+    let mut found: bool = false;
+    if !offer.is_null() {
+        found = !mime_data_list_find(&raw mut (*offer).mimes, mime_type).is_null();
+    }
+    return found;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_offer_destroy(
+    mut *mut SDL_WaylandDataOffer offer,
+) {
+    if !offer.is_null() {
+        if !(*offer).callback.is_null() {
+            wl_callback_destroy((*offer).callback);
+        }
+        if (*offer).read_fd >= 0i32 {
+            close((*offer).read_fd);
+        }
+        wl_data_offer_destroy((*offer).offer);
+        mime_data_list_free(&raw mut (*offer).mimes);
+        SDL_free_REAL(offer as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_offer_destroy(
+    mut *mut SDL_WaylandPrimarySelectionOffer offer,
+) {
+    if !offer.is_null() {
+        zwp_primary_selection_offer_v1_destroy(
+            (*offer).offer as *mut zwp_primary_selection_offer_v1,
+        );
+        mime_data_list_free(&raw mut (*offer).mimes);
+        SDL_free_REAL(offer as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_device_clear_selection(
+    mut *mut SDL_WaylandDataDevice data_device,
+) -> bool {
+    let mut result: bool = true;
+    if data_device.is_null() || (*data_device).data_device.is_null() {
+        result = SDL_SetError_REAL(c"Invalid Data Device".as_ptr());
+    } else if !(*data_device).selection_source.is_null() {
+        wl_data_device_set_selection(
+            (*data_device).data_device,
+            core::ptr::null_mut::<wl_data_source>(),
+            (*(*data_device).seat).last_implicit_grab_serial as u32,
+        );
+        Wayland_data_source_destroy((*data_device).selection_source);
+        (*data_device).selection_source = core::ptr::null_mut::<SDL_WaylandDataSource>();
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_device_clear_selection(
+    mut *mut SDL_WaylandPrimarySelectionDevice primary_selection_device,
+) -> bool {
+    let mut result: bool = true;
+    if primary_selection_device.is_null()
+        || (*primary_selection_device).primary_selection_device.is_null()
+    {
+        result = SDL_SetError_REAL(c"Invalid Primary Selection Device".as_ptr());
+    } else if !(*primary_selection_device).selection_source.is_null() {
+        zwp_primary_selection_device_v1_set_selection(
+            (*primary_selection_device).primary_selection_device
+                as *mut zwp_primary_selection_device_v1,
+            core::ptr::null_mut::<zwp_primary_selection_source_v1>(),
+            (*(*primary_selection_device).seat).last_implicit_grab_serial as u32,
+        );
+        Wayland_primary_selection_source_destroy(
+            (*primary_selection_device).selection_source,
+        );
+        (*primary_selection_device).selection_source = core::ptr::null_mut::<
+            SDL_WaylandPrimarySelectionSource,
+        >();
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_device_set_selection(
+    mut *mut SDL_WaylandDataDevice data_device,
+    mut *mut SDL_WaylandDataSource source,
+    *mut *const c_char mime_types,
+    usize mime_count,
+) -> bool {
+    let mut result: bool = true;
+    if data_device.is_null() {
+        result = SDL_SetError_REAL(c"Invalid Data Device".as_ptr());
+    } else if source.is_null() {
+        result = SDL_SetError_REAL(c"Invalid source".as_ptr());
+    } else {
+        let mut index: usize = 0usize;
+        let mut mime_type: *const c_char = core::ptr::null::<c_char>();
+        index = 0usize;
+        while index < mime_count {
+            mime_type = *mime_types.offset(index as isize);
+            wl_data_source_offer((*source).source, mime_type);
+            index = index.wrapping_add(1);
+        }
+        wl_data_source_offer((*source).source, SDL_DATA_ORIGIN_MIME.as_ptr());
+        if index == 0usize {
+            Wayland_data_device_clear_selection(data_device);
+            result = SDL_SetError_REAL(c"No mime data".as_ptr());
+        } else {
+            if (*data_device).selection_serial != 0u32 {
+                wl_data_device_set_selection(
+                    (*data_device).data_device,
+                    (*source).source,
+                    (*data_device).selection_serial,
+                );
+            }
+            if !(*data_device).selection_source.is_null() {
+                Wayland_data_source_destroy((*data_device).selection_source);
+            }
+            (*data_device).selection_source = source;
+            (*source).data_device = data_device;
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_device_set_selection(
+    mut *mut SDL_WaylandPrimarySelectionDevice primary_selection_device,
+    mut *mut SDL_WaylandPrimarySelectionSource source,
+    *const *const c_char mime_types,
+    usize mime_count,
+) -> bool {
+    let mut result: bool = true;
+    if primary_selection_device.is_null() {
+        result = SDL_SetError_REAL(c"Invalid Primary Selection Device".as_ptr());
+    } else if source.is_null() {
+        result = SDL_SetError_REAL(c"Invalid source".as_ptr());
+    } else {
+        let mut index: usize = 0usize;
+        let mut mime_type: *const c_char = *mime_types.offset(index as isize);
+        index = 0usize;
+        while index < mime_count {
+            mime_type = *mime_types.offset(index as isize);
+            zwp_primary_selection_source_v1_offer(
+                (*source).source as *mut zwp_primary_selection_source_v1,
+                mime_type,
+            );
+            index = index.wrapping_add(1);
+        }
+        if index == 0usize {
+            Wayland_primary_selection_device_clear_selection(primary_selection_device);
+            result = SDL_SetError_REAL(c"No mime data".as_ptr());
+        } else {
+            if (*primary_selection_device).selection_serial != 0u32 {
+                zwp_primary_selection_device_v1_set_selection(
+                    (*primary_selection_device).primary_selection_device
+                        as *mut zwp_primary_selection_device_v1,
+                    (*source).source as *mut zwp_primary_selection_source_v1,
+                    (*primary_selection_device).selection_serial,
+                );
+            }
+            if !(*primary_selection_device).selection_source.is_null() {
+                Wayland_primary_selection_source_destroy(
+                    (*primary_selection_device).selection_source,
+                );
+            }
+            (*primary_selection_device).selection_source = source;
+            (*source).primary_selection_device = primary_selection_device;
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_data_device_set_serial(
+    mut *mut SDL_WaylandDataDevice data_device,
+    u32 serial,
+) {
+    if !data_device.is_null() {
+        (*data_device).selection_serial = serial;
+        if (*data_device).selection_serial == 0u32
+            && !(*data_device).selection_source.is_null()
+        {
+            wl_data_device_set_selection(
+                (*data_device).data_device,
+                (*(*data_device).selection_source).source,
+                (*data_device).selection_serial,
+            );
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Wayland_primary_selection_device_set_serial(
+    mut *mut SDL_WaylandPrimarySelectionDevice primary_selection_device,
+    u32 serial,
+) {
+    if !primary_selection_device.is_null() {
+        (*primary_selection_device).selection_serial = serial;
+        if (*primary_selection_device).selection_serial == 0u32
+            && !(*primary_selection_device).selection_source.is_null()
+        {
+            zwp_primary_selection_device_v1_set_selection(
+                (*primary_selection_device).primary_selection_device
+                    as *mut zwp_primary_selection_device_v1,
+                (*(*primary_selection_device).selection_source).source
+                    as *mut zwp_primary_selection_source_v1,
+                (*primary_selection_device).selection_serial,
+            );
+        }
+    }
+}
+pub const ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zwp_primary_selection_device_v1_set_selection(
+    *mut zwp_primary_selection_device_v1 zwp_primary_selection_device_v1,
+    *mut zwp_primary_selection_source_v1 source,
+    u32 serial,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_primary_selection_device_v1 as *mut wl_proxy,
+        ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_primary_selection_device_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        source,
+        serial,
+    );
+}
+pub const ZWP_PRIMARY_SELECTION_OFFER_V1_RECEIVE: c_int = 0i32;
+pub const ZWP_PRIMARY_SELECTION_OFFER_V1_DESTROY: c_int = 1i32;
+#[inline]
+unsafe extern "C" fn zwp_primary_selection_offer_v1_receive(
+    *mut zwp_primary_selection_offer_v1 zwp_primary_selection_offer_v1,
+    *const c_char mime_type,
+    i32 fd,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_primary_selection_offer_v1 as *mut wl_proxy,
+        ZWP_PRIMARY_SELECTION_OFFER_V1_RECEIVE as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_primary_selection_offer_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        mime_type,
+        fd,
+    );
+}
+#[inline]
+unsafe extern "C" fn zwp_primary_selection_offer_v1_destroy(
+    *mut zwp_primary_selection_offer_v1 zwp_primary_selection_offer_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_primary_selection_offer_v1 as *mut wl_proxy,
+        ZWP_PRIMARY_SELECTION_OFFER_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_primary_selection_offer_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const ZWP_PRIMARY_SELECTION_SOURCE_V1_OFFER: c_int = 0i32;
+#[inline]
+unsafe extern "C" fn zwp_primary_selection_source_v1_offer(
+    *mut zwp_primary_selection_source_v1 zwp_primary_selection_source_v1,
+    *const c_char mime_type,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_primary_selection_source_v1 as *mut wl_proxy,
+        ZWP_PRIMARY_SELECTION_SOURCE_V1_OFFER as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_primary_selection_source_v1 as *mut wl_proxy,
+        ),
+        0u32,
+        mime_type,
+    );
+}
+#[inline]
+unsafe extern "C" fn zwp_primary_selection_source_v1_destroy(
+    *mut zwp_primary_selection_source_v1 zwp_primary_selection_source_v1,
+) {
+    some(WAYLAND_wl_proxy_marshal_flags.unwrap_or_else(|| abort_process()))
+        .unwrap_or_else(|| abort_process())(
+        zwp_primary_selection_source_v1 as *mut wl_proxy,
+        ZWP_PRIMARY_SELECTION_SOURCE_V1_DESTROY as u32,
+        core::ptr::null::<wl_interface>(),
+        some(WAYLAND_wl_proxy_get_version.unwrap_or_else(|| abort_process()))
+            .unwrap_or_else(|| abort_process())(
+            zwp_primary_selection_source_v1 as *mut wl_proxy,
+        ),
+        WL_MARSHAL_FLAG_DESTROY as u32,
+    );
+}
+pub const SIGPIPE: c_int = 13i32;

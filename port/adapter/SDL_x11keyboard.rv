@@ -1,0 +1,1509 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/x11/SDL_x11keyboard.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strstr_REAL(*const c_char haystack, *const c_char needle) -> *mut c_char;
+    fn SDL_utf8strlen_REAL(*const c_char str) -> usize;
+    fn SDL_StepUTF8_REAL(*mut *const c_char pstr, *mut usize pslen) -> u32;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_GetTextInputType(SDL_PropertiesID props) -> SDL_TextInputType;
+    fn SDL_GetTextInputMultiline(SDL_PropertiesID props) -> bool;
+    fn SDL_SendScreenKeyboardShown();
+    fn SDL_SendScreenKeyboardHidden();
+    fn SDL_CreateKeymap(bool auto_release) -> *mut SDL_Keymap;
+    fn SDL_SetKeymapEntry(
+        *mut SDL_Keymap keymap,
+        SDL_Scancode scancode,
+        SDL_Keymod modstate,
+        SDL_Keycode keycode,
+    );
+    fn SDL_GetKeymapKeycode(
+        *mut SDL_Keymap keymap,
+        SDL_Scancode scancode,
+        SDL_Keymod modstate,
+    ) -> SDL_Keycode;
+    fn SDL_DestroyKeymap(*mut SDL_Keymap keymap);
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_SetScancodeName_REAL(SDL_Scancode scancode, *const c_char name) -> bool;
+    fn X11_ReconcileKeyboardState(*mut SDL_VideoDevice _this);
+    static mut X11_XDisplayKeycodes: SDL_DYNX11FN_XDisplayKeycodes;
+    static mut X11_XFree: SDL_DYNX11FN_XFree;
+    static mut X11_XFreeModifiermap: SDL_DYNX11FN_XFreeModifiermap;
+    static mut X11_XGetKeyboardMapping: SDL_DYNX11FN_XGetKeyboardMapping;
+    static mut X11_XGetModifierMapping: SDL_DYNX11FN_XGetModifierMapping;
+    static mut X11_XKeysymToKeycode: SDL_DYNX11FN_XKeysymToKeycode;
+    static mut X11_XInternAtom: SDL_DYNX11FN_XInternAtom;
+    static mut X11_XkbQueryExtension: SDL_DYNX11FN_XkbQueryExtension;
+    static mut X11_XkbKeycodeToKeysym: SDL_DYNX11FN_XkbKeycodeToKeysym;
+    static mut X11_XkbSelectEvents: SDL_DYNX11FN_XkbSelectEvents;
+    static mut X11_XkbSelectEventDetails: SDL_DYNX11FN_XkbSelectEventDetails;
+    static mut X11_XkbGetNames: SDL_DYNX11FN_XkbGetNames;
+    static mut X11_XkbGetState: SDL_DYNX11FN_XkbGetState;
+    static mut X11_XkbGetUpdatedMap: SDL_DYNX11FN_XkbGetUpdatedMap;
+    static mut X11_XkbGetMap: SDL_DYNX11FN_XkbGetMap;
+    static mut X11_XkbFreeKeyboard: SDL_DYNX11FN_XkbFreeKeyboard;
+    static mut X11_XkbSetDetectableAutoRepeat: SDL_DYNX11FN_XkbSetDetectableAutoRepeat;
+    static mut X11_XCreateIC: SDL_DYNX11FN_XCreateIC;
+    static mut X11_XDestroyIC: SDL_DYNX11FN_XDestroyIC;
+    static mut X11_XSetICValues: SDL_DYNX11FN_XSetICValues;
+    static mut X11_XVaCreateNestedList: SDL_DYNX11FN_XVaCreateNestedList;
+    static mut X11_XOpenIM: SDL_DYNX11FN_XOpenIM;
+    static mut X11_XSetLocaleModifiers: SDL_DYNX11FN_XSetLocaleModifiers;
+    static mut X11_Xutf8ResetIC: SDL_DYNX11FN_Xutf8ResetIC;
+    static mut SDL_X11_HAVE_UTF8: c_int;
+    fn SDL_GetScancodeTable(
+        SDL_ScancodeTable table,
+        *mut c_int num_entries,
+    ) -> *const SDL_Scancode;
+    fn SDL_SetKeymap(*mut SDL_Keymap keymap, bool send_event);
+    fn SDL_SendEditingText(*const c_char text, c_int start, c_int length);
+    fn SDL_GetScancodeFromKeySym(u32 keysym, u32 keycode) -> SDL_Scancode;
+    fn SDL_GetKeyCodeFromKeySym(
+        u32 keysym,
+        u32 keycode,
+        SDL_Keymod modifiers,
+    ) -> SDL_Keycode;
+    fn setlocale(c_int __category, *const c_char __locale) -> *mut c_char;
+    fn SDL_OpenURL_REAL(*const c_char url) -> bool;
+}
+pub type wchar_t = i32;
+pub const SDL_SCANCODE_APPLICATION: SDL_Scancode = 101;
+pub const SDL_SCANCODE_KP_ENTER: SDL_Scancode = 88;
+pub const SDL_SCANCODE_NUMLOCKCLEAR: SDL_Scancode = 83;
+pub const SDL_SCANCODE_UP: SDL_Scancode = 82;
+pub const SDL_SCANCODE_LEFT: SDL_Scancode = 80;
+pub const SDL_SCANCODE_DELETE: SDL_Scancode = 76;
+pub const SDL_SCANCODE_PAGEUP: SDL_Scancode = 75;
+pub const SDL_SCANCODE_HOME: SDL_Scancode = 74;
+pub const SDL_SCANCODE_SCROLLLOCK: SDL_Scancode = 71;
+pub const SDL_SCANCODE_UNKNOWN: SDL_Scancode = 0;
+pub type SDL_TextInputType = c_uint;
+pub type XIMProc = option<unsafe extern "C" fn(XIM, XPointer, XPointer)>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIMCallback {
+    pub XPointer client_data,
+    pub XIMProc callback,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XIMText {
+    pub c_ushort length,
+    pub *mut XIMFeedback feedback,
+    pub c_int encoding_is_wchar,
+    pub _XIMText_String string,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union _XIMText_String {
+    pub multi_byte: *mut c_char,
+    pub wide_char: *mut wchar_t,
+}
+pub type XIMText = _XIMText;
+pub type XIMCaretDirection = c_uint;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XIMPreeditDrawCallbackStruct {
+    pub c_int caret,
+    pub c_int chg_first,
+    pub c_int chg_length,
+    pub *mut XIMText text,
+}
+pub type XIMPreeditDrawCallbackStruct = _XIMPreeditDrawCallbackStruct;
+pub type XIMCaretStyle = c_uint;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _XIMPreeditCaretCallbackStruct {
+    pub c_int position,
+    pub XIMCaretDirection direction,
+    pub XIMCaretStyle style,
+}
+pub type XIMPreeditCaretCallbackStruct = _XIMPreeditCaretCallbackStruct;
+pub type SDL_ScancodeTable = c_uint;
+pub const SDL_SCANCODE_TABLE_XVNC: SDL_ScancodeTable = 4;
+pub const SDL_SCANCODE_TABLE_XFREE86_2: SDL_ScancodeTable = 3;
+pub const SDL_SCANCODE_TABLE_XFREE86_1: SDL_ScancodeTable = 2;
+pub const SDL_SCANCODE_TABLE_DARWIN: SDL_ScancodeTable = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_x11keyboard_Layout_43 {
+    pub SDL_Scancode scancode,
+    pub KeySym keysym,
+    pub c_int value,
+}
+pub const XIMPreeditCallbacks: c_long = 0x2i64;
+pub const XIMPreeditNothing: c_long = 0x8i64;
+pub const XIMStatusCallbacks: c_long = 0x200i64;
+pub const XIMStatusNothing: c_long = 0x400i64;
+pub const XNClientWindow: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"clientWindow\0")
+};
+pub const XNInputStyle: [c_char; 11] = unsafe {
+    core::mem::transmute::<[u8; 11], [c_char; 11]>(*b"inputStyle\0")
+};
+pub const XNDestroyCallback: [c_char; 16] = unsafe {
+    core::mem::transmute::<[u8; 16], [c_char; 16]>(*b"destroyCallback\0")
+};
+pub const XNPreeditStartCallback: [c_char; 21] = unsafe {
+    core::mem::transmute::<[u8; 21], [c_char; 21]>(*b"preeditStartCallback\0")
+};
+pub const XNPreeditDoneCallback: [c_char; 20] = unsafe {
+    core::mem::transmute::<[u8; 20], [c_char; 20]>(*b"preeditDoneCallback\0")
+};
+pub const XNPreeditDrawCallback: [c_char; 20] = unsafe {
+    core::mem::transmute::<[u8; 20], [c_char; 20]>(*b"preeditDrawCallback\0")
+};
+pub const XNPreeditCaretCallback: [c_char; 21] = unsafe {
+    core::mem::transmute::<[u8; 21], [c_char; 21]>(*b"preeditCaretCallback\0")
+};
+pub const XNPreeditAttributes: [c_char; 18] = unsafe {
+    core::mem::transmute::<[u8; 18], [c_char; 18]>(*b"preeditAttributes\0")
+};
+pub const XNSpotLocation: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"spotLocation\0")
+};
+pub const XIMReverse: c_long = 1i64;
+pub const XIMHighlight: c_long = (1i64) << 2i32;
+pub const SDLK_EXTENDED_MASK: c_uint = (1u32) << 29i32;
+pub const SDLK_SCANCODE_MASK: c_uint = (1u32) << 30i32;
+pub const SDLK_RETURN: c_uint = 0xdu32;
+pub const SDLK_ESCAPE: c_uint = 0x1bu32;
+pub const SDLK_BACKSPACE: c_uint = 0x8u32;
+pub const SDLK_DELETE: c_uint = 0x7fu32;
+pub const SDL_HINT_IME_IMPLEMENTED_UI: [c_char; 23] = unsafe {
+    core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"SDL_IME_IMPLEMENTED_UI\0")
+};
+static mut scancode_set: [SDL_ScancodeTable; 4] = [
+    SDL_SCANCODE_TABLE_DARWIN,
+    SDL_SCANCODE_TABLE_XFREE86_1,
+    SDL_SCANCODE_TABLE_XFREE86_2,
+    SDL_SCANCODE_TABLE_XVNC,
+];
+unsafe extern "C" fn X11_ScancodeIsRemappable(SDL_Scancode scancode) -> bool {
+    match scancode as c_uint {
+        41 | 57 | 83 | 225 | 229 | 224 | 228 | 226 | 230 | 227 | 231 => {
+            return false;
+        }
+        _ => return true,
+    };
+}
+unsafe extern "C" fn X11_KeyCodeToSym(
+    *mut SDL_VideoDevice _this,
+    KeyCode keycode,
+    c_uint group,
+    c_uint level,
+) -> KeySym {
+    let data: *mut SDL_VideoData = (*_this).internal;
+    let mut keysym: KeySym = 0;
+    if (*data).keyboard.xkb_enabled {
+        keysym = X11_XkbKeycodeToKeysym
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            keycode,
+            group,
+            level,
+        );
+    } else if keycode as c_int >= (*data).keyboard.c2rust_unnamed.core.min_keycode
+        && keycode as c_int <= (*data).keyboard.c2rust_unnamed.core.max_keycode
+    {
+        keysym = *(*data)
+            .keyboard
+            .c2rust_unnamed
+            .core
+            .keysym_map
+            .offset(
+                ((keycode as c_int - (*data).keyboard.c2rust_unnamed.core.min_keycode)
+                    * (*data).keyboard.c2rust_unnamed.core.keysyms_per_key) as isize,
+            );
+    } else {
+        keysym = NoSymbol as KeySym;
+    }
+    return keysym;
+}
+unsafe extern "C" fn X11_KeyCodeToSDLScancode(
+    *mut SDL_VideoDevice _this,
+    KeyCode keycode,
+) -> SDL_Scancode {
+    let keysym: KeySym = X11_KeyCodeToSym(_this, keycode, 0u32, 0u32) as KeySym;
+    if keysym == NoSymbol as KeySym {
+        return SDL_SCANCODE_UNKNOWN;
+    }
+    return SDL_GetScancodeFromKeySym(keysym as u32, keycode as u32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_InitKeyboard(*mut SDL_VideoDevice _this) -> bool {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    let mut i: c_int = 0i32;
+    let mut j: c_int = 0i32;
+    let mut min_keycode: c_int = 0;
+    let mut max_keycode: c_int = 0;
+    let mut fingerprint: [SDL_x11keyboard_Layout_43; 6] = [
+        SDL_x11keyboard_Layout_43 {
+            scancode: SDL_SCANCODE_HOME,
+            keysym: XK_Home as KeySym,
+            value: 0i32,
+        },
+        SDL_x11keyboard_Layout_43 {
+            scancode: SDL_SCANCODE_PAGEUP,
+            keysym: XK_Prior as KeySym,
+            value: 0i32,
+        },
+        SDL_x11keyboard_Layout_43 {
+            scancode: SDL_SCANCODE_UP,
+            keysym: XK_Up as KeySym,
+            value: 0i32,
+        },
+        SDL_x11keyboard_Layout_43 {
+            scancode: SDL_SCANCODE_LEFT,
+            keysym: XK_Left as KeySym,
+            value: 0i32,
+        },
+        SDL_x11keyboard_Layout_43 {
+            scancode: SDL_SCANCODE_DELETE,
+            keysym: XK_Delete as KeySym,
+            value: 0i32,
+        },
+        SDL_x11keyboard_Layout_43 {
+            scancode: SDL_SCANCODE_KP_ENTER,
+            keysym: XK_KP_Enter as KeySym,
+            value: 0i32,
+        },
+    ];
+    let mut best_distance: c_int = 0;
+    let mut best_index: c_int = 0;
+    let mut distance: c_int = 0;
+    let mut xkb_major: c_int = XkbMajorVersion;
+    let mut xkb_minor: c_int = XkbMinorVersion;
+    if X11_XkbQueryExtension
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        core::ptr::null_mut::<c_int>(),
+        &raw mut (*data).keyboard.c2rust_unnamed.xkb.event,
+        core::ptr::null_mut::<c_int>(),
+        &raw mut xkb_major,
+        &raw mut xkb_minor,
+    ) != 0
+    {
+        let mut xkb_repeat: c_int = 0i32;
+        (*data).keyboard.xkb_enabled = true;
+        (*data).keyboard.c2rust_unnamed.xkb.desc_ptr = X11_XkbGetMap
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            XkbAllClientInfoMask as c_uint,
+            XkbUseCoreKbd as c_uint,
+        );
+        X11_XkbSetDetectableAutoRepeat
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            True,
+            &raw mut xkb_repeat,
+        );
+        X11_XkbSelectEvents
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            XkbUseCoreKbd as c_uint,
+            (XkbNewKeyboardNotifyMask | XkbMapNotifyMask | XkbStateNotifyMask) as c_uint,
+            (XkbNewKeyboardNotifyMask | XkbMapNotifyMask | XkbStateNotifyMask) as c_ulong,
+        );
+        X11_XkbSelectEventDetails
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            XkbUseCoreKbd as c_uint,
+            XkbStateNotify as c_uint,
+            (XkbGroupStateMask | XkbModifierStateMask) as c_ulong,
+            (XkbGroupStateMask | XkbModifierStateMask) as c_ulong,
+        );
+    } else {
+        X11_XDisplayKeycodes
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            &raw mut (*data).keyboard.c2rust_unnamed.core.min_keycode,
+            &raw mut (*data).keyboard.c2rust_unnamed.core.max_keycode,
+        );
+        (*data).keyboard.c2rust_unnamed.core.keysym_map = X11_XGetKeyboardMapping
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (*data).keyboard.c2rust_unnamed.core.min_keycode as KeyCode,
+            (*data).keyboard.c2rust_unnamed.core.max_keycode
+                - (*data).keyboard.c2rust_unnamed.core.min_keycode,
+            &raw mut (*data).keyboard.c2rust_unnamed.core.keysyms_per_key,
+        );
+    }
+    if SDL_X11_HAVE_UTF8 != 0 {
+        let mut prev_locale: *mut c_char = setlocale(
+            LC_ALL,
+            core::ptr::null::<c_char>(),
+        );
+        let mut prev_xmods: *mut c_char = X11_XSetLocaleModifiers
+            .unwrap_or_else(|| abort_process())(core::ptr::null::<c_char>());
+        if !prev_locale.is_null() {
+            prev_locale = SDL_strdup_REAL(prev_locale);
+        }
+        if !prev_xmods.is_null() {
+            prev_xmods = SDL_strdup_REAL(prev_xmods);
+        }
+        setlocale(LC_ALL, c"".as_ptr());
+        X11_XSetLocaleModifiers.unwrap_or_else(|| abort_process())(c"".as_ptr());
+        (*data).im = X11_XOpenIM
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            core::ptr::null_mut::<_XrmHashBucketRec>(),
+            core::ptr::null_mut::<c_char>(),
+            core::ptr::null_mut::<c_char>(),
+        );
+        setlocale(LC_ALL, prev_locale);
+        X11_XSetLocaleModifiers.unwrap_or_else(|| abort_process())(prev_xmods);
+        SDL_free_REAL(prev_locale as *mut c_void);
+        SDL_free_REAL(prev_xmods as *mut c_void);
+    }
+    best_distance = (core::mem::size_of::<[SDL_x11keyboard_Layout_43; 6]>() as usize)
+        .wrapping_div(core::mem::size_of::<SDL_x11keyboard_Layout_43>() as usize)
+        .wrapping_add(1usize) as c_int;
+    best_index = -(1i32);
+    X11_XDisplayKeycodes
+        .unwrap_or_else(|| abort_process())(
+        (*data).display,
+        &raw mut min_keycode,
+        &raw mut max_keycode,
+    );
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_x11keyboard_Layout_43; 6]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_x11keyboard_Layout_43>() as usize)
+    {
+        fingerprint[i as usize].value = X11_XKeysymToKeycode
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            fingerprint[i as usize].keysym,
+        ) as c_int - min_keycode;
+        i += 1;
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_ScancodeTable; 4]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_ScancodeTable>() as usize)
+    {
+        let mut table_size: c_int = 0;
+        let table: *const SDL_Scancode = SDL_GetScancodeTable(
+            scancode_set[i as usize],
+            &raw mut table_size,
+        );
+        distance = 0i32;
+        j = 0i32;
+        while (j as usize)
+            < (core::mem::size_of::<[SDL_x11keyboard_Layout_43; 6]>() as usize)
+                .wrapping_div(core::mem::size_of::<SDL_x11keyboard_Layout_43>() as usize)
+        {
+            if fingerprint[j as usize].value < 0i32
+                || fingerprint[j as usize].value >= table_size
+            {
+                distance += 1i32;
+            } else if *table.offset(fingerprint[j as usize].value as isize) as c_uint
+                != fingerprint[j as usize].scancode as c_uint
+            {
+                distance += 1i32;
+            }
+            j += 1;
+        }
+        if distance < best_distance {
+            best_distance = distance;
+            best_index = i;
+        }
+        i += 1;
+    }
+    if best_index < 0i32 || best_distance > 2i32 {
+        let fingerprint_value: c_int = X11_XKeysymToKeycode
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            0x1008ff5b as KeySym,
+        ) as c_int - min_keycode;
+        if fingerprint_value == 235i32 {
+            i = 0i32;
+            while (i as usize)
+                < (core::mem::size_of::<[SDL_ScancodeTable; 4]>() as usize)
+                    .wrapping_div(core::mem::size_of::<SDL_ScancodeTable>() as usize)
+            {
+                if scancode_set[i as usize] as c_uint
+                    == SDL_SCANCODE_TABLE_XFREE86_2 as c_int as c_uint
+                {
+                    best_index = i;
+                    best_distance = 0i32;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    if best_index >= 0i32 && best_distance <= 2i32 {
+        let mut table_size_0: c_int = 0;
+        let table_0: *const SDL_Scancode = SDL_GetScancodeTable(
+            scancode_set[best_index as usize],
+            &raw mut table_size_0,
+        );
+        if table_size_0 as usize
+            > (core::mem::size_of::<[SDL_Scancode; 256]>() as usize)
+                .wrapping_div(core::mem::size_of::<SDL_Scancode>() as usize)
+                .wrapping_sub(min_keycode as usize)
+        {
+            table_size_0 = (core::mem::size_of::<[SDL_Scancode; 256]>() as usize)
+                .wrapping_div(core::mem::size_of::<SDL_Scancode>() as usize)
+                .wrapping_sub(min_keycode as usize) as c_int;
+        }
+        memcpy(
+            (&raw mut (*data).keyboard.key_layout as *mut SDL_Scancode)
+                .offset(min_keycode as isize) as *mut SDL_Scancode as *mut c_void,
+            table_0 as *const c_void,
+            (core::mem::size_of::<SDL_Scancode>() as usize)
+                .wrapping_mul(table_size_0 as usize),
+        );
+        i = min_keycode;
+        while i <= max_keycode {
+            let scancode: SDL_Scancode = X11_KeyCodeToSDLScancode(_this, i as KeyCode);
+            if !(scancode as c_uint == (*data).keyboard.key_layout[i as usize] as c_uint)
+            {
+                if SDL_GetKeymapKeycode(
+                    core::ptr::null_mut::<SDL_Keymap>(),
+                    scancode,
+                    SDL_KMOD_NONE as SDL_Keymod,
+                )
+                    & (SDLK_SCANCODE_MASK as SDL_Keycode
+                        | SDLK_EXTENDED_MASK as SDL_Keycode) != 0
+                    && X11_ScancodeIsRemappable(scancode) as c_int != 0
+                {
+                    (*data).keyboard.key_layout[i as usize] = scancode;
+                }
+            }
+            i += 1;
+        }
+    } else {
+        i = min_keycode;
+        while i <= max_keycode {
+            let scancode_0: SDL_Scancode = X11_KeyCodeToSDLScancode(_this, i as KeyCode);
+            (*data).keyboard.key_layout[i as usize] = scancode_0;
+            i += 1;
+        }
+    }
+    X11_UpdateKeymap(_this, false);
+    SDL_SetScancodeName_REAL(SDL_SCANCODE_APPLICATION, c"Menu".as_ptr());
+    X11_ReconcileKeyboardState(_this);
+    return true;
+}
+unsafe extern "C" fn X11_GetXkbVirtualModifierMask(
+    *mut SDL_VideoDevice _this,
+    *const c_char vmod_name,
+) -> c_uint {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let mut mod_mask: c_uint = 0u32;
+    let vmod: Atom = X11_XInternAtom
+        .unwrap_or_else(|| abort_process())((*videodata).display, vmod_name, True)
+        as Atom;
+    if vmod != None_0 as Atom {
+        let mut i: c_int = 0i32;
+        while i < XkbNumVirtualMods {
+            if vmod
+                == (*(*(*videodata).keyboard.c2rust_unnamed.xkb.desc_ptr).names)
+                    .vmods[i as usize]
+            {
+                mod_mask = (*(*(*videodata).keyboard.c2rust_unnamed.xkb.desc_ptr).server)
+                    .vmods[i as usize] as c_uint;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    return mod_mask;
+}
+unsafe extern "C" fn X11_GetXModifierMask(
+    *mut SDL_VideoDevice _this,
+    SDL_Scancode scancode,
+) -> c_uint {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    let display: *mut Display = (*videodata).display;
+    let mut mod_mask: c_uint = 0u32;
+    let xmods: *mut XModifierKeymap = X11_XGetModifierMapping
+        .unwrap_or_else(|| abort_process())(display);
+    let n: c_uint = (*xmods).max_keypermod as c_uint;
+    let mut i: c_int = 3i32;
+    while i < 8i32 {
+        let mut j: c_int = 0i32;
+        while (j as c_uint) < n {
+            let kc: KeyCode = *(*xmods)
+                .modifiermap
+                .offset(
+                    (i as c_uint).wrapping_mul(n).wrapping_add(j as c_uint) as isize,
+                );
+            if (*videodata).keyboard.key_layout[kc as usize] as c_uint
+                == scancode as c_uint
+            {
+                mod_mask = ((1i32) << i) as c_uint;
+                break;
+            } else {
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    X11_XFreeModifiermap.unwrap_or_else(|| abort_process())(xmods);
+    return mod_mask;
+}
+unsafe extern "C" fn X11_AddKeymapEntry(
+    *mut SDL_Keymap keymap,
+    u32 xkeycode,
+    KeySym xkeysym,
+    SDL_Scancode sdl_scancode,
+    SDL_Keymod sdl_mod_mask,
+) {
+    let mut keycode: SDL_Keycode = SDL_GetKeyCodeFromKeySym(
+        xkeysym as u32,
+        xkeycode,
+        sdl_mod_mask,
+    );
+    if keycode == 0 {
+        match sdl_scancode as c_uint {
+            40 => {
+                keycode = SDLK_RETURN as SDL_Keycode;
+            }
+            41 => {
+                keycode = SDLK_ESCAPE as SDL_Keycode;
+            }
+            42 => {
+                keycode = SDLK_BACKSPACE as SDL_Keycode;
+            }
+            76 => {
+                keycode = SDLK_DELETE as SDL_Keycode;
+            }
+            _ => {
+                keycode = (sdl_scancode as c_uint | SDLK_SCANCODE_MASK) as SDL_Keycode;
+            }
+        }
+    }
+    SDL_SetKeymapEntry(keymap, sdl_scancode, sdl_mod_mask, keycode);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_UpdateKeymap(
+    *mut SDL_VideoDevice _this,
+    bool send_event,
+) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    if (*data).keyboard.xkb_enabled {
+        let mut state: XkbStateRec = _XkbStateRec {
+            group: 0,
+            locked_group: 0,
+            base_group: 0,
+            latched_group: 0,
+            mods: 0,
+            base_mods: 0,
+            latched_mods: 0,
+            locked_mods: 0,
+            compat_state: 0,
+            grab_mods: 0,
+            compat_grab_mods: 0,
+            lookup_mods: 0,
+            compat_lookup_mods: 0,
+            ptr_buttons: 0,
+        };
+        let mut i: c_uint = 0u32;
+        while i < XkbNumKbdGroups as c_uint {
+            SDL_DestroyKeymap((*data).keyboard.c2rust_unnamed.xkb.keymaps[i as usize]);
+            (*data).keyboard.c2rust_unnamed.xkb.keymaps[i as usize] = core::ptr::null_mut::<
+                SDL_Keymap,
+            >();
+            i = i.wrapping_add(1);
+        }
+        X11_XkbGetNames
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            XkbVirtualModNamesMask as c_uint,
+            (*data).keyboard.c2rust_unnamed.xkb.desc_ptr,
+        );
+        X11_XkbGetUpdatedMap
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            (XkbAllClientInfoMask | XkbVirtualModsMask) as c_uint,
+            (*data).keyboard.c2rust_unnamed.xkb.desc_ptr,
+        );
+        if X11_XkbGetState
+            .unwrap_or_else(|| abort_process())(
+            (*data).display,
+            XkbUseCoreKbd as c_uint,
+            &raw mut state,
+        ) == Success
+        {
+            (*data).keyboard.c2rust_unnamed.xkb.current_group = state.group as u32;
+        }
+        (*data).keyboard.alt_mask = X11_GetXkbVirtualModifierMask(_this, c"Alt".as_ptr())
+            as u32;
+        if (*data).keyboard.alt_mask == 0 {
+            (*data).keyboard.alt_mask = X11_GetXkbVirtualModifierMask(
+                _this,
+                c"Meta".as_ptr(),
+            ) as u32;
+        }
+        (*data).keyboard.gui_mask = X11_GetXkbVirtualModifierMask(
+            _this,
+            c"Super".as_ptr(),
+        ) as u32;
+        (*data).keyboard.level3_mask = X11_GetXkbVirtualModifierMask(
+            _this,
+            c"LevelThree".as_ptr(),
+        ) as u32;
+        (*data).keyboard.level5_mask = X11_GetXkbVirtualModifierMask(
+            _this,
+            c"LevelFive".as_ptr(),
+        ) as u32;
+        (*data).keyboard.numlock_mask = X11_GetXkbVirtualModifierMask(
+            _this,
+            c"NumLock".as_ptr(),
+        ) as u32;
+        (*data).keyboard.scrolllock_mask = X11_GetXkbVirtualModifierMask(
+            _this,
+            c"ScrollLock".as_ptr(),
+        ) as u32;
+        let mut i_0: c_uint = 0u32;
+        while i_0 < XkbNumKbdGroups as c_uint {
+            (*data).keyboard.c2rust_unnamed.xkb.keymaps[i_0 as usize] = SDL_CreateKeymap(
+                false,
+            );
+            if (*data).keyboard.c2rust_unnamed.xkb.keymaps[i_0 as usize].is_null() {
+                let mut j: c_uint = 0u32;
+                while j < i_0 {
+                    SDL_DestroyKeymap(
+                        (*data).keyboard.c2rust_unnamed.xkb.keymaps[i_0 as usize],
+                    );
+                    (*data).keyboard.c2rust_unnamed.xkb.keymaps[j as usize] = core::ptr::null_mut::<
+                        SDL_Keymap,
+                    >();
+                    j = j.wrapping_add(1);
+                }
+                return;
+            }
+            i_0 = i_0.wrapping_add(1);
+        }
+        let valid_mod_mask: u32 = (ShiftMask | LockMask) as u32
+            | (*data).keyboard.alt_mask | (*data).keyboard.level3_mask
+            | (*data).keyboard.level5_mask;
+        let mut xkeycode: u32 = (*(*data).keyboard.c2rust_unnamed.xkb.desc_ptr)
+            .min_key_code as u32;
+        while xkeycode
+            < (*(*data).keyboard.c2rust_unnamed.xkb.desc_ptr).max_key_code as u32
+        {
+            let scancode: SDL_Scancode = (*data).keyboard.key_layout[xkeycode as usize];
+            if !(scancode as c_uint == SDL_SCANCODE_UNKNOWN as c_int as c_uint) {
+                let mut group: u32 = 0u32;
+                while group < XkbNumKbdGroups as u32 {
+                    let keymap: *mut SDL_Keymap = (*data)
+                        .keyboard
+                        .c2rust_unnamed
+                        .xkb
+                        .keymaps[group as usize];
+                    let mut effective_group: u32 = group;
+                    let max_key_group: c_uchar = ((*(*(*(*data)
+                        .keyboard
+                        .c2rust_unnamed
+                        .xkb
+                        .desc_ptr)
+                        .map)
+                        .key_sym_map
+                        .offset(xkeycode as isize))
+                        .group_info as c_int & 0xfi32) as c_uchar;
+                    let key_group_info: c_uchar = (*(*(*(*data)
+                        .keyboard
+                        .c2rust_unnamed
+                        .xkb
+                        .desc_ptr)
+                        .map)
+                        .key_sym_map
+                        .offset(xkeycode as isize))
+                        .group_info;
+                    if max_key_group as c_int != 0
+                        && effective_group >= max_key_group as u32
+                    {
+                        let action: c_uchar = (key_group_info as c_int & 0xc0i32)
+                            as c_uchar;
+                        match action as c_int {
+                            XkbClampIntoRange => {
+                                effective_group = (max_key_group as c_int - 1i32) as u32;
+                            }
+                            XkbRedirectIntoRange => {
+                                effective_group = ((key_group_info as c_int & 0x30i32)
+                                    >> 4i32) as u32;
+                                if effective_group >= max_key_group as u32 {
+                                    effective_group = 0u32;
+                                }
+                            }
+                            _ => {
+                                effective_group = effective_group
+                                    .wrapping_rem(max_key_group as u32);
+                            }
+                        }
+                    }
+                    let key_type: XkbKeyTypePtr = (*(*(*data)
+                        .keyboard
+                        .c2rust_unnamed
+                        .xkb
+                        .desc_ptr)
+                        .map)
+                        .types
+                        .offset(
+                            *(&raw mut (*(*(*(*data)
+                                .keyboard
+                                .c2rust_unnamed
+                                .xkb
+                                .desc_ptr)
+                                .map)
+                                .key_sym_map
+                                .offset(xkeycode as isize))
+                                .kt_index as *mut c_uchar)
+                                .offset((effective_group & 0x3u32) as isize) as isize,
+                        ) as XkbKeyTypePtr;
+                    let mut level: u32 = 0u32;
+                    while level < (*key_type).num_levels as u32 {
+                        let keysym: KeySym = X11_KeyCodeToSym(
+                            _this,
+                            xkeycode as KeyCode,
+                            effective_group as c_uint,
+                            level as c_uint,
+                        ) as KeySym;
+                        if keysym != NoSymbol as KeySym {
+                            let mut key_added: bool = false;
+                            let mut map_idx: c_int = 0i32;
+                            while map_idx < (*key_type).map_count as c_int {
+                                if (*(*key_type).map.offset(map_idx as isize)).active != 0
+                                    && (*(*key_type).map.offset(map_idx as isize)).level as u32
+                                        == level
+                                {
+                                    let xkb_mod_mask: c_uint = (*(*key_type)
+                                        .map
+                                        .offset(map_idx as isize))
+                                        .mods
+                                        .mask as c_uint;
+                                    if xkb_mod_mask as u32 | valid_mod_mask == valid_mod_mask {
+                                        let sdl_mod_mask: SDL_Keymod = ((if xkb_mod_mask
+                                            & ShiftMask as c_uint != 0
+                                        {
+                                            SDL_KMOD_SHIFT
+                                        } else {
+                                            0u32
+                                        })
+                                            | (if xkb_mod_mask & LockMask as c_uint != 0 {
+                                                SDL_KMOD_CAPS
+                                            } else {
+                                                0u32
+                                            })
+                                            | (if xkb_mod_mask as u32 & (*data).keyboard.alt_mask != 0 {
+                                                SDL_KMOD_ALT
+                                            } else {
+                                                0u32
+                                            })
+                                            | (if xkb_mod_mask as u32 & (*data).keyboard.level3_mask
+                                                != 0
+                                            {
+                                                SDL_KMOD_MODE
+                                            } else {
+                                                0u32
+                                            })
+                                            | (if xkb_mod_mask as u32 & (*data).keyboard.level5_mask
+                                                != 0
+                                            {
+                                                SDL_KMOD_LEVEL5
+                                            } else {
+                                                0u32
+                                            })) as SDL_Keymod;
+                                        X11_AddKeymapEntry(
+                                            keymap,
+                                            xkeycode,
+                                            keysym,
+                                            scancode,
+                                            sdl_mod_mask,
+                                        );
+                                        key_added = true;
+                                    }
+                                }
+                                map_idx += 1;
+                            }
+                            if level == 0 && !key_added {
+                                X11_AddKeymapEntry(
+                                    keymap,
+                                    xkeycode,
+                                    keysym,
+                                    scancode,
+                                    0 as SDL_Keymod,
+                                );
+                            }
+                        }
+                        level = level.wrapping_add(1);
+                    }
+                    group = group.wrapping_add(1);
+                }
+            }
+            xkeycode = xkeycode.wrapping_add(1);
+        }
+        SDL_SetKeymap(
+            (*data)
+                .keyboard
+                .c2rust_unnamed
+                .xkb
+                .keymaps[(*data).keyboard.c2rust_unnamed.xkb.current_group as usize],
+            send_event,
+        );
+    } else {
+        let keymap_0: *mut SDL_Keymap = SDL_CreateKeymap(true);
+        if keymap_0.is_null() {
+            return;
+        }
+        if send_event {
+            if !(*data).keyboard.c2rust_unnamed.core.keysym_map.is_null() {
+                X11_XFree
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).keyboard.c2rust_unnamed.core.keysym_map as *mut c_void,
+                );
+            }
+            X11_XDisplayKeycodes
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                &raw mut (*data).keyboard.c2rust_unnamed.core.min_keycode,
+                &raw mut (*data).keyboard.c2rust_unnamed.core.max_keycode,
+            );
+            (*data).keyboard.c2rust_unnamed.core.keysym_map = X11_XGetKeyboardMapping
+                .unwrap_or_else(|| abort_process())(
+                (*data).display,
+                (*data).keyboard.c2rust_unnamed.core.min_keycode as KeyCode,
+                (*data).keyboard.c2rust_unnamed.core.max_keycode
+                    - (*data).keyboard.c2rust_unnamed.core.min_keycode,
+                &raw mut (*data).keyboard.c2rust_unnamed.core.keysyms_per_key,
+            );
+        }
+        let mut xkeycode_0: u32 = (*data).keyboard.c2rust_unnamed.core.min_keycode
+            as u32;
+        while xkeycode_0 <= (*data).keyboard.c2rust_unnamed.core.max_keycode as u32 {
+            let scancode_0: SDL_Scancode = (*data)
+                .keyboard
+                .key_layout[xkeycode_0 as usize];
+            if !(scancode_0 as c_uint == SDL_SCANCODE_UNKNOWN as c_int as c_uint) {
+                let keysym_0: KeySym = X11_KeyCodeToSym(
+                    _this,
+                    xkeycode_0 as KeyCode,
+                    0u32,
+                    0u32,
+                ) as KeySym;
+                if keysym_0 != NoSymbol as KeySym {
+                    X11_AddKeymapEntry(
+                        keymap_0,
+                        xkeycode_0,
+                        keysym_0,
+                        scancode_0,
+                        0 as SDL_Keymod,
+                    );
+                }
+            }
+            xkeycode_0 = xkeycode_0.wrapping_add(1);
+        }
+        (*data).keyboard.alt_mask = Mod1Mask as u32;
+        (*data).keyboard.gui_mask = Mod4Mask as u32;
+        (*data).keyboard.level3_mask = Mod5Mask as u32;
+        (*data).keyboard.level5_mask = Mod3Mask as u32;
+        (*data).keyboard.numlock_mask = X11_GetXModifierMask(
+            _this,
+            SDL_SCANCODE_NUMLOCKCLEAR,
+        ) as u32;
+        (*data).keyboard.scrolllock_mask = X11_GetXModifierMask(
+            _this,
+            SDL_SCANCODE_SCROLLLOCK,
+        ) as u32;
+        SDL_SetKeymap(keymap_0, send_event);
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_QuitKeyboard(*mut SDL_VideoDevice _this) {
+    let mut data: *mut SDL_VideoData = (*_this).internal;
+    if (*data).keyboard.xkb_enabled {
+        let mut i: c_int = 0i32;
+        while i < XkbNumKbdGroups {
+            SDL_DestroyKeymap((*data).keyboard.c2rust_unnamed.xkb.keymaps[i as usize]);
+            (*data).keyboard.c2rust_unnamed.xkb.keymaps[i as usize] = core::ptr::null_mut::<
+                SDL_Keymap,
+            >();
+            i += 1;
+        }
+        if (*data).keyboard.xkb_enabled {
+            X11_XkbFreeKeyboard
+                .unwrap_or_else(|| abort_process())(
+                (*data).keyboard.c2rust_unnamed.xkb.desc_ptr,
+                0u32,
+                True,
+            );
+            (*data).keyboard.c2rust_unnamed.xkb.desc_ptr = core::ptr::null_mut::<
+                _XkbDesc,
+            >();
+        }
+    } else if !(*data).keyboard.c2rust_unnamed.core.keysym_map.is_null() {
+        X11_XFree
+            .unwrap_or_else(|| abort_process())(
+            (*data).keyboard.c2rust_unnamed.core.keysym_map as *mut c_void,
+        );
+        (*data).keyboard.c2rust_unnamed.core.keysym_map = core::ptr::null_mut::<
+            KeySym,
+        >();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_ClearComposition(mut *mut SDL_WindowData data) {
+    if (*data).preedit_length > 0i32 {
+        *(*data).preedit_text.offset(0i32 as isize) = '\0' as i32 as c_char;
+        (*data).preedit_length = 0i32;
+    }
+    if (*data).ime_needs_clear_composition {
+        SDL_SendEditingText(c"".as_ptr(), 0i32, 0i32);
+        (*data).ime_needs_clear_composition = false;
+    }
+}
+unsafe extern "C" fn X11_SendEditingEvent(mut *mut SDL_WindowData data) {
+    if (*data).preedit_length == 0i32 {
+        X11_ClearComposition(data);
+        return;
+    }
+    let mut in_highlight: bool = false;
+    let mut start: c_int = -(1i32);
+    let mut length: c_int = 0i32;
+    let mut i: c_int = 0i32;
+    while i < (*data).preedit_length {
+        if *(*data).preedit_feedback.offset(i as isize)
+            & (XIMReverse | XIMHighlight) as XIMFeedback != 0
+        {
+            if start < 0i32 {
+                start = i;
+                in_highlight = true;
+            }
+        } else if in_highlight {
+            break;
+        }
+        i += 1;
+    }
+    if in_highlight {
+        length = i - start;
+    } else {
+        start = if (*data).preedit_cursor < 0i32 {
+            0i32
+        } else if (*data).preedit_cursor > (*data).preedit_length {
+            (*data).preedit_length
+        } else {
+            (*data).preedit_cursor
+        };
+    }
+    SDL_SendEditingText((*data).preedit_text, start, length);
+    (*data).ime_needs_clear_composition = true;
+}
+unsafe extern "C" fn preedit_start_callback(
+    XIC xic,
+    XPointer client_data,
+    XPointer call_data,
+) -> c_int {
+    return -(1i32);
+}
+unsafe extern "C" fn preedit_done_callback(
+    XIC xic,
+    XPointer client_data,
+    XPointer call_data,
+) {}
+unsafe extern "C" fn preedit_draw_callback(
+    XIC xic,
+    XPointer client_data,
+    *mut XIMPreeditDrawCallbackStruct call_data,
+) {
+    let mut data: *mut SDL_WindowData = client_data as *mut SDL_WindowData;
+    let chg_first: c_int = if (*call_data).chg_first < 0i32 {
+        0i32
+    } else if (*call_data).chg_first > (*data).preedit_length {
+        (*data).preedit_length
+    } else {
+        (*call_data).chg_first
+    };
+    let chg_length: c_int = if (*call_data).chg_length < 0i32 {
+        0i32
+    } else if (*call_data).chg_length > (*data).preedit_length - chg_first {
+        (*data).preedit_length - chg_first
+    } else {
+        (*call_data).chg_length
+    };
+    let mut start: *const c_char = (*data).preedit_text;
+    if chg_length > 0i32 {
+        let mut i: c_int = 0i32;
+        while !start.is_null() && *start as c_int != 0 && i < chg_first {
+            SDL_StepUTF8_REAL(&raw mut start, core::ptr::null_mut::<usize>());
+            i += 1;
+        }
+        let mut end: *const c_char = start;
+        let mut i_0: c_int = 0i32;
+        while !end.is_null() && *end as c_int != 0 && i_0 < chg_length {
+            SDL_StepUTF8_REAL(&raw mut end, core::ptr::null_mut::<usize>());
+            i_0 += 1;
+        }
+        if end > start {
+            memmove(
+                start as *mut c_char as *mut c_void,
+                end as *const c_void,
+                SDL_strlen_REAL(end).wrapping_add(1usize),
+            );
+            if chg_first + chg_length > (*data).preedit_length {
+                memmove(
+                    (*data).preedit_feedback.offset(chg_first as isize)
+                        as *mut XIMFeedback as *mut c_void,
+                    (*data).preedit_feedback.offset((chg_first + chg_length) as isize)
+                        as *mut XIMFeedback as *const c_void,
+                    (((*data).preedit_length - chg_first - chg_length) as usize)
+                        .wrapping_mul(core::mem::size_of::<XIMFeedback>() as usize),
+                );
+            }
+        }
+        (*data).preedit_length -= chg_length;
+    }
+    let mut text: *mut XIMText = (*call_data).text;
+    if !text.is_null() {
+        if !(*text).string.multi_byte.is_null() {
+            (*text).length = SDL_utf8strlen_REAL((*text).string.multi_byte) as c_ushort;
+        }
+        let string_size: usize = SDL_strlen_REAL((*text).string.multi_byte);
+        let mut size: usize = string_size.wrapping_add(1usize);
+        if !(*data).preedit_text.is_null() {
+            size = size.wrapping_add(SDL_strlen_REAL((*data).preedit_text));
+        }
+        let mut preedit_text: *mut c_char = SDL_malloc_REAL(
+            size.wrapping_mul(core::mem::size_of::<c_char>() as usize),
+        ) as *mut c_char;
+        if !preedit_text.is_null() {
+            let pre_size: usize = start.offset_from((*data).preedit_text) as c_long
+                as usize;
+            let post_size: usize = if !start.is_null() {
+                SDL_strlen_REAL(start)
+            } else {
+                0usize
+            };
+            if pre_size > 0usize {
+                memcpy(
+                    preedit_text.offset(0i32 as isize) as *mut c_char as *mut c_void,
+                    (*data).preedit_text as *const c_void,
+                    pre_size,
+                );
+            }
+            memcpy(
+                preedit_text.offset(pre_size as isize) as *mut c_char as *mut c_void,
+                (*text).string.multi_byte as *const c_void,
+                string_size,
+            );
+            if post_size > 0usize {
+                memcpy(
+                    preedit_text.offset(pre_size.wrapping_add(string_size) as isize)
+                        as *mut c_char as *mut c_void,
+                    start as *const c_void,
+                    post_size,
+                );
+            }
+            *preedit_text.offset(size.wrapping_sub(1usize) as isize) = '\0' as i32
+                as c_char;
+        }
+        let feedback_size: usize = ((*data).preedit_length + (*text).length as c_int)
+            as usize;
+        let feedback: *mut XIMFeedback = SDL_malloc_REAL(
+            feedback_size.wrapping_mul(core::mem::size_of::<XIMFeedback>() as usize),
+        ) as *mut XIMFeedback;
+        if !feedback.is_null() {
+            let pre_size_0: usize = chg_first as usize;
+            let post_size_0: usize = ((*data).preedit_length as usize)
+                .wrapping_sub(pre_size_0);
+            if pre_size_0 > 0usize {
+                memcpy(
+                    feedback.offset(0i32 as isize) as *mut XIMFeedback as *mut c_void,
+                    (*data).preedit_feedback as *const c_void,
+                    pre_size_0.wrapping_mul(core::mem::size_of::<XIMFeedback>() as usize),
+                );
+            }
+            memcpy(
+                feedback.offset(pre_size_0 as isize) as *mut XIMFeedback as *mut c_void,
+                (*text).feedback as *const c_void,
+                ((*text).length as usize)
+                    .wrapping_mul(core::mem::size_of::<XIMFeedback>() as usize),
+            );
+            if post_size_0 > 0usize {
+                memcpy(
+                    feedback
+                        .offset(
+                            pre_size_0.wrapping_add((*text).length as usize) as isize,
+                        ) as *mut XIMFeedback as *mut c_void,
+                    (*data).preedit_feedback.offset(pre_size_0 as isize)
+                        as *mut XIMFeedback as *const c_void,
+                    post_size_0
+                        .wrapping_mul(core::mem::size_of::<XIMFeedback>() as usize),
+                );
+            }
+        }
+        if !preedit_text.is_null() && !feedback.is_null() {
+            SDL_free_REAL((*data).preedit_text as *mut c_void);
+            (*data).preedit_text = preedit_text;
+            SDL_free_REAL((*data).preedit_feedback as *mut c_void);
+            (*data).preedit_feedback = feedback;
+            (*data).preedit_length += (*text).length as c_int;
+        } else {
+            SDL_free_REAL(preedit_text as *mut c_void);
+            SDL_free_REAL(feedback as *mut c_void);
+        }
+    }
+    (*data).preedit_cursor = (*call_data).caret;
+    X11_SendEditingEvent(data);
+}
+unsafe extern "C" fn preedit_caret_callback(
+    XIC xic,
+    XPointer client_data,
+    *mut XIMPreeditCaretCallbackStruct call_data,
+) {
+    let mut data: *mut SDL_WindowData = client_data as *mut SDL_WindowData;
+    match (*call_data).direction as c_uint {
+        10 => {
+            if (*call_data).position != (*data).preedit_cursor {
+                (*data).preedit_cursor = (*call_data).position;
+                X11_SendEditingEvent(data);
+            }
+        }
+        11 | _ => {}
+    };
+}
+unsafe extern "C" fn ic_destroyed_handler(
+    mut XIC ic,
+    XPointer clientData,
+    XPointer callData,
+) {
+    let mut data: *mut SDL_WindowData = clientData as *mut SDL_WindowData;
+    (*data).ic = core::ptr::null_mut::<_XIC>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_CreateInputContext(mut *mut SDL_WindowData data) {
+    let videodata: *mut SDL_VideoData = (*data).videodata as *mut SDL_VideoData;
+    if SDL_X11_HAVE_UTF8 != 0 && !(*videodata).im.is_null() {
+        let hint: *const c_char = SDL_GetHint_REAL(SDL_HINT_IME_IMPLEMENTED_UI.as_ptr());
+        let mut destroyed_callback: XIMCallback = XIMCallback {
+            client_data: core::ptr::null_mut::<c_char>(),
+            callback: none(),
+        };
+        destroyed_callback.client_data = data as XPointer;
+        destroyed_callback.callback = core::mem::transmute::<
+            option<unsafe extern "C" fn(XIC, XPointer, XPointer)>,
+            XIMProc,
+        >(some(ic_destroyed_handler as unsafe extern "C" fn(XIC, XPointer, XPointer)));
+        if !hint.is_null() && !SDL_strstr_REAL(hint, c"composition".as_ptr()).is_null() {
+            let mut draw_callback: XIMCallback = XIMCallback {
+                client_data: core::ptr::null_mut::<c_char>(),
+                callback: none(),
+            };
+            draw_callback.client_data = data as XPointer;
+            draw_callback.callback = core::mem::transmute::<
+                option<
+                    unsafe extern "C" fn(
+                        XIC,
+                        XPointer,
+                        *mut XIMPreeditDrawCallbackStruct,
+                    ),
+                >,
+                XIMProc,
+            >(
+                some(
+                    preedit_draw_callback
+                        as unsafe extern "C" fn(
+                            XIC,
+                            XPointer,
+                            *mut XIMPreeditDrawCallbackStruct,
+                        ),
+                ),
+            );
+            let mut start_callback: XIMCallback = XIMCallback {
+                client_data: core::ptr::null_mut::<c_char>(),
+                callback: none(),
+            };
+            start_callback.client_data = data as XPointer;
+            start_callback.callback = core::mem::transmute::<
+                option<unsafe extern "C" fn(XIC, XPointer, XPointer) -> c_int>,
+                XIMProc,
+            >(
+                some(
+                    preedit_start_callback
+                        as unsafe extern "C" fn(XIC, XPointer, XPointer) -> c_int,
+                ),
+            );
+            let mut done_callback: XIMCallback = XIMCallback {
+                client_data: core::ptr::null_mut::<c_char>(),
+                callback: none(),
+            };
+            done_callback.client_data = data as XPointer;
+            done_callback.callback = core::mem::transmute::<
+                option<unsafe extern "C" fn(XIC, XPointer, XPointer)>,
+                XIMProc,
+            >(
+                some(
+                    preedit_done_callback
+                        as unsafe extern "C" fn(XIC, XPointer, XPointer),
+                ),
+            );
+            let mut caret_callback: XIMCallback = XIMCallback {
+                client_data: core::ptr::null_mut::<c_char>(),
+                callback: none(),
+            };
+            caret_callback.client_data = data as XPointer;
+            caret_callback.callback = core::mem::transmute::<
+                option<
+                    unsafe extern "C" fn(
+                        XIC,
+                        XPointer,
+                        *mut XIMPreeditCaretCallbackStruct,
+                    ),
+                >,
+                XIMProc,
+            >(
+                some(
+                    preedit_caret_callback
+                        as unsafe extern "C" fn(
+                            XIC,
+                            XPointer,
+                            *mut XIMPreeditCaretCallbackStruct,
+                        ),
+                ),
+            );
+            let attr: XVaNestedList = X11_XVaCreateNestedList
+                .unwrap_or_else(|| abort_process())(
+                0i32,
+                XNPreeditStartCallback.as_ptr(),
+                &raw mut start_callback,
+                XNPreeditDoneCallback.as_ptr(),
+                &raw mut done_callback,
+                XNPreeditDrawCallback.as_ptr(),
+                &raw mut draw_callback,
+                XNPreeditCaretCallback.as_ptr(),
+                &raw mut caret_callback,
+                NULL,
+            );
+            if !attr.is_null() {
+                (*data).ic = X11_XCreateIC
+                    .unwrap_or_else(|| abort_process())(
+                    (*videodata).im,
+                    XNInputStyle.as_ptr(),
+                    XIMPreeditCallbacks | XIMStatusCallbacks,
+                    XNPreeditAttributes.as_ptr(),
+                    attr,
+                    XNClientWindow.as_ptr(),
+                    (*data).xwindow,
+                    XNDestroyCallback.as_ptr(),
+                    &raw mut destroyed_callback,
+                    NULL,
+                );
+                X11_XFree.unwrap_or_else(|| abort_process())(attr as *mut c_void);
+            }
+        }
+        if (*data).ic.is_null() {
+            (*data).ic = X11_XCreateIC
+                .unwrap_or_else(|| abort_process())(
+                (*videodata).im,
+                XNInputStyle.as_ptr(),
+                XIMPreeditNothing | XIMStatusNothing,
+                XNClientWindow.as_ptr(),
+                (*data).xwindow,
+                XNDestroyCallback.as_ptr(),
+                &raw mut destroyed_callback,
+                NULL,
+            );
+        }
+        (*data).xim_spot.x = -(1i32) as c_short;
+        (*data).xim_spot.y = -(1i32) as c_short;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_DestroyInputContext(mut *mut SDL_WindowData data) {
+    if !(*data).ic.is_null() {
+        X11_XDestroyIC.unwrap_or_else(|| abort_process())((*data).ic);
+        (*data).ic = core::ptr::null_mut::<_XIC>();
+    }
+    SDL_free_REAL((*data).preedit_text as *mut c_void);
+    SDL_free_REAL((*data).preedit_feedback as *mut c_void);
+    (*data).preedit_text = core::ptr::null_mut::<c_char>();
+    (*data).preedit_feedback = core::ptr::null_mut::<XIMFeedback>();
+}
+unsafe extern "C" fn X11_ResetXIM(*mut SDL_VideoDevice _this, *mut SDL_Window window) {
+    let data: *mut SDL_WindowData = (*window).internal;
+    if !data.is_null() && !(*data).ic.is_null() {
+        let contents: *mut c_char = X11_Xutf8ResetIC
+            .unwrap_or_else(|| abort_process())((*data).ic);
+        if !contents.is_null() {
+            X11_XFree.unwrap_or_else(|| abort_process())(contents as *mut c_void);
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_StartTextInput(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    SDL_PropertiesID props,
+) -> bool {
+    X11_ResetXIM(_this, window);
+    return X11_UpdateTextInputArea(_this, window);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_StopTextInput(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    X11_ResetXIM(_this, window);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_UpdateTextInputArea(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let mut data: *mut SDL_WindowData = (*window).internal;
+    if !data.is_null() && !(*data).ic.is_null() {
+        let mut spot: XPoint = XPoint { x: 0, y: 0 };
+        spot.x = ((*window).text_input_rect.x + (*window).text_input_cursor) as c_short;
+        spot.y = ((*window).text_input_rect.y + (*window).text_input_rect.h) as c_short;
+        if spot.x as c_int != (*data).xim_spot.x as c_int
+            || spot.y as c_int != (*data).xim_spot.y as c_int
+        {
+            let attr: XVaNestedList = X11_XVaCreateNestedList
+                .unwrap_or_else(|| abort_process())(
+                0i32,
+                XNSpotLocation.as_ptr(),
+                &raw mut spot,
+                NULL,
+            );
+            if !attr.is_null() {
+                X11_XSetICValues
+                    .unwrap_or_else(|| abort_process())(
+                    (*data).ic,
+                    XNPreeditAttributes.as_ptr(),
+                    attr,
+                    NULL,
+                );
+                X11_XFree.unwrap_or_else(|| abort_process())(attr as *mut c_void);
+            }
+            memcpy(
+                &raw mut (*data).xim_spot as *mut c_void,
+                &raw mut spot as *const c_void,
+                core::mem::size_of::<XPoint>() as usize,
+            );
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HasScreenKeyboardSupport(
+    *mut SDL_VideoDevice _this,
+) -> bool {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    return (*videodata).use_steam_screen_keyboard;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_ShowScreenKeyboard(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    SDL_PropertiesID props,
+) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    if (*videodata).use_steam_screen_keyboard {
+        let k_EFloatingGamepadTextInputModeModeSingleLine: c_int = 0i32;
+        let k_EFloatingGamepadTextInputModeModeMultipleLines: c_int = 1i32;
+        let k_EFloatingGamepadTextInputModeModeEmail: c_int = 2i32;
+        let k_EFloatingGamepadTextInputModeModeNumeric: c_int = 3i32;
+        let mut deeplink: [c_char; 128] = [0; 128];
+        let mut mode: c_int = 0;
+        match SDL_GetTextInputType(props) as c_uint {
+            2 => {
+                mode = k_EFloatingGamepadTextInputModeModeEmail;
+            }
+            6 | 7 | 8 => {
+                mode = k_EFloatingGamepadTextInputModeModeNumeric;
+            }
+            _ => {
+                if SDL_GetTextInputMultiline(props) {
+                    mode = k_EFloatingGamepadTextInputModeModeMultipleLines;
+                } else {
+                    mode = k_EFloatingGamepadTextInputModeModeSingleLine;
+                }
+            }
+        }
+        SDL_snprintf_REAL(
+            &raw mut deeplink as *mut c_char,
+            core::mem::size_of::<[c_char; 128]>() as usize,
+            c"steam://open/keyboard?XPosition=%i&YPosition=%i&Width=%i&Height=%i&Mode=%d"
+                .as_ptr(),
+            (*window).text_input_rect.x,
+            (*window).text_input_rect.y,
+            (*window).text_input_rect.w,
+            (*window).text_input_rect.h,
+            mode,
+        );
+        SDL_OpenURL_REAL(&raw mut deeplink as *mut c_char);
+        SDL_SendScreenKeyboardShown();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn X11_HideScreenKeyboard(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    let videodata: *mut SDL_VideoData = (*_this).internal;
+    if (*videodata).use_steam_screen_keyboard {
+        SDL_OpenURL_REAL(c"steam://close/keyboard".as_ptr());
+        SDL_SendScreenKeyboardHidden();
+    }
+}
+pub const XkbStateNotify: c_int = 2i32;
+pub const XkbNewKeyboardNotifyMask: c_long = (1i64) << 0i32;
+pub const XkbMapNotifyMask: c_long = (1i64) << 1i32;
+pub const XkbStateNotifyMask: c_long = (1i64) << 2i32;
+pub const XkbNumKbdGroups: c_int = 4i32;
+pub const XkbClampIntoRange: c_int = 64;
+pub const XkbRedirectIntoRange: c_int = 128;
+pub const XkbNumVirtualMods: c_int = 16i32;
+pub const XkbMajorVersion: c_int = 1i32;
+pub const XkbMinorVersion: c_int = 0i32;
+pub const XkbKeyTypesMask: c_int = (1i32) << 0i32;
+pub const XkbKeySymsMask: c_int = (1i32) << 1i32;
+pub const XkbModifierMapMask: c_int = (1i32) << 2i32;
+pub const XkbVirtualModsMask: c_int = (1i32) << 6i32;
+pub const XkbAllClientInfoMask: c_int = XkbKeyTypesMask | XkbKeySymsMask
+    | XkbModifierMapMask;
+pub const XkbVirtualModNamesMask: c_int = (1i32) << 11i32;
+pub const XK_Delete: c_int = 0xffffi32;
+pub const XK_Home: c_int = 0xff50i32;
+pub const XK_Up: c_int = 0xff52i32;
+pub const XK_Prior: c_int = 0xff55i32;
