@@ -83,6 +83,13 @@ and x86-64, and Emscripten. Use `RUSTV_SDL_DIRECT=1` for those builds.
 
 The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [native build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles position-independent `no_std` objects shared by both libraries. It calls SDL’s allocator and platform math library. [Dynamic dispatch](port/adapter/SDL_dynapi.rv) implements the versioned jump table, concurrent initialization and selection of an external SDL provider. Its [test](tests/dynamic.c) compares every valid byte prefix and 1,270 function slots with the original.
 
+- [Image codecs](port/adapter/SDL_stb.rv) share the PNG reader and writer
+  and JPEG pixel conversion on Linux, Windows, Android and Emscripten. The
+  driver takes SDL structures from each target and resolves its entry points
+  with [the common naming rules](port/adapter/api_names.rv). The PNG writer
+  preserves full dimensions, respects row pitch and rejects partial writes.
+  Run the [memory stream tests](docs/direct.md#compile-a-native-rustv-client)
+  with the native bindings.
 - [Atomics](port/adapter/atomic.rv) cover signed, unsigned and pointer operations, memory barriers and spinlocks. The exchange and addition calls return the previous value.
 - [Dictionaries](port/adapter/hashtable.rv) use Robin Hood hashing with backward-shift deletion and optional SDL read/write locks. Rehashing preserves caller-owned keys and values. Replacement and removal call the registered destructor.
 - [Memory](port/adapter/memory.rv) handles overlapping moves, byte and word fills, aligned allocations, padding and overflow checks.

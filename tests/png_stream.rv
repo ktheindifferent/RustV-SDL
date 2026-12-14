@@ -1,0 +1,173 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Headless regression probe for PNG storage, stride, round trips and partial output.
+use sdl3_sys::everything::*;
+use std::ffi::CStr;
+use std::ptr::null;
+
+fn check(bool value) {
+    if !value {
+        let error = unsafe { CStr::from_ptr(SDL_GetError()) };
+        panic!("SDL: {}", error.to_string_lossy());
+    }
+}
+
+fn image(i32 width, i32 height) -> *mut SDL_Surface {
+    unsafe {
+        let surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
+        check(!surface.is_null());
+        let color = SDL_MapSurfaceRGBA(surface, 13, 29, 47, 201);
+        check(SDL_FillSurfaceRect(surface, null(), color));
+        check(SDL_WriteSurfacePixel(surface, width - 1, height - 1, 217, 89, 19, 140));
+        surface
+    }
+}
+
+fn encode(*mut SDL_Surface surface, &mut [u8] storage) -> (bool, usize) {
+    unsafe {
+        let stream = SDL_IOFromMem(storage.as_mut_ptr().cast(), len(storage));
+        check(!stream.is_null());
+        let success = SDL_SavePNG_IO(surface, stream, false);
+        let count = SDL_TellIO(stream);
+        check(SDL_CloseIO(stream));
+        assert!(count >= 0 && count as usize <= storage.len());
+        (success, count as usize)
+    }
+}
+
+fn dimensions(i32 width, i32 height) -> bool {
+    unsafe {
+        let surface = image(width, height);
+        let mut data = list![0; 1024 * 1024];
+        let (saved, count) = encode(surface, &mut data);
+        SDL_DestroySurface(surface);
+        check(saved);
+        assert!(count >= 33);
+        let w = i32::from_be_bytes(data[16..20].try_into().unwrap());
+        let h = i32::from_be_bytes(data[20..24].try_into().unwrap());
+        println!("{width}x{height} stored as {w}x{h} in {count} bytes");
+        if (width, height) != (w, h) { return false; }
+        let stream = SDL_IOFromConstMem(data.as_ptr().cast(), count);
+        check(!stream.is_null());
+        let decoded = SDL_LoadPNG_IO(stream, true);
+        check(!decoded.is_null());
+        assert_eq!(((*decoded).w, (*decoded).h), (width, height));
+        for (x, y, expected) in [
+            (0, 0, [13, 29, 47, 201]),
+            (width - 1, height - 1, [217, 89, 19, 140]),
+        ] {
+            let (mut r, mut g, mut b, mut a) = (0, 0, 0, 0);
+            check(SDL_ReadSurfacePixel(decoded, x, y, &mut r, &mut g, &mut b, &mut a));
+            assert_eq!([r, g, b, a], expected);
+        }
+        SDL_DestroySurface(decoded);
+        true
+    }
+}
+
+struct Sink {
+    bool short,
+    bool close_ok,
+    usize writes,
+    usize closes,
+}
+
+unsafe extern "C" fn write(
+    *mut std::ffi::c_void userdata,
+    *const std::ffi::c_void _data,
+    usize size,
+    *mut SDL_IOStatus _status,
+) -> usize {
+    let sink = unsafe { &mut *userdata.cast::<Sink>() };
+    sink.writes += 1;
+    if sink.short { size / 2 } else { size }
+}
+
+unsafe extern "C" fn close(*mut std::ffi::c_void userdata) -> bool {
+    let sink = unsafe { &mut *userdata.cast::<Sink>() };
+    sink.closes += 1;
+    sink.close_ok
+}
+
+fn callbacks(*mut SDL_Surface source) {
+    let mut interface = SDL_IOStreamInterface::new();
+    interface.write = some(write);
+    interface.close = some(close);
+    for short in [false, true] {
+        for close_ok in [false, true] {
+            for closeio in [false, true] {
+                let mut sink = Sink { short, close_ok, writes: 0, closes: 0 };
+                unsafe {
+                    let stream = SDL_OpenIO(&interface, (&raw mut sink).cast());
+                    check(!stream.is_null());
+                    let saved = SDL_SavePNG_IO(source, stream, closeio);
+                    assert_eq!(saved, !short && (!closeio || close_ok));
+                    assert_eq!(sink.writes, 1);
+                    assert_eq!(sink.closes, usize::from(closeio));
+                    if !closeio { assert_eq!(SDL_CloseIO(stream), close_ok); }
+                }
+                assert_eq!(sink.closes, 1);
+            }
+        }
+    }
+    println!("Verified all eight write and close combinations");
+}
+
+fn stride() {
+    unsafe {
+        let mut rows = [0xcd_u8; 48];
+        rows[..12].fill(27);
+        rows[24..36].fill(129);
+        let original = rows;
+        let surface = SDL_CreateSurfaceFrom(
+            3, 2, SDL_PIXELFORMAT_RGBA32, rows.as_mut_ptr().cast(), 24,
+        );
+        check(!surface.is_null());
+        let mut output = [0_u8; 512];
+        let (saved, written) = encode(surface, &mut output);
+        check(saved);
+        SDL_DestroySurface(surface);
+        assert_eq!(rows, original);
+        let stream = SDL_IOFromConstMem(output.as_ptr().cast(), written);
+        check(!stream.is_null());
+        let restored = SDL_LoadPNG_IO(stream, true);
+        check(!restored.is_null());
+        for (y, expected) in [(0, 27), (1, 129)] {
+            let (mut r, mut g, mut b, mut a) = (0, 0, 0, 0);
+            check(SDL_ReadSurfacePixel(restored, 2, y, &mut r, &mut g, &mut b, &mut a));
+            assert_eq!([r, g, b, a], [expected; 4]);
+        }
+        SDL_DestroySurface(restored);
+    }
+    println!("Padded PNG source rows preserved");
+}
+
+fn main() {
+    unsafe {
+        check(SDL_Init(SDL_INIT_EVENTS));
+        let surface = image(21, 19);
+        let mut bytes = [0_u8; 4096];
+        let (saved, count) = encode(surface, &mut bytes);
+        check(saved);
+        let mut output = [0_u8; 4096];
+        let mut short = 0;
+        for capacity in [1, 8, 32, count - 1] {
+            SDL_ClearError();
+            let (success, written) = encode(surface, &mut output[..capacity]);
+            assert!(written <= capacity);
+            if !success && *SDL_GetError() != 0 { short += 1; }
+            assert_eq!(&output[..written], &bytes[..written]);
+        }
+        println!("Rejected {short} of 4 short PNG writes");
+        assert_eq!(encode(surface, &mut output[..count]), (true, count));
+        assert_eq!(&output[..count], &bytes[..count]);
+        callbacks(surface);
+        SDL_DestroySurface(surface);
+        stride();
+        let ordinary = dimensions(17, 13);
+        let wide = dimensions(65537, 1);
+        let tall = dimensions(1, 65537);
+        SDL_Quit();
+        assert!(ordinary && wide && tall && short == 4);
+    }
+}

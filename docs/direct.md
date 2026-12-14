@@ -124,6 +124,8 @@ cmake -S port/cmake -B build/client -G Ninja -DRUSTV_SDL_BINDINGS=ON
 python3 tools/client.py build/client bindings/examples/surface.rv -o build/client/surface
 build/client/surface
 python3 tests/client.py build/client
+python3 tools/client.py build/client tests/png_stream.rv -O -o build/client/png_stream
+build/client/png_stream
 ```
 
 The [client helper](../tools/client.py) refreshes the `SDL3-rustv` target,
@@ -133,12 +135,24 @@ lowers the application in a temporary directory and links the target's
 override the platform linker. For Emscripten, use a `.js` output for the loader
 and WebAssembly binary or `.html` for a complete browser page.
 
-The example prints SDL 3.4.14, event 42 and the RGBA values 31, 159, 220, 255.
+The surface example prints SDL 3.4.14, event 42 and the RGBA values 31, 159, 220, 255.
 The [client test](../tests/client.py) additionally takes the address of
 every SDL entry point available to the target. It links the example
 for cross builds and runs it on Linux x86-64. For Linux cross builds use
 `--runner qemu-aarch64` or `--runner qemu-riscv64` with the matching
 `QEMU_LD_PREFIX`. Use `--output PATH` to keep the executable.
+
+The [PNG client](../tests/png_stream.rv) writes into a bounded memory
+stream and reads back the dimensions and first and last pixels. It also
+checks four short buffers, callback write and close errors, padded rows
+and images 65,537 pixels wide or tall. It runs without a display.
+
+Use `SDL_IOFromConstMem(bytes.as_ptr().cast(), bytes.len())` with
+`SDL_LoadPNG_IO(stream, true)` for an embedded PNG. Keep the slice alive
+until loading finishes. Check the returned surface and release it with
+`SDL_DestroySurface`. When saving, check `SDL_SavePNG_IO` even if a stream
+accepted some bytes. With `closeio = true` the writer closes the destination
+on success and failure. A failed close also makes the save fail.
 
 Linux and Emscripten include the SDL objects in the rlib. For Android and
 Win64 GNU, the helper supplies the import directory. Distribute the
