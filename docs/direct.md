@@ -121,8 +121,8 @@ The [client helper](../tools/client.py) refreshes the `SDL3-rustv` target,
 lowers the application in a temporary directory and links the target's
 `libsdl3_sys.rlib`. The source may also be a directory containing a native
 `main.rv` and sibling modules. Pass `-O` for optimization or `--linker` to
-override the platform linker. For an Emscripten application, use an output
-name ending in `.js`. Keep both the JavaScript and WebAssembly files.
+override the platform linker. For Emscripten, use a `.js` output for the loader
+and WebAssembly binary or `.html` for a complete browser page.
 
 The example prints SDL 3.4.14, event 42 and the RGBA values 31, 159, 220, 255.
 The [client test](../tests/client.py) additionally takes the address of
@@ -147,10 +147,56 @@ checked-in RustV modules.
 python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
 ```
 
+## Run the same app in a browser
+
+With the Emscripten SDK active and the `wasm32-unknown-emscripten` backend
+installed, compile the [palette](../bindings/examples/palette.rv) directly
+into a browser page.
+
+```sh
+cmake -S port/cmake -B build/browser -G Ninja \
+  -DRUSTV_SDL_TARGET=wasm -DRUSTV_SDL_PROFILE=engine -DRUSTV_SDL_BINDINGS=ON
+python3 tools/client.py build/browser bindings/examples/palette.rv -O \
+  -o build/browser/palette.html
+python3 -m http.server 8080 --bind 127.0.0.1 --directory build/browser
+```
+
+Visit [the local page](http://127.0.0.1:8080/palette.html). Click, press
+Space or tap to advance a color. Escape ends the application. Keep
+`palette.html`, `palette.rustv.js` and `palette.rustv.wasm` together. The
+[shell](../bindings/web/shell.html) supplies the SDL canvas and a status
+message. The page loads its own files over HTTP and needs no CDN. Choose
+a `.js` output to use your own shell instead.
+
+A browser must regain control between frames. This example uses
+`SDL_EnterAppMainCallbacks` on every target. The start callback creates a
+window and draws the first card. Events request a redraw, the next iteration
+presents it on the SDL thread and the quit callback releases the resources.
+The `waitevent` callback rate avoids a busy loop when the palette is idle.
+
+The optional [browser test](../tests/web_client.mjs) needs Node.js and
+Playwright. Use the default Chromium, set `CHROMIUM` to a local
+executable or choose Playwright's Firefox with `SDL_BROWSER=firefox`.
+Set `SDL_HEADFUL=1` if your WebGL driver requires a display. The test
+serves only the three generated files on an intercepted origin, checks
+the displayed colors after mouse, keyboard and touch input and verifies
+clean shutdown. It does not use the HTTP server above.
+
+The [focus probe](../tests/web_focus.rv) models a cursor leaving the
+canvas while the window retains keyboard focus. A keyboard or gamepad
+can ask to recapture the mouse in that window. The browser still decides
+when it is allowed to grant pointer lock.
+
+```sh
+node tests/web_client.mjs build/browser/palette.html
+python3 tools/client.py build/browser tests/web_focus.rv -O -o build/browser/focus.html
+node tests/web_client.mjs build/browser/focus.html --focus
+```
+
 ## Build a local Android app
 
-The [palette example](../bindings/examples/palette.rv) runs on desktop and
-Android from the same source. A tap, click or key press advances one card.
+The [palette example](../bindings/examples/palette.rv) runs on desktop, in a
+browser and on Android from the same source. A tap, click or key press advances one card.
 Escape closes the app. With the Linux build from the previous section,
 try it in a graphical session.
 
@@ -191,6 +237,19 @@ and its Java helpers come from the bundled SDL snapshot. Packaging checks
 the activity version, ABI, exported entry points, 16 KiB alignment and
 signature. It needs no Gradle, Cargo or network access once the tools are
 installed.
+
+The palette sets `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` before
+initializing video. Each new activity starts `SDL_main` again. It rebuilds
+the window and renderer and reuses only the selected palette index in
+the same process. Persist data separately if it must survive process death.
+The packager adjusts the completion callback in a temporary copy of
+SDL 3.4.14's Java source. The UI thread checks that the completed worker
+still belongs to the current activity before calling `finish()`.
+
+To check the result in an emulator, change the card, press Home and
+open the app again. The same color should appear without a tap. Change
+the display density and restore it. Check that the card stays selected
+and the next tap advances exactly one color.
 
 The [manifest](../bindings/android/AndroidManifest.xml) targets API 35,
 supports API 21 and above, and requests no permissions. The debug key

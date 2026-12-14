@@ -47,6 +47,50 @@ def find_sdk(sdl_version):
     return platform, max(versions)[1]
 
 
+def guard_activity_exit(code):
+    """Adapt SDL 3.4.14's SDLMain in the temporary copy used to build the APK."""
+    declaration = "class SDLMain implements Runnable {"
+    invoke = "SDLActivity.mSingleton.main();"
+    guard = "if (SDLActivity.mSingleton != null && !SDLActivity.mSingleton.isFinishing()) {"
+    end = "}  // else: Activity is already being destroyed"
+    if code.count(declaration) != 1:
+        raise ValueError("Check the SDLMain declaration against SDL 3.4.14")
+    start, body = code.split(declaration)
+    if any(body.count(key) != 1 for key in (invoke, guard, end)):
+        raise ValueError("Check SDLActivity's main thread against SDL 3.4.14")
+    before, tail = body.split(guard)
+    block, after = tail.split(end)
+    if invoke not in before or "SDLActivity.mSingleton.finish();" not in block:
+        raise ValueError("Unexpected SDLActivity completion handler")
+    # Android also calls onDestroy during a configuration change. A worker
+    # can finish during the join in onDestroy, or even after its timeout.
+    # Capture the owner at thread creation and check both identities on the
+    # UI thread so the old worker can never finish a replacement activity.
+    return (start + declaration + """
+    private final SDLActivity owner = SDLActivity.mSingleton;
+""" + before.replace(invoke, "owner.main();") + """final Thread completed = Thread.currentThread();
+        owner.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (owner == SDLActivity.mSingleton && completed == SDLActivity.mSDLThread
+                        && !owner.isChangingConfigurations() && !owner.isFinishing() && !owner.isDestroyed()) {
+                    SDLActivity.mSDLThread = null;
+                    SDLActivity.mSDLMainFinished = true;
+                    owner.finish();
+                }
+            }
+        });""" + after)
+
+
+def activity_sources(work):
+    """Keep SDL 3.4.14's Java bridge intact in the source snapshot."""
+    source = JAVA / "org/libsdl/app/SDLActivity.java"
+    code = source.read_text(encoding="utf-8")
+    staged = work / source.name
+    staged.write_text(guard_activity_exit(code), encoding="utf-8")
+    return [staged if item == source else item for item in sorted(JAVA.rglob("*.java"))]
+
+
 def run(*args):
     subprocess.run(args, check=True)
 
@@ -111,7 +155,7 @@ def build_apk(compiler, command, code, folder, target, sdk, package, output):
     classes = work / "classes"
     classes.mkdir()
     run("javac", "-source", "8", "-target", "8", "-Xlint:-options", "-bootclasspath", platform,
-        "-encoding", "UTF-8", "-proc:none", "-d", classes, *sorted(JAVA.rglob("*.java")))
+        "-encoding", "UTF-8", "-proc:none", "-d", classes, *activity_sources(work))
     run(tools / "d8", "--min-api", "21", "--lib", platform, "--output", work,
         *sorted(classes.rglob("*.class")))
     unsigned, aligned, signed = (work / f"{stage}.apk" for stage in ("base", "aligned", "signed"))

@@ -13,7 +13,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from android_apk import find_sdk, validate_id
+from android_apk import JAVA, activity_sources, find_sdk, validate_id
 
 
 def main():
@@ -41,6 +41,16 @@ def main():
 
     with TemporaryDirectory(prefix="client with spaces ") as temp:
         folder = Path(temp)
+        original = JAVA / "org/libsdl/app/SDLActivity.java"
+        before = original.read_bytes()
+        activities = [p for p in activity_sources(folder) if p.name == "SDLActivity.java"]
+        assert activities == [folder / "SDLActivity.java"]
+        staged = activities[0].read_text()
+        assert "owner.runOnUiThread(" in staged
+        assert "owner == SDLActivity.mSingleton && completed == SDLActivity.mSDLThread" in staged
+        assert "owner.main();" in staged and "SDLActivity.mSingleton.main();" not in staged
+        assert "!owner.isChangingConfigurations()" in staged and "owner.finish();" in staged
+        assert original.read_bytes() == before
         source = folder / "app"
         source.mkdir()
         # Test directory lowering and a fallible RustV main. The example

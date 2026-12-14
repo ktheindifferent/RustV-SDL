@@ -5,6 +5,8 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shutil
+from urllib.parse import quote
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -31,12 +33,28 @@ def lower(compiler, source, work):
     return code
 
 
+def build_web(command, code, output):
+    # Keep generated sidecars apart from ordinary hand-written JavaScript.
+    script = code.parent / (output.stem + ".rustv.js")
+    options = ("ALLOW_MEMORY_GROWTH=1", "MAX_WEBGL_VERSION=2",
+               "GL_ENABLE_GET_PROC_ADDRESS=1", "EXIT_RUNTIME=1")
+    flags = [f"-Clink-arg=-s{option}" for option in options]
+    subprocess.run([*command, *flags, code, "-o", script], check=True)
+    binary = script.with_suffix(".wasm")
+    template = Path(__file__).resolve().parents[1] / "bindings/web/shell.html"
+    shell = template.read_text(encoding="utf-8").replace("@RUSTV_SDL_SCRIPT@", quote(script.name))
+    for source in (script, binary):
+        shutil.copyfile(source, output.with_name(source.name))
+    output.write_text(shell, encoding="utf-8")
+    print(f"Serve {output.name}, {script.name} and {binary.name} together over HTTP")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="direct build configured with -DRUSTV_SDL_BINDINGS=ON")
     parser.add_argument("source", type=Path, help="a native .rv file or a directory with main.rv")
     parser.add_argument("-o", "--output", type=Path, required=True,
-                        help="executable path or a local .apk for Android targets")
+                        help="executable path, a local Android .apk, or an Emscripten .js or .html")
     parser.add_argument("-O", action="store_true", help="optimize the application")
     parser.add_argument("--linker", help="override the target linker")
     parser.add_argument("--app-id", help="Android package name for a local .apk output")
@@ -54,15 +72,31 @@ def main():
     entry = source / "main.rv" if source.is_dir() else source
     if not entry.is_file() or entry.suffix != ".rv":
         parser.error("Choose a native .rv file or a directory containing main.rv")
-    output = args.output.resolve()
-    if output == entry.resolve() or (output.is_file() and output.suffix == ".rv"):
-        parser.error("The executable cannot overwrite a RustV source file")
-    if output in (folder / "libSDL3.so", folder / "libsdl3_sys.rlib", folder / "SDL3.dll",
-                  folder / "libSDL3.a", folder / "libSDL3.dll.a", folder / "SDL3.lib",
-                  folder / ".rustv-android/debug.p12", cache):
-        parser.error("Choose an output outside the SDL build inputs")
-
     apk = args.output.suffix.lower() == ".apk"
+    web = args.output.suffix.lower() == ".html"
+    outputs = [args.output]
+    if web:
+        outputs.extend(args.output.with_suffix(s) for s in (".rustv.js", ".rustv.wasm"))
+    protected = {
+        folder / "libSDL3.so", folder / "libsdl3_sys.rlib", folder / "SDL3.dll",
+        folder / "libSDL3.a", folder / "libSDL3.dll.a", folder / "SDL3.lib",
+        folder / ".rustv-android/debug.p12", cache,
+        Path(__file__).resolve().parents[1] / "bindings/web/shell.html",
+    }
+    for target in outputs:
+        output = target.resolve()
+        if output == entry.resolve() or (output.is_file() and output.suffix == ".rv"):
+            parser.error("The executable cannot overwrite a RustV source file")
+        if output in protected:
+            parser.error("Choose an output outside the SDL build inputs")
+        if output.is_dir():
+            parser.error(f"Expected a file path for {target}")
+    if len(set(path.resolve() for path in outputs)) != len(outputs):
+        parser.error("The HTML, JavaScript and WebAssembly files must be distinct")
+    if web and platform != "wasm":
+        parser.error("An .html output requires a wasm SDL build")
+    if web and any(c in args.output.stem for c in "%?#"):
+        parser.error("Choose an HTML filename without URL delimiters %, ? or #")
     if apk and not platform.startswith("android"):
         parser.error("An .apk output requires an android or android-x86_64 SDL build")
     if args.app_id is not None and not apk:
@@ -97,8 +131,11 @@ def main():
         command.append("-O")
     with TemporaryDirectory(prefix="rustv-sdl-") as directory:
         code = lower(compiler, source, Path(directory))
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         if apk:
             build_apk(compiler, command, code, folder, platform, android_sdk, package, args.output)
+        elif web:
+            build_web(command, code, args.output)
         else:
             subprocess.run([*command, code, "-o", args.output], check=True)
 
