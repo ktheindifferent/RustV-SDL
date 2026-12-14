@@ -21,11 +21,12 @@ def main():
     flags = []
     if args.library:
         sources.extend(ADAPTER / f"{name}.rv" for name in
-                       ("vulkan_layout", "linux_assert", "SDL_gpu_vulkan", "SDL_gpu_images", "SDL_gpu_swapchain"))
-        sources.extend(ROOT / f"tests/{name}.rv" for name in ("vulkan_images", "vulkan_swapchain"))
+                       ("vulkan_layout", "linux_assert", "SDL_gpu_vulkan", "SDL_gpu_images", "SDL_gpu_swapchain", "SDL_gpu_window"))
+        sources.extend(ROOT / f"tests/{name}.rv" for name in ("vulkan_images", "vulkan_swapchain", "vulkan_window"))
         flags.extend(["--cfg", "vk_driver_tests", "-C", "opt-level=1",
                       "-C", f"link-arg={args.library.resolve(strict=True)}",
                       "-C", "link-arg=-Wl,--wrap=SDL_calloc_REAL,--wrap=SDL_free_REAL",
+                      "-C", "link-arg=-Wl,--wrap=SDL_realloc_REAL,--wrap=SDL_SetPointerProperty_REAL",
                       "-l", "dl", "-l", "m", "-l", "pthread"])
     with TemporaryDirectory() as folder:
         work = Path(folder)
@@ -38,7 +39,8 @@ def main():
                 driver.write('\n#[path = "vulkan_images.rs"] pub mod fault;\n')
         subprocess.run([backend, "--edition=2024", "vulkan_surface.rs", *flags, "-o", "probe"],
                        cwd=work, check=True)
-        subprocess.run([work / "probe"], check=True, timeout=20)
+        env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
+        subprocess.run([work / "probe"], cwd=work, env=env, check=True, timeout=20)
 
 
 if __name__ == "__main__":

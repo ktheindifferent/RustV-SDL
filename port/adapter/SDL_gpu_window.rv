@@ -1,0 +1,231 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Ownership of SDL windows claimed by a Vulkan device. Keep a pending
+//! window private until both the renderer table and SDL property are ready.
+use super::*;
+use core::ptr::{null, null_mut};
+#[cfg(target_os = "android")]
+use super::{
+    SDL_calloc as allocate, SDL_realloc as grow, SDL_free as free_data,
+    SDL_SetError as error, SDL_SyncWindow as sync, SDL_GetWindowSizeInPixels as size,
+    SDL_GetWindowID as window_id, SDL_GetWindowProperties as properties,
+    SDL_GetPointerProperty as get, SDL_SetPointerProperty as set,
+    SDL_ClearProperty as clear, SDL_LockMutex as lock, SDL_UnlockMutex as unlock,
+};
+#[cfg(not(target_os = "android"))]
+use super::{
+    SDL_calloc_REAL as allocate, SDL_realloc_REAL as grow, SDL_free_REAL as free_data,
+    SDL_SetError_REAL as error, SDL_SyncWindow_REAL as sync, SDL_GetWindowSizeInPixels_REAL as size,
+    SDL_GetWindowID_REAL as window_id, SDL_GetWindowProperties_REAL as properties,
+    SDL_GetPointerProperty_REAL as get, SDL_SetPointerProperty_REAL as set,
+    SDL_ClearProperty_REAL as clear, SDL_LockMutex_REAL as lock, SDL_UnlockMutex_REAL as unlock,
+};
+
+struct WindowLock(*mut SDL_Mutex);
+
+impl WindowLock {
+    unsafe fn new(*mut VulkanRenderer renderer) -> Self {
+        let mutex = (*renderer).windowLock;
+        lock(mutex);
+        Self(mutex)
+    }
+}
+
+impl Drop for WindowLock {
+    fn drop(&mut self) {
+        unsafe { unlock(self.0) }
+    }
+}
+
+struct Pending(*mut WindowData);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                surface::destroy((*self.0).renderer, self.0);
+                free_data(self.0.cast());
+            }
+        }
+    }
+}
+
+unsafe fn lookup(SDL_PropertiesID id) -> *mut WindowData {
+    if id == 0 { return null_mut(); }
+    get(id, WINDOW_PROPERTY_DATA.as_ptr(), null_mut()).cast()
+}
+
+// A second Vulkan device can see the same SDL property, but must never use
+// the first device's fences, textures or logical-device handles.
+pub(super) unsafe fn owned(*mut VulkanRenderer renderer, *mut SDL_Window window) -> *mut WindowData {
+    let data = lookup(properties(window));
+    if !data.is_null() && (*data).renderer == renderer {
+        data
+    } else {
+        null_mut()
+    }
+}
+
+unsafe extern "C" fn resized(*mut c_void userdata, *mut SDL_Event event) -> bool {
+    let window = userdata.cast::<SDL_Window>();
+    if (*event).r#type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED as u32
+        && (*event).window.windowID == window_id(window)
+    {
+        let data = lookup(properties(window));
+        if !data.is_null() {
+            (*data).needsSwapchainRecreate = true;
+            (*data).swapchainCreateWidth = (*event).window.data1.max(0) as u32;
+            (*data).swapchainCreateHeight = (*event).window.data2.max(0) as u32;
+        }
+    }
+    true
+}
+
+// Grow with a temporary pointer. A failed allocation must leave previous
+// claims, their capacity and every registered resize callback intact.
+unsafe fn reserve(*mut VulkanRenderer renderer) -> bool {
+    let count = (*renderer).claimedWindowCount;
+    let capacity = (*renderer).claimedWindowCapacity;
+    if count < capacity {
+        return true;
+    }
+    let some(next) = capacity.checked_mul(2).map(|n| n.max(1)) else {
+        return error(c"Too many claimed Vulkan windows".as_ptr());
+    };
+    let some(bytes) = (next as usize).checked_mul(core::mem::size_of::<*mut WindowData>()) else {
+        return error(c"Vulkan window table size overflow".as_ptr());
+    };
+    let table = grow((*renderer).claimedWindows.cast(), bytes);
+    if table.is_null() {
+        return error(c"Out of memory".as_ptr());
+    }
+    (*renderer).claimedWindows = table.cast();
+    (*renderer).claimedWindowCapacity = next;
+    true
+}
+
+unsafe fn publish(*mut VulkanRenderer renderer, SDL_PropertiesID id, *mut WindowData data) -> bool {
+    let _guard = WindowLock::new(renderer);
+    if !reserve(renderer) || !set(id, WINDOW_PROPERTY_DATA.as_ptr(), data.cast()) {
+        return false;
+    }
+    *(*renderer).claimedWindows.add((*renderer).claimedWindowCount as usize) = data;
+    (*renderer).claimedWindowCount += 1;
+    true
+}
+
+unsafe fn detach(*mut VulkanRenderer renderer, *mut WindowData data) {
+    let _guard = WindowLock::new(renderer);
+    let table = (*renderer).claimedWindows;
+    for index in 0..(*renderer).claimedWindowCount as usize {
+        if *table.add(index) == data {
+            (*renderer).claimedWindowCount -= 1;
+            let last = table.add((*renderer).claimedWindowCount as usize);
+            *table.add(index) = *last;
+            *last = null_mut();
+            return;
+        }
+    }
+}
+
+pub(super) unsafe extern "C" fn claim(*mut SDL_GPURenderer driver, *mut SDL_Window window) -> bool {
+    let renderer = driver.cast::<VulkanRenderer>();
+    let id = properties(window);
+    if id == 0 { return false; }
+    let previous = lookup(id);
+    if !previous.is_null() {
+        if (*previous).renderer != renderer {
+            return error(c"Window already claimed by a different GPU device".as_ptr());
+        }
+        let Some(count) = (*previous).refcount.checked_add(1) else {
+            return error(c"Too many claims on this window".as_ptr());
+        };
+        (*previous).refcount = count;
+        return true;
+    }
+
+    sync(window);
+    let (mut width, mut height) = (0, 0);
+    if !size(window, &mut width, &mut height) {
+        return false;
+    }
+    let video = SDL_GetVideoDevice();
+    if video.is_null() {
+        return error(c"No video device found".as_ptr());
+    }
+    let some(create) = (*video).Vulkan_CreateSurface else {
+        return error(c"Video device does not implement Vulkan_CreateSurface".as_ptr());
+    };
+    let data = allocate(1, core::mem::size_of::<WindowData>()).cast::<WindowData>();
+    if data.is_null() {
+        return error(c"Out of memory".as_ptr());
+    }
+    let mut pending = Pending(data);
+    (*data).window = window;
+    (*data).renderer = renderer;
+    (*data).refcount = 1;
+    (*data).presentMode = SDL_GPU_PRESENTMODE_VSYNC;
+    (*data).swapchainComposition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
+    (*data).swapchainCreateWidth = width.max(0) as u32;
+    (*data).swapchainCreateHeight = height.max(0) as u32;
+    let mut handle = null_mut();
+    if !create(video, window, (*renderer).instance, null(), &mut handle) {
+        return false;
+    }
+    if handle.is_null() {
+        return error(c"Vulkan returned a null surface".as_ptr());
+    }
+    (*data).surface = handle;
+    // A minimized window can own a valid surface before it has an image.
+    if VULKAN_INTERNAL_CreateSwapchain(renderer, data) == 0 || !publish(renderer, id, data) {
+        return false;
+    }
+    pending.0 = null_mut();
+    SDL_AddWindowEventWatch(SDL_WINDOW_EVENT_WATCH_NORMAL, some(resized), window.cast());
+    true
+}
+
+unsafe fn retire(*mut VulkanRenderer renderer, *mut WindowData data) {
+    let window = (*data).window;
+    SDL_RemoveWindowEventWatch(SDL_WINDOW_EVENT_WATCH_NORMAL, some(resized), window.cast());
+    clear(properties(window), WINDOW_PROPERTY_DATA.as_ptr());
+    detach(renderer, data);
+    surface::release(renderer, data);
+    free_data(data.cast());
+}
+
+pub(super) unsafe extern "C" fn release(*mut SDL_GPURenderer driver, *mut SDL_Window window) {
+    let renderer = driver.cast::<VulkanRenderer>();
+    let data = lookup(properties(window));
+    if data.is_null() { return; }
+    if (*data).renderer != renderer {
+        error(c"Window not claimed by this device".as_ptr());
+        return;
+    }
+    if (*data).refcount > 1 {
+        (*data).refcount -= 1;
+        return;
+    }
+    retire(renderer, data);
+}
+
+// Device destruction ends all claims, including repeated claims of the
+// same window. Do not leave its property referencing a freed renderer.
+pub(super) unsafe fn shutdown(*mut VulkanRenderer renderer) {
+    while (*renderer).claimedWindowCount != 0 {
+        let index = (*renderer).claimedWindowCount as usize - 1;
+        retire(renderer, *(*renderer).claimedWindows.add(index));
+    }
+    free_data((*renderer).claimedWindows.cast());
+    (*renderer).claimedWindows = null_mut();
+    (*renderer).claimedWindowCapacity = 0;
+}
+
+pub(super) unsafe extern "C" fn wait(*mut SDL_GPURenderer driver, *mut SDL_Window window) -> bool {
+    let data = owned(driver.cast(), window);
+    if data.is_null() {
+        return error(c"Cannot wait on a window not claimed by this device".as_ptr());
+    }
+    let fence = &mut (*data).inFlightFences[(*data).frameCounter as usize];
+    fence.is_null() || VULKAN_WaitForFences(driver, true, fence, 1)
+}

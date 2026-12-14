@@ -6974,15 +6974,7 @@ unsafe extern "C" fn VULKAN_DestroyDevice(*mut SDL_GPUDevice device) {
         VulkanMemorySubAllocator,
     >();
     VULKAN_Wait((*device).driverData);
-    let mut i: i32 = (*renderer).claimedWindowCount.wrapping_sub(1u32) as i32;
-    while i >= 0i32 {
-        VULKAN_ReleaseWindow(
-            (*device).driverData,
-            (**(*renderer).claimedWindows.offset(i as isize)).window,
-        );
-        i = (i as c_int - 1i32) as i32;
-    }
-    SDL_free_REAL((*renderer).claimedWindows as *mut c_void);
+    windows::shutdown(renderer);
     VULKAN_Wait((*device).driverData);
     SDL_free_REAL((*renderer).submittedCommandBuffers as *mut c_void);
     let mut i_0: u32 = 0u32;
@@ -13743,221 +13735,13 @@ unsafe extern "C" fn VULKAN_ReleaseFence(
         VULKAN_INTERNAL_ReturnFenceToPool(driverData as *mut VulkanRenderer, handle);
     }
 }
-unsafe extern "C" fn VULKAN_INTERNAL_FetchWindowData(
-    *mut SDL_Window window,
-) -> *mut WindowData {
-    let properties: SDL_PropertiesID = SDL_GetWindowProperties_REAL(window);
-    return SDL_GetPointerProperty_REAL(properties, WINDOW_PROPERTY_DATA.as_ptr(), NULL)
-        as *mut WindowData;
-}
-unsafe extern "C" fn VULKAN_INTERNAL_OnWindowResize(
-    *mut c_void userdata,
-    *mut SDL_Event e,
-) -> bool {
-    let w: *mut SDL_Window = userdata as *mut SDL_Window;
-    let mut data: *mut WindowData = core::ptr::null_mut::<WindowData>();
-    if (*e).r#type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED as c_int as u32
-        && (*e).window.windowID == SDL_GetWindowID_REAL(w)
-    {
-        data = VULKAN_INTERNAL_FetchWindowData(w);
-        (*data).needsSwapchainRecreate = true;
-        (*data).swapchainCreateWidth = (*e).window.data1 as u32;
-        (*data).swapchainCreateHeight = (*e).window.data2 as u32;
-    }
-    return true;
-}
-unsafe extern "C" fn VULKAN_ClaimWindow(
-    *mut SDL_GPURenderer driverData,
-    mut *mut SDL_Window window,
-) -> bool {
-    let mut renderer: *mut VulkanRenderer = driverData as *mut VulkanRenderer;
-    let mut windowData: *mut WindowData = VULKAN_INTERNAL_FetchWindowData(window);
-    if windowData.is_null() {
-        windowData = SDL_calloc_REAL(1usize, core::mem::size_of::<WindowData>() as usize)
-            as *mut WindowData;
-        if windowData.is_null() {
-            return false;
-        }
-        (*windowData).window = window;
-        (*windowData).renderer = renderer;
-        (*windowData).refcount = 1i32;
-        (*windowData).presentMode = SDL_GPU_PRESENTMODE_VSYNC;
-        (*windowData).swapchainComposition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
-        let mut w: c_int = 0;
-        let mut h: c_int = 0;
-        SDL_SyncWindow_REAL(window);
-        SDL_GetWindowSizeInPixels_REAL(window, &raw mut w, &raw mut h);
-        (*windowData).swapchainCreateWidth = w as u32;
-        (*windowData).swapchainCreateHeight = h as u32;
-        let videoDevice: *mut SDL_VideoDevice = SDL_GetVideoDevice();
-        if videoDevice.is_null() {
-            SDL_free_REAL(windowData as *mut c_void);
-            return SDL_SetError_REAL(c"No video device found".as_ptr());
-        }
-        if is_none((*videoDevice).Vulkan_CreateSurface) {
-            SDL_free_REAL(windowData as *mut c_void);
-            return SDL_SetError_REAL(
-                c"Video device does not implement Vulkan_CreateSurface".as_ptr(),
-            );
-        }
-        if !(*videoDevice)
-            .Vulkan_CreateSurface
-            .unwrap_or_else(|| abort_process())(
-            videoDevice,
-            (*windowData).window,
-            (*renderer).instance,
-            core::ptr::null::<VkAllocationCallbacks>(),
-            &raw mut (*windowData).surface,
-        )
-        {
-            SDL_free_REAL(windowData as *mut c_void);
-            return false;
-        }
-        let createSwapchainResult: u32 = VULKAN_INTERNAL_CreateSwapchain(
-            renderer,
-            windowData,
-        );
-        if createSwapchainResult == 1 || createSwapchainResult == VULKAN_INTERNAL_TRY_AGAIN as u32 {
-            // Keep the claim even if a minimized window has no drawable size.
-            (*windowData).needsSwapchainRecreate = createSwapchainResult != 1;
-            SDL_SetPointerProperty_REAL(
-                SDL_GetWindowProperties_REAL(window),
-                WINDOW_PROPERTY_DATA.as_ptr(),
-                windowData as *mut c_void,
-            );
-            SDL_LockMutex_REAL((*renderer).windowLock);
-            if (*renderer).claimedWindowCount >= (*renderer).claimedWindowCapacity {
-                (*renderer).claimedWindowCapacity = (*renderer)
-                    .claimedWindowCapacity
-                    .wrapping_mul(2u32);
-                (*renderer).claimedWindows = SDL_realloc_REAL(
-                    (*renderer).claimedWindows as *mut c_void,
-                    ((*renderer).claimedWindowCapacity as usize)
-                        .wrapping_mul(core::mem::size_of::<*mut WindowData>() as usize),
-                ) as *mut *mut WindowData;
-            }
-            let ref mut fresh50 = *(*renderer)
-                .claimedWindows
-                .offset((*renderer).claimedWindowCount as isize);
-            *fresh50 = windowData;
-            (*renderer).claimedWindowCount = (*renderer)
-                .claimedWindowCount
-                .wrapping_add(1u32);
-            SDL_UnlockMutex_REAL((*renderer).windowLock);
-            SDL_AddWindowEventWatch(
-                SDL_WINDOW_EVENT_WATCH_NORMAL,
-                some(
-                    VULKAN_INTERNAL_OnWindowResize
-                        as unsafe extern "C" fn(*mut c_void, *mut SDL_Event) -> bool,
-                ),
-                window as *mut c_void,
-            );
-            return true;
-        } else {
-            surface::destroy(renderer, windowData);
-            SDL_free_REAL(windowData as *mut c_void);
-            return false;
-        }
-    } else if (*windowData).renderer == renderer {
-        (*windowData).refcount += 1;
-        return true;
-    } else {
-        if (*renderer).debugMode {
-            SDL_LogError_REAL(
-                SDL_LOG_CATEGORY_GPU as c_int,
-                c"%s".as_ptr(),
-                c"Window already claimed".as_ptr(),
-            );
-        }
-        SDL_SetError_REAL(c"%s".as_ptr(), c"Window already claimed".as_ptr());
-        return 0i32 != 0;
-    };
-}
-unsafe extern "C" fn VULKAN_ReleaseWindow(
-    *mut SDL_GPURenderer driverData,
-    *mut SDL_Window window,
-) {
-    let mut renderer: *mut VulkanRenderer = driverData as *mut VulkanRenderer;
-    let mut windowData: *mut WindowData = VULKAN_INTERNAL_FetchWindowData(window);
-    let mut i: u32 = 0;
-    if windowData.is_null() {
-        return;
-    }
-    if (*windowData).renderer != renderer {
-        SDL_SetError_REAL(c"Window not claimed by this device".as_ptr());
-        return;
-    }
-    if (*windowData).refcount > 1i32 {
-        (*windowData).refcount -= 1;
-        return;
-    }
-    surface::release(renderer, windowData);
-    SDL_LockMutex_REAL((*renderer).windowLock);
-    i = 0u32;
-    while i < (*renderer).claimedWindowCount {
-        if (**(*renderer).claimedWindows.offset(i as isize)).window == window {
-            let ref mut fresh49 = *(*renderer).claimedWindows.offset(i as isize);
-            *fresh49 = *(*renderer)
-                .claimedWindows
-                .offset((*renderer).claimedWindowCount.wrapping_sub(1u32) as isize);
-            (*renderer).claimedWindowCount = (*renderer)
-                .claimedWindowCount
-                .wrapping_sub(1u32);
-            break;
-        } else {
-            i = i.wrapping_add(1u32);
-        }
-    }
-    SDL_UnlockMutex_REAL((*renderer).windowLock);
-    SDL_free_REAL(windowData as *mut c_void);
-    SDL_ClearProperty_REAL(
-        SDL_GetWindowProperties_REAL(window),
-        WINDOW_PROPERTY_DATA.as_ptr(),
-    );
-    SDL_RemoveWindowEventWatch(
-        SDL_WINDOW_EVENT_WATCH_NORMAL,
-        some(
-            VULKAN_INTERNAL_OnWindowResize
-                as unsafe extern "C" fn(*mut c_void, *mut SDL_Event) -> bool,
-        ),
-        window as *mut c_void,
-    );
-}
 #[path = "SDL_gpu_surface.rs"]
 mod surface;
-unsafe extern "C" fn VULKAN_WaitForSwapchain(
-    *mut SDL_GPURenderer driverData,
-    *mut SDL_Window window,
-) -> bool {
-    let renderer: *mut VulkanRenderer = driverData as *mut VulkanRenderer;
-    let mut windowData: *mut WindowData = VULKAN_INTERNAL_FetchWindowData(window);
-    if windowData.is_null() {
-        if (*renderer).debugMode {
-            SDL_LogError_REAL(
-                SDL_LOG_CATEGORY_GPU as c_int,
-                c"%s".as_ptr(),
-                c"Cannot wait for a swapchain from an unclaimed window!".as_ptr(),
-            );
-        }
-        SDL_SetError_REAL(
-            c"%s".as_ptr(),
-            c"Cannot wait for a swapchain from an unclaimed window!".as_ptr(),
-        );
-        return 0i32 != 0;
-    }
-    if !(*windowData).inFlightFences[(*windowData).frameCounter as usize].is_null() {
-        if !VULKAN_WaitForFences(
-            driverData,
-            true,
-            (&raw mut (*windowData).inFlightFences as *mut *mut SDL_GPUFence)
-                .offset((*windowData).frameCounter as isize) as *mut *mut SDL_GPUFence,
-            1u32,
-        ) {
-            return false;
-        }
-    }
-    return true;
-}
+#[path = "SDL_gpu_window.rs"]
+mod windows;
+use windows::claim as VULKAN_ClaimWindow;
+use windows::release as VULKAN_ReleaseWindow;
+use windows::wait as VULKAN_WaitForSwapchain;
 unsafe extern "C" fn VULKAN_INTERNAL_AcquireSwapchainTexture(
     bool block,
     *mut SDL_GPUCommandBuffer commandBuffer,
@@ -13983,7 +13767,7 @@ unsafe extern "C" fn VULKAN_INTERNAL_AcquireSwapchainTexture(
     if !swapchainTextureHeight.is_null() {
         *swapchainTextureHeight = 0u32;
     }
-    windowData = VULKAN_INTERNAL_FetchWindowData(window);
+    windowData = windows::owned(renderer, window);
     if windowData.is_null() {
         if (*renderer).debugMode {
             SDL_LogError_REAL(
@@ -14215,7 +13999,7 @@ unsafe extern "C" fn VULKAN_GetSwapchainTextureFormat(
     *mut SDL_Window window,
 ) -> SDL_GPUTextureFormat {
     let renderer: *mut VulkanRenderer = driverData as *mut VulkanRenderer;
-    let windowData: *mut WindowData = VULKAN_INTERNAL_FetchWindowData(window);
+    let windowData: *mut WindowData = windows::owned(renderer, window);
     if windowData.is_null() {
         if (*renderer).debugMode {
             SDL_LogError_REAL(
@@ -14242,7 +14026,7 @@ unsafe extern "C" fn VULKAN_SetSwapchainParameters(
     mut SDL_GPUPresentMode presentMode,
 ) -> bool {
     let renderer: *mut VulkanRenderer = driverData as *mut VulkanRenderer;
-    let mut windowData: *mut WindowData = VULKAN_INTERNAL_FetchWindowData(window);
+    let mut windowData: *mut WindowData = windows::owned(renderer, window);
     if windowData.is_null() {
         if (*renderer).debugMode {
             SDL_LogError_REAL(
@@ -21711,12 +21495,9 @@ unsafe extern "C" fn VULKAN_CreateDevice(
         >;
     (*result).driverData = renderer as *mut SDL_GPURenderer;
     (*result).shader_formats = SDL_GPU_SHADERFORMAT_SPIRV as SDL_GPUShaderFormat;
-    (*renderer).claimedWindowCapacity = 1u32;
-    (*renderer).claimedWindowCount = 0u32;
-    (*renderer).claimedWindows = SDL_malloc_REAL(
-        ((*renderer).claimedWindowCapacity as usize)
-            .wrapping_mul(core::mem::size_of::<*mut WindowData>() as usize),
-    ) as *mut *mut WindowData;
+    (*renderer).claimedWindowCapacity = 0;
+    (*renderer).claimedWindowCount = 0;
+    (*renderer).claimedWindows = core::ptr::null_mut();
     (*renderer).allocatorLock = SDL_CreateMutex_REAL();
     (*renderer).disposeLock = SDL_CreateMutex_REAL();
     (*renderer).submitLock = SDL_CreateMutex_REAL();

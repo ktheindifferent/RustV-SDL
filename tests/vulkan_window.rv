@@ -1,0 +1,139 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Use SDL's dummy video driver for real windows, resize events and properties.
+//! Replace just the Vulkan handles and the two fallible publication operations.
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+static FAIL_TABLE: AtomicUsize = AtomicUsize::new(0);
+static FAIL_PROPERTY: AtomicUsize = AtomicUsize::new(0);
+static CREATED: AtomicUsize = AtomicUsize::new(0);
+static DESTROYED: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" {
+    fn SDL_Init_REAL(u32 flags) -> bool;
+    fn SDL_Quit_REAL();
+    fn SDL_CreateWindow_REAL(*const c_char name, c_int w, c_int h, SDL_WindowFlags flags) -> *mut SDL_Window;
+    fn SDL_DestroyWindow_REAL(*mut SDL_Window window);
+    fn SDL_SetWindowSize_REAL(*mut SDL_Window window, c_int w, c_int h) -> bool;
+    fn SDL_PumpEvents_REAL();
+    fn __real_SDL_realloc_REAL(*mut c_void pointer, usize bytes) -> *mut c_void;
+    fn __real_SDL_SetPointerProperty_REAL(SDL_PropertiesID id, *const c_char key, *mut c_void data) -> bool;
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_realloc_REAL(*mut c_void pointer, usize bytes) -> *mut c_void {
+    if !pointer.is_null() && FAIL_TABLE.compare_exchange(pointer.addr(), 0, SeqCst, SeqCst).is_ok() {
+        return null_mut();
+    }
+    __real_SDL_realloc_REAL(pointer, bytes)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_SetPointerProperty_REAL(
+    SDL_PropertiesID id, *const c_char key, *mut c_void data,
+) -> bool {
+    if id != 0 && !key.is_null()
+        && std::ffi::CStr::from_ptr(key) == std::ffi::CStr::from_ptr(WINDOW_PROPERTY_DATA.as_ptr())
+        && FAIL_PROPERTY.compare_exchange(id as usize, 0, SeqCst, SeqCst).is_ok()
+    {
+        return false;
+    }
+    __real_SDL_SetPointerProperty_REAL(id, key, data)
+}
+
+unsafe extern "C" fn create(
+    *mut SDL_VideoDevice _video, *mut SDL_Window _window, VkInstance _instance,
+    *const VkAllocationCallbacks _allocator, *mut VkSurfaceKHR handle,
+) -> bool {
+    *handle = without_provenance_mut(CREATED.fetch_add(1, SeqCst) + 1);
+    true
+}
+
+unsafe extern "C" fn destroy(
+    VkInstance _instance, VkSurfaceKHR handle, *const VkAllocationCallbacks _allocator,
+) {
+    let bit = 1 << (handle.addr() - 1);
+    assert_eq!(DESTROYED.fetch_or(bit, SeqCst) & bit, 0);
+}
+
+unsafe extern "C" fn idle(VkDevice _device) -> VkResult {
+    VK_SUCCESS
+}
+
+pub(super) unsafe fn run(&mut VulkanRenderer renderer) {
+    assert!(SDL_Init_REAL(0x20));
+    let video = SDL_GetVideoDevice();
+    assert!(!video.is_null());
+    let previous = (*video).Vulkan_CreateSurface;
+    (*video).Vulkan_CreateSurface = Some(create);
+    renderer.vkDestroySurfaceKHR = Some(destroy);
+    renderer.vkDeviceWaitIdle = Some(idle);
+    renderer.windowLock = SDL_CreateMutex_REAL();
+    renderer.submitLock = SDL_CreateMutex_REAL();
+    renderer.disposeLock = SDL_CreateMutex_REAL();
+    let first = SDL_CreateWindow_REAL(c"first".as_ptr(), 320, 200, 8);
+    let second = SDL_CreateWindow_REAL(c"second".as_ptr(), 320, 200, 8);
+    assert!(!first.is_null() && !second.is_null());
+    // A minimized surface defers image setup while holding a valid claim.
+    *SCRIPT.lock().unwrap() = Some(Scenario { minimized: true, ..Scenario::default() });
+    let owner = core::ptr::from_mut(renderer);
+    let driver = owner.cast::<SDL_GPURenderer>();
+    let mut other: VulkanRenderer = core::mem::zeroed();
+    let wrong = core::ptr::from_mut(&mut other).cast::<SDL_GPURenderer>();
+    assert!(windows::claim(driver, first));
+    let original = windows::owned(owner, first);
+    assert!(!original.is_null() && (*original).needsSwapchainRecreate);
+    assert!(windows::claim(driver, first));
+    assert!(!windows::claim(wrong, first));
+    assert!(!windows::wait(wrong, first));
+    windows::release(wrong, first);
+    assert_eq!((*original).refcount, 2);
+    windows::release(driver, first);
+    assert_eq!((*original).refcount, 1);
+
+    let table = renderer.claimedWindows;
+    FAIL_TABLE.store(table.addr(), SeqCst);
+    assert!(!windows::claim(driver, second));
+    assert_eq!(FAIL_TABLE.load(SeqCst), 0);
+    assert_eq!(renderer.claimedWindows, table);
+    assert_eq!(renderer.claimedWindowCapacity, 1);
+    assert_eq!(renderer.claimedWindowCount, 1);
+    assert_eq!(*table, original);
+    assert!(windows::owned(owner, second).is_null());
+    assert_eq!(DESTROYED.load(SeqCst), 0b10);
+
+    FAIL_PROPERTY.store(SDL_GetWindowProperties_REAL(second) as usize, SeqCst);
+    assert!(!windows::claim(driver, second));
+    assert_eq!(FAIL_PROPERTY.load(SeqCst), 0);
+    assert_eq!(renderer.claimedWindowCount, 1);
+    assert!(windows::owned(owner, second).is_null());
+    assert_eq!(DESTROYED.load(SeqCst), 0b110);
+    assert!(SDL_SetWindowSize_REAL(first, 512, 288));
+    SDL_PumpEvents_REAL();
+    assert_eq!(((*original).swapchainCreateWidth, (*original).swapchainCreateHeight), (512, 288));
+
+    assert!(windows::claim(driver, second));
+    assert!(windows::claim(driver, second));
+    assert_eq!(renderer.claimedWindowCount, 2);
+    windows::release(driver, first);
+    assert_eq!(renderer.claimedWindowCount, 1);
+    assert_eq!(*renderer.claimedWindows, windows::owned(owner, second));
+    assert!(windows::owned(owner, first).is_null());
+    windows::shutdown(owner);
+    assert_eq!(renderer.claimedWindowCount, 0);
+    assert!(renderer.claimedWindows.is_null() && windows::owned(owner, second).is_null());
+    assert_eq!(CREATED.load(SeqCst), 4);
+    assert_eq!(DESTROYED.load(SeqCst), 0b1111);
+    assert!(SDL_SetWindowSize_REAL(second, 640, 360));
+    SDL_PumpEvents_REAL();
+    (*video).Vulkan_CreateSurface = previous;
+    *SCRIPT.lock().unwrap() = None;
+    SDL_DestroyWindow_REAL(first);
+    SDL_DestroyWindow_REAL(second);
+    SDL_DestroyMutex_REAL(renderer.windowLock);
+    SDL_DestroyMutex_REAL(renderer.submitLock);
+    SDL_DestroyMutex_REAL(renderer.disposeLock);
+    SDL_Quit_REAL();
+    println!("Vulkan window growth, property rollback, resize, ownership and final release passed");
+}

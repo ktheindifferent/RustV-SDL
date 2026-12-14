@@ -130,11 +130,44 @@ static void present(SDL_GPUDevice *device, SDL_Window *window, bool resize)
     printf("Presented %d frames on %s\n", presented, SDL_GetCurrentVideoDriver());
 }
 
+/* Exercise two live claims, resize the same window twice and destroy
+   the device with two references to the surviving window. */
+static SDL_GPUDevice *windows(SDL_GPUDevice *device, SDL_Window *window)
+{
+    SDL_Window *other = SDL_CreateWindow("RustV-SDL second window", 320, 200, 0);
+    CHECK(other);
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK(SDL_ClaimWindowForGPUDevice(device, other));
+    CHECK(SDL_ClaimWindowForGPUDevice(device, other));
+    CHECK(SDL_WindowSupportsGPUPresentMode(device, window, SDL_GPU_PRESENTMODE_VSYNC));
+    CHECK(SDL_WindowSupportsGPUSwapchainComposition(device, other, SDL_GPU_SWAPCHAINCOMPOSITION_SDR));
+    present(device, window, true);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    /* A kiosk compositor may withhold callbacks from covered windows.
+       Show the intended presentation target explicitly on each switch. */
+    CHECK(SDL_HideWindow(window));
+    /* Removing the first entry moves the last one. It must remain usable. */
+    SDL_ReleaseWindowFromGPUDevice(device, other);
+    CHECK(SDL_WaitForGPUSwapchain(device, other));
+    present(device, other, true);
+    CHECK(SDL_ClaimWindowForGPUDevice(device, other));
+    SDL_DestroyGPUDevice(device);
+
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    CHECK(device);
+    present(device, other, false);
+    SDL_DestroyWindow(other);
+    CHECK(SDL_ShowWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    return device;
+}
+
 int main(int argc, char **argv)
 {
     bool headless = argc == 2 && SDL_strcmp(argv[1], "--headless") == 0;
     bool recreate = argc == 2 && SDL_strcmp(argv[1], "--recreate") == 0;
-    CHECK(argc == 1 || headless || recreate);
+    bool multiple = argc == 2 && SDL_strcmp(argv[1], "--multi-window") == 0;
+    CHECK(argc == 1 || headless || recreate || multiple);
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
     CHECK(device);
@@ -142,6 +175,9 @@ int main(int argc, char **argv)
     if (!headless) {
         SDL_Window *window = SDL_CreateWindow("RustV-SDL GPU test", 384, 216, SDL_WINDOW_RESIZABLE);
         CHECK(window);
+        if (multiple) {
+            device = windows(device, window);
+        }
         present(device, window, recreate);
         if (recreate) {
             present(device, window, false);

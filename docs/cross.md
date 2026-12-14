@@ -254,6 +254,7 @@ alongside the shared library for the checks above.
 ## Checking Vulkan window lifetime
 
 Linux, Windows and Android share the RustV code for
+[window ownership](../port/adapter/SDL_gpu_window.rv),
 [surface replacement](../port/adapter/SDL_gpu_surface.rv),
 [swapchain negotiation](../port/adapter/SDL_gpu_swapchain.rv) and
 [image ownership](../port/adapter/SDL_gpu_images.rv).
@@ -292,6 +293,17 @@ inline and heap storage, changed image counts and repeat cleanup. The
 changes at all seven driver calls, check timeouts for polling and waiting,
 and verify exactly which swapchains are retired. These tests need no display
 or GPU.
+
+The [ownership tests](../tests/vulkan_window.rv) use SDL's dummy video driver
+and two real SDL windows. Injected allocation and property failures leave the
+first claim usable. The tests check resize callbacks, claims on the wrong
+device, repeated claims and final cleanup during device destruction.
+
+Use `--multi-window` for a live two-window run. This checks table growth,
+window switching, release out of order, several claims on the same window
+and reuse after replacing the device. It explicitly shows the next window
+because kiosk compositors can withhold presentation callbacks from covered
+surfaces.
 
 Run the [GPU probe](../tests/gpu.c) with `--recreate` on a window system
 that permits a 512 by 288 drawable. It alternates between polling
