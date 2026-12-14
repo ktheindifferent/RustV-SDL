@@ -254,14 +254,26 @@ alongside the shared library for the checks above.
 ## Checking Vulkan window lifetime
 
 Linux, Windows and Android share the RustV code for
-[surface replacement](../port/adapter/SDL_gpu_surface.rv) and
-[swapchain images](../port/adapter/SDL_gpu_images.rv).
+[surface replacement](../port/adapter/SDL_gpu_surface.rv),
+[swapchain negotiation](../port/adapter/SDL_gpu_swapchain.rv) and
+[image ownership](../port/adapter/SDL_gpu_images.rv).
+The driver checks the window's format, color space, present mode, alpha
+support and legal image count before creating a swapchain. A surface with
+a two-image limit cannot use SDL's three-image mailbox mode. Check
+`SDL_WindowSupportsGPUPresentMode` and keep FIFO as a fallback.
 When the window loses its surface, the driver waits for pending work,
 releases fences, destroys the old swapchain, then retires its surface.
 If the window is minimized or Android is between native windows, the app
 can receive a successful acquisition with a null texture. Submit the
 command buffer, keep pumping events and try the next frame. On a hard
 failure, the SDL error describes the operation that failed.
+
+`SDL_AcquireGPUSwapchainTexture` polls for an image. The waiting variant
+gives Vulkan up to one second per image request, so the window thread can
+pump events even when presentation stalls. Waiting for an earlier GPU
+submission is separate. If the surface changes during enumeration or
+acquisition, the next call refreshes the swapchain. See the
+[Vulkan acquisition rules](https://docs.vulkan.org/refpages/latest/refpages/source/vkAcquireNextImageKHR.html).
 
 Run the ordering checks on the host with the RustV 0.0.2 compiler. The
 optional Linux archive also runs the image tests against the driver
@@ -275,11 +287,15 @@ python3 tests/vulkan_surface.py --library build/linux/libSDL3.a
 The host tests simulate surface loss, a failed wait, a failed replacement
 and a deferred redraw. The image tests inject errors into every allocation,
 image query, view and semaphore creation in two swapchains. They cover
-inline and heap storage, changed image counts and repeat cleanup, without
-opening a display.
+inline and heap storage, changed image counts and repeat cleanup. The
+[negotiation tests](../tests/vulkan_swapchain.rv) inject errors and surface
+changes at all seven driver calls, check timeouts for polling and waiting,
+and verify exactly which swapchains are retired. These tests need no display
+or GPU.
 
 Run the [GPU probe](../tests/gpu.c) with `--recreate` on a window system
-that permits a 512 by 288 drawable. It requests a resize mid-frame sequence,
+that permits a 512 by 288 drawable. It alternates between polling
+and waiting, requests a resize mid-frame sequence,
 checks the new swapchain extent, releases the window, claims it again and
 presents a second set of frames. The ordinary run requires no resize.
 

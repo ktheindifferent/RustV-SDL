@@ -106,7 +106,11 @@ static void present(SDL_GPUDevice *device, SDL_Window *window, bool resize)
         CHECK(commands);
         SDL_GPUTexture *frame = NULL;
         Uint32 width = 0, height = 0;
-        CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &frame, &width, &height));
+        if (resize && n % 2 == 0) {
+            CHECK(SDL_AcquireGPUSwapchainTexture(commands, window, &frame, &width, &height));
+        } else {
+            CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &frame, &width, &height));
+        }
         if (frame) {
             CHECK(width && height);
             if (changed && width == 512 && height == 288) {

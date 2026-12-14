@@ -1,0 +1,261 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Synthetic presentation surface for the production Linux driver. Track
+//! retirement separately from image destruction. Never load a Vulkan ICD.
+use super::*;
+
+#[derive(Default)]
+struct Scenario {
+    usize step,
+    usize fail,
+    VkResult status,
+    bool minimized,
+    bool fallback,
+    bool variable_size,
+    bool denied,
+    bool missing_usage,
+    bool wait,
+    bool transparent,
+    bool malformed,
+    bool empty,
+    u32 limit,
+    u32 mode,
+    u32 composition,
+    u32 acquisition,
+    VkResult acquire_status,
+    list<usize> destroyed,
+}
+
+impl Scenario {
+    fn step(&mut self) -> VkResult {
+        self.step += 1;
+        if self.step == self.fail { self.status } else { VK_SUCCESS }
+    }
+}
+
+static SCRIPT: Mutex<option<Scenario>> = Mutex::new(None);
+
+unsafe extern "C" fn supported(
+    VkPhysicalDevice _physical, u32 _family, VkSurfaceKHR _surface, *mut VkBool32 out,
+) -> VkResult {
+    let mut guard = SCRIPT.lock().unwrap();
+    let script = guard.as_mut().unwrap();
+    *out = u32::from(!script.denied);
+    script.step()
+}
+
+unsafe extern "C" fn capabilities(
+    VkPhysicalDevice _physical, VkSurfaceKHR _surface, *mut VkSurfaceCapabilitiesKHR out,
+) -> VkResult {
+    let mut guard = SCRIPT.lock().unwrap();
+    let script = guard.as_mut().unwrap();
+    let limits = &mut *out;
+    limits.currentExtent = if script.variable_size {
+        VkExtent2D { width: u32::MAX, height: u32::MAX }
+    } else {
+        VkExtent2D { width: if script.minimized { 0 } else { 800 }, height: 450 }
+    };
+    limits.minImageExtent = VkExtent2D { width: 128, height: 128 };
+    limits.maxImageExtent = VkExtent2D { width: 2048, height: 1024 };
+    limits.minImageCount = 2;
+    limits.maxImageCount = script.limit;
+    limits.currentTransform = 1;
+    limits.supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+        | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    limits.supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if script.missing_usage {
+        limits.supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    }
+    script.step()
+}
+
+unsafe extern "C" fn formats(
+    VkPhysicalDevice _physical, VkSurfaceKHR _surface, *mut u32 count, *mut VkSurfaceFormatKHR out,
+) -> VkResult {
+    let mut guard = SCRIPT.lock().unwrap();
+    let script = guard.as_mut().unwrap();
+    let status = script.step();
+    if status != VK_SUCCESS {
+        *count = u32::MAX;
+        return status;
+    }
+    if out.is_null() {
+        *count = if script.empty { 0 } else { 20 };
+    } else {
+        assert_eq!(*count, 20);
+        *out = VkSurfaceFormatKHR {
+            format: if script.fallback { VK_FORMAT_R8G8B8A8_UNORM } else { VK_FORMAT_B8G8R8A8_UNORM },
+            colorSpace: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+        };
+        *count = if script.malformed { 21 } else { 1 };
+    }
+    status
+}
+
+unsafe extern "C" fn modes(
+    VkPhysicalDevice _physical, VkSurfaceKHR _surface, *mut u32 count, *mut VkPresentModeKHR out,
+) -> VkResult {
+    let mut guard = SCRIPT.lock().unwrap();
+    let status = guard.as_mut().unwrap().step();
+    if status != VK_SUCCESS {
+        *count = u32::MAX;
+    } else if out.is_null() {
+        *count = 17;
+    } else {
+        assert_eq!(*count, 17);
+        *out = VK_PRESENT_MODE_FIFO_KHR;
+        *out.add(1) = VK_PRESENT_MODE_MAILBOX_KHR;
+        *count = 2;
+    }
+    status
+}
+
+unsafe extern "C" fn create_chain(
+    VkDevice _device, *const VkSwapchainCreateInfoKHR info,
+    *const VkAllocationCallbacks _allocator, *mut VkSwapchainKHR out,
+) -> VkResult {
+    let mut guard = SCRIPT.lock().unwrap();
+    let script = guard.as_mut().unwrap();
+    let status = script.step();
+    assert_eq!((*info).oldSwapchain.addr(), 1);
+    assert_eq!((*info).surface.addr(), 2);
+    assert_eq!((*info).imageUsage,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    let size = (*info).imageExtent;
+    let expected = if script.variable_size { (128, 1024) } else { (800, 450) };
+    assert_eq!((size.width, size.height), expected);
+    let expected = if script.mode == SDL_GPU_PRESENTMODE_MAILBOX { 3 } else { 2 };
+    assert_eq!((*info).minImageCount, expected);
+    let alpha = if script.transparent {
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+    } else { VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR };
+    assert_eq!((*info).compositeAlpha, alpha);
+    *out = without_provenance_mut(if status == VK_SUCCESS { 3 } else { usize::MAX });
+    status
+}
+
+unsafe extern "C" fn destroy_chain(
+    VkDevice _device, VkSwapchainKHR chain, *const VkAllocationCallbacks _allocator,
+) {
+    SCRIPT.lock().unwrap().as_mut().unwrap().destroyed.push(chain.addr());
+}
+
+unsafe extern "C" fn acquire(
+    VkDevice _device, VkSwapchainKHR chain, int timeout, VkSemaphore semaphore,
+    VkFence _fence, *mut u32 index,
+) -> VkResult {
+    let mut guard = SCRIPT.lock().unwrap();
+    let script = guard.as_mut().unwrap();
+    assert_eq!(chain.addr(), 3);
+    assert_eq!(timeout, if script.wait { 1_000_000_000 } else { 0 });
+    assert!(!semaphore.is_null());
+    *index = script.acquisition;
+    script.acquire_status
+}
+
+unsafe fn exercise(
+    &mut VulkanRenderer renderer, Scenario script, usize allocation_fault, u32 expected,
+) {
+    let mut window: SDL_Window = core::mem::zeroed();
+    if script.transparent { window.flags = 0x40000000; }
+    let mut data: WindowData = core::mem::zeroed();
+    data.window = &mut window;
+    data.swapchain = without_provenance_mut(1);
+    data.surface = without_provenance_mut(2);
+    data.swapchainCreateWidth = 10;
+    data.swapchainCreateHeight = 4096;
+    data.swapchainComposition = script.composition;
+    data.presentMode = script.mode;
+    let lost = script.status == VK_ERROR_SURFACE_LOST_KHR;
+    let fallback = script.fallback;
+    *SCRIPT.lock().unwrap() = Some(script);
+    *STATE.lock().unwrap() = Some(Probe {
+        capacity: 3, count: 3, fail: allocation_fault, ..Probe::default()
+    });
+    assert_eq!(swapchain::create(renderer, &mut data), expected);
+    assert_eq!(data.needsSurfaceRecreate, lost);
+    assert_eq!(data.needsSwapchainRecreate, expected != 1);
+    if expected == 1 {
+        assert_eq!(data.swapchain.addr(), 3);
+        assert_eq!(data.usingFallbackFormat, fallback);
+        for (status, index, wait) in [
+            (VK_SUCCESS, 2, false), (VK_SUCCESS, 1, true), (VK_SUBOPTIMAL_KHR, 0, true),
+            (VK_NOT_READY, 8, false), (2, 8, true), (VK_ERROR_OUT_OF_DATE_KHR, 9, false),
+            (VK_ERROR_SURFACE_LOST_KHR, 9, true), (-4, 0, false), (VK_SUCCESS, 3, true),
+        ] {
+            {
+                let mut guard = SCRIPT.lock().unwrap();
+                let current = guard.as_mut().unwrap();
+                current.wait = wait;
+                current.acquisition = index;
+                current.acquire_status = status;
+            }
+            data.needsSwapchainRecreate = false;
+            data.needsSurfaceRecreate = false;
+            let value = swapchain::acquire(renderer, &mut data, wait);
+            if index == 3 || status == -4 {
+                assert!(value.is_err());
+            } else if status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR {
+                assert_eq!(value, Ok(Some(index)));
+            } else {
+                assert_eq!(value, Ok(None));
+            }
+            assert_eq!(data.needsSurfaceRecreate, status == VK_ERROR_SURFACE_LOST_KHR);
+            assert_eq!(data.needsSwapchainRecreate,
+                index == 3 || matches!(status, VK_ERROR_OUT_OF_DATE_KHR | VK_ERROR_SURFACE_LOST_KHR));
+        }
+    }
+    VULKAN_INTERNAL_DestroySwapchain(renderer, &mut data);
+    VULKAN_INTERNAL_DestroySwapchain(renderer, &mut data);
+    let result = SCRIPT.lock().unwrap().take().unwrap();
+    let resources = STATE.lock().unwrap().take().unwrap();
+    assert!(resources.allocations.is_empty());
+    assert!(resources.views.is_empty() && resources.semaphores.is_empty());
+    let created = result.step == 7 && result.fail != 7;
+    if created {
+        assert_eq!(result.destroyed, [1, 3]);
+    } else {
+        assert_eq!(result.destroyed, [1]);
+    }
+}
+
+pub(super) unsafe fn run(&mut VulkanRenderer renderer) {
+    renderer.allowedFramesInFlight = 2;
+    renderer.vkGetPhysicalDeviceSurfaceSupportKHR = Some(supported);
+    renderer.vkGetPhysicalDeviceSurfaceCapabilitiesKHR = Some(capabilities);
+    renderer.vkGetPhysicalDeviceSurfaceFormatsKHR = Some(formats);
+    renderer.vkGetPhysicalDeviceSurfacePresentModesKHR = Some(modes);
+    renderer.vkCreateSwapchainKHR = Some(create_chain);
+    renderer.vkDestroySwapchainKHR = Some(destroy_chain);
+    renderer.vkAcquireNextImageKHR = Some(acquire);
+    for step in 1..=7 {
+        for status in [-3, VK_ERROR_SURFACE_LOST_KHR, VK_ERROR_OUT_OF_DATE_KHR] {
+            let expected = if status == -3 { 0 } else { 2 };
+            exercise(renderer, Scenario { fail: step, status, ..Scenario::default() }, 0, expected);
+        }
+    }
+    for step in [4, 6] {
+        exercise(renderer, Scenario { fail: step, status: VK_INCOMPLETE, ..Scenario::default() }, 0, 2);
+    }
+    for fault in 1..=3 {
+        exercise(renderer, Scenario::default(), fault, 0);
+    }
+    for script in [
+        Scenario { missing_usage: true, ..Scenario::default() },
+        Scenario { denied: true, ..Scenario::default() },
+        Scenario { empty: true, ..Scenario::default() },
+        Scenario { malformed: true, ..Scenario::default() },
+        Scenario { mode: SDL_GPU_PRESENTMODE_MAILBOX, limit: 2, ..Scenario::default() },
+        Scenario { mode: u32::MAX, ..Scenario::default() },
+        Scenario { composition: u32::MAX, ..Scenario::default() },
+    ] {
+        exercise(renderer, script, 0, 0);
+    }
+    exercise(renderer, Scenario { minimized: true, ..Scenario::default() }, 0, 2);
+    exercise(renderer, Scenario { limit: 2, ..Scenario::default() }, 0, 1);
+    exercise(renderer, Scenario {
+        mode: SDL_GPU_PRESENTMODE_MAILBOX, variable_size: true,
+        transparent: true, fallback: true, ..Scenario::default()
+    }, 0, 1);
+    println!("Vulkan negotiation, retired chains, image limits and acquisition passed");
+}

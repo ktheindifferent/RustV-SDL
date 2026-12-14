@@ -1,0 +1,376 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! RustV adaptation of SDL 3.4.14 Vulkan swapchain negotiation. The three
+//! drivers have different native declarations and the same resource rules.
+use super::*;
+use core::ptr::{null, null_mut};
+#[cfg(target_os = "android")]
+use super::{SDL_LogWarn as warn, SDL_SetError as error};
+#[cfg(not(target_os = "android"))]
+use super::{SDL_LogWarn_REAL as warn, SDL_SetError_REAL as error};
+
+const MODES: [VkPresentModeKHR; 3] = [
+    VK_PRESENT_MODE_FIFO_KHR,
+    VK_PRESENT_MODE_IMMEDIATE_KHR,
+    VK_PRESENT_MODE_MAILBOX_KHR,
+];
+
+struct Composition {
+    VkFormat preferred,
+    VkFormat fallback,
+    VkColorSpaceKHR color_space,
+    VkComponentMapping swizzle,
+}
+
+const IDENTITY: VkComponentMapping = VkComponentMapping {
+    r: VK_COMPONENT_SWIZZLE_IDENTITY,
+    g: VK_COMPONENT_SWIZZLE_IDENTITY,
+    b: VK_COMPONENT_SWIZZLE_IDENTITY,
+    a: VK_COMPONENT_SWIZZLE_IDENTITY,
+};
+
+const COMPOSITIONS: [Composition; 4] = [
+    Composition {
+        preferred: VK_FORMAT_B8G8R8A8_UNORM,
+        fallback: VK_FORMAT_R8G8B8A8_UNORM,
+        color_space: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+        swizzle: IDENTITY,
+    },
+    Composition {
+        preferred: VK_FORMAT_B8G8R8A8_SRGB,
+        fallback: VK_FORMAT_R8G8B8A8_SRGB,
+        color_space: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+        swizzle: IDENTITY,
+    },
+    Composition {
+        preferred: VK_FORMAT_R16G16B16A16_SFLOAT,
+        fallback: VK_FORMAT_UNDEFINED,
+        color_space: VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT,
+        swizzle: IDENTITY,
+    },
+    Composition {
+        preferred: VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+        fallback: VK_FORMAT_UNDEFINED,
+        color_space: VK_COLOR_SPACE_HDR10_ST2084_EXT,
+        swizzle: VkComponentMapping {
+            r: VK_COMPONENT_SWIZZLE_R,
+            g: VK_COMPONENT_SWIZZLE_G,
+            b: VK_COMPONENT_SWIZZLE_B,
+            a: VK_COMPONENT_SWIZZLE_A,
+        },
+    },
+];
+
+enum Failure {
+    Retry,
+    Lost,
+    Failed,
+}
+
+unsafe fn failed(*const c_char message) -> Failure {
+    error(c"%s".as_ptr(), message);
+    Failure::Failed
+}
+
+unsafe fn check(
+    *mut VulkanRenderer renderer, VkResult status, *const c_char name,
+) -> result<(), Failure> {
+    match status {
+        VK_SUCCESS => ok(()),
+        VK_ERROR_SURFACE_LOST_KHR => err(Failure::Lost),
+        VK_INCOMPLETE | VK_ERROR_OUT_OF_DATE_KHR => err(Failure::Retry),
+        _ => {
+            swapchain_images::checked(renderer, status, name);
+            err(Failure::Failed)
+        }
+    }
+}
+
+// The second enumeration may return fewer entries, fail after writing only
+// a prefix or signal that the list changed. Never expose an unverified count.
+struct Entries<T> {
+    TemporaryArray<T> storage,
+    usize len,
+}
+
+impl<T> Entries<T> {
+    unsafe fn read(
+        *mut VulkanRenderer renderer, *const c_char name,
+        impl Fn(*mut u32, *mut T) -> VkResult fetch,
+    ) -> result<Self, Failure> {
+        let mut count = 0;
+        check(renderer, fetch(&mut count, null_mut()), name)?;
+        let capacity = count;
+        let mut storage = TemporaryArray::<T>::new(count as usize);
+        if storage.failed() {
+            return err(failed(c"Out of memory".as_ptr()));
+        }
+        if capacity != 0 {
+            check(renderer, fetch(&mut count, storage.as_mut_ptr()), name)?;
+            if count > capacity {
+                return err(failed(c"Invalid Vulkan surface entry count".as_ptr()));
+            }
+        }
+        ok(Self { storage, len: count as usize })
+    }
+
+    fn values(&mut self) -> &[T] {
+        // read() commits only entries initialized by a successful enumeration.
+        unsafe { core::slice::from_raw_parts(self.storage.as_mut_ptr(), self.len) }
+    }
+}
+
+// Rendering and copies can both target an SDL swapchain texture.
+const IMAGE_USAGE: VkImageUsageFlags =
+    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+struct Support {
+    VkSurfaceCapabilitiesKHR caps,
+    Entries<VkSurfaceFormatKHR> formats,
+    Entries<VkPresentModeKHR> modes,
+}
+
+impl Support {
+    unsafe fn query(
+        *mut VulkanRenderer renderer, *mut WindowData data,
+    ) -> result<Self, Failure> {
+        if data.is_null() {
+            return err(failed(c"Claim the window before querying its swapchain".as_ptr()));
+        }
+        let surface = (*data).surface;
+        if surface.is_null() {
+            return err(failed(c"Window has no Vulkan surface".as_ptr()));
+        }
+        let physical = (*renderer).physicalDevice;
+        let mut can_present = 0;
+        let support = (*renderer).vkGetPhysicalDeviceSurfaceSupportKHR.unwrap_or_else(|| abort_process());
+        check(renderer, support(physical, (*renderer).queueFamilyIndex, surface, &mut can_present),
+              c"vkGetPhysicalDeviceSurfaceSupportKHR".as_ptr())?;
+        if can_present == 0 {
+            return err(failed(c"This surface does not support presenting!".as_ptr()));
+        }
+        let mut caps: VkSurfaceCapabilitiesKHR = core::mem::zeroed();
+        let capabilities = (*renderer).vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+            .unwrap_or_else(|| abort_process());
+        check(renderer, capabilities(physical, surface, &mut caps),
+              c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR".as_ptr())?;
+        if caps.supportedUsageFlags & IMAGE_USAGE != IMAGE_USAGE {
+            return err(failed(c"Vulkan surface cannot render and copy to a swapchain".as_ptr()));
+        }
+        let formats = (*renderer).vkGetPhysicalDeviceSurfaceFormatsKHR.unwrap_or_else(|| abort_process());
+        let modes = (*renderer).vkGetPhysicalDeviceSurfacePresentModesKHR.unwrap_or_else(|| abort_process());
+        ok(Self {
+            caps,
+            formats: Entries::read(renderer, c"vkGetPhysicalDeviceSurfaceFormatsKHR".as_ptr(),
+                |count, out| formats(physical, surface, count, out))?,
+            modes: Entries::read(renderer, c"vkGetPhysicalDeviceSurfacePresentModesKHR".as_ptr(),
+                |count, out| modes(physical, surface, count, out))?,
+        })
+    }
+
+    fn format(&mut self, SDL_GPUSwapchainComposition choice) -> option<(VkFormat, bool)> {
+        let spec = COMPOSITIONS.get(choice as usize)?;
+        let values = self.formats.values();
+        for (format, fallback) in [(spec.preferred, false), (spec.fallback, true)] {
+            if format != VK_FORMAT_UNDEFINED && values.iter().any(|v|
+                v.format == format && v.colorSpace == spec.color_space)
+            {
+                return some((format, fallback));
+            }
+        }
+        none()
+    }
+
+    fn mode(&mut self, SDL_GPUPresentMode choice) -> option<VkPresentModeKHR> {
+        let mode = *MODES.get(choice as usize)?;
+        // SDL needs three images for mailbox. Advertise it only when a
+        // swapchain of that size is legal, so the application can choose FIFO.
+        let limit = self.caps.maxImageCount;
+        if mode == VK_PRESENT_MODE_MAILBOX_KHR && limit != 0 && limit < 3 {
+            return none();
+        }
+        self.modes.values().contains(&mode).then_some(mode)
+    }
+}
+
+pub(super) unsafe extern "C" fn supports_composition(
+    *mut SDL_GPURenderer driver, *mut SDL_Window window, SDL_GPUSwapchainComposition choice,
+) -> bool {
+    let data = VULKAN_INTERNAL_FetchWindowData(window);
+    Support::query(driver.cast(), data).is_ok_and(|mut support| support.format(choice).is_some())
+}
+
+pub(super) unsafe extern "C" fn supports_present(
+    *mut SDL_GPURenderer driver, *mut SDL_Window window, SDL_GPUPresentMode choice,
+) -> bool {
+    let data = VULKAN_INTERNAL_FetchWindowData(window);
+    Support::query(driver.cast(), data).is_ok_and(|mut support| support.mode(choice).is_some())
+}
+
+fn alpha(VkCompositeAlphaFlagsKHR supported, bool transparent) -> option<VkCompositeAlphaFlagBitsKHR> {
+    let opaque = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    let inherit = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    let pre = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    let post = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+    let order = if transparent { [pre, post, inherit, opaque] } else { [opaque, inherit, pre, post] };
+    order.into_iter().find(|flag| supported & *flag != 0)
+}
+
+unsafe fn build(
+    *mut VulkanRenderer renderer, *mut WindowData data,
+) -> result<(), Failure> {
+    let mut support = Support::query(renderer, data)?;
+    let caps = support.caps;
+    let extent = caps.currentExtent;
+    if extent.width == 0 || extent.height == 0
+        || caps.maxImageExtent.width == 0 || caps.maxImageExtent.height == 0
+    {
+        return err(Failure::Retry);
+    }
+    if caps.minImageExtent.width > caps.maxImageExtent.width
+        || caps.minImageExtent.height > caps.maxImageExtent.height
+        || (caps.maxImageCount != 0 && caps.maxImageCount < caps.minImageCount)
+    {
+        return err(failed(c"Invalid Vulkan swapchain limits".as_ptr()));
+    }
+    let choice = (*data).swapchainComposition;
+    let Some((format, fallback)) = support.format(choice) else {
+        return err(failed(c"Device does not support requested swapchain composition!".as_ptr()));
+    };
+    let spec = &COMPOSITIONS[choice as usize];
+    let Some(mode) = support.mode((*data).presentMode) else {
+        return err(failed(c"Device does not support requested present_mode!".as_ptr()));
+    };
+    let mut count = (*renderer).allowedFramesInFlight.max(caps.minImageCount);
+    if caps.maxImageCount > 0 {
+        count = count.min(caps.maxImageCount);
+    }
+    if mode == VK_PRESENT_MODE_MAILBOX_KHR {
+        count = count.max(3);
+    }
+    let transparent = (*(*data).window).flags & 0x40000000 as SDL_WindowFlags != 0;
+    let some(composite) = alpha(caps.supportedCompositeAlpha, transparent) else {
+        return err(failed(c"No supported swapchain composite alpha".as_ptr()));
+    };
+    if transparent && composite == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR {
+        warn(SDL_LOG_CATEGORY_GPU as c_int, c"No transparent swapchain composite alpha supported".as_ptr());
+    }
+    let size = VkExtent2D {
+        width: (*data).swapchainCreateWidth.clamp(caps.minImageExtent.width, caps.maxImageExtent.width),
+        height: (*data).swapchainCreateHeight.clamp(caps.minImageExtent.height, caps.maxImageExtent.height),
+    };
+    #[cfg(not(target_os = "android"))]
+    let size = if extent.width != u32::MAX && extent.height != u32::MAX {
+        extent
+    } else { size };
+    if size.width == 0 || size.height == 0 {
+        return err(Failure::Retry);
+    }
+    #[cfg(target_os = "android")]
+    let transform = if caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR != 0 {
+        VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+    } else { caps.currentTransform };
+    #[cfg(not(target_os = "android"))]
+    let transform = caps.currentTransform;
+    let info = VkSwapchainCreateInfoKHR {
+        sType: VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        pNext: null(),
+        flags: 0,
+        surface: (*data).surface,
+        minImageCount: count,
+        imageFormat: format,
+        imageColorSpace: spec.color_space,
+        imageExtent: size,
+        imageArrayLayers: 1,
+        imageUsage: IMAGE_USAGE,
+        imageSharingMode: VK_SHARING_MODE_EXCLUSIVE,
+        queueFamilyIndexCount: 0,
+        pQueueFamilyIndices: null(),
+        preTransform: transform,
+        compositeAlpha: composite,
+        presentMode: mode,
+        clipped: VK_TRUE,
+        oldSwapchain: (*data).swapchain,
+    };
+    let mut next = null_mut();
+    let create = (*renderer).vkCreateSwapchainKHR.unwrap_or_else(|| abort_process());
+    let status = create((*renderer).logicalDevice, &info, null(), &mut next);
+    // Calling vkCreateSwapchainKHR retires the old chain even on failure.
+    // Never store the driver's output until the call has succeeded.
+    (*data).swapchain = null_mut();
+    if !info.oldSwapchain.is_null() {
+        (*renderer).vkDestroySwapchainKHR.unwrap_or_else(|| abort_process())(
+            (*renderer).logicalDevice, info.oldSwapchain, null(),
+        );
+    }
+    check(renderer, status, c"vkCreateSwapchainKHR".as_ptr())?;
+    if next.is_null() {
+        return err(failed(c"Vulkan returned a null swapchain".as_ptr()));
+    }
+    (*data).swapchain = next;
+    (*data).width = size.width;
+    (*data).height = size.height;
+    (*data).format = format;
+    (*data).colorSpace = spec.color_space;
+    (*data).swapchainSwizzle = spec.swizzle;
+    (*data).usingFallbackFormat = fallback;
+    if !swapchain_images::create(renderer, data) {
+        VULKAN_INTERNAL_DestroySwapchain(renderer, data);
+        return err(Failure::Failed);
+    }
+    ok(())
+}
+
+pub(super) unsafe fn create(*mut VulkanRenderer renderer, *mut WindowData data) -> u32 {
+    (*data).frameCounter = 0;
+    (*data).needsSwapchainRecreate = true;
+    match build(renderer, data) {
+        Ok(()) => {
+            (*data).needsSwapchainRecreate = false;
+            1
+        }
+        Err(Failure::Lost) => {
+            (*data).needsSurfaceRecreate = true;
+            VULKAN_INTERNAL_TRY_AGAIN as u32
+        }
+        Err(Failure::Retry) => VULKAN_INTERNAL_TRY_AGAIN as u32,
+        Err(Failure::Failed) => 0,
+    }
+}
+
+// Pump the platform again between resize attempts. A permanently outdated
+// surface must not trap the application in a loop inside one acquisition.
+pub(super) unsafe fn acquire(
+    *mut VulkanRenderer renderer, *mut WindowData data, bool block,
+) -> result<option<u32>, ()> {
+    // A suspended surface need not guarantee forward progress. Let the
+    // caller process window events after a timeout (VUID-07783).
+    const WAIT_NS: u64 = 1_000_000_000;
+    let timeout = if block { WAIT_NS } else { 0 };
+    let mut image = u32::MAX;
+    let status = (*renderer).vkAcquireNextImageKHR.unwrap_or_else(|| abort_process())(
+        (*renderer).logicalDevice, (*data).swapchain, timeout,
+        (*data).imageAvailableSemaphore[(*data).frameCounter as usize], null_mut(), &mut image,
+    );
+    const VK_TIMEOUT: VkResult = 2;
+    match status {
+        VK_SUCCESS | VK_SUBOPTIMAL_KHR => {
+            if image >= (*data).imageCount {
+                (*data).needsSwapchainRecreate = true;
+                error(c"Invalid swapchain image index".as_ptr());
+                return err(());
+            }
+            ok(some(image))
+        }
+        VK_NOT_READY | VK_TIMEOUT => ok(none()),
+        VK_ERROR_SURFACE_LOST_KHR | VK_ERROR_OUT_OF_DATE_KHR => {
+            (*data).needsSwapchainRecreate = true;
+            (*data).needsSurfaceRecreate |= status == VK_ERROR_SURFACE_LOST_KHR;
+            ok(none())
+        }
+        _ => {
+            swapchain_images::checked(renderer, status, c"vkAcquireNextImageKHR".as_ptr());
+            err(())
+        }
+    }
+}
