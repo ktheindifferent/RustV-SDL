@@ -46,6 +46,13 @@ It compares symbols, JavaScript entry points, embedded scripts and library
 dependencies before running the ABI, renderer and math probes in Node. A browser
 application still needs a real browser test for its canvas, input and audio.
 
+The math probe compares all 728,024 results twice. The first pair runs
+with `node --liftoff-only` and the second with `node --no-liftoff`. Each
+pair must match bit for bit, including signed zeros and NaN payloads.
+When two inputs carry different NaNs, the baseline and optimizing
+compilers can propagate different operands. Running each compiler
+separately keeps a change of tier during the test from skewing the result.
+
 ### Running the SDL browser suites
 
 The upstream controller tests need the virtual joystick and haptic devices.

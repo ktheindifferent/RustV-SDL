@@ -228,20 +228,26 @@ def wasm_probes(reference, port):
         dummy.write_text("Module.preRun = [() => { ENV.SDL_VIDEO_DRIVER='dummy'; "
                          "ENV.SDL_AUDIO_DRIVER='dummy'; }];\n")
 
-        def run(archive, source, name, *args):
+        def link(archive, source, name, *, files=False):
             script = work / (name + ".cjs")
-            flags = ["-sNODERAWFS=1"] if args else ["--pre-js", dummy]
+            flags = ["-sNODERAWFS=1"] if files else ["--pre-js", dummy]
             subprocess.run(["emcc", "-O1", "-I", INCLUDE, TEST / (source + ".c"), archive,
                             "-sENVIRONMENT=node", "-sASSERTIONS=1", "-sALLOW_MEMORY_GROWTH=1",
                             "-sEXIT_RUNTIME=1", *flags, "-o", script], check=True)
-            subprocess.run(["node", script, *args], check=True, timeout=60)
+            return script
 
-        run(port, "native_abi", "abi")
-        run(port, "smoke", "renderer")
-        run(port, "variadic", "variadic")
-        for name, archive in (("old", reference), ("new", port)):
-            run(archive, "fallback_math", name, work / name)
-        compare_math(work / "old", work / "new")
+        for source in ("native_abi", "smoke", "variadic"):
+            subprocess.run(["node", link(port, source, source)], check=True, timeout=60)
+        probes = [(link(archive, "fallback_math", name, files=True), work / name)
+                  for name, archive in (("old", reference), ("new", port))]
+        # When two different NaNs meet, V8 can propagate a different payload
+        # after tier-up. Changing tiers mid-run makes even two runs of SDL
+        # itself disagree. Check every bit in each tier independently.
+        for mode in ("--liftoff-only", "--no-liftoff"):
+            print(f"Comparing Wasm math with node {mode}", flush=True)
+            for script, transcript in probes:
+                subprocess.run(["node", mode, script, transcript], check=True, timeout=60)
+            compare_math(work / "old", work / "new")
 
 
 def windows_libraries():
@@ -290,7 +296,11 @@ def compare_math(old, new):
     if left != right:
         index = next(n for n, (a, b) in enumerate(zip(left, right)) if a != b)
         row, field = divmod(index // 8, 25)
-        raise AssertionError(f"Fallback math differs at record {row}, field {field}")
+        start = index // 8 * 8
+        expected = int.from_bytes(left[start:start + 8], "little")
+        actual = int.from_bytes(right[start:start + 8], "little")
+        raise AssertionError(f"Fallback math differs at record {row}, field {field}: "
+                             f"expected 0x{expected:016x}, got 0x{actual:016x}")
     print("Matched all 728,024 fallback math values bit for bit")
 
 
