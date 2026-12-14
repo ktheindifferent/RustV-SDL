@@ -1,0 +1,869 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_blit.c.in.
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_atof_REAL(*const c_char str) -> c_double;
+    fn SDL_strncmp_REAL(
+        *const c_char str1,
+        *const c_char str2,
+        usize maxlen,
+    ) -> c_int;
+    fn SDL_strcasecmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_SetFloatProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        c_float value,
+    ) -> bool;
+    fn SDL_GetStringProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *const c_char default_value,
+    ) -> *const c_char;
+    fn SDL_GetSurfaceProperties_REAL(*mut SDL_Surface surface) -> SDL_PropertiesID;
+    fn SDL_LockSurface_REAL(*mut SDL_Surface surface) -> bool;
+    fn SDL_UnlockSurface_REAL(*mut SDL_Surface surface);
+    fn SDL_GetSurfaceSDRWhitePoint(
+        *mut SDL_Surface surface,
+        SDL_Colorspace colorspace,
+    ) -> c_float;
+    fn SDL_GetSurfaceHDRHeadroom(
+        *mut SDL_Surface surface,
+        SDL_Colorspace colorspace,
+    ) -> c_float;
+    fn SDL_HasSSE2_REAL() -> bool;
+    fn SDL_HasSSE41_REAL() -> bool;
+    fn SDL_HasAVX2_REAL() -> bool;
+    fn SDL_BlitCopy(*mut SDL_BlitInfo info);
+    fn SDL_RLESurface(*mut SDL_Surface surface) -> bool;
+    fn SDL_GetColorPrimariesConversionMatrix(
+        SDL_ColorPrimaries src,
+        SDL_ColorPrimaries dst,
+    ) -> *const c_float;
+    fn SDL_InvalidateMap(*mut SDL_BlitMap map);
+    fn SDL_LookupRGBAColor(
+        *mut SDL_HashTable palette_map,
+        u32 pixelvalue,
+        *const SDL_Palette pal,
+    ) -> u8;
+    fn rv_sdl_alpha_mode(int p_flags, bool p_source_alpha) -> u8;
+    fn rv_sdl_blit_alpha(
+        RustV_View p_src,
+        rv_SdlRows p_from,
+        RustV_View p_sf,
+        RustV_Buffer p_dst,
+        rv_SdlRows p_to,
+        RustV_View p_df,
+        RustV_View p_colors,
+        RustV_View p_map,
+        rv_SdlCopy p_op,
+        bool p_sse2,
+    ) -> u8;
+    fn rv_sdl_blit_float(
+        RustV_View p_src,
+        rv_SdlRows p_from,
+        RustV_View p_sf,
+        RustV_View p_palette,
+        RustV_Buffer p_dst,
+        rv_SdlRows p_to,
+        RustV_View p_df,
+        RustV_View p_colors,
+        rv_SdlCopy p_op,
+        RustV_Buffer p_cache,
+        rv_SdlLight p_input,
+        rv_SdlLight p_output,
+        rv_SdlTone p_tone,
+        RustV_View p_to_wide,
+        RustV_View p_to_dst,
+    ) -> u8;
+    fn rv_sdl_blit_generated(
+        RustV_View p_src,
+        rv_SdlRows p_from,
+        int p_sf,
+        RustV_Buffer p_dst,
+        rv_SdlRows p_to,
+        int p_df,
+        rv_SdlCopy p_op,
+    ) -> u8;
+    fn rv_sdl_blit_indexed(
+        RustV_View p_src,
+        rv_SdlRows p_from,
+        rv_SdlBitmap p_bitmap,
+        RustV_View p_palette,
+        RustV_View p_table,
+        RustV_Buffer p_dst,
+        rv_SdlRows p_to,
+        RustV_View p_df,
+        rv_SdlCopy p_op,
+    ) -> u8;
+    fn rv_sdl_blit_origin(
+        rv_SdlRect p_rect,
+        int p_width,
+        int p_height,
+        i64 p_pitch,
+        int p_bits,
+        int p_bytes,
+    ) -> rv_SdlBlitOrigin;
+    fn rv_sdl_blit_packed(
+        RustV_View p_src,
+        rv_SdlRows p_from,
+        RustV_View p_sf,
+        RustV_Buffer p_dst,
+        rv_SdlRows p_to,
+        RustV_View p_df,
+        rv_SdlCopy p_op,
+        bool p_simd,
+    ) -> u8;
+    fn rv_sdl_blit_pixels(
+        RustV_View p_src,
+        rv_SdlRows p_from,
+        RustV_View p_sf,
+        RustV_View p_palette,
+        RustV_Buffer p_dst,
+        rv_SdlRows p_to,
+        RustV_View p_df,
+        RustV_View p_colors,
+        rv_SdlCopy p_op,
+        RustV_Buffer p_cache,
+    ) -> u8;
+    fn rv_sdl_blit_route(rv_SdlTransfer p_job, int p_flags, int p_a) -> int;
+    fn rv_sdl_generated_mode(int p_src, int p_dst, int p_flags) -> int;
+    fn rv_sdl_index_mode(int p_bits, int p_bytes, int p_flags, int p_alpha) -> int;
+    fn rv_sdl_packed_mode(int p_bits, int p_flags) -> u8;
+}
+pub const SDL_PIXELFORMAT_INDEX8: SDL_PixelFormat = 318769153;
+pub type SDL_ColorPrimaries = c_uint;
+pub const SDL_COLOR_PRIMARIES_BT2020: SDL_ColorPrimaries = 9;
+pub type SDL_TransferCharacteristics = c_uint;
+pub type SDL_BlitFunc = option<unsafe extern "C" fn(*mut SDL_BlitInfo)>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlTransfer {
+    pub int p_source,
+    pub int p_target,
+    pub bool p_identity,
+    pub bool p_same_space,
+    pub bool p_palette,
+    pub bool p_colors,
+    pub bool p_alpha,
+    pub int p_enabled,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlTone {
+    pub int p_method,
+    pub c_float p_scale,
+    pub c_float p_source,
+    pub c_float p_target,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlLight {
+    pub int p_transfer,
+    pub c_float p_white,
+}
+pub const SDL_PROP_SURFACE_HDR_HEADROOM_FLOAT: [c_char; 25] = unsafe {
+    core::mem::transmute::<[u8; 25], [c_char; 25]>(*b"SDL.surface.HDR_headroom\0")
+};
+pub const SDL_PROP_SURFACE_TONEMAP_OPERATOR_STRING: [c_char; 20] = unsafe {
+    core::mem::transmute::<[u8; 20], [c_char; 20]>(*b"SDL.surface.tonemap\0")
+};
+pub const SDL_COPY_RLE_DESIRED: c_int = 0x1000i32;
+unsafe extern "C" fn palette_view(*const SDL_Palette pal) -> RustV_View {
+    let view: RustV_View = RustV_View {
+        data: if !pal.is_null() {
+            (*pal).colors as *const u8
+        } else {
+            core::ptr::null::<u8>()
+        },
+        size: if !pal.is_null() && (*pal).ncolors > 0i32 {
+            ((*pal).ncolors as int)
+                .wrapping_mul(core::mem::size_of::<SDL_Color>() as int)
+        } else {
+            0u64
+        },
+    };
+    return view;
+}
+unsafe extern "C" fn matrix_view(*const c_float matrix) -> RustV_View {
+    let view: RustV_View = RustV_View {
+        data: matrix as *const u8,
+        size: if !matrix.is_null() {
+            (9u64).wrapping_mul(core::mem::size_of::<c_float>() as int)
+        } else {
+            0u64
+        },
+    };
+    return view;
+}
+unsafe extern "C" fn light(*mut SDL_Surface surface) -> rv_SdlLight {
+    let result: rv_SdlLight = rv_SdlLight {
+        p_transfer: ((*surface).colorspace as c_uint >> 5i32 & 0x1fu32)
+            as SDL_TransferCharacteristics as int,
+        p_white: SDL_GetSurfaceSDRWhitePoint(surface, (*surface).colorspace),
+    };
+    return result;
+}
+unsafe extern "C" fn tone_mapping(
+    *mut SDL_Surface src,
+    *mut SDL_Surface dst,
+    mut *mut *const c_float to_wide,
+    mut *mut *const c_float to_dst,
+) -> rv_SdlTone {
+    let mut from: SDL_ColorPrimaries = ((*src).colorspace as c_uint >> 10i32 & 0x1fu32)
+        as SDL_ColorPrimaries;
+    let to: SDL_ColorPrimaries = ((*dst).colorspace as c_uint >> 10i32 & 0x1fu32)
+        as SDL_ColorPrimaries;
+    let mut tone: rv_SdlTone = rv_SdlTone {
+        p_method: 0u64,
+        p_scale: 1.0f32,
+        p_source: SDL_GetSurfaceHDRHeadroom(src, (*src).colorspace),
+        p_target: SDL_GetSurfaceHDRHeadroom(dst, (*dst).colorspace),
+    };
+    if tone.p_target == 0.0f32 {
+        tone.p_target = tone.p_source;
+        SDL_SetFloatProperty_REAL(
+            SDL_GetSurfaceProperties_REAL(dst),
+            SDL_PROP_SURFACE_HDR_HEADROOM_FLOAT.as_ptr(),
+            tone.p_target,
+        );
+    }
+    if tone.p_source > tone.p_target {
+        let name: *const c_char = SDL_GetStringProperty_REAL(
+            SDL_GetSurfaceProperties_REAL(src),
+            SDL_PROP_SURFACE_TONEMAP_OPERATOR_STRING.as_ptr(),
+            core::ptr::null::<c_char>(),
+        );
+        if name.is_null() || SDL_strcasecmp_REAL(name, c"chrome".as_ptr()) == 0i32 {
+            tone.p_method = 2u64;
+            *to_wide = SDL_GetColorPrimariesConversionMatrix(
+                from,
+                SDL_COLOR_PRIMARIES_BT2020,
+            );
+            if !(*to_wide).is_null() {
+                from = SDL_COLOR_PRIMARIES_BT2020;
+            }
+        } else if SDL_strncmp_REAL(name, c"*=".as_ptr(), 2usize) == 0i32 {
+            tone.p_method = 1u64;
+            tone.p_scale = SDL_atof_REAL(name.offset(2i32 as isize)) as c_float;
+        }
+    }
+    if from as c_uint != to as c_uint {
+        *to_dst = SDL_GetColorPrimariesConversionMatrix(from, to);
+    }
+    return tone;
+}
+unsafe extern "C" fn blit(mut *mut SDL_BlitInfo info, bool floating) {
+    if (*info).dst_h < 0i32 || (*info).dst_w < 0i32 {
+        return;
+    }
+    if (*info).src_w > 0i32 && (*info).src_h > 0i32 && (*info).dst_w != 0
+        && (*info).dst_h != 0
+    {
+        let from: rv_SdlRows = rows((*info).src_w, (*info).src_h, (*info).src_pitch)
+            as rv_SdlRows;
+        let to: rv_SdlRows = rows((*info).dst_w, (*info).dst_h, (*info).dst_pitch)
+            as rv_SdlRows;
+        let src: *const u8 = (*info)
+            .src
+            .offset(
+                (if from.p_bottom_up as c_int != 0 {
+                    ((*info).src_h - 1i32) as ptrdiff_t * (*info).src_pitch as ptrdiff_t
+                } else {
+                    0 as ptrdiff_t
+                }) as isize,
+            );
+        let mut dst: *mut u8 = (*info)
+            .dst
+            .offset(
+                (if to.p_bottom_up as c_int != 0 {
+                    ((*info).dst_h - 1i32) as ptrdiff_t * (*info).dst_pitch as ptrdiff_t
+                } else {
+                    0 as ptrdiff_t
+                }) as isize,
+            );
+        let input: RustV_View = RustV_View {
+            data: src as *const u8,
+            size: span(from, (*info).src_fmt) as int,
+        };
+        let output: RustV_Buffer = RustV_Buffer {
+            data: dst as *mut u8,
+            size: span(to, (*info).dst_fmt) as int,
+        };
+        let sf: RustV_View = format_view((*info).src_fmt) as RustV_View;
+        let df: RustV_View = format_view((*info).dst_fmt) as RustV_View;
+        let sp: RustV_View = palette_view((*info).src_pal) as RustV_View;
+        let dp: RustV_View = palette_view((*info).dst_pal) as RustV_View;
+        let tint: u32 = ((*info).r as u32) << 24i32
+            | (((*info).g as c_int) << 16i32) as u32
+            | (((*info).b as c_int) << 8i32) as u32 | (*info).a as u32;
+        let op: rv_SdlCopy = rv_SdlCopy {
+            p_flags: (*info).flags as u32 as int,
+            p_tint: tint as int,
+            p_key: (*info).colorkey as int,
+        };
+        let mut scratch: [int; 256] = [0; 256];
+        let cache: RustV_Buffer = RustV_Buffer {
+            data: &raw mut scratch as *mut int as *mut u8,
+            size: core::mem::size_of::<[int; 256]>() as int,
+        };
+        if (*(*info).dst_fmt).format as c_uint
+            == SDL_PIXELFORMAT_INDEX8 as c_int as c_uint
+        {
+            SDL_LookupRGBAColor((*info).palette_map, 0u32, (*info).dst_pal);
+        }
+        if floating {
+            let mut wide: *const c_float = core::ptr::null::<c_float>();
+            let mut target: *const c_float = core::ptr::null::<c_float>();
+            let a: rv_SdlLight = light((*info).src_surface) as rv_SdlLight;
+            let b: rv_SdlLight = light((*info).dst_surface) as rv_SdlLight;
+            let tone: rv_SdlTone = tone_mapping(
+                (*info).src_surface,
+                (*info).dst_surface,
+                &raw mut wide,
+                &raw mut target,
+            ) as rv_SdlTone;
+            rv_sdl_blit_float(
+                input,
+                from,
+                sf,
+                sp,
+                output,
+                to,
+                df,
+                dp,
+                op,
+                cache,
+                a,
+                b,
+                tone,
+                matrix_view(wide),
+                matrix_view(target),
+            );
+        } else {
+            rv_sdl_blit_pixels(input, from, sf, sp, output, to, df, dp, op, cache);
+        }
+    }
+    if (*info).dst_h != 0 {
+        (*info).dst = (*info)
+            .dst
+            .offset(
+                ((*info).dst_h as ptrdiff_t * (*info).dst_pitch as ptrdiff_t) as isize,
+            );
+    }
+    (*info).dst_h = -(1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Blit_Slow(*mut SDL_BlitInfo info) {
+    blit(info, false);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Blit_Slow_Float(*mut SDL_BlitInfo info) {
+    blit(info, true);
+}
+unsafe extern "C" fn indexed(*mut SDL_BlitInfo info) {
+    if (*info).dst_w <= 0i32 || (*info).dst_h <= 0i32 || (*info).dst_w != (*info).src_w
+        || (*info).dst_h != (*info).src_h
+    {
+        return;
+    }
+    let bits: c_int = (*(*info).src_fmt).bits_per_pixel as c_int;
+    let leading: c_int = if bits == 8i32 { 0i32 } else { (*info).leading_skip };
+    let bytes: c_int = (*(*info).dst_fmt).bytes_per_pixel as c_int;
+    if bits < 1i32 || bits > 8i32 || leading < 0i32 || leading >= 8i32 / bits
+        || bytes < 1i32 || bytes > 4i32
+    {
+        return;
+    }
+    let from: rv_SdlRows = rows((*info).src_w, (*info).src_h, (*info).src_pitch)
+        as rv_SdlRows;
+    let to: rv_SdlRows = rows((*info).dst_w, (*info).dst_h, (*info).dst_pitch)
+        as rv_SdlRows;
+    let src: *const u8 = (*info)
+        .src
+        .offset(
+            (if from.p_bottom_up as c_int != 0 {
+                ((*info).src_h - 1i32) as ptrdiff_t * (*info).src_pitch as ptrdiff_t
+            } else {
+                0 as ptrdiff_t
+            }) as isize,
+        );
+    let dst: *mut u8 = (*info)
+        .dst
+        .offset(
+            (if to.p_bottom_up as c_int != 0 {
+                ((*info).dst_h - 1i32) as ptrdiff_t * (*info).dst_pitch as ptrdiff_t
+            } else {
+                0 as ptrdiff_t
+            }) as isize,
+        );
+    let row: int = (from.p_plane.p_width as int)
+        .wrapping_add(leading as int)
+        .wrapping_mul(bits as int)
+        .wrapping_add(7u64)
+        .wrapping_div(8u64);
+    let input: RustV_View = RustV_View {
+        data: src as *const u8,
+        size: from
+            .p_plane
+            .p_height
+            .wrapping_sub(1u64)
+            .wrapping_mul(from.p_plane.p_pitch)
+            .wrapping_add(row as int),
+    };
+    let output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: span(to, (*info).dst_fmt) as int,
+    };
+    let map: RustV_View = RustV_View {
+        data: (*info).table,
+        size: if !(*info).table.is_null() {
+            (256i32 as int)
+                .wrapping_mul((if bytes == 3i32 { 4i32 } else { bytes }) as int)
+        } else {
+            0u64
+        },
+    };
+    let bitmap: rv_SdlBitmap = rv_SdlBitmap {
+        p_bits: bits as int,
+        p_low_first: (*(*info).src_fmt).format as c_uint >> 20i32 & 0xfu32
+            == SDL_BITMAPORDER_4321 as c_int as c_uint,
+        p_leading: leading as int,
+    };
+    let op: rv_SdlCopy = rv_SdlCopy {
+        p_flags: (*info).flags as u32 as int,
+        p_tint: (*info).a as int,
+        p_key: (*info).colorkey as int,
+    };
+    rv_sdl_blit_indexed(
+        input,
+        from,
+        bitmap,
+        palette_view((*info).src_pal),
+        map,
+        output,
+        to,
+        format_view((*info).dst_fmt),
+        op,
+    );
+}
+unsafe extern "C" fn choose_indexed(
+    mut *mut SDL_Surface surface,
+    bool bitmap,
+) -> SDL_BlitFunc {
+    let mut info: *const SDL_BlitInfo = &raw mut (*surface).map.info;
+    let bits: c_int = (if (*surface).format as c_uint != 0
+        && (*surface).format as c_uint >> 28i32 & 0xfu32 != 1u32
+    {
+        0u32
+    } else {
+        (*surface).format as c_uint >> 8i32 & 0xffu32
+    }) as c_int;
+    let bytes: c_int = (if (*(*info).dst_fmt).format as c_uint != 0
+        && (*(*info).dst_fmt).format as c_uint >> 28i32 & 0xfu32 != 1u32
+    {
+        (if (*(*info).dst_fmt).format as c_uint
+            == SDL_PIXELFORMAT_YUY2 as c_int as c_uint
+            || (*(*info).dst_fmt).format as c_uint
+                == SDL_PIXELFORMAT_UYVY as c_int as c_uint
+            || (*(*info).dst_fmt).format as c_uint
+                == SDL_PIXELFORMAT_YVYU as c_int as c_uint
+            || (*(*info).dst_fmt).format as c_uint
+                == SDL_PIXELFORMAT_P010 as c_int as c_uint
+        {
+            2i32
+        } else {
+            1i32
+        }) as c_uint
+    } else {
+        (*(*info).dst_fmt).format as c_uint >> 0i32 & 0xffu32
+    }) as c_int;
+    if !(!((*surface).format as c_uint != 0
+        && (*surface).format as c_uint >> 28i32 & 0xfu32 != 1u32)
+        && ((*surface).format as c_uint >> 24i32 & 0xfu32
+            == SDL_PIXELTYPE_INDEX1 as c_int as c_uint
+            || (*surface).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX2 as c_int as c_uint
+            || (*surface).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX4 as c_int as c_uint
+            || (*surface).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX8 as c_int as c_uint))
+        || (bits < 8i32) as c_int != bitmap as c_int
+    {
+        return none();
+    }
+    return if rv_sdl_index_mode(
+        bits as int,
+        bytes as int,
+        (*info).flags as u32 as int,
+        (*info).a as int,
+    ) != 0
+    {
+        some(indexed as unsafe extern "C" fn(*mut SDL_BlitInfo))
+    } else {
+        none()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CalculateBlit0(*mut SDL_Surface surface) -> SDL_BlitFunc {
+    return choose_indexed(surface, true);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CalculateBlit1(*mut SDL_Surface surface) -> SDL_BlitFunc {
+    return choose_indexed(surface, false);
+}
+unsafe extern "C" fn packed_simd() -> bool {
+    if SDL_HasAVX2_REAL() {
+        return true;
+    }
+    if SDL_HasSSE41_REAL() {
+        return true;
+    }
+    return false;
+}
+unsafe extern "C" fn transfer(*mut SDL_BlitInfo info, bool blend) {
+    if (*info).src_w <= 0i32 || (*info).src_h <= 0i32 || (*info).dst_w != (*info).src_w
+        || (*info).dst_h != (*info).src_h
+    {
+        return;
+    }
+    let from: rv_SdlRows = rows((*info).src_w, (*info).src_h, (*info).src_pitch)
+        as rv_SdlRows;
+    let to: rv_SdlRows = rows((*info).dst_w, (*info).dst_h, (*info).dst_pitch)
+        as rv_SdlRows;
+    let src: *const u8 = (*info)
+        .src
+        .offset(
+            (if from.p_bottom_up as c_int != 0 {
+                ((*info).src_h - 1i32) as ptrdiff_t * (*info).src_pitch as ptrdiff_t
+            } else {
+                0 as ptrdiff_t
+            }) as isize,
+        );
+    let dst: *mut u8 = (*info)
+        .dst
+        .offset(
+            (if to.p_bottom_up as c_int != 0 {
+                ((*info).dst_h - 1i32) as ptrdiff_t * (*info).dst_pitch as ptrdiff_t
+            } else {
+                0 as ptrdiff_t
+            }) as isize,
+        );
+    let input: RustV_View = RustV_View {
+        data: src as *const u8,
+        size: span(from, (*info).src_fmt) as int,
+    };
+    let output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: span(to, (*info).dst_fmt) as int,
+    };
+    let op: rv_SdlCopy = rv_SdlCopy {
+        p_flags: (*info).flags as u32 as int,
+        p_tint: (*info).a as int,
+        p_key: (*info).colorkey as int,
+    };
+    let sf: RustV_View = format_view((*info).src_fmt) as RustV_View;
+    let df: RustV_View = format_view((*info).dst_fmt) as RustV_View;
+    if blend {
+        let mut sse2: bool = SDL_HasSSE2_REAL();
+        let map: RustV_View = RustV_View {
+            data: (*info).table,
+            size: (if !(*info).table.is_null() && !(*info).dst_pal.is_null() {
+                256i32
+            } else {
+                0i32
+            }) as int,
+        };
+        rv_sdl_blit_alpha(
+            input,
+            from,
+            sf,
+            output,
+            to,
+            df,
+            palette_view((*info).dst_pal),
+            map,
+            op,
+            sse2,
+        );
+    } else {
+        rv_sdl_blit_packed(input, from, sf, output, to, df, op, packed_simd());
+    };
+}
+unsafe extern "C" fn alpha(*mut SDL_BlitInfo info) {
+    transfer(info, true);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CalculateBlitA(*mut SDL_Surface surface) -> SDL_BlitFunc {
+    return if rv_sdl_alpha_mode(
+        (*surface).map.info.flags as u32 as int,
+        (*(*surface).fmt).Amask != 0u32,
+    ) as c_int != 0
+    {
+        some(alpha as unsafe extern "C" fn(*mut SDL_BlitInfo))
+    } else {
+        none()
+    };
+}
+unsafe extern "C" fn packed(*mut SDL_BlitInfo info) {
+    transfer(info, false);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CalculateBlitN(
+    mut *mut SDL_Surface surface,
+) -> SDL_BlitFunc {
+    let mut info: *const SDL_BlitInfo = &raw mut (*surface).map.info;
+    return if rv_sdl_packed_mode(
+        (*(*info).dst_fmt).bits_per_pixel as int,
+        (*info).flags as u32 as int,
+    ) as c_int != 0
+    {
+        some(packed as unsafe extern "C" fn(*mut SDL_BlitInfo))
+    } else {
+        none()
+    };
+}
+unsafe extern "C" fn generated(mut *mut SDL_BlitInfo info) {
+    if (*info).src_w <= 0i32 || (*info).src_h <= 0i32 || (*info).dst_w <= 0i32
+        || (*info).dst_h <= 0i32
+    {
+        return;
+    }
+    let from: rv_SdlRows = rows((*info).src_w, (*info).src_h, (*info).src_pitch)
+        as rv_SdlRows;
+    let to: rv_SdlRows = rows((*info).dst_w, (*info).dst_h, (*info).dst_pitch)
+        as rv_SdlRows;
+    let mut src: *const u8 = (*info)
+        .src
+        .offset(
+            (if from.p_bottom_up as c_int != 0 {
+                ((*info).src_h - 1i32) as ptrdiff_t * (*info).src_pitch as ptrdiff_t
+            } else {
+                0 as ptrdiff_t
+            }) as isize,
+        );
+    let mut dst: *mut u8 = (*info)
+        .dst
+        .offset(
+            (if to.p_bottom_up as c_int != 0 {
+                ((*info).dst_h - 1i32) as ptrdiff_t * (*info).dst_pitch as ptrdiff_t
+            } else {
+                0 as ptrdiff_t
+            }) as isize,
+        );
+    let input: RustV_View = RustV_View {
+        data: src as *const u8,
+        size: span(from, (*info).src_fmt) as int,
+    };
+    let output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: span(to, (*info).dst_fmt) as int,
+    };
+    let tint: u32 = ((*info).r as u32) << 24i32 | (((*info).g as c_int) << 16i32) as u32
+        | (((*info).b as c_int) << 8i32) as u32 | (*info).a as u32;
+    let op: rv_SdlCopy = rv_SdlCopy {
+        p_flags: (*info).flags as u32 as int,
+        p_tint: tint as int,
+        p_key: (*info).colorkey as int,
+    };
+    let sf: SDL_PixelFormat = (*(*info).src_fmt).format;
+    let df: SDL_PixelFormat = (*(*info).dst_fmt).format;
+    rv_sdl_blit_generated(input, from, sf as int, output, to, df as int, op);
+    if rv_sdl_generated_mode(sf as int, df as int, op.p_flags) & 1u64 == 0 {
+        (*info).src = (*info)
+            .src
+            .offset(
+                ((*info).dst_h as ptrdiff_t * (*info).src_pitch as ptrdiff_t) as isize,
+            );
+    }
+    (*info).dst = (*info)
+        .dst
+        .offset(((*info).dst_h as ptrdiff_t * (*info).dst_pitch as ptrdiff_t) as isize);
+    (*info).dst_h = -(1i32);
+}
+unsafe extern "C" fn soft_transfer(
+    mut *mut SDL_Surface src,
+    *const SDL_Rect crop,
+    mut *mut SDL_Surface dst,
+    *const SDL_Rect area,
+) -> bool {
+    let mut read_lock: bool = false;
+    let mut write_lock: bool = false;
+    let mut ok: bool = true;
+    if (*dst).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+    {
+        write_lock = SDL_LockSurface_REAL(dst);
+        ok = write_lock;
+    }
+    if (*src).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+    {
+        read_lock = SDL_LockSurface_REAL(src);
+        ok = ok as c_int != 0 && read_lock as c_int != 0;
+    }
+    if ok {
+        let mut info: *mut SDL_BlitInfo = &raw mut (*src).map.info;
+        let from: rv_SdlBlitOrigin = origin(src, crop, (*info).src_fmt)
+            as rv_SdlBlitOrigin;
+        let to: rv_SdlBlitOrigin = origin(dst, area, (*info).dst_fmt)
+            as rv_SdlBlitOrigin;
+        if !from.p_valid || !to.p_valid {
+            ok = SDL_SetError_REAL(c"Invalid blit rectangle or pitch".as_ptr());
+        } else if (*crop).w != 0 && (*crop).h != 0 && (*area).w != 0 && (*area).h != 0 {
+            (*info).src = ((*src).pixels as *mut u8).offset(from.p_offset as isize);
+            (*info).src_w = (*crop).w;
+            (*info).src_h = (*crop).h;
+            (*info).src_pitch = (*src).pitch;
+            (*info).src_skip = from.p_skip as c_int;
+            (*info).leading_skip = from.p_leading as c_int;
+            (*info).dst = ((*dst).pixels as *mut u8).offset(to.p_offset as isize);
+            (*info).dst_w = (*area).w;
+            (*info).dst_h = (*area).h;
+            (*info).dst_pitch = (*dst).pitch;
+            (*info).dst_skip = to.p_skip as c_int;
+            core::mem::transmute::<*mut c_void, SDL_BlitFunc>((*src).map.data)
+                .unwrap_or_else(|| abort_process())(info);
+        }
+    }
+    if write_lock {
+        SDL_UnlockSurface_REAL(dst);
+    }
+    if read_lock {
+        SDL_UnlockSurface_REAL(src);
+    }
+    return ok;
+}
+unsafe extern "C" fn available_paths() -> c_uint {
+    let mut paths: c_uint = 0u32;
+    paths |= 1u32;
+    paths |= 2u32;
+    paths |= 4u32;
+    paths |= 8u32;
+    paths |= 16u32;
+    return paths;
+}
+unsafe extern "C" fn transfer_function(int route) -> SDL_BlitFunc {
+    match route {
+        1 => {
+            return some(SDL_Blit_Slow_Float as unsafe extern "C" fn(*mut SDL_BlitInfo));
+        }
+        2 => return some(SDL_BlitCopy as unsafe extern "C" fn(*mut SDL_BlitInfo)),
+        3 => return some(SDL_Blit_Slow as unsafe extern "C" fn(*mut SDL_BlitInfo)),
+        4 => return some(indexed as unsafe extern "C" fn(*mut SDL_BlitInfo)),
+        5 => return some(alpha as unsafe extern "C" fn(*mut SDL_BlitInfo)),
+        6 => return some(packed as unsafe extern "C" fn(*mut SDL_BlitInfo)),
+        7 => return some(generated as unsafe extern "C" fn(*mut SDL_BlitInfo)),
+        _ => return none(),
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CalculateBlit(
+    mut *mut SDL_Surface surface,
+    *mut SDL_Surface dst,
+) -> bool {
+    let mut map: *mut SDL_BlitMap = &raw mut (*surface).map;
+    let mut info: *mut SDL_BlitInfo = &raw mut (*map).info;
+    let job: rv_SdlTransfer = rv_SdlTransfer {
+        p_source: (*surface).format as int,
+        p_target: (*dst).format as int,
+        p_identity: (*map).identity != 0i32,
+        p_same_space: (*surface).colorspace as c_uint == (*dst).colorspace as c_uint,
+        p_palette: !(*surface).palette.is_null(),
+        p_colors: !(*dst).palette.is_null(),
+        p_alpha: (*(*surface).fmt).Amask != 0u32,
+        p_enabled: available_paths() as int,
+    };
+    let route: int = rv_sdl_blit_route(
+        job,
+        (*info).flags as u32 as int,
+        (*info).a as int,
+    ) as int;
+    if route != 0u64 {
+        (*map).blit = some(
+            soft_transfer
+                as unsafe extern "C" fn(
+                    *mut SDL_Surface,
+                    *const SDL_Rect,
+                    *mut SDL_Surface,
+                    *const SDL_Rect,
+                ) -> bool,
+        ) as SDL_Blit;
+        (*info).src_surface = surface;
+        (*info).src_fmt = (*surface).fmt;
+        (*info).src_pal = (*surface).palette;
+        (*info).dst_surface = dst;
+        (*info).dst_fmt = (*dst).fmt;
+        (*info).dst_pal = (*dst).palette;
+        if (*info).flags & SDL_COPY_RLE_DESIRED != 0
+            && SDL_RLESurface(surface) as c_int != 0
+        {
+            return true;
+        }
+        (*map).data = core::mem::transmute::<
+            SDL_BlitFunc,
+            *mut c_void,
+        >(transfer_function(route));
+        if !(*map).data.is_null() {
+            return true;
+        }
+    }
+    SDL_InvalidateMap(map);
+    return SDL_SetError_REAL(c"Blit combination not supported".as_ptr());
+}
+#[inline]
+unsafe extern "C" fn format_view(*const SDL_PixelFormatDetails fmt) -> RustV_View {
+    let view: RustV_View = RustV_View {
+        data: fmt as *const u8,
+        size: core::mem::size_of::<SDL_PixelFormatDetails>() as int,
+    };
+    return view;
+}
+#[inline]
+unsafe extern "C" fn rows(c_int w, c_int h, c_int pitch) -> rv_SdlRows {
+    let result: rv_SdlRows = rv_SdlRows {
+        p_plane: rv_SdlPlane {
+            p_width: w as int,
+            p_height: h as int,
+            p_pitch: (if pitch < 0i32 { -(pitch as i64) } else { pitch as i64 }) as int,
+        },
+        p_bottom_up: pitch < 0i32,
+    };
+    return result;
+}
+#[inline]
+unsafe extern "C" fn span(rv_SdlRows r, *const SDL_PixelFormatDetails fmt) -> int {
+    return (r.p_plane.p_height as int)
+        .wrapping_sub(1u64)
+        .wrapping_mul(r.p_plane.p_pitch as int)
+        .wrapping_add(
+            (r.p_plane.p_width as int).wrapping_mul((*fmt).bytes_per_pixel as int),
+        );
+}
+#[inline]
+unsafe extern "C" fn origin(
+    *mut SDL_Surface surface,
+    *const SDL_Rect area,
+    *const SDL_PixelFormatDetails format,
+) -> rv_SdlBlitOrigin {
+    let rect: rv_SdlRect = rv_SdlRect {
+        p_x: (*area).x as i64,
+        p_y: (*area).y as i64,
+        p_w: (*area).w as i64,
+        p_h: (*area).h as i64,
+    };
+    return rv_sdl_blit_origin(
+        rect,
+        (*surface).w as int,
+        (*surface).h as int,
+        (*surface).pitch as i64,
+        (*format).bits_per_pixel as int,
+        (*format).bytes_per_pixel as int,
+    );
+}

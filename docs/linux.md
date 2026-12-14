@@ -4,6 +4,8 @@ The supported native target is x86-64 Linux with glibc. Use the [standalone buil
 
 ## Following a call
 
+[SDL_dynapi.rv](../port/adapter/SDL_dynapi.rv) declares the 1,270 ordered API slots, initializes the dispatch table once and implements `SDL_DYNAPI_entry` for external providers. The table supports older clients that request only a prefix. The [provider test](../tests/dynamic.c) checks the public entry point, 10,161 prefix sizes, concurrent calls and the behavior of `SDL3_DYNAMIC_API` with a missing or functioning provider.
+
 For `SDL_LoadFileAsync`, SDL's public dynamic API dispatches to `SDL_LoadFileAsync_REAL` in [SDL_asyncio.rv](../port/adapter/SDL_asyncio.rv). The function allocates the result buffer and submits the read to SDL's asynchronous I/O interface. The [generic backend](../port/adapter/SDL_asyncio_generic.rv) manages the work queue and the [mutex implementation](../port/adapter/SDL_sysmutex.rv) uses pthreads. The caller retrieves the outcome from the queue and releases the returned buffer using `SDL_free`.
 
 [SDL_quit.rv](../port/adapter/SDL_quit.rv) installs handlers only where the application has left the default signal disposition. A signal handler records a pending quit in an atomic flag. The event pump consumes the flag before dispatching the event. This keeps allocation and application callbacks out of signal context.
@@ -14,9 +16,11 @@ The [fallback math functions](../port/adapter/math.rv) use the word order of the
 
 ## Desktop graphics
 
-A desktop build with the libraries listed in [Desktop.cmake](../port/cmake/Desktop.cmake) selects `X11`, `Wayland`, `Kms` and `Video` together. Check the `RustV-SDL Linux subsystems` line in CMake's output. For example, disabling X11 keeps SDL's configured video drivers. The combination matters because drivers share records and a registry of the enabled backends. The [video inputs](../port/cmake/VideoSources.cmake) include the shader data compiled into the renderers.
+A desktop build with the libraries listed in [Desktop.cmake](../port/cmake/Desktop.cmake) selects `X11`, `Wayland`, `Protocols`, `Kms` and `Video` together. Check the `RustV-SDL Linux subsystems` line in CMake's output. For example, disabling X11 keeps SDL's configured video drivers. The combination matters because drivers share records and a registry of the enabled backends. The [video inputs](../port/cmake/VideoSources.cmake) include the shader data compiled into the renderers.
 
 [SDL_video.rv](../port/adapter/SDL_video.rv) selects a display driver. The [Wayland loader](../port/adapter/SDL_waylanddyn.rv) resolves required and optional functions, shares loaded libraries across callers and clears slots on the last unload. [RustV_render.rv](../port/adapter/RustV_render.rv) owns the renderer state and texture commands. The [variadic bridge](../port/adapter/bridge_RustV_render.h) passes a C argument list to the debug text formatter.
+
+[Protocols](../port/adapter/protocols.rv) supplies immutable Wayland interface and message tables. Run `python3 tools/wayland.py --check` to compare them with SDL's 24 XML files. After reviewing an XML change, run the command without `--check` to update [the data](../port/adapter/protocol_data.rv) and [digests](../port/cmake/ProtocolsSources.cmake). The [protocol probe](../tests/protocols.c) reads the compiled descriptors using the system Wayland headers. It compares all 91 interfaces and 442 request and event signatures, including object references by identity.
 
 Two rendering details are specific to this port. When nearest sampling at an exact even integer reduction lands on a texel boundary, the renderer selects the higher index consistently. When Vulkan offers an sRGB swapchain for a linear output, [readback](../port/adapter/SDL_render_vulkan.rv) decodes the packed format and returns a linear floating-point surface.
 
@@ -41,6 +45,8 @@ The Linux audio drivers are separate RustV compilation units for [ALSA](../port/
 
 [Streams](../port/adapter/streams.rv) and [Surface](../port/adapter/surface.rv) replace all the executable code in their earlier partial overlays. Their C translation units verify function types and record layouts at compile time against the real headers. The [C contracts](../port/adapter/rv_contract.h) pair with RustV size, alignment and offset checks. [I/O](../port/adapter/io.rv), [logging](../port/adapter/logging.rv), [D-Bus](../port/adapter/dbus.rv) and rendering retain small C bridges for the variadic calling convention. The tests compare mixed integer and floating-point calls, wide strings, log output and rendered text.
 
+[Software](../port/adapter/software.rv) supplies the native entry points for the portable RustV kernels. Its [source manifest](../port/cmake/SoftwareSources.cmake) includes 18 adapters for audio, bitmap and WAVE files, calendar arithmetic, pixel formats, drawing, blits, scaling, YUV and other software routines. The corresponding `.c.in` files support alternate SDL configurations. Sanitizer probes link the selected native object when it is present. In that case the sanitizers apply to the probe and its C dependencies.
+
 ## Device selection
 
 A full Linux desktop build selects [controller drivers](../port/adapter/controllers.rv), [Linux joystick discovery](../port/adapter/SDL_sysjoystick.rv), [HID](../port/adapter/hid.rv), [virtual devices](../port/adapter/virtual.rv), [camera support](../port/adapter/cameras.rv), [power reporting](../port/adapter/power.rv), [dialogs and trays](../port/adapter/dialogs.rv). HIDAPI source notices remain in [SDL_hidapi.rv](../port/adapter/SDL_hidapi.rv) with the original distribution under [upstream](../upstream/src/hidapi).
@@ -57,7 +63,7 @@ The [source list](../port/cmake/LinuxSources.cmake) pins every replaced input by
 
 [Inputs.cmake](../port/cmake/Inputs.cmake) translates the backend's dependency list to the RustV sources it used. The next build lowers a changed tree and recompiles the affected subsystems. CMake keeps the other objects when their sources and flags stay the same.
 
-On a different ABI or an unsupported configuration, CMake retains the corresponding upstream drivers. [Overlay.cmake](../port/cmake/Overlay.cmake) provides the fallback implementations. The public dynamic dispatch table, external system libraries and platform backends outside these source lists still use C. Check the build log for `RustV-SDL Linux drivers enabled` and `RustV-SDL Linux subsystems` to see which targets were selected.
+On a different ABI or an unsupported configuration, CMake retains the corresponding upstream drivers. [Overlay.cmake](../port/cmake/Overlay.cmake) provides the fallback implementations. On the matched desktop profile, the [archive check](../tests/binding.py) rejects any original SDL C object, including generated Wayland code. Header checks use SDL's actual configuration. Small C bridges handle variadic calls. System libraries retain their usual ABI. Check the build log for `RustV-SDL Linux drivers enabled` and `RustV-SDL Linux subsystems` to see which targets were selected.
 
 ## Verification
 
@@ -65,6 +71,7 @@ The [C layout checks](../port/adapter/rv_linux.c) use the consumer's actual SDL 
 
 ```sh
 rustv1 project verify port/adapter
+python3 tools/wayland.py --check
 cmake --build build/port --target rustv-sdl-platform rustv-sdl-smoke testautomation
 ctest --test-dir build/port -R 'linux-platform|static-renderer' --output-on-failure
 python3 tests/native_abi.py build/reference build/port/upstream

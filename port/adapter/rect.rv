@@ -1,0 +1,527 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rect.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn rv_sdl_frect_intersection(rv_SdlFRect p_a, rv_SdlFRect p_b) -> rv_SdlFBounds;
+    fn rv_sdl_frect_line(
+        rv_SdlFRect p_r,
+        c_float p_ax,
+        c_float p_ay,
+        c_float p_bx,
+        c_float p_by,
+    ) -> rv_SdlFLine;
+    fn rv_sdl_frect_overlaps(rv_SdlFRect p_a, rv_SdlFRect p_b) -> u8;
+    fn rv_sdl_frect_points(
+        RustV_View p_points,
+        bool p_clipped,
+        rv_SdlFRect p_clip,
+        bool p_measure,
+    ) -> rv_SdlFBounds;
+    fn rv_sdl_frect_safe(rv_SdlFRect p_r) -> u8;
+    fn rv_sdl_frect_union(rv_SdlFRect p_a, rv_SdlFRect p_b) -> rv_SdlFRect;
+    fn rv_sdl_rect_intersection(rv_SdlRect p_a, rv_SdlRect p_b) -> rv_SdlBounds;
+    fn rv_sdl_rect_line(
+        rv_SdlRect p_r,
+        i64 p_ax,
+        i64 p_ay,
+        i64 p_bx,
+        i64 p_by,
+    ) -> rv_SdlLine;
+    fn rv_sdl_rect_overlaps(rv_SdlRect p_a, rv_SdlRect p_b) -> u8;
+    fn rv_sdl_rect_points(
+        RustV_View p_points,
+        bool p_clipped,
+        rv_SdlRect p_clip,
+        bool p_measure,
+    ) -> rv_SdlBounds;
+    fn rv_sdl_rect_safe(rv_SdlRect p_r) -> u8;
+    fn rv_sdl_rect_union(rv_SdlRect p_a, rv_SdlRect p_b) -> rv_SdlRect;
+    fn rv_sdl_span(RustV_View p_rects, i64 p_width, i64 p_height) -> rv_SdlBounds;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_FPoint {
+    pub c_float x,
+    pub c_float y,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_FRect {
+    pub c_float x,
+    pub c_float y,
+    pub c_float w,
+    pub c_float h,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlLine {
+    pub bool p_hit,
+    pub i64 p_x1,
+    pub i64 p_y1,
+    pub i64 p_x2,
+    pub i64 p_y2,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlFRect {
+    pub c_float p_x,
+    pub c_float p_y,
+    pub c_float p_w,
+    pub c_float p_h,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlFBounds {
+    pub bool p_found,
+    pub rv_SdlFRect p_value,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlFLine {
+    pub bool p_hit,
+    pub c_float p_x1,
+    pub c_float p_y1,
+    pub c_float p_x2,
+    pub c_float p_y2,
+}
+unsafe extern "C" fn rv_sdl_rect_load(*const SDL_Rect r) -> rv_SdlRect {
+    let value: rv_SdlRect = rv_SdlRect {
+        p_x: (*r).x as i64,
+        p_y: (*r).y as i64,
+        p_w: (*r).w as i64,
+        p_h: (*r).h as i64,
+    };
+    return value;
+}
+unsafe extern "C" fn rv_sdl_rect_store(mut *mut SDL_Rect out, rv_SdlRect value) {
+    (*out).x = value.p_x as c_int;
+    (*out).y = value.p_y as c_int;
+    (*out).w = value.p_w as c_int;
+    (*out).h = value.p_h as c_int;
+}
+unsafe extern "C" fn rv_sdl_rect_valid(*const SDL_Rect a, *const SDL_Rect b) -> bool {
+    if a.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"A".as_ptr());
+    }
+    if b.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"B".as_ptr());
+    }
+    if rv_sdl_rect_safe(rv_sdl_rect_load(a)) == 0
+        || rv_sdl_rect_safe(rv_sdl_rect_load(b)) == 0
+    {
+        return SDL_SetError_REAL(c"Potential rect math overflow".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasRectIntersection_REAL(
+    *const SDL_Rect a,
+    *const SDL_Rect b,
+) -> bool {
+    return rv_sdl_rect_valid(a, b) as c_int != 0
+        && rv_sdl_rect_overlaps(rv_sdl_rect_load(a), rv_sdl_rect_load(b)) as c_int != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRectIntersection_REAL(
+    *const SDL_Rect a,
+    *const SDL_Rect b,
+    *mut SDL_Rect out,
+) -> bool {
+    let mut answer: rv_SdlBounds = rv_SdlBounds {
+        p_found: false,
+        p_value: rv_SdlRect {
+            p_x: 0,
+            p_y: 0,
+            p_w: 0,
+            p_h: 0,
+        },
+    };
+    if !rv_sdl_rect_valid(a, b) {
+        return false;
+    }
+    if out.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"result".as_ptr(),
+        );
+    }
+    answer = rv_sdl_rect_intersection(rv_sdl_rect_load(a), rv_sdl_rect_load(b));
+    rv_sdl_rect_store(out, answer.p_value);
+    return answer.p_found;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRectUnion_REAL(
+    *const SDL_Rect a,
+    *const SDL_Rect b,
+    *mut SDL_Rect out,
+) -> bool {
+    if !rv_sdl_rect_valid(a, b) {
+        return false;
+    }
+    if out.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"result".as_ptr(),
+        );
+    }
+    rv_sdl_rect_store(out, rv_sdl_rect_union(rv_sdl_rect_load(a), rv_sdl_rect_load(b)));
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRectEnclosingPoints_REAL(
+    *const SDL_Point points,
+    c_int count,
+    *const SDL_Rect clip,
+    *mut SDL_Rect out,
+) -> bool {
+    let mut area: rv_SdlRect = rv_SdlRect {
+        p_x: 0i64,
+        p_y: 0i64,
+        p_w: 0i64,
+        p_h: 0i64,
+    };
+    let mut source: RustV_View = RustV_View {
+        data: core::ptr::null::<u8>(),
+        size: 0,
+    };
+    let mut answer: rv_SdlBounds = rv_SdlBounds {
+        p_found: false,
+        p_value: rv_SdlRect {
+            p_x: 0,
+            p_y: 0,
+            p_w: 0,
+            p_h: 0,
+        },
+    };
+    if points.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"points".as_ptr(),
+        );
+    }
+    if count < 1i32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"count".as_ptr(),
+        );
+    }
+    if clip.is_null() && out.is_null() {
+        return true;
+    }
+    if !clip.is_null() {
+        area = rv_sdl_rect_load(clip);
+    }
+    source.data = points as *const u8;
+    source.size = (count as int).wrapping_mul(core::mem::size_of::<SDL_Point>() as int)
+        as int;
+    answer = rv_sdl_rect_points(source, !clip.is_null(), area, !out.is_null());
+    if !out.is_null() && answer.p_found as c_int != 0 {
+        rv_sdl_rect_store(out, answer.p_value);
+    }
+    return answer.p_found;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRectAndLineIntersection_REAL(
+    *const SDL_Rect r,
+    mut *mut c_int x1,
+    mut *mut c_int y1,
+    mut *mut c_int x2,
+    mut *mut c_int y2,
+) -> bool {
+    let mut answer: rv_SdlLine = rv_SdlLine {
+        p_hit: false,
+        p_x1: 0,
+        p_y1: 0,
+        p_x2: 0,
+        p_y2: 0,
+    };
+    if r.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"rect".as_ptr(),
+        );
+    }
+    if rv_sdl_rect_safe(rv_sdl_rect_load(r)) == 0 {
+        return SDL_SetError_REAL(c"Potential rect math overflow".as_ptr());
+    }
+    if x1.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"X1".as_ptr());
+    }
+    if y1.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"Y1".as_ptr());
+    }
+    if x2.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"X2".as_ptr());
+    }
+    if y2.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"Y2".as_ptr());
+    }
+    answer = rv_sdl_rect_line(
+        rv_sdl_rect_load(r),
+        *x1 as i64,
+        *y1 as i64,
+        *x2 as i64,
+        *y2 as i64,
+    );
+    if answer.p_hit {
+        *x1 = answer.p_x1 as c_int;
+        *y1 = answer.p_y1 as c_int;
+        *x2 = answer.p_x2 as c_int;
+        *y2 = answer.p_y2 as c_int;
+    }
+    return answer.p_hit;
+}
+unsafe extern "C" fn rv_sdl_frect_load(*const SDL_FRect r) -> rv_SdlFRect {
+    let value: rv_SdlFRect = rv_SdlFRect {
+        p_x: (*r).x,
+        p_y: (*r).y,
+        p_w: (*r).w,
+        p_h: (*r).h,
+    };
+    return value;
+}
+unsafe extern "C" fn rv_sdl_frect_store(mut *mut SDL_FRect out, rv_SdlFRect value) {
+    (*out).x = value.p_x;
+    (*out).y = value.p_y;
+    (*out).w = value.p_w;
+    (*out).h = value.p_h;
+}
+unsafe extern "C" fn rv_sdl_frect_valid(
+    *const SDL_FRect a,
+    *const SDL_FRect b,
+) -> bool {
+    if a.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"A".as_ptr());
+    }
+    if b.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"B".as_ptr());
+    }
+    if rv_sdl_frect_safe(rv_sdl_frect_load(a)) == 0
+        || rv_sdl_frect_safe(rv_sdl_frect_load(b)) == 0
+    {
+        return SDL_SetError_REAL(c"Potential rect math overflow".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasRectIntersectionFloat_REAL(
+    *const SDL_FRect a,
+    *const SDL_FRect b,
+) -> bool {
+    return rv_sdl_frect_valid(a, b) as c_int != 0
+        && rv_sdl_frect_overlaps(rv_sdl_frect_load(a), rv_sdl_frect_load(b)) as c_int
+            != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRectIntersectionFloat_REAL(
+    *const SDL_FRect a,
+    *const SDL_FRect b,
+    *mut SDL_FRect out,
+) -> bool {
+    let mut answer: rv_SdlFBounds = rv_SdlFBounds {
+        p_found: false,
+        p_value: rv_SdlFRect {
+            p_x: 0.,
+            p_y: 0.,
+            p_w: 0.,
+            p_h: 0.,
+        },
+    };
+    if !rv_sdl_frect_valid(a, b) {
+        return false;
+    }
+    if out.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"result".as_ptr(),
+        );
+    }
+    answer = rv_sdl_frect_intersection(rv_sdl_frect_load(a), rv_sdl_frect_load(b));
+    rv_sdl_frect_store(out, answer.p_value);
+    return answer.p_found;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRectUnionFloat_REAL(
+    *const SDL_FRect a,
+    *const SDL_FRect b,
+    *mut SDL_FRect out,
+) -> bool {
+    if !rv_sdl_frect_valid(a, b) {
+        return false;
+    }
+    if out.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"result".as_ptr(),
+        );
+    }
+    rv_sdl_frect_store(
+        out,
+        rv_sdl_frect_union(rv_sdl_frect_load(a), rv_sdl_frect_load(b)),
+    );
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRectEnclosingPointsFloat_REAL(
+    *const SDL_FPoint points,
+    c_int count,
+    *const SDL_FRect clip,
+    *mut SDL_FRect out,
+) -> bool {
+    let mut area: rv_SdlFRect = rv_SdlFRect {
+        p_x: 0i32 as c_float,
+        p_y: 0i32 as c_float,
+        p_w: 0i32 as c_float,
+        p_h: 0i32 as c_float,
+    };
+    let mut source: RustV_View = RustV_View {
+        data: core::ptr::null::<u8>(),
+        size: 0,
+    };
+    let mut answer: rv_SdlFBounds = rv_SdlFBounds {
+        p_found: false,
+        p_value: rv_SdlFRect {
+            p_x: 0.,
+            p_y: 0.,
+            p_w: 0.,
+            p_h: 0.,
+        },
+    };
+    if points.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"points".as_ptr(),
+        );
+    }
+    if count < 1i32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"count".as_ptr(),
+        );
+    }
+    if clip.is_null() && out.is_null() {
+        return true;
+    }
+    if !clip.is_null() {
+        area = rv_sdl_frect_load(clip);
+    }
+    source.data = points as *const u8;
+    source.size = (count as int).wrapping_mul(core::mem::size_of::<SDL_FPoint>() as int)
+        as int;
+    answer = rv_sdl_frect_points(source, !clip.is_null(), area, !out.is_null());
+    if !out.is_null() && answer.p_found as c_int != 0 {
+        rv_sdl_frect_store(out, answer.p_value);
+    }
+    return answer.p_found;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRectAndLineIntersectionFloat_REAL(
+    *const SDL_FRect r,
+    mut *mut c_float x1,
+    mut *mut c_float y1,
+    mut *mut c_float x2,
+    mut *mut c_float y2,
+) -> bool {
+    let mut answer: rv_SdlFLine = rv_SdlFLine {
+        p_hit: false,
+        p_x1: 0.,
+        p_y1: 0.,
+        p_x2: 0.,
+        p_y2: 0.,
+    };
+    if r.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"rect".as_ptr(),
+        );
+    }
+    if rv_sdl_frect_safe(rv_sdl_frect_load(r)) == 0 {
+        return SDL_SetError_REAL(c"Potential rect math overflow".as_ptr());
+    }
+    if x1.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"X1".as_ptr());
+    }
+    if y1.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"Y1".as_ptr());
+    }
+    if x2.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"X2".as_ptr());
+    }
+    if y2.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"Y2".as_ptr());
+    }
+    answer = rv_sdl_frect_line(rv_sdl_frect_load(r), *x1, *y1, *x2, *y2);
+    if answer.p_hit {
+        *x1 = answer.p_x1;
+        *y1 = answer.p_y1;
+        *x2 = answer.p_x2;
+        *y2 = answer.p_y2;
+    }
+    return answer.p_hit;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetSpanEnclosingRect(
+    c_int width,
+    c_int height,
+    c_int count,
+    *const SDL_Rect rects,
+    *mut SDL_Rect span,
+) -> bool {
+    let mut source: RustV_View = RustV_View {
+        data: core::ptr::null::<u8>(),
+        size: 0,
+    };
+    let mut output: rv_SdlBounds = rv_SdlBounds {
+        p_found: false,
+        p_value: rv_SdlRect {
+            p_x: 0,
+            p_y: 0,
+            p_w: 0,
+            p_h: 0,
+        },
+    };
+    if width < 1i32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"width".as_ptr(),
+        );
+    }
+    if height < 1i32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"height".as_ptr(),
+        );
+    }
+    if rects.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"rects".as_ptr(),
+        );
+    }
+    if span.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"span".as_ptr(),
+        );
+    }
+    if count < 1i32 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"numrects".as_ptr(),
+        );
+    }
+    source.data = rects as *const u8;
+    source.size = (count as int).wrapping_mul(core::mem::size_of::<SDL_Rect>() as int)
+        as int;
+    output = rv_sdl_span(source, width as i64, height as i64);
+    if output.p_found {
+        rv_sdl_rect_store(span, output.p_value);
+    }
+    return output.p_found;
+}

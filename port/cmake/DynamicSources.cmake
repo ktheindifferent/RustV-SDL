@@ -1,0 +1,12 @@
+# The Dynamic RustV compilation unit provides these SDL implementations.
+rustv_linux_source(dynapi/SDL_dynapi.c da79192249a4a246fc06eae2c800a9edc1f2c22f0f0aa377cc12e946811441e2)
+rustv_linux_source(dynapi/SDL_dynapi_procs.h 365cca5f0da871d9d88446383cd64c1e070daf408e38e14325d6b9db128bb69e)
+rustv_linux_source(dynapi/SDL_dynapi.h fb36fb0560027d83410c3762fc6e437ef7aeac9bbf08082f80f6363456aca09d)
+rustv_linux_source(dynapi/SDL_dynapi_unsupported.h ea203bd19c8dee2e085c904fcbbec130573b303a6fc3b83ba22a5394fecc15f3)
+rustv_linux_source(dynapi/SDL_dynapi_overrides.h 44b0b141add7f100da743856a56434cbdf2b5f71e762d4ab7252c38b52f7832b)
+rustv_linux_bridge(dynamic)
+
+# This bridge exports the public names. SDL's private precompiled header
+# redirects them to the internal _REAL functions in normal translation units.
+set_source_files_properties("${rustv_gen}/abi/RustV_dynamic.c" PROPERTIES
+    SKIP_PRECOMPILE_HEADERS TRUE SKIP_UNITY_BUILD_INCLUSION TRUE)

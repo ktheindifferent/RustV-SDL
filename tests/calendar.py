@@ -66,7 +66,7 @@ def main():
     if options.sanitize:
         flags = ["-D_GNU_SOURCE", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                  "-fno-omit-frame-pointer", "-I", ROOT / "upstream/src/time/unix",
-                 "-I", ROOT / "port/adapter", ROOT / "port/adapter/rv_time.c",
+                 "-I", ROOT / "port/adapter", *fallback(port, "software", port / "rustv/fallback/rv_time.c"),
                  *fallback(port, "streams", port / "rustv/RustV_systime.c")]
     with tempfile.TemporaryDirectory() as d:
         a, b = Path(d) / "ref", Path(d) / "rv"

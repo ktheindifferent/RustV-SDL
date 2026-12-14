@@ -1,0 +1,222 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_audio_convert.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_HasSSE2_REAL() -> bool;
+    fn SDL_HasSSE3_REAL() -> bool;
+    fn rv_sdl_channel_map(RustV_View p_mapping, int p_count) -> int;
+    fn rv_sdl_convert_audio(
+        RustV_Buffer p_dst,
+        RustV_View p_src,
+        RustV_Buffer p_work,
+        rv_SdlChannels p_from,
+        rv_SdlChannels p_to,
+        RustV_View p_input_map,
+        RustV_View p_output_map,
+        c_float p_gain,
+        int p_rounding,
+        bool p_sse3,
+    ) -> u8;
+    fn rv_sdl_convert_samples(
+        RustV_Buffer p_dst,
+        RustV_View p_src,
+        int p_from,
+        int p_to,
+        int p_mode,
+    ) -> u8;
+    fn rv_sdl_default_channels(RustV_View p_mapping, int p_count) -> u8;
+    fn rv_sdl_swap_audio(RustV_Buffer p_dst, RustV_View p_src, int p_width) -> u8;
+}
+pub const SDL_AUDIO_F32: SDL_AudioFormat = 33056;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlChannels {
+    pub int p_format,
+    pub int p_count,
+}
+pub const SDL_AUDIO_MASK_BITSIZE: c_uint = 0xffu32;
+static mut rounding: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ChooseAudioConverters() {
+    let mut mode: c_int = 0i32;
+    if SDL_HasSSE2_REAL() {
+        mode = 1i32;
+    }
+    SDL_SetAtomicInt_REAL(&raw mut rounding, mode);
+}
+unsafe extern "C" fn convert_samples(
+    *mut c_void dst,
+    *const c_void src,
+    c_int count,
+    SDL_AudioFormat from,
+    SDL_AudioFormat to,
+) {
+    let mut ok: bool = false;
+    if count <= 0i32 {
+        return;
+    }
+    let output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: (count as int)
+            .wrapping_mul(
+                (to as c_uint & SDL_AUDIO_MASK_BITSIZE).wrapping_div(8u32) as int,
+            ),
+    };
+    let input: RustV_View = RustV_View {
+        data: src as *const u8,
+        size: (count as int)
+            .wrapping_mul(
+                (from as c_uint & SDL_AUDIO_MASK_BITSIZE).wrapping_div(8u32) as int,
+            ),
+    };
+    ok = rv_sdl_convert_samples(
+        output,
+        input,
+        from as int,
+        to as int,
+        SDL_GetAtomicInt_REAL(&raw mut rounding) as int,
+    ) != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ConvertAudioToFloat(
+    *mut c_float dst,
+    *const c_void src,
+    c_int count,
+    SDL_AudioFormat from,
+) {
+    convert_samples(dst as *mut c_void, src, count, from, SDL_AUDIO_F32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ConvertAudioFromFloat(
+    *mut c_void dst,
+    *const c_float src,
+    c_int count,
+    SDL_AudioFormat to,
+) {
+    convert_samples(dst, src as *const c_void, count, SDL_AUDIO_F32, to);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ConvertAudioSwapEndian(
+    *mut c_void dst,
+    *const c_void src,
+    c_int count,
+    c_int bitsize,
+) {
+    let mut ok: bool = false;
+    if count <= 0i32 {
+        return;
+    }
+    let width: int = (bitsize as int).wrapping_div(8u64);
+    let output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: (count as int).wrapping_mul(width as int),
+    };
+    let input: RustV_View = RustV_View {
+        data: src as *const u8,
+        size: (count as int).wrapping_mul(width as int),
+    };
+    ok = rv_sdl_swap_audio(output, input, width as int) != 0;
+}
+unsafe extern "C" fn channel_map(*const c_int map, c_int channels) -> RustV_View {
+    let view: RustV_View = RustV_View {
+        data: map as *const u8,
+        size: if !map.is_null() {
+            (channels as int).wrapping_mul(core::mem::size_of::<c_int>() as int)
+        } else {
+            0u64
+        },
+    };
+    return view;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ChannelMapIsBogus(
+    *const c_int map,
+    c_int channels,
+) -> bool {
+    return !map.is_null() && channels > 0i32
+        && rv_sdl_channel_map(channel_map(map, channels), channels as int)
+            == 0xffffffffu64;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ChannelMapIsDefault(
+    *const c_int map,
+    c_int channels,
+) -> bool {
+    return map.is_null() || channels <= 0i32
+        || rv_sdl_default_channels(channel_map(map, channels), channels as int) as c_int
+            != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ConvertAudio(
+    c_int frames,
+    *const c_void src,
+    SDL_AudioFormat src_format,
+    c_int src_channels,
+    *const c_int src_map,
+    *mut c_void dst,
+    SDL_AudioFormat dst_format,
+    c_int dst_channels,
+    *const c_int dst_map,
+    *mut c_void scratch,
+    c_float gain,
+) {
+    let mut sse3: bool = false;
+    let mut ok: bool = false;
+    if frames <= 0i32 {
+        return;
+    }
+    sse3 = SDL_HasSSE3_REAL();
+    let from: rv_SdlChannels = rv_SdlChannels {
+        p_format: src_format as int,
+        p_count: src_channels as int,
+    };
+    let to: rv_SdlChannels = rv_SdlChannels {
+        p_format: dst_format as int,
+        p_count: dst_channels as int,
+    };
+    let input: RustV_View = RustV_View {
+        data: src as *const u8,
+        size: (frames as int)
+            .wrapping_mul(src_channels as int)
+            .wrapping_mul(
+                (src_format as c_uint & SDL_AUDIO_MASK_BITSIZE).wrapping_div(8u32) as int,
+            ),
+    };
+    let output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: (frames as int)
+            .wrapping_mul(dst_channels as int)
+            .wrapping_mul(
+                (dst_format as c_uint & SDL_AUDIO_MASK_BITSIZE).wrapping_div(8u32) as int,
+            ),
+    };
+    let work_size: int = (frames as int)
+        .wrapping_mul(
+            (if src_channels > dst_channels { src_channels } else { dst_channels })
+                as int,
+        )
+        .wrapping_mul(core::mem::size_of::<c_float>() as int);
+    let work: RustV_Buffer = RustV_Buffer {
+        data: (if !scratch.is_null() { scratch } else { dst }) as *mut u8,
+        size: work_size as int,
+    };
+    ok = rv_sdl_convert_audio(
+        output,
+        input,
+        work,
+        from,
+        to,
+        channel_map(src_map, src_channels),
+        channel_map(dst_map, dst_channels),
+        gain,
+        SDL_GetAtomicInt_REAL(&raw mut rounding) as int,
+        sse3,
+    ) != 0;
+}

@@ -1,0 +1,409 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_stretch.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateSurface_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+    ) -> *mut SDL_Surface;
+    fn SDL_DestroySurface_REAL(*mut SDL_Surface surface);
+    fn SDL_GetSurfaceProperties_REAL(*mut SDL_Surface surface) -> SDL_PropertiesID;
+    fn SDL_LockSurface_REAL(*mut SDL_Surface surface) -> bool;
+    fn SDL_UnlockSurface_REAL(*mut SDL_Surface surface);
+    fn SDL_ConvertSurface_REAL(
+        *mut SDL_Surface surface,
+        SDL_PixelFormat format,
+    ) -> *mut SDL_Surface;
+    fn SDL_ConvertSurfaceAndColorspace_REAL(
+        *mut SDL_Surface surface,
+        SDL_PixelFormat format,
+        *mut SDL_Palette palette,
+        SDL_Colorspace colorspace,
+        SDL_PropertiesID props,
+    ) -> *mut SDL_Surface;
+    fn SDL_ConvertPixelsAndColorspace_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat src_format,
+        SDL_Colorspace src_colorspace,
+        SDL_PropertiesID src_properties,
+        *const c_void src,
+        c_int src_pitch,
+        SDL_PixelFormat dst_format,
+        SDL_Colorspace dst_colorspace,
+        SDL_PropertiesID dst_properties,
+        *mut c_void dst,
+        c_int dst_pitch,
+    ) -> bool;
+    fn SDL_SurfaceValid(*mut SDL_Surface surface) -> bool;
+    fn SDL_HasSSE2_REAL() -> bool;
+    fn rv_sdl_bilinear(
+        RustV_View p_src,
+        rv_SdlPlane p_from,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+        bool p_precise,
+        bool p_independent,
+    ) -> u8;
+    fn rv_sdl_nearest(
+        RustV_View p_src,
+        rv_SdlPlane p_from,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+        int p_bytes,
+        bool p_independent,
+    ) -> u8;
+    fn rv_sdl_scale_indices(
+        RustV_View p_src,
+        rv_SdlPlane p_from,
+        rv_SdlBitmap p_bitmap,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+        int p_leading,
+    ) -> u8;
+    fn rv_sdl_stretch_route(
+        rv_SdlPlane p_source,
+        rv_SdlRect p_crop,
+        int p_src_format,
+        rv_SdlPlane p_target,
+        rv_SdlRect p_area,
+        int p_dst_format,
+        int p_mode,
+    ) -> int;
+    fn rv_sdl_stretch_window(
+        rv_SdlPlane p_surface,
+        rv_SdlRect p_region,
+        int p_format,
+    ) -> rv_SdlStretchWindow;
+    fn rv_sdl_video_layout(int p_format, rv_SdlPlane p_surface) -> rv_SdlVideoLayout;
+    fn rv_sdl_video_patch(
+        int p_format,
+        RustV_View p_input,
+        rv_SdlPlane p_source,
+        RustV_Buffer p_output,
+        rv_SdlPlane p_target,
+        rv_SdlRect p_area,
+    ) -> u8;
+}
+pub const SDL_PIXELFORMAT_XRGB8888: SDL_PixelFormat = 370546692;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlStretchWindow {
+    pub rv_SdlPlane p_pixels,
+    pub int p_offset,
+    pub int p_length,
+    pub int p_leading,
+}
+unsafe extern "C" fn dimensions(*const SDL_Surface s) -> rv_SdlPlane {
+    let p: rv_SdlPlane = rv_SdlPlane {
+        p_width: (*s).w as int,
+        p_height: (*s).h as int,
+        p_pitch: (*s).pitch as int,
+    };
+    return p;
+}
+unsafe extern "C" fn region(*const SDL_Surface s, *const SDL_Rect r) -> rv_SdlRect {
+    let result: rv_SdlRect = rv_SdlRect {
+        p_x: (if !r.is_null() { (*r).x } else { 0i32 }) as i64,
+        p_y: (if !r.is_null() { (*r).y } else { 0i32 }) as i64,
+        p_w: (if !r.is_null() { (*r).w } else { (*s).w }) as i64,
+        p_h: (if !r.is_null() { (*r).h } else { (*s).h }) as i64,
+    };
+    return result;
+}
+unsafe extern "C" fn stretch_video(
+    *mut SDL_Surface src,
+    *const SDL_Rect crop,
+    *mut SDL_Surface dst,
+    *const SDL_Rect area,
+    SDL_ScaleMode mode,
+) -> bool {
+    let partial: bool = !area.is_null()
+        && ((*area).w != (*dst).w || (*area).h != (*dst).h);
+    let from: rv_SdlVideoLayout = rv_sdl_video_layout(
+        (*src).format as int,
+        dimensions(src),
+    ) as rv_SdlVideoLayout;
+    let to: rv_SdlVideoLayout = rv_sdl_video_layout(
+        (*dst).format as int,
+        dimensions(dst),
+    ) as rv_SdlVideoLayout;
+    if from.p_kind == 0 || to.p_kind == 0 || (*src).pixels.is_null()
+        || (*dst).pixels.is_null() || (*src).pitch <= 0i32 || (*dst).pitch <= 0i32
+        || from.p_length > SDL_MAX_SINT32 as int || to.p_length > SDL_MAX_SINT32 as int
+    {
+        return SDL_SetError_REAL(c"Invalid video surface storage".as_ptr());
+    }
+    let image: *mut SDL_Surface = SDL_ConvertSurface_REAL(src, SDL_PIXELFORMAT_XRGB8888);
+    if image.is_null() {
+        return false;
+    }
+    let canvas: *mut SDL_Surface = if partial as c_int != 0 {
+        SDL_ConvertSurface_REAL(dst, SDL_PIXELFORMAT_XRGB8888)
+    } else {
+        SDL_CreateSurface_REAL((*dst).w, (*dst).h, SDL_PIXELFORMAT_XRGB8888)
+    };
+    let mut frame: *mut SDL_Surface = core::ptr::null_mut::<SDL_Surface>();
+    let mut ok: bool = !canvas.is_null()
+        && SDL_StretchSurface_REAL(image, crop, canvas, area, mode) as c_int != 0;
+    if ok as c_int != 0 && partial as c_int != 0 {
+        frame = SDL_CreateSurface_REAL((*dst).w, (*dst).h, (*dst).format);
+        ok = !frame.is_null();
+    }
+    if ok {
+        let target: *mut SDL_Surface = if partial as c_int != 0 { frame } else { dst };
+        ok = SDL_ConvertPixelsAndColorspace_REAL(
+            (*dst).w,
+            (*dst).h,
+            (*canvas).format,
+            SDL_COLORSPACE_SRGB,
+            0 as SDL_PropertiesID,
+            (*canvas).pixels,
+            (*canvas).pitch,
+            (*dst).format,
+            (*dst).colorspace,
+            SDL_GetSurfaceProperties_REAL(dst),
+            (*target).pixels,
+            (*target).pitch,
+        );
+    }
+    if ok as c_int != 0 && partial as c_int != 0 {
+        let storage: rv_SdlVideoLayout = rv_sdl_video_layout(
+            (*frame).format as int,
+            dimensions(frame),
+        ) as rv_SdlVideoLayout;
+        let input: RustV_View = RustV_View {
+            data: (*frame).pixels as *const u8,
+            size: storage.p_length,
+        };
+        let output: RustV_Buffer = RustV_Buffer {
+            data: (*dst).pixels as *mut u8,
+            size: to.p_length,
+        };
+        if rv_sdl_video_patch(
+            (*dst).format as int,
+            input,
+            dimensions(frame),
+            output,
+            dimensions(dst),
+            region(dst, area),
+        ) == 0
+        {
+            ok = SDL_SetError_REAL(c"Invalid video surface crop".as_ptr());
+        }
+    }
+    SDL_DestroySurface_REAL(frame);
+    SDL_DestroySurface_REAL(canvas);
+    SDL_DestroySurface_REAL(image);
+    return ok;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_StretchSurface_REAL(
+    *mut SDL_Surface src,
+    *const SDL_Rect srcrect,
+    *mut SDL_Surface dst,
+    *const SDL_Rect dstrect,
+    SDL_ScaleMode mode,
+) -> bool {
+    if !SDL_SurfaceValid(src) {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"src".as_ptr());
+    }
+    if !SDL_SurfaceValid(dst) {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"dst".as_ptr());
+    }
+    let crop: rv_SdlRect = region(src, srcrect) as rv_SdlRect;
+    let area: rv_SdlRect = region(dst, dstrect) as rv_SdlRect;
+    let route: int = rv_sdl_stretch_route(
+        dimensions(src),
+        crop,
+        (*src).format as int,
+        dimensions(dst),
+        area,
+        (*dst).format as int,
+        mode as u32 as int,
+    ) as int;
+    match route {
+        0 => return true,
+        1 | 2 => {}
+        3 => {
+            let converted: *mut SDL_Surface = SDL_ConvertSurfaceAndColorspace_REAL(
+                src,
+                (*dst).format,
+                (*dst).palette,
+                (*dst).colorspace,
+                (*dst).props,
+            );
+            if converted.is_null() {
+                return false;
+            }
+            let ok: bool = SDL_StretchSurface_REAL(
+                converted,
+                srcrect,
+                dst,
+                dstrect,
+                mode,
+            ) as bool;
+            SDL_DestroySurface_REAL(converted);
+            return ok;
+        }
+        4 => return stretch_video(src, srcrect, dst, dstrect, mode),
+        5 => {
+            return SDL_SetError_REAL(
+                c"Parameter '%s' is invalid".as_ptr(),
+                c"scaleMode".as_ptr(),
+            );
+        }
+        6 => {
+            return SDL_SetError_REAL(c"Wrong format".as_ptr());
+        }
+        7 => {
+            return SDL_SetError_REAL(c"Invalid source blit rectangle".as_ptr());
+        }
+        8 => {
+            return SDL_SetError_REAL(c"Invalid destination blit rectangle".as_ptr());
+        }
+        _ => {
+            return SDL_SetError_REAL(c"Size too large for scaling".as_ptr());
+        }
+    }
+    let lock_dst: bool = (*dst).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags;
+    let lock_src: bool = src != dst
+        && (*src).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+            == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags;
+    if lock_dst as c_int != 0 && !SDL_LockSurface_REAL(dst) {
+        return SDL_SetError_REAL(c"Unable to lock destination surface".as_ptr());
+    }
+    if lock_src as c_int != 0 && !SDL_LockSurface_REAL(src) {
+        if lock_dst {
+            SDL_UnlockSurface_REAL(dst);
+        }
+        return SDL_SetError_REAL(c"Unable to lock source surface".as_ptr());
+    }
+    let ok_0: bool = RustV_Stretch(
+        src,
+        dimensions(src),
+        crop,
+        dst,
+        dimensions(dst),
+        area,
+        route == 2u64,
+    ) as bool;
+    if lock_src {
+        SDL_UnlockSurface_REAL(src);
+    }
+    if lock_dst {
+        SDL_UnlockSurface_REAL(dst);
+    }
+    return ok_0;
+}
+unsafe extern "C" fn RustV_Stretch(
+    *mut SDL_Surface src,
+    rv_SdlPlane source,
+    rv_SdlRect crop,
+    *mut SDL_Surface dst,
+    rv_SdlPlane target,
+    rv_SdlRect area,
+    bool linear,
+) -> bool {
+    let format: SDL_PixelFormat = (*dst).format;
+    let s: rv_SdlStretchWindow = rv_sdl_stretch_window(source, crop, format as int)
+        as rv_SdlStretchWindow;
+    let d: rv_SdlStretchWindow = rv_sdl_stretch_window(target, area, format as int)
+        as rv_SdlStretchWindow;
+    if (*src).pixels.is_null() || (*dst).pixels.is_null() || s.p_length == 0
+        || d.p_length == 0 || s.p_offset.wrapping_add(s.p_length) > PTRDIFF_MAX as int
+        || d.p_offset.wrapping_add(d.p_length) > PTRDIFF_MAX as int
+    {
+        return SDL_SetError_REAL(c"Invalid surface storage".as_ptr());
+    }
+    let mut input: RustV_View = RustV_View {
+        data: ((*src).pixels as *const u8).offset(s.p_offset as isize),
+        size: s.p_length,
+    };
+    let output: RustV_Buffer = RustV_Buffer {
+        data: ((*dst).pixels as *mut u8).offset(d.p_offset as isize),
+        size: d.p_length,
+    };
+    let a: usize = input.data as usize;
+    let b: usize = output.data as usize;
+    let shared: bool = if a < b {
+        (b.wrapping_sub(a) < input.size as usize) as c_int
+    } else {
+        (a.wrapping_sub(b) < output.size as usize) as c_int
+    } != 0;
+    let mut snapshot: *mut c_void = NULL;
+    if shared {
+        snapshot = SDL_malloc_REAL(input.size as usize);
+        if snapshot.is_null() {
+            return false;
+        }
+        memcpy(snapshot, input.data as *const c_void, input.size as usize);
+        input.data = snapshot as *const u8;
+    }
+    let mut ok: bool = false;
+    if linear {
+        let mut precise: bool = SDL_HasSSE2_REAL();
+        ok = rv_sdl_bilinear(input, s.p_pixels, output, d.p_pixels, precise, true) != 0;
+    } else if (if format as c_uint != 0 && format as c_uint >> 28i32 & 0xfu32 != 1u32 {
+        0u32
+    } else {
+        format as c_uint >> 8i32 & 0xffu32
+    }) < 8u32
+    {
+        let bits: rv_SdlBitmap = rv_SdlBitmap {
+            p_bits: (if format as c_uint != 0
+                && format as c_uint >> 28i32 & 0xfu32 != 1u32
+            {
+                0u32
+            } else {
+                format as c_uint >> 8i32 & 0xffu32
+            }) as int,
+            p_low_first: format as c_uint >> 20i32 & 0xfu32
+                == SDL_BITMAPORDER_4321 as c_int as c_uint,
+            p_leading: s.p_leading,
+        };
+        ok = rv_sdl_scale_indices(
+            input,
+            s.p_pixels,
+            bits,
+            output,
+            d.p_pixels,
+            d.p_leading,
+        ) != 0;
+    } else {
+        ok = rv_sdl_nearest(
+            input,
+            s.p_pixels,
+            output,
+            d.p_pixels,
+            (if format as c_uint != 0 && format as c_uint >> 28i32 & 0xfu32 != 1u32 {
+                (if format as c_uint == SDL_PIXELFORMAT_YUY2 as c_int as c_uint
+                    || format as c_uint == SDL_PIXELFORMAT_UYVY as c_int as c_uint
+                    || format as c_uint == SDL_PIXELFORMAT_YVYU as c_int as c_uint
+                    || format as c_uint == SDL_PIXELFORMAT_P010 as c_int as c_uint
+                {
+                    2i32
+                } else {
+                    1i32
+                }) as c_uint
+            } else {
+                format as c_uint >> 0i32 & 0xffu32
+            }) as int,
+            true,
+        ) != 0;
+    }
+    SDL_free_REAL(snapshot);
+    return ok as c_int != 0
+        || SDL_SetError_REAL(c"Invalid surface storage".as_ptr()) as c_int != 0;
+}

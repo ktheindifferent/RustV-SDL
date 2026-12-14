@@ -1,0 +1,137 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_resample.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_ShouldInit_REAL(*mut SDL_InitState state) -> bool;
+    fn SDL_SetInitialized_REAL(*mut SDL_InitState state, bool initialized);
+    fn SDL_HasSSE_REAL() -> bool;
+    fn rv_sdl_resample(
+        RustV_Buffer p_dst,
+        RustV_View p_src,
+        RustV_View p_table,
+        int p_channels,
+        i64 p_rate,
+        i64 p_offset,
+        int p_mode,
+    ) -> rv_SdlResampled;
+    fn rv_sdl_resample_filter(RustV_Buffer p_table, int p_wing) -> u8;
+    fn rv_sdl_resample_input(i64 p_frames, i64 p_rate, i64 p_offset) -> i64;
+    fn rv_sdl_resample_output(
+        i64 p_frames,
+        i64 p_rate,
+        i64 p_offset,
+    ) -> rv_SdlResampled;
+    fn rv_sdl_resample_rate(int p_from, int p_to) -> i64;
+}
+pub type SDL_ThreadID = int;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_InitState {
+    pub SDL_AtomicInt status,
+    pub SDL_ThreadID thread,
+    pub *mut c_void reserved,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlResampled {
+    pub i64 p_frames,
+    pub i64 p_offset,
+}
+pub const FILTER_WING: c_int = 6i32;
+static mut table: [u8; 1536] = [0; 1536];
+static mut order: c_int = 0;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetupAudioResampler() {
+    static mut init: SDL_InitState = SDL_InitState {
+        status: SDL_AtomicInt { value: 0 },
+        thread: 0,
+        reserved: core::ptr::null::<c_void>() as *mut c_void,
+    };
+    if SDL_ShouldInit_REAL(&raw mut init) {
+        let output: RustV_Buffer = RustV_Buffer {
+            data: &raw mut table as *mut u8,
+            size: core::mem::size_of::<[u8; 1536]>() as int,
+        };
+        let ok: bool = rv_sdl_resample_filter(output, FILTER_WING as int) != 0;
+        if SDL_HasSSE_REAL() {
+            order = 1i32;
+        }
+        SDL_SetInitialized_REAL(&raw mut init, ok);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetResampleRate(c_int from, c_int to) -> i64 {
+    return rv_sdl_resample_rate(from as int, to as int) as i64;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetResamplerHistoryFrames() -> c_int {
+    return FILTER_WING + 1i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetResamplerPaddingFrames(i64 rate) -> c_int {
+    return if rate != 0 { SDL_GetResamplerHistoryFrames() } else { 0i32 };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetResamplerInputFrames(
+    i64 frames,
+    i64 rate,
+    i64 offset,
+) -> i64 {
+    return rv_sdl_resample_input(frames as i64, rate as i64, offset as i64) as i64;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetResamplerOutputFrames(
+    i64 frames,
+    i64 rate,
+    mut *mut i64 offset,
+) -> i64 {
+    let result: rv_SdlResampled = rv_sdl_resample_output(
+        frames as i64,
+        rate as i64,
+        *offset,
+    ) as rv_SdlResampled;
+    *offset = result.p_offset as i64;
+    return result.p_frames as i64;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ResampleAudio(
+    c_int channels,
+    *const c_float src,
+    c_int inframes,
+    *mut c_float dst,
+    c_int outframes,
+    i64 rate,
+    mut *mut i64 offset,
+) {
+    let stride: int = (channels as int)
+        .wrapping_mul(core::mem::size_of::<c_float>() as int);
+    let filter: RustV_View = RustV_View {
+        data: &raw mut table as *mut u8,
+        size: core::mem::size_of::<[u8; 1536]>() as int,
+    };
+    let input: RustV_View = RustV_View {
+        data: src.offset(-((FILTER_WING * channels) as isize)) as *const u8,
+        size: (inframes as int)
+            .wrapping_add((2i32 * FILTER_WING) as int)
+            .wrapping_mul(stride as int),
+    };
+    let output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: (outframes as int).wrapping_mul(stride as int),
+    };
+    let result: rv_SdlResampled = rv_sdl_resample(
+        output,
+        input,
+        filter,
+        channels as int,
+        rate as i64,
+        *offset,
+        order as int,
+    ) as rv_SdlResampled;
+    *offset = result.p_offset as i64;
+}

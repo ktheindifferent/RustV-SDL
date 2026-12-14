@@ -1,0 +1,514 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_yuv_sw.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_aligned_alloc_REAL(usize alignment, usize size) -> *mut c_void;
+    fn SDL_aligned_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateSurface_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+    ) -> *mut SDL_Surface;
+    fn SDL_CreateSurfaceFrom_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+        *mut c_void pixels,
+        c_int pitch,
+    ) -> *mut SDL_Surface;
+    fn SDL_DestroySurface_REAL(*mut SDL_Surface surface);
+    fn SDL_ConvertPixelsAndColorspace_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat src_format,
+        SDL_Colorspace src_colorspace,
+        SDL_PropertiesID src_properties,
+        *const c_void src,
+        c_int src_pitch,
+        SDL_PixelFormat dst_format,
+        SDL_Colorspace dst_colorspace,
+        SDL_PropertiesID dst_properties,
+        *mut c_void dst,
+        c_int dst_pitch,
+    ) -> bool;
+    fn SDL_StretchSurface_REAL(
+        *mut SDL_Surface src,
+        *const SDL_Rect srcrect,
+        *mut SDL_Surface dst,
+        *const SDL_Rect dstrect,
+        SDL_ScaleMode scaleMode,
+    ) -> bool;
+    fn SDL_GetSIMDAlignment_REAL() -> usize;
+    fn rv_sdl_texture_plan(
+        int p_format,
+        rv_SdlPlane p_texture,
+        rv_SdlRect p_box,
+        int p_mode,
+        i64 p_yp,
+        i64 p_up,
+        i64 p_vp,
+    ) -> rv_SdlUpload;
+    fn rv_sdl_texture_route(
+        rv_SdlPlane p_texture,
+        rv_SdlRect p_box,
+        int p_w,
+        int p_h,
+    ) -> int;
+    fn rv_sdl_texture_write(
+        int p_format,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_texture,
+        rv_SdlRect p_box,
+        int p_mode,
+        RustV_View p_luma,
+        i64 p_yp,
+        RustV_View p_u,
+        i64 p_up,
+        RustV_View p_v,
+        i64 p_vp,
+    ) -> u8;
+    fn rv_sdl_video_layout(int p_format, rv_SdlPlane p_surface) -> rv_SdlVideoLayout;
+}
+pub const SDL_SCALEMODE_NEAREST: SDL_ScaleMode = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_SW_YUVTexture {
+    pub SDL_PixelFormat format,
+    pub SDL_Colorspace colorspace,
+    pub SDL_PixelFormat target_format,
+    pub c_int w,
+    pub c_int h,
+    pub *mut u8 pixels,
+    pub [c_int; 3] pitches,
+    pub [*mut u8; 3] planes,
+    pub *mut SDL_Surface stretch,
+    pub *mut SDL_Surface display,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlUploadPart {
+    pub rv_SdlRows p_rows,
+    pub int p_offset,
+    pub int p_length,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlUpload {
+    pub rv_SdlUploadPart p_y,
+    pub rv_SdlUploadPart p_u,
+    pub rv_SdlUploadPart p_v,
+}
+pub const UINTPTR_MAX: c_ulong = 18446744073709551615u64;
+unsafe extern "C" fn size_of_texture(*const SDL_SW_YUVTexture sw) -> rv_SdlPlane {
+    let size: rv_SdlPlane = rv_SdlPlane {
+        p_width: (*sw).w as int,
+        p_height: (*sw).h as int,
+        p_pitch: (*sw).pitches[0i32 as usize] as int,
+    };
+    return size;
+}
+unsafe extern "C" fn texture_box(
+    *const SDL_SW_YUVTexture sw,
+    *const SDL_Rect rect,
+) -> rv_SdlRect {
+    let box_0: rv_SdlRect = rv_SdlRect {
+        p_x: (if !rect.is_null() { (*rect).x } else { 0i32 }) as i64,
+        p_y: (if !rect.is_null() { (*rect).y } else { 0i32 }) as i64,
+        p_w: (if !rect.is_null() { (*rect).w } else { (*sw).w }) as i64,
+        p_h: (if !rect.is_null() { (*rect).h } else { (*sw).h }) as i64,
+    };
+    return box_0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_CreateYUVTexture(
+    mut SDL_PixelFormat format,
+    SDL_Colorspace space,
+    mut c_int w,
+    mut c_int h,
+) -> *mut SDL_SW_YUVTexture {
+    let size: rv_SdlPlane = rv_SdlPlane {
+        p_width: w as int,
+        p_height: h as int,
+        p_pitch: 0u64,
+    };
+    let layout: rv_SdlVideoLayout = rv_sdl_video_layout(format as int, size)
+        as rv_SdlVideoLayout;
+    if layout.p_kind == 0 || layout.p_length == 0 || layout.p_length > PTRDIFF_MAX as int
+    {
+        SDL_SetError_REAL(c"Unsupported YUV format or dimensions".as_ptr());
+        return core::ptr::null_mut::<SDL_SW_YUVTexture>();
+    }
+    let mut sw: *mut SDL_SW_YUVTexture = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_SW_YUVTexture>() as usize,
+    ) as *mut SDL_SW_YUVTexture;
+    if sw.is_null() {
+        return core::ptr::null_mut::<SDL_SW_YUVTexture>();
+    }
+    (*sw).pixels = SDL_aligned_alloc_REAL(
+        SDL_GetSIMDAlignment_REAL(),
+        layout.p_length as usize,
+    ) as *mut u8;
+    if (*sw).pixels.is_null() {
+        SDL_free_REAL(sw as *mut c_void);
+        return core::ptr::null_mut::<SDL_SW_YUVTexture>();
+    }
+    memset((*sw).pixels as *mut c_void, 0i32, layout.p_length as usize);
+    (*sw).format = format;
+    (*sw).colorspace = space;
+    (*sw).w = w;
+    (*sw).h = h;
+    (*sw).planes[0i32 as usize] = (*sw).pixels;
+    (*sw).pitches[0i32 as usize] = layout.p_pitch as c_int;
+    if layout.p_kind != 3u64 {
+        (*sw).planes[1i32 as usize] = (*sw)
+            .pixels
+            .offset(
+                (if layout.p_u < layout.p_v { layout.p_u } else { layout.p_v }) as isize,
+            );
+        (*sw).pitches[1i32 as usize] = layout.p_chroma as c_int;
+        if layout.p_kind == 1u64 {
+            (*sw).planes[2i32 as usize] = (*sw)
+                .pixels
+                .offset(
+                    (if layout.p_u > layout.p_v { layout.p_u } else { layout.p_v })
+                        as isize,
+                );
+            (*sw).pitches[2i32 as usize] = (*sw).pitches[1i32 as usize];
+        }
+    }
+    return sw;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_QueryYUVTexturePixels(
+    *mut SDL_SW_YUVTexture sw,
+    mut *mut *mut c_void pixels,
+    mut *mut c_int pitch,
+) -> bool {
+    *pixels = (*sw).pixels as *mut c_void;
+    *pitch = (*sw).pitches[0i32 as usize];
+    return true;
+}
+unsafe extern "C" fn plane_view(
+    *const c_void ptr,
+    rv_SdlUploadPart part,
+    mut *mut RustV_View view,
+    RustV_Buffer output,
+    mut *mut *mut c_void snapshot,
+) -> bool {
+    if part.p_length == 0 {
+        return true;
+    }
+    if ptr.is_null() || part.p_length > PTRDIFF_MAX as int
+        || part.p_offset > PTRDIFF_MAX as int
+    {
+        return SDL_SetError_REAL(c"Invalid YUV texture plane".as_ptr());
+    }
+    let addr: usize = ptr as usize;
+    let offset: usize = part.p_offset as usize;
+    let backwards: bool = part.p_rows.p_bottom_up;
+    if if backwards as c_int != 0 {
+        (addr < offset) as c_int
+    } else {
+        (addr > (UINTPTR_MAX as usize).wrapping_sub(offset)) as c_int
+    } != 0
+    {
+        return SDL_SetError_REAL(c"Invalid YUV texture plane offset".as_ptr());
+    }
+    let start: usize = if backwards as c_int != 0 {
+        addr.wrapping_sub(offset)
+    } else {
+        addr.wrapping_add(offset)
+    };
+    let dest: usize = output.data as usize;
+    if start > (UINTPTR_MAX as usize).wrapping_sub(part.p_length as usize) {
+        return SDL_SetError_REAL(c"Invalid YUV texture plane size".as_ptr());
+    }
+    (*view).size = part.p_length;
+    (*view).data = start as *const c_void as *const u8;
+    if addr >= dest && addr.wrapping_sub(dest) < output.size as usize
+        || (if start < dest {
+            (dest.wrapping_sub(start) < (*view).size as usize) as c_int
+        } else {
+            (start.wrapping_sub(dest) < output.size as usize) as c_int
+        }) != 0
+    {
+        if start < dest || start.wrapping_sub(dest) >= output.size as usize
+            || (*view).size
+                > output.size.wrapping_sub((start as int).wrapping_sub(dest as int))
+        {
+            return SDL_SetError_REAL(c"YUV input extends outside the texture".as_ptr());
+        }
+        *snapshot = SDL_malloc_REAL((*view).size as usize);
+        if (*snapshot).is_null() {
+            return false;
+        }
+        memcpy(*snapshot, (*view).data as *const c_void, (*view).size as usize);
+        (*view).data = *snapshot as *const u8;
+    }
+    return true;
+}
+unsafe extern "C" fn upload(
+    *mut SDL_SW_YUVTexture sw,
+    *const SDL_Rect rect,
+    c_int mode,
+    *const c_void y,
+    c_int yp,
+    *const c_void u,
+    c_int up,
+    *const c_void v,
+    c_int vp,
+) -> bool {
+    let size: rv_SdlPlane = size_of_texture(sw) as rv_SdlPlane;
+    let box_0: rv_SdlRect = texture_box(sw, rect) as rv_SdlRect;
+    let plan: rv_SdlUpload = rv_sdl_texture_plan(
+        (*sw).format as int,
+        size,
+        box_0,
+        mode as int,
+        yp as i64,
+        up as i64,
+        vp as i64,
+    ) as rv_SdlUpload;
+    if plan.p_y.p_length == 0 {
+        return SDL_SetError_REAL(
+            c"Invalid YUV update rectangle, layout or pitch".as_ptr(),
+        );
+    }
+    let dst: RustV_Buffer = RustV_Buffer {
+        data: (*sw).pixels as *mut u8,
+        size: rv_sdl_video_layout((*sw).format as int, size).p_length,
+    };
+    let mut src: [RustV_View; 3] = [
+        RustV_View {
+            data: core::ptr::null::<u8>(),
+            size: 0u64,
+        },
+        RustV_View {
+            data: core::ptr::null::<u8>(),
+            size: 0,
+        },
+        RustV_View {
+            data: core::ptr::null::<u8>(),
+            size: 0,
+        },
+    ];
+    let mut copies: [*mut c_void; 3] = [NULL, NULL, NULL];
+    let mut ok: bool = plane_view(
+        y,
+        plan.p_y,
+        (&raw mut src as *mut RustV_View).offset(0i32 as isize) as *mut RustV_View,
+        dst,
+        (&raw mut copies as *mut *mut c_void).offset(0i32 as isize) as *mut *mut c_void,
+    ) as c_int != 0
+        && plane_view(
+            u,
+            plan.p_u,
+            (&raw mut src as *mut RustV_View).offset(1i32 as isize) as *mut RustV_View,
+            dst,
+            (&raw mut copies as *mut *mut c_void).offset(1i32 as isize)
+                as *mut *mut c_void,
+        ) as c_int != 0
+        && plane_view(
+            v,
+            plan.p_v,
+            (&raw mut src as *mut RustV_View).offset(2i32 as isize) as *mut RustV_View,
+            dst,
+            (&raw mut copies as *mut *mut c_void).offset(2i32 as isize)
+                as *mut *mut c_void,
+        ) as c_int != 0;
+    if ok as c_int != 0
+        && rv_sdl_texture_write(
+            (*sw).format as int,
+            dst,
+            size,
+            box_0,
+            mode as int,
+            src[0i32 as usize],
+            yp as i64,
+            src[1i32 as usize],
+            up as i64,
+            src[2i32 as usize],
+            vp as i64,
+        ) == 0
+    {
+        ok = SDL_SetError_REAL(c"Invalid YUV texture storage".as_ptr());
+    }
+    let mut i: c_int = 0i32;
+    while i < 3i32 {
+        SDL_free_REAL(copies[i as usize]);
+        i += 1;
+    }
+    return ok;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_UpdateYUVTexture(
+    *mut SDL_SW_YUVTexture sw,
+    *const SDL_Rect rect,
+    *const c_void pixels,
+    c_int pitch,
+) -> bool {
+    return upload(sw, rect, 0i32, pixels, pitch, pixels, 0i32, pixels, 0i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_UpdateYUVTexturePlanar(
+    *mut SDL_SW_YUVTexture sw,
+    *const SDL_Rect rect,
+    *const u8 y,
+    c_int yp,
+    *const u8 u,
+    c_int up,
+    *const u8 v,
+    c_int vp,
+) -> bool {
+    return upload(
+        sw,
+        rect,
+        1i32,
+        y as *const c_void,
+        yp,
+        u as *const c_void,
+        up,
+        v as *const c_void,
+        vp,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_UpdateNVTexturePlanar(
+    *mut SDL_SW_YUVTexture sw,
+    *const SDL_Rect rect,
+    *const u8 y,
+    c_int yp,
+    *const u8 uv,
+    c_int uvp,
+) -> bool {
+    return upload(
+        sw,
+        rect,
+        2i32,
+        y as *const c_void,
+        yp,
+        uv as *const c_void,
+        uvp,
+        core::ptr::null::<c_void>(),
+        0i32,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_LockYUVTexture(
+    *mut SDL_SW_YUVTexture sw,
+    *const SDL_Rect rect,
+    *mut *mut c_void pixels,
+    *mut c_int pitch,
+) -> bool {
+    if rv_sdl_texture_route(
+        size_of_texture(sw),
+        texture_box(sw, rect),
+        (*sw).w as int,
+        (*sw).h as int,
+    ) != 1u64
+    {
+        return SDL_SetError_REAL(
+            c"YUV textures only support full surface locks".as_ptr(),
+        );
+    }
+    return SDL_SW_QueryYUVTexturePixels(sw, pixels, pitch);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_UnlockYUVTexture(*mut SDL_SW_YUVTexture sw) {}
+unsafe extern "C" fn decode(
+    *mut SDL_SW_YUVTexture sw,
+    SDL_PixelFormat format,
+    *mut c_void pixels,
+    c_int pitch,
+) -> bool {
+    return SDL_ConvertPixelsAndColorspace_REAL(
+        (*sw).w,
+        (*sw).h,
+        (*sw).format,
+        (*sw).colorspace,
+        0 as SDL_PropertiesID,
+        (*sw).pixels as *const c_void,
+        (*sw).pitches[0i32 as usize],
+        format,
+        SDL_COLORSPACE_SRGB,
+        0 as SDL_PropertiesID,
+        pixels,
+        pitch,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_CopyYUVToRGB(
+    mut *mut SDL_SW_YUVTexture sw,
+    *const SDL_Rect rect,
+    SDL_PixelFormat format,
+    c_int w,
+    c_int h,
+    *mut c_void pixels,
+    c_int pitch,
+) -> bool {
+    let route: int = rv_sdl_texture_route(
+        size_of_texture(sw),
+        texture_box(sw, rect),
+        w as int,
+        h as int,
+    ) as int;
+    if route == 0 || pixels.is_null() || pitch <= 0i32 {
+        return SDL_SetError_REAL(c"Invalid YUV copy".as_ptr());
+    }
+    if route == 1u64 {
+        return decode(sw, format, pixels, pitch);
+    }
+    if !(*sw).stretch.is_null() && (*sw).target_format as c_uint != format as c_uint {
+        SDL_DestroySurface_REAL((*sw).stretch);
+        (*sw).stretch = core::ptr::null_mut::<SDL_Surface>();
+    }
+    if (*sw).stretch.is_null() {
+        (*sw).stretch = SDL_CreateSurface_REAL((*sw).w, (*sw).h, format);
+        if (*sw).stretch.is_null() {
+            return false;
+        }
+        (*sw).target_format = format;
+    }
+    if !decode(sw, format, (*(*sw).stretch).pixels, (*(*sw).stretch).pitch) {
+        return false;
+    }
+    let display: *mut SDL_Surface = SDL_CreateSurfaceFrom_REAL(
+        w,
+        h,
+        format,
+        pixels,
+        pitch,
+    );
+    if display.is_null() {
+        return false;
+    }
+    let ok: bool = SDL_StretchSurface_REAL(
+        (*sw).stretch,
+        rect,
+        display,
+        core::ptr::null::<SDL_Rect>(),
+        SDL_SCALEMODE_NEAREST,
+    ) as bool;
+    SDL_DestroySurface_REAL(display);
+    return ok;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_DestroyYUVTexture(*mut SDL_SW_YUVTexture sw) {
+    if !sw.is_null() {
+        SDL_aligned_free_REAL((*sw).pixels as *mut c_void);
+        SDL_DestroySurface_REAL((*sw).stretch);
+        SDL_free_REAL(sw as *mut c_void);
+    }
+}

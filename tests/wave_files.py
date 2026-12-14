@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from software_records import ROOT, run
+from software_records import ROOT, fallback, run
 
 S16 = 0x8010 if sys.byteorder == "little" else 0x9010
 ADAPT = (230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230)
@@ -335,7 +335,7 @@ def main():
         inputs = [f'-DFIXTURES="{records}"', f'-DSAMPLE="{sample}"']
         run(baseline, reference, "wave", [*inputs, "-DREFERENCE"])
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                 "-fno-omit-frame-pointer", ROOT / "port/adapter/rv_wave.c"] if args.sanitize else []
+                 "-fno-omit-frame-pointer", *fallback(port, "software", port / "rustv/fallback/rv_wave.c")] if args.sanitize else []
         run(adapted, port, "wave", [*inputs, *flags])
         assert baseline.read_bytes() == adapted.read_bytes()
         print(f"Matched {matched:,} WAVE streams and {baseline.stat().st_size:,} sample bytes against upstream SDL")

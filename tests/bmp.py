@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from software_records import ROOT, run
+from software_records import ROOT, fallback, run
 
 
 def bitmap(w, h, bits, rows, *, palette=(), masks=(), compression=0, dib=40, gap=0, count=None):
@@ -179,7 +179,7 @@ def main():
         flag = f'-DFIXTURES="{fixtures}"'
         run(original, reference, "bmp", [flag, "-DREFERENCE"])
         extra = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=all",
-                 "-O1", ROOT / "port/adapter/rv_bmp.c"] if args.sanitize else []
+                 "-O1", *fallback(port, "software", port / "rustv/fallback/rv_bmp.c")] if args.sanitize else []
         run(actual, port, "bmp", [flag, *extra])
         assert original.stat().st_size and original.read_bytes() == actual.read_bytes()
         print(f"Matched {normal:,} uncompressed BMPs and {original.stat().st_size:,} saved bytes with SDL")

@@ -53,6 +53,17 @@ include("${rustv_port}/cmake/Native.cmake")
 
 function(rustv_sdl_link)
     include("${rustv_port}/cmake/Linux.cmake")
+    if(NOT TARGET rustv_sdl_software)
+        file(GLOB fallback_sources CONFIGURE_DEPENDS "${rustv_port}/adapter/*.c.in")
+        foreach(file IN LISTS fallback_sources)
+            get_filename_component(name "${file}" NAME)
+            string(REGEX REPLACE "\\.in$" "" name "${name}")
+            set(output "${rustv_gen}/fallback/${name}")
+            configure_file("${file}" "${output}" COPYONLY)
+            set_source_files_properties("${output}" PROPERTIES INCLUDE_DIRECTORIES "${rustv_port}/adapter")
+            list(APPEND rustv_adapters "${output}")
+        endforeach()
+    endif()
     set_source_files_properties("${SDL3_SOURCE_DIR}/src/video/SDL_rect.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_bmp.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_fillrect.c"

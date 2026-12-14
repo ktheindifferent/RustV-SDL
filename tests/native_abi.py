@@ -8,11 +8,12 @@ import os
 import shlex
 from pathlib import Path
 import random
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 
 from audio import compile_probe
-from binding import DESKTOP, RUSTV_OBJECTS, bridge_members, linux_members, overlay_members
+from binding import DESKTOP, PORT, RUSTV_OBJECTS, bridge_members, check, linux_members, overlay_members
 
 
 def symbols(library, *options):
@@ -36,6 +37,7 @@ def check_link(reference, port):
     want, got = exports(reference), exports(port)
     if want != got:
         raise AssertionError(f"missing {want - got}, added {got - want}")
+    check(port / "libSDL3.a")
     old, new = members(reference / "libSDL3.a"), members(port / "libSDL3.a")
     required = set()
     for name in ("atomic", "spinlock", "guid", "hashtable", "list", "memcpy", "memmove",
@@ -56,10 +58,17 @@ def check_link(reference, port):
                 raise AssertionError(f"unexpected archive membership for {name}")
             expected.update(old[name])
         supplied = new[member].copy()
+        # The portable kernels replace the generated blit table and the
+        # format-specific yuv2rgb entry points with shared dispatchers.
+        mapper = {"ConvertAudio", "SDL_ChannelMapIsBogus", "SDL_ChannelMapIsDefault"}
         if group == "Streams":
-            # These three routines moved from SDL_audiocvt to the channel mapper.
-            mapper = {"ConvertAudio", "SDL_ChannelMapIsBogus", "SDL_ChannelMapIsDefault"}
-            supplied.update(mapper & new["rv_audio_convert.c.o"])
+            expected.difference_update(mapper)
+        if group == "Software":
+            sources = (PORT / "cmake/RustVSDL.cmake").read_text()
+            for file in re.findall(r'"\$\{SDL3_SOURCE_DIR\}/src/([^"]+\.c)"', sources):
+                if "yuv2rgb/" not in file and not file.endswith("SDL_blit_auto.c"):
+                    expected.update(old[Path(file).name + ".o"])
+            expected.update(mapper)
         for bridge in set(bridges.values()) | bridge_members(group):
             # The record layout contracts for these two groups must have
             # no runtime implementation. Every other bridge passes varargs.
@@ -79,6 +88,7 @@ def check_link(reference, port):
     math_count = check_group("Math", "rustv_math.o")
     extra = {
         "Video": ("RustV_RenderDebugTextV", "RustV_NextString"),
+        "Dynamic": ("RustV_DynamicFormat",),
         "PipeWire": ("RustV_PodAdd", "RustV_PodGet"),
         "Hid": ("RustV_register_device_error_format", "RustV_register_global_error_format",
                 "RustV_v_register_device_error_format", "RustV_v_register_global_error_format"),
@@ -176,6 +186,38 @@ def compare_fallback_math(reference, port):
     print("Matched all 728,024 fallback math values bit for bit")
 
 
+def compare_dynamic(reference, port):
+    with TemporaryDirectory() as temp:
+        def capture(directory):
+            config, = directory.glob("include-config-*/build_config/SDL_build_config.h")
+            test = Path(__file__).with_name("dynamic.c").resolve()
+            src = test.parents[1] / "upstream"
+            binary = Path(temp) / "dynamic"
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O1",
+                            "-Wall", "-Wextra", "-Werror", "-I", config.parent,
+                            "-I", src / "include", "-I", src / "src", test,
+                            directory / "libSDL3.a", "-lm", "-ldl", "-pthread", "-o", binary],
+                           check=True)
+            env = os.environ.copy()
+            env.pop("SDL3_DYNAMIC_API", None)
+            provider = str((reference / "libSDL3.so").resolve())
+            missing = str(Path(temp) / "missing.so")
+            results = []
+            for override in (None, provider, missing, f"{missing},{provider}"):
+                if override:
+                    env["SDL3_DYNAMIC_API"] = override
+                use_provider = override and provider in override
+                command = [binary, provider] if use_provider else [binary]
+                run = subprocess.run(command, capture_output=True, env=env, timeout=30, check=True)
+                results.append((run.stdout, run.stderr))
+            return results
+
+        old, new = capture(reference), capture(port)
+        if old != new:
+            raise AssertionError(f"dispatch behavior differs: {old!r}, {new!r}")
+        print("Matched 1,270 dispatch slots and 10,161 prefixes, concurrent startup and provider selection")
+
+
 def compare_desktop(reference, port):
     with TemporaryDirectory() as temp:
         def capture(path):
@@ -211,6 +253,35 @@ def compare_variadic(reference, port):
         print("Matched formatted I/O, errors, nine log routes and debug text pixels")
 
 
+def compare_protocols(reference, port):
+    # Derive the list from the original scanner objects, independently of
+    # the RustV generator. The probe checks identity even for cyclic types.
+    archive = members(reference / "libSDL3.a")
+    names = sorted(symbol.removesuffix("_interface")
+                   for member, symbols in archive.items() if member.endswith("-protocol.c.o")
+                   for symbol in symbols if re.fullmatch(r"\w+_interface", symbol))
+    if len(names) != 91 or len(set(names)) != 91:
+        raise AssertionError(f"unexpected Wayland interface list {names}")
+    with TemporaryDirectory() as temp:
+        directory = Path(temp)
+        (directory / "protocols.inc").write_text("".join(f"INTERFACE({name})\n" for name in names))
+        binary = directory / "protocols"
+        traces = []
+        for build in (reference, port):
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c99", "-O2",
+                            "-Wall", "-Wextra", "-Werror", "-I", directory,
+                            Path(__file__).with_name("protocols.c"), build / "libSDL3.a",
+                            "-o", binary], check=True)
+            traces.append(subprocess.check_output([binary], text=True, timeout=10).splitlines())
+        old, new = traces
+        if len(old) != 91 + 442 or len(new) != len(old):
+            raise AssertionError(f"incomplete protocol transcript {len(old)} vs {len(new)}")
+        for line, (a, b) in enumerate(zip(old, new), 1):
+            if a != b:
+                raise AssertionError(f"Wayland protocol line {line} expected {a!r}, got {b!r}")
+        print("Matched all 91 Wayland interface descriptors and 442 messages")
+
+
 def compare_wayland_loader(reference, port):
     # Isolate the driver from SDL's real loader so the test controls every
     # missing symbol. Section collection discards unrelated Wayland calls.
@@ -238,9 +309,12 @@ def main():
     parser.add_argument("reference", type=Path, help="original SDL build directory")
     parser.add_argument("port", type=Path, help="RustV-SDL build directory containing libSDL3.so")
     args = parser.parse_args()
+    os.environ.pop("SDL3_DYNAMIC_API", None)
     check_link(args.reference, args.port)
+    compare_protocols(args.reference, args.port)
     compare_wayland_loader(args.reference, args.port)
     compare_variadic(args.reference, args.port)
+    compare_dynamic(args.reference, args.port)
     compare_desktop(args.reference, args.port)
     compare_hash_tables(args.reference, args.port)
     compare_fallback_math(args.reference, args.port)

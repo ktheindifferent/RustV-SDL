@@ -8,9 +8,9 @@ import re
 import subprocess
 
 PORT = Path(__file__).resolve().parents[1] / "port"
-COMMON = ("X11", "Wayland", "Kms", "Video", "Cpu", "Input", "DBus", "Alsa",
+COMMON = ("X11", "Wayland", "Protocols", "Kms", "Video", "Cpu", "Input", "DBus", "Alsa",
           "Pulse", "Sndio", "PipeWire", "Images", "Surface", "Gpu", "Vulkan",
-          "Logging", "Io", "Streams", "Dialogs", "Joystick", "LinuxJoystick")
+          "Logging", "Io", "Streams", "Dynamic", "Software", "Dialogs", "Joystick", "LinuxJoystick")
 DEVICES = ("Boot", "Power", "Cameras", "Webcam", "PipeVideo", "Hid", "Controllers", "Virtual")
 DESKTOP = COMMON + DEVICES
 MINIMAL = COMMON + ("Minimal",)
@@ -38,6 +38,9 @@ def bridge_members(group):
 
 def linux_members(group="Linux"):
     manifest = (PORT / f"cmake/{group}Sources.cmake").read_text()
+    if group == "Protocols":
+        return {f"{name}-protocol.c.o" for name in
+                re.findall(r"^rustv_wayland_protocol\((\S+) ", manifest, re.M)}
     return {Path(source).name + ".o" for source in
             re.findall(r"^ *rustv_linux_source\((\S+\.c) ", manifest, re.M)}
 
@@ -50,6 +53,7 @@ def members(groups=DESKTOP):
         text = (PORT / "cmake" / file).read_text()
         excluded.update(Path(source).name + ".o" for source in
                         re.findall(r'"\$\{SDL3_SOURCE_DIR\}/src/([^"]+\.c)"', text))
+    excluded.update(f"{file.stem}.o" for file in (PORT / "adapter").glob("*.c.in"))
     excluded.update(linux_members())
     excluded.update(linux_members("Math"))
     inactive = (PORT / "cmake/Inactive.cmake").read_text()
@@ -74,7 +78,11 @@ def check(archive):
     groups = MINIMAL if objects["rustv_minimal.o"] else DESKTOP
     required, excluded = members(groups)
     missing = {name for name in required if objects[name] != 1}
+    # Standalone and sdl3-sys builds should contain no unported C units.
+    # The released RustV SDK also embeds a build identifier.
     originals = excluded.intersection(objects)
+    originals.update(name for name in objects if name.endswith(".c.o")
+                     and name not in required and name != "RustV_stamp.c.o")
     if missing or originals:
         raise SystemExit(f"{archive} has missing or repeated members {sorted(missing)} "
                          f"and unexpected originals {sorted(originals)}")

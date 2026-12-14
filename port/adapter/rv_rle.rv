@@ -1,0 +1,282 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_rle.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_LockSurface_REAL(*mut SDL_Surface surface) -> bool;
+    fn SDL_UnlockSurface_REAL(*mut SDL_Surface surface);
+    fn SDL_UpdateSurfaceLockFlag(*mut SDL_Surface surface);
+    fn SDL_InvalidateMap(*mut SDL_BlitMap map);
+    fn rv_sdl_blit_origin(
+        rv_SdlRect p_rect,
+        int p_width,
+        int p_height,
+        i64 p_pitch,
+        int p_bits,
+        int p_bytes,
+    ) -> rv_SdlBlitOrigin;
+    fn rv_sdl_rle_draw(
+        RustV_View p_runs,
+        int p_width,
+        int p_height,
+        int p_mode,
+        rv_SdlRect p_crop,
+        RustV_Buffer p_dst,
+        rv_SdlRows p_to,
+        RustV_View p_df,
+        int p_alpha,
+    ) -> u8;
+    fn rv_sdl_rle_encode(
+        RustV_View p_src,
+        rv_SdlRows p_from,
+        RustV_View p_sf,
+        RustV_View p_df,
+        rv_SdlCopy p_op,
+        bool p_identity,
+        RustV_Buffer p_out,
+    ) -> int;
+    fn rv_sdl_rle_mode(
+        RustV_View p_sf,
+        RustV_View p_df,
+        int p_flags,
+        bool p_identity,
+    ) -> int;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct RustV_RleCache {
+    pub int size,
+    pub int mode,
+}
+pub const SIZE_MAX: c_ulong = 18446744073709551615u64;
+pub const SDL_SURFACE_PREALLOCATED: c_uint = 0x1u32;
+pub const SDL_INTERNAL_SURFACE_RLEACCEL: c_uint = 0x4u32;
+pub const SDL_COPY_RLE_COLORKEY: c_int = 0x2000i32;
+pub const SDL_COPY_RLE_ALPHAKEY: c_int = 0x4000i32;
+unsafe extern "C" fn draw_cache(
+    *mut SDL_Surface src,
+    *const SDL_Rect crop,
+    *mut SDL_Surface dst,
+    *const SDL_Rect area,
+) -> bool {
+    if (*area).w == 0 || (*area).h == 0 {
+        return true;
+    }
+    let lock: bool = (*dst).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags;
+    if lock as c_int != 0 && !SDL_LockSurface_REAL(dst) {
+        return false;
+    }
+    let cache: *const RustV_RleCache = (*src).map.data as *const RustV_RleCache;
+    let start: rv_SdlBlitOrigin = origin(dst, area, (*dst).fmt) as rv_SdlBlitOrigin;
+    let mut ok: bool = false;
+    if !cache.is_null() && start.p_valid as c_int != 0 && !(*dst).pixels.is_null() {
+        let to: rv_SdlRows = rows((*area).w, (*area).h, (*dst).pitch) as rv_SdlRows;
+        let clip: rv_SdlRect = rv_SdlRect {
+            p_x: (*crop).x as i64,
+            p_y: (*crop).y as i64,
+            p_w: (*crop).w as i64,
+            p_h: (*crop).h as i64,
+        };
+        let runs: RustV_View = RustV_View {
+            data: cache.offset(1i32 as isize) as *const u8,
+            size: (*cache).size as int,
+        };
+        let mut base: *mut u8 = ((*dst).pixels as *mut u8)
+            .offset(start.p_offset as isize);
+        if to.p_bottom_up {
+            base = base
+                .offset(
+                    (((*area).h - 1i32) as ptrdiff_t * (*dst).pitch as ptrdiff_t)
+                        as isize,
+                );
+        }
+        let out: RustV_Buffer = RustV_Buffer {
+            data: base as *mut u8,
+            size: span(to, (*dst).fmt) as int,
+        };
+        ok = rv_sdl_rle_draw(
+            runs,
+            (*src).w as int,
+            (*src).h as int,
+            (*cache).mode as int,
+            clip,
+            out,
+            to,
+            format_view((*dst).fmt),
+            (*src).map.info.a as int,
+        ) != 0;
+    }
+    if lock {
+        SDL_UnlockSurface_REAL(dst);
+    }
+    if !ok {
+        return SDL_SetError_REAL(c"Invalid compressed surface or blit area".as_ptr());
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RLESurface(mut *mut SDL_Surface surface) -> bool {
+    if (*surface).internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL as SDL_SurfaceDataFlags
+        != 0
+    {
+        SDL_UnRLESurface(surface);
+    }
+    let mut map: *mut SDL_BlitMap = &raw mut (*surface).map;
+    let target: *mut SDL_Surface = (*map).info.dst_surface;
+    if target.is_null() || target == surface || (*surface).pixels.is_null()
+        || (*surface).w <= 0i32 || (*surface).h <= 0i32
+    {
+        return false;
+    }
+    let sf: RustV_View = format_view((*surface).fmt) as RustV_View;
+    let df: RustV_View = format_view((*target).fmt) as RustV_View;
+    let op: rv_SdlCopy = rv_SdlCopy {
+        p_flags: (*map).info.flags as u32 as int,
+        p_tint: (*map).info.a as int,
+        p_key: (*map).info.colorkey as int,
+    };
+    let identity: bool = (*map).identity != 0i32;
+    let mode: int = rv_sdl_rle_mode(sf, df, op.p_flags, identity) as int;
+    if mode == 0 {
+        return false;
+    }
+    let from: rv_SdlRows = rows((*surface).w, (*surface).h, (*surface).pitch)
+        as rv_SdlRows;
+    let mut base: *const u8 = (*surface).pixels as *const u8;
+    if from.p_bottom_up {
+        base = base
+            .offset(
+                (((*surface).h - 1i32) as ptrdiff_t * (*surface).pitch as ptrdiff_t)
+                    as isize,
+            );
+    }
+    let pixels: RustV_View = RustV_View {
+        data: base as *const u8,
+        size: span(from, (*surface).fmt) as int,
+    };
+    let empty: RustV_Buffer = RustV_Buffer {
+        data: core::ptr::null_mut::<u8>(),
+        size: 0u64,
+    };
+    let size: int = rv_sdl_rle_encode(pixels, from, sf, df, op, identity, empty) as int;
+    if size == 0
+        || size
+            > (SIZE_MAX as int)
+                .wrapping_sub(core::mem::size_of::<RustV_RleCache>() as int)
+    {
+        return false;
+    }
+    let mut cache: *mut RustV_RleCache = SDL_malloc_REAL(
+        (core::mem::size_of::<RustV_RleCache>() as usize).wrapping_add(size as usize),
+    ) as *mut RustV_RleCache;
+    if cache.is_null() {
+        return false;
+    }
+    (*cache).size = size;
+    (*cache).mode = mode;
+    let bytes: RustV_Buffer = RustV_Buffer {
+        data: cache.offset(1i32 as isize) as *mut u8,
+        size: size as int,
+    };
+    if rv_sdl_rle_encode(pixels, from, sf, df, op, identity, bytes) != size {
+        SDL_free_REAL(cache as *mut c_void);
+        return false;
+    }
+    (*map).data = cache as *mut c_void;
+    (*map).blit = some(
+        draw_cache
+            as unsafe extern "C" fn(
+                *mut SDL_Surface,
+                *const SDL_Rect,
+                *mut SDL_Surface,
+                *const SDL_Rect,
+            ) -> bool,
+    ) as SDL_Blit;
+    (*map).info.flags
+        |= if mode == 1u64 { SDL_COPY_RLE_COLORKEY } else { SDL_COPY_RLE_ALPHAKEY };
+    if (*surface).flags & SDL_SURFACE_PREALLOCATED as SDL_SurfaceFlags == 0 {
+        (*surface).saved_pixels = (*surface).pixels;
+        (*surface).pixels = NULL;
+    }
+    (*surface).internal_flags = ((*surface).internal_flags as c_uint
+        | SDL_INTERNAL_SURFACE_RLEACCEL) as SDL_SurfaceDataFlags;
+    SDL_UpdateSurfaceLockFlag(surface);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnRLESurface(mut *mut SDL_Surface surface) {
+    if (*surface).internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL as SDL_SurfaceDataFlags
+        == 0
+    {
+        return;
+    }
+    (*surface).internal_flags = ((*surface).internal_flags as c_uint
+        & !SDL_INTERNAL_SURFACE_RLEACCEL) as SDL_SurfaceDataFlags;
+    (*surface).map.info.flags &= !(SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY);
+    if (*surface).flags & SDL_SURFACE_PREALLOCATED as SDL_SurfaceFlags == 0 {
+        (*surface).pixels = (*surface).saved_pixels;
+        (*surface).saved_pixels = NULL;
+    }
+    SDL_free_REAL((*surface).map.data);
+    (*surface).map.data = NULL;
+    SDL_InvalidateMap(&raw mut (*surface).map);
+    SDL_UpdateSurfaceLockFlag(surface);
+}
+#[inline]
+unsafe extern "C" fn format_view(*const SDL_PixelFormatDetails fmt) -> RustV_View {
+    let view: RustV_View = RustV_View {
+        data: fmt as *const u8,
+        size: core::mem::size_of::<SDL_PixelFormatDetails>() as int,
+    };
+    return view;
+}
+#[inline]
+unsafe extern "C" fn rows(c_int w, c_int h, c_int pitch) -> rv_SdlRows {
+    let result: rv_SdlRows = rv_SdlRows {
+        p_plane: rv_SdlPlane {
+            p_width: w as int,
+            p_height: h as int,
+            p_pitch: (if pitch < 0i32 { -(pitch as i64) } else { pitch as i64 }) as int,
+        },
+        p_bottom_up: pitch < 0i32,
+    };
+    return result;
+}
+#[inline]
+unsafe extern "C" fn span(rv_SdlRows r, *const SDL_PixelFormatDetails fmt) -> int {
+    return (r.p_plane.p_height as int)
+        .wrapping_sub(1u64)
+        .wrapping_mul(r.p_plane.p_pitch as int)
+        .wrapping_add(
+            (r.p_plane.p_width as int).wrapping_mul((*fmt).bytes_per_pixel as int),
+        );
+}
+#[inline]
+unsafe extern "C" fn origin(
+    *mut SDL_Surface surface,
+    *const SDL_Rect area,
+    *const SDL_PixelFormatDetails format,
+) -> rv_SdlBlitOrigin {
+    let rect: rv_SdlRect = rv_SdlRect {
+        p_x: (*area).x as i64,
+        p_y: (*area).y as i64,
+        p_w: (*area).w as i64,
+        p_h: (*area).h as i64,
+    };
+    return rv_sdl_blit_origin(
+        rect,
+        (*surface).w as int,
+        (*surface).h as int,
+        (*surface).pitch as i64,
+        (*format).bits_per_pixel as int,
+        (*format).bytes_per_pixel as int,
+    );
+}

@@ -1,0 +1,425 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_yuv.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetPixelFormatName_REAL(SDL_PixelFormat format) -> *const c_char;
+    fn SDL_ConvertPixelsAndColorspace_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat src_format,
+        SDL_Colorspace src_colorspace,
+        SDL_PropertiesID src_properties,
+        *const c_void src,
+        c_int src_pitch,
+        SDL_PixelFormat dst_format,
+        SDL_Colorspace dst_colorspace,
+        SDL_PropertiesID dst_properties,
+        *mut c_void dst,
+        c_int dst_pitch,
+    ) -> bool;
+    fn SDL_CalculateSurfaceSize(
+        SDL_PixelFormat format,
+        c_int width,
+        c_int height,
+        *mut usize size,
+        *mut usize pitch,
+        bool minimalPitch,
+    ) -> bool;
+    fn rv_sdl_video_convert(
+        int p_src_format,
+        RustV_View p_src,
+        rv_SdlPlane p_from,
+        int p_dst_format,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+    ) -> u8;
+    fn rv_sdl_video_decode(
+        int p_format,
+        int p_space,
+        RustV_View p_src,
+        rv_SdlPlane p_from,
+        int p_rgb,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+    ) -> u8;
+    fn rv_sdl_video_encode(
+        RustV_View p_src,
+        rv_SdlPlane p_from,
+        int p_format,
+        int p_space,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+    ) -> u8;
+    fn rv_sdl_video_kind(int p_format) -> int;
+    fn rv_sdl_video_layout(int p_format, rv_SdlPlane p_surface) -> rv_SdlVideoLayout;
+    fn rv_sdl_video_rgb(int p_video, int p_space, int p_rgb, bool p_encode) -> int;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct VideoFormat {
+    pub SDL_PixelFormat format,
+    pub SDL_Colorspace space,
+    pub SDL_PropertiesID props,
+    pub c_int pitch,
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CalculateYUVSize(
+    SDL_PixelFormat format,
+    c_int w,
+    c_int h,
+    mut *mut usize size,
+    mut *mut usize pitch,
+) -> bool {
+    let p: rv_SdlPlane = rv_SdlPlane {
+        p_width: w as int,
+        p_height: h as int,
+        p_pitch: 0u64,
+    };
+    let layout: rv_SdlVideoLayout = rv_sdl_video_layout(format as int, p)
+        as rv_SdlVideoLayout;
+    if layout.p_kind == 0 || layout.p_length > PTRDIFF_MAX as int {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    if !size.is_null() {
+        *size = layout.p_length as usize;
+    }
+    if !pitch.is_null() {
+        *pitch = layout.p_pitch as usize;
+    }
+    return true;
+}
+unsafe extern "C" fn video_storage(
+    SDL_PixelFormat format,
+    rv_SdlPlane p,
+    mut *mut int length,
+) -> bool {
+    let layout: rv_SdlVideoLayout = rv_sdl_video_layout(format as int, p)
+        as rv_SdlVideoLayout;
+    if p.p_pitch == 0 || layout.p_kind == 0 || layout.p_length > PTRDIFF_MAX as int {
+        return SDL_SetError_REAL(
+            c"Invalid YUV storage for %s".as_ptr(),
+            SDL_GetPixelFormatName_REAL(format),
+        );
+    }
+    *length = layout.p_length as int;
+    return true;
+}
+unsafe extern "C" fn video_snapshot(
+    mut *mut RustV_View src,
+    RustV_Buffer dst,
+    mut *mut *mut c_void copy,
+) -> bool {
+    let a: usize = (*src).data as usize;
+    let b: usize = dst.data as usize;
+    if if a < b {
+        (b.wrapping_sub(a) < (*src).size as usize) as c_int
+    } else {
+        (a.wrapping_sub(b) < dst.size as usize) as c_int
+    } != 0
+    {
+        *copy = SDL_malloc_REAL((*src).size as usize);
+        if (*copy).is_null() {
+            return false;
+        }
+        memcpy(*copy, (*src).data as *const c_void, (*src).size as usize);
+        (*src).data = *copy as *const u8;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ConvertPixels_YUV_to_YUV(
+    c_int width,
+    c_int height,
+    SDL_PixelFormat src_format,
+    SDL_Colorspace src_colorspace,
+    SDL_PropertiesID src_properties,
+    *const c_void src,
+    c_int src_pitch,
+    SDL_PixelFormat dst_format,
+    SDL_Colorspace dst_colorspace,
+    SDL_PropertiesID dst_properties,
+    *mut c_void dst,
+    c_int dst_pitch,
+) -> bool {
+    let from: rv_SdlPlane = rv_SdlPlane {
+        p_width: width as int,
+        p_height: height as int,
+        p_pitch: src_pitch as int,
+    };
+    let to: rv_SdlPlane = rv_SdlPlane {
+        p_width: width as int,
+        p_height: height as int,
+        p_pitch: dst_pitch as int,
+    };
+    let mut input: RustV_View = RustV_View {
+        data: src as *const u8,
+        size: 0u64,
+    };
+    let mut output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: 0u64,
+    };
+    let mut copy: *mut c_void = NULL;
+    if src_colorspace as c_uint != dst_colorspace as c_uint {
+        return SDL_SetError_REAL(
+            c"SDL_ConvertPixels_YUV_to_YUV: colorspace conversion not supported".as_ptr(),
+        );
+    }
+    if !video_storage(src_format, from, &raw mut input.size)
+        || !video_storage(dst_format, to, &raw mut output.size)
+    {
+        return false;
+    }
+    if width == 0 || height == 0
+        || src == dst as *const c_void && src_format as c_uint == dst_format as c_uint
+            && src_pitch == dst_pitch
+    {
+        return true;
+    }
+    if src == dst as *const c_void
+        && ((rv_sdl_video_kind(src_format as int) == 3u64) as c_int
+            != (rv_sdl_video_kind(dst_format as int) == 3u64) as c_int
+            || (src_format as c_uint == SDL_PIXELFORMAT_P010 as c_int as c_uint) as c_int
+                != (dst_format as c_uint == SDL_PIXELFORMAT_P010 as c_int as c_uint)
+                    as c_int)
+    {
+        return SDL_SetError_REAL(c"Can't change YUV plane types in-place".as_ptr());
+    }
+    if !video_snapshot(&raw mut input, output, &raw mut copy) {
+        return false;
+    }
+    let ok: bool = rv_sdl_video_convert(
+        src_format as int,
+        input,
+        from,
+        dst_format as int,
+        output,
+        to,
+    ) != 0;
+    SDL_free_REAL(copy);
+    return ok as c_int != 0
+        || SDL_SetError_REAL(c"Invalid YUV conversion".as_ptr()) as c_int != 0;
+}
+unsafe extern "C" fn video_colors(
+    c_int width,
+    c_int height,
+    *const c_void src,
+    *mut c_void dst,
+    VideoFormat video,
+    VideoFormat rgb,
+    bool encode,
+) -> bool {
+    let pixels: rv_SdlPlane = rv_SdlPlane {
+        p_width: width as int,
+        p_height: height as int,
+        p_pitch: video.pitch as int,
+    };
+    let mut length: int = 0u64;
+    if !video_storage(video.format, pixels, &raw mut length) {
+        return false;
+    }
+    let bridge: SDL_PixelFormat = rv_sdl_video_rgb(
+        video.format as int,
+        video.space as int,
+        rgb.format as int,
+        encode,
+    ) as SDL_PixelFormat;
+    if bridge as int == 0 {
+        return SDL_SetError_REAL(c"Unsupported YUV colorspace".as_ptr());
+    }
+    if width == 0 || height == 0 {
+        return true;
+    }
+    let mut minimum: usize = 0;
+    if rgb.pitch <= 0i32
+        || !SDL_CalculateSurfaceSize(
+            rgb.format,
+            width,
+            height,
+            core::ptr::null_mut::<usize>(),
+            &raw mut minimum,
+            true,
+        ) || minimum == 0 || minimum > rgb.pitch as usize
+    {
+        return SDL_SetError_REAL(c"Invalid RGB storage".as_ptr());
+    }
+    let direct: bool = bridge as c_uint == rgb.format as c_uint;
+    let deep: bool = video.format as c_uint == SDL_PIXELFORMAT_P010 as c_int as c_uint;
+    let intermediate: SDL_Colorspace = (if deep as c_int != 0 {
+        video.space as c_uint
+    } else {
+        SDL_COLORSPACE_SRGB as c_int as c_uint
+    }) as SDL_Colorspace;
+    let props: SDL_PropertiesID = if deep as c_int != 0 {
+        video.props
+    } else {
+        0 as SDL_PropertiesID
+    };
+    if !direct && width as i32 > SDL_MAX_SINT32 / 4i32
+        || (rgb.pitch as int).wrapping_mul(height as int) > PTRDIFF_MAX as int
+    {
+        return SDL_SetError_REAL(c"RGB surface too large".as_ptr());
+    }
+    let pitch: c_int = if direct as c_int != 0 { rgb.pitch } else { width * 4i32 };
+    let bytes: int = if direct as c_int != 0 {
+        (pitch as int).wrapping_mul((height - 1i32) as int).wrapping_add(minimum as int)
+    } else {
+        (pitch as int).wrapping_mul(height as int)
+    };
+    if bytes > PTRDIFF_MAX as int {
+        return SDL_SetError_REAL(c"RGB surface too large".as_ptr());
+    }
+    let colors: rv_SdlPlane = rv_SdlPlane {
+        p_width: width as int,
+        p_height: height as int,
+        p_pitch: pitch as int,
+    };
+    let mut input: RustV_View = RustV_View {
+        data: src as *const u8,
+        size: if encode as c_int != 0 { bytes as int } else { length as int },
+    };
+    let mut output: RustV_Buffer = RustV_Buffer {
+        data: dst as *mut u8,
+        size: if encode as c_int != 0 { length as int } else { bytes as int },
+    };
+    let mut temporary: *mut c_void = NULL;
+    if direct {
+        if !video_snapshot(&raw mut input, output, &raw mut temporary) {
+            return false;
+        }
+    } else {
+        temporary = SDL_malloc_REAL(bytes as usize);
+        if temporary.is_null() {
+            return false;
+        }
+        if encode {
+            if !SDL_ConvertPixelsAndColorspace_REAL(
+                width,
+                height,
+                rgb.format,
+                rgb.space,
+                rgb.props,
+                src,
+                rgb.pitch,
+                bridge,
+                intermediate,
+                props,
+                temporary,
+                pitch,
+            ) {
+                SDL_free_REAL(temporary);
+                return false;
+            }
+            input.data = temporary as *const u8;
+        } else {
+            output.data = temporary as *mut u8;
+        }
+    }
+    let mut ok: bool = if encode as c_int != 0 {
+        rv_sdl_video_encode(
+            input,
+            colors,
+            video.format as int,
+            video.space as int,
+            output,
+            pixels,
+        ) as c_int
+    } else {
+        rv_sdl_video_decode(
+            video.format as int,
+            video.space as int,
+            input,
+            pixels,
+            bridge as int,
+            output,
+            colors,
+        ) as c_int
+    } != 0;
+    if !ok {
+        SDL_SetError_REAL(c"Invalid YUV conversion".as_ptr());
+    } else if !direct && !encode {
+        ok = SDL_ConvertPixelsAndColorspace_REAL(
+            width,
+            height,
+            bridge,
+            intermediate,
+            props,
+            temporary,
+            pitch,
+            rgb.format,
+            rgb.space,
+            rgb.props,
+            dst,
+            rgb.pitch,
+        );
+    }
+    SDL_free_REAL(temporary);
+    return ok;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ConvertPixels_RGB_to_YUV(
+    c_int width,
+    c_int height,
+    SDL_PixelFormat src_format,
+    SDL_Colorspace src_colorspace,
+    SDL_PropertiesID src_properties,
+    *const c_void src,
+    c_int src_pitch,
+    SDL_PixelFormat dst_format,
+    SDL_Colorspace dst_colorspace,
+    SDL_PropertiesID dst_properties,
+    *mut c_void dst,
+    c_int dst_pitch,
+) -> bool {
+    let rgb: VideoFormat = VideoFormat {
+        format: src_format,
+        space: src_colorspace,
+        props: src_properties,
+        pitch: src_pitch,
+    };
+    let video: VideoFormat = VideoFormat {
+        format: dst_format,
+        space: dst_colorspace,
+        props: dst_properties,
+        pitch: dst_pitch,
+    };
+    return video_colors(width, height, src, dst, video, rgb, true);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ConvertPixels_YUV_to_RGB(
+    c_int width,
+    c_int height,
+    SDL_PixelFormat src_format,
+    SDL_Colorspace src_colorspace,
+    SDL_PropertiesID src_properties,
+    *const c_void src,
+    c_int src_pitch,
+    SDL_PixelFormat dst_format,
+    SDL_Colorspace dst_colorspace,
+    SDL_PropertiesID dst_properties,
+    *mut c_void dst,
+    c_int dst_pitch,
+) -> bool {
+    let video: VideoFormat = VideoFormat {
+        format: src_format,
+        space: src_colorspace,
+        props: src_properties,
+        pitch: src_pitch,
+    };
+    let rgb: VideoFormat = VideoFormat {
+        format: dst_format,
+        space: dst_colorspace,
+        props: dst_properties,
+        pitch: dst_pitch,
+    };
+    return video_colors(width, height, src, dst, video, rgb, false);
+}

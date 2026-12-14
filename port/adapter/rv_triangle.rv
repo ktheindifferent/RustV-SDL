@@ -1,0 +1,530 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_triangle.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetRectIntersection_REAL(
+        *const SDL_Rect A,
+        *const SDL_Rect B,
+        *mut SDL_Rect result,
+    ) -> bool;
+    fn SDL_CreateSurface_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+    ) -> *mut SDL_Surface;
+    fn SDL_DestroySurface_REAL(*mut SDL_Surface surface);
+    fn SDL_LockSurface_REAL(*mut SDL_Surface surface) -> bool;
+    fn SDL_UnlockSurface_REAL(*mut SDL_Surface surface);
+    fn SDL_SetSurfaceBlendMode_REAL(
+        *mut SDL_Surface surface,
+        SDL_BlendMode blendMode,
+    ) -> bool;
+    fn SDL_GetSurfaceBlendMode_REAL(
+        *mut SDL_Surface surface,
+        *mut SDL_BlendMode blendMode,
+    ) -> bool;
+    fn SDL_GetSurfaceClipRect_REAL(
+        *mut SDL_Surface surface,
+        *mut SDL_Rect rect,
+    ) -> bool;
+    fn SDL_FillSurfaceRect_REAL(
+        *mut SDL_Surface dst,
+        *const SDL_Rect rect,
+        u32 color,
+    ) -> bool;
+    fn SDL_BlitSurface_REAL(
+        *mut SDL_Surface src,
+        *const SDL_Rect srcrect,
+        *mut SDL_Surface dst,
+        *const SDL_Rect dstrect,
+    ) -> bool;
+    fn SDL_MapSurfaceRGBA_REAL(
+        *mut SDL_Surface surface,
+        u8 r,
+        u8 g,
+        u8 b,
+        u8 a,
+    ) -> u32;
+    fn SDL_SurfaceValid(*mut SDL_Surface surface) -> bool;
+    fn rv_sdl_blit_triangle(
+        RustV_View p_src,
+        rv_SdlPlane p_from,
+        RustV_View p_sf,
+        RustV_View p_palette,
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+        RustV_View p_df,
+        rv_SdlTexture p_texture,
+        rv_SdlFace p_t,
+        rv_SdlEdges p_e,
+    ) -> u8;
+    fn rv_sdl_fill_triangle(
+        RustV_Buffer p_dst,
+        rv_SdlPlane p_to,
+        RustV_View p_fmt,
+        RustV_View p_palette,
+        rv_SdlFace p_t,
+        rv_SdlEdges p_e,
+    ) -> u8;
+    fn rv_sdl_triangle_bounds(rv_SdlFace p_t) -> rv_SdlFaceBounds;
+    fn rv_sdl_triangle_edges(
+        rv_SdlFace p_t,
+        i64 p_area,
+        i64 p_x,
+        i64 p_y,
+    ) -> rv_SdlEdges;
+}
+pub const SDL_PIXELFORMAT_ARGB2101010: SDL_PixelFormat = 372711428;
+pub const SDL_PIXELFORMAT_ARGB8888: SDL_PixelFormat = 372645892;
+pub type SDL_TextureAddressMode = c_int;
+pub const SDL_TEXTURE_ADDRESS_WRAP: SDL_TextureAddressMode = 2;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlFaceBounds {
+    pub rv_SdlRect p_box,
+    pub i64 p_area,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlFace {
+    pub rv_SdlCorner p_a,
+    pub rv_SdlCorner p_b,
+    pub rv_SdlCorner p_c,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlCorner {
+    pub i64 p_x,
+    pub i64 p_y,
+    pub i64 p_u,
+    pub i64 p_v,
+    pub int p_rgba,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlEdges {
+    pub rv_SdlWeights p_row,
+    pub rv_SdlWeights p_right,
+    pub rv_SdlWeights p_down,
+    pub rv_SdlWeights p_threshold,
+    pub i64 p_area,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlWeights {
+    pub i64 p_a,
+    pub i64 p_b,
+    pub i64 p_c,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlTexture {
+    pub bool p_direct,
+    pub bool p_wrap_u,
+    pub bool p_wrap_v,
+    pub bool p_src_2101010,
+    pub bool p_dst_2101010,
+    pub int p_flags,
+    pub int p_key,
+}
+pub const SDL_MAX_UINT32: u32 = 0xffffffffu32 as u32;
+pub const SDL_BLENDMODE_NONE: c_uint = 0u32;
+pub const SDL_BLENDMODE_MOD: c_uint = 0x4u32;
+#[inline(always)]
+unsafe extern "C" fn SDL_RectEmpty(*const SDL_Rect r) -> bool {
+    return if r.is_null() || (*r).w <= 0i32 || (*r).h <= 0i32 { true_0 } else { false_0 }
+        != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trianglepoint_2_fixedpoint(mut *mut SDL_Point p) {
+    (*p).x = (((*p).x as u32) << 1i32) as c_int;
+    (*p).y = (((*p).y as u32) << 1i32) as c_int;
+}
+unsafe extern "C" fn corner(
+    *const SDL_Point dst,
+    *const SDL_Point src,
+    SDL_Color c,
+) -> rv_SdlCorner {
+    let rgba: u32 = (c.r as u32) << 24i32 | ((c.g as c_int) << 16i32) as u32
+        | ((c.b as c_int) << 8i32) as u32 | c.a as u32;
+    let p: rv_SdlCorner = rv_SdlCorner {
+        p_x: (*dst).x as i64,
+        p_y: (*dst).y as i64,
+        p_u: (if !src.is_null() { (*src).x } else { 0i32 }) as i64,
+        p_v: (if !src.is_null() { (*src).y } else { 0i32 }) as i64,
+        p_rgba: rgba as int,
+    };
+    return p;
+}
+unsafe extern "C" fn details(*const SDL_Surface s) -> RustV_View {
+    let v: RustV_View = RustV_View {
+        data: (*s).fmt as *const u8,
+        size: core::mem::size_of::<SDL_PixelFormatDetails>() as int,
+    };
+    return v;
+}
+unsafe extern "C" fn colors(*const SDL_Surface s) -> RustV_View {
+    let p: *const SDL_Palette = (*s).palette;
+    let v: RustV_View = RustV_View {
+        data: if !p.is_null() {
+            (*p).colors as *const u8
+        } else {
+            core::ptr::null::<u8>()
+        },
+        size: if !p.is_null() {
+            ((*p).ncolors as int).wrapping_mul(core::mem::size_of::<SDL_Color>() as int)
+        } else {
+            0u64
+        },
+    };
+    return v;
+}
+unsafe extern "C" fn bounds(rv_SdlRect r) -> SDL_Rect {
+    let box_0: SDL_Rect = SDL_Rect {
+        x: r.p_x as c_int,
+        y: r.p_y as c_int,
+        w: r.p_w as c_int,
+        h: r.p_h as c_int,
+    };
+    return box_0;
+}
+unsafe extern "C" fn region(
+    *mut SDL_Surface s,
+    c_int x,
+    c_int y,
+    c_int w,
+    c_int h,
+) -> RustV_Buffer {
+    let bytes: c_int = (*(*s).fmt).bytes_per_pixel as c_int;
+    let out: RustV_Buffer = RustV_Buffer {
+        data: ((*s).pixels as *mut u8)
+            .offset((y as usize).wrapping_mul((*s).pitch as usize) as isize)
+            .offset((x as usize).wrapping_mul(bytes as usize) as isize),
+        size: ((h - 1i32) as int)
+            .wrapping_mul((*s).pitch as int)
+            .wrapping_add((w as int).wrapping_mul(bytes as int)),
+    };
+    return out;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_FillTriangle(
+    *mut SDL_Surface dst,
+    *mut SDL_Point d0,
+    *mut SDL_Point d1,
+    *mut SDL_Point d2,
+    SDL_BlendMode blend,
+    SDL_Color c0,
+    SDL_Color c1,
+    SDL_Color c2,
+) -> bool {
+    let mut out: *mut SDL_Surface = core::ptr::null_mut::<SDL_Surface>();
+    let mut current_block: int;
+    if !SDL_SurfaceValid(dst) {
+        return false;
+    }
+    let t: rv_SdlFace = rv_SdlFace {
+        p_a: corner(d0, core::ptr::null::<SDL_Point>(), c0),
+        p_b: corner(d1, core::ptr::null::<SDL_Point>(), c1),
+        p_c: corner(d2, core::ptr::null::<SDL_Point>(), c2),
+    };
+    let shape: rv_SdlFaceBounds = rv_sdl_triangle_bounds(t) as rv_SdlFaceBounds;
+    if shape.p_area == 0 {
+        return true;
+    }
+    let locked: bool = (*dst).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags;
+    if locked as c_int != 0 && !SDL_LockSurface_REAL(dst) {
+        return false;
+    }
+    let mut tmp: *mut SDL_Surface = core::ptr::null_mut::<SDL_Surface>();
+    let mut result: bool = true;
+    let mut r: SDL_Rect = bounds(shape.p_box);
+    let mut clip: SDL_Rect = SDL_Rect {
+        x: 0i32,
+        y: 0i32,
+        w: (*dst).w,
+        h: (*dst).h,
+    };
+    SDL_GetRectIntersection_REAL(&raw mut r, &raw mut clip, &raw mut r);
+    SDL_GetSurfaceClipRect_REAL(dst, &raw mut clip);
+    SDL_GetRectIntersection_REAL(&raw mut r, &raw mut clip, &raw mut r);
+    if blend != SDL_BLENDMODE_NONE as SDL_BlendMode {
+        let r#type: SDL_PixelFormat = (if !((*dst).format as c_uint != 0
+            && (*dst).format as c_uint >> 28i32 & 0xfu32 != 1u32)
+            && ((*dst).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_PACKED8 as c_int as c_uint
+                || (*dst).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_PACKED16 as c_int as c_uint
+                || (*dst).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_PACKED32 as c_int as c_uint)
+            && ((*dst).format as c_uint >> 20i32 & 0xfu32
+                == SDL_PACKEDORDER_ARGB as c_int as c_uint
+                || (*dst).format as c_uint >> 20i32 & 0xfu32
+                    == SDL_PACKEDORDER_RGBA as c_int as c_uint
+                || (*dst).format as c_uint >> 20i32 & 0xfu32
+                    == SDL_PACKEDORDER_ABGR as c_int as c_uint
+                || (*dst).format as c_uint >> 20i32 & 0xfu32
+                    == SDL_PACKEDORDER_BGRA as c_int as c_uint)
+            || !((*dst).format as c_uint != 0
+                && (*dst).format as c_uint >> 28i32 & 0xfu32 != 1u32)
+                && ((*dst).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_ARRAYU8 as c_int as c_uint
+                    || (*dst).format as c_uint >> 24i32 & 0xfu32
+                        == SDL_PIXELTYPE_ARRAYU16 as c_int as c_uint
+                    || (*dst).format as c_uint >> 24i32 & 0xfu32
+                        == SDL_PIXELTYPE_ARRAYU32 as c_int as c_uint
+                    || (*dst).format as c_uint >> 24i32 & 0xfu32
+                        == SDL_PIXELTYPE_ARRAYF16 as c_int as c_uint
+                    || (*dst).format as c_uint >> 24i32 & 0xfu32
+                        == SDL_PIXELTYPE_ARRAYF32 as c_int as c_uint)
+                && ((*dst).format as c_uint >> 20i32 & 0xfu32
+                    == SDL_ARRAYORDER_ARGB as c_int as c_uint
+                    || (*dst).format as c_uint >> 20i32 & 0xfu32
+                        == SDL_ARRAYORDER_RGBA as c_int as c_uint
+                    || (*dst).format as c_uint >> 20i32 & 0xfu32
+                        == SDL_ARRAYORDER_ABGR as c_int as c_uint
+                    || (*dst).format as c_uint >> 20i32 & 0xfu32
+                        == SDL_ARRAYORDER_BGRA as c_int as c_uint)
+        {
+            (*dst).format as c_uint
+        } else {
+            SDL_PIXELFORMAT_ARGB8888 as c_int as c_uint
+        }) as SDL_PixelFormat;
+        tmp = SDL_CreateSurface_REAL(r.w, r.h, r#type);
+        if tmp.is_null() {
+            result = false;
+            current_block = 3671460131538711068;
+        } else {
+            if blend == SDL_BLENDMODE_MOD as SDL_BlendMode {
+                SDL_FillSurfaceRect_REAL(
+                    tmp,
+                    core::ptr::null::<SDL_Rect>(),
+                    SDL_MapSurfaceRGBA_REAL(tmp, 255u8, 255u8, 255u8, 255u8),
+                );
+            }
+            SDL_SetSurfaceBlendMode_REAL(tmp, blend);
+            current_block = 8457315219000651999;
+        }
+    } else {
+        current_block = 8457315219000651999;
+    }
+    match current_block {
+        8457315219000651999 => {
+            out = if !tmp.is_null() { tmp } else { dst };
+            if !SDL_RectEmpty(&raw mut r)
+                && (*(*out).fmt).bytes_per_pixel as c_int <= 4i32
+            {
+                let to: rv_SdlPlane = rv_SdlPlane {
+                    p_width: r.w as int,
+                    p_height: r.h as int,
+                    p_pitch: (*out).pitch as int,
+                };
+                let pixels: RustV_Buffer = region(
+                    out,
+                    if !tmp.is_null() { 0i32 } else { r.x },
+                    if !tmp.is_null() { 0i32 } else { r.y },
+                    r.w,
+                    r.h,
+                ) as RustV_Buffer;
+                let e: rv_SdlEdges = rv_sdl_triangle_edges(
+                    t,
+                    shape.p_area,
+                    r.x as i64,
+                    r.y as i64,
+                ) as rv_SdlEdges;
+                if rv_sdl_fill_triangle(pixels, to, details(out), colors(out), t, e) == 0
+                {
+                    result = SDL_SetError_REAL(c"Invalid triangle surface".as_ptr());
+                }
+            }
+            if !tmp.is_null() {
+                SDL_BlitSurface_REAL(
+                    tmp,
+                    core::ptr::null::<SDL_Rect>(),
+                    dst,
+                    &raw mut r,
+                );
+                SDL_DestroySurface_REAL(tmp);
+            }
+        }
+        _ => {}
+    }
+    if locked {
+        SDL_UnlockSurface_REAL(dst);
+    }
+    return result;
+}
+unsafe extern "C" fn fits_product(c_int value, i64 area) -> bool {
+    return value as i64 >= INT_MIN as i64 / area
+        && value as i64 <= INT_MAX as i64 / area;
+}
+unsafe extern "C" fn checked(i64 n, *const c_char name) -> bool {
+    return n >= INT_MIN as i64 && n <= INT_MAX as i64
+        || SDL_SetError_REAL(c"integer overflow (%s = %ld)".as_ptr(), name, n) as c_int
+            != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SW_BlitTriangle(
+    *mut SDL_Surface src,
+    *mut SDL_Point s0,
+    *mut SDL_Point s1,
+    *mut SDL_Point s2,
+    *mut SDL_Surface dst,
+    *mut SDL_Point d0,
+    *mut SDL_Point d1,
+    *mut SDL_Point d2,
+    SDL_Color c0,
+    SDL_Color c1,
+    SDL_Color c2,
+    SDL_TextureAddressMode u,
+    SDL_TextureAddressMode v,
+) -> bool {
+    let mut blend: SDL_BlendMode = 0;
+    let mut r: SDL_Rect = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+    let mut clip: SDL_Rect = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+    let mut e: rv_SdlEdges = rv_SdlEdges {
+        p_row: rv_SdlWeights {
+            p_a: 0,
+            p_b: 0,
+            p_c: 0,
+        },
+        p_right: rv_SdlWeights {
+            p_a: 0,
+            p_b: 0,
+            p_c: 0,
+        },
+        p_down: rv_SdlWeights {
+            p_a: 0,
+            p_b: 0,
+            p_c: 0,
+        },
+        p_threshold: rv_SdlWeights {
+            p_a: 0,
+            p_b: 0,
+            p_c: 0,
+        },
+        p_area: 0,
+    };
+    let mut white: bool = false;
+    let mut direct: bool = false;
+    if !SDL_SurfaceValid(src) {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"src".as_ptr());
+    }
+    if !SDL_SurfaceValid(dst) {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"dst".as_ptr());
+    }
+    let t: rv_SdlFace = rv_SdlFace {
+        p_a: corner(d0, s0, c0),
+        p_b: corner(d1, s1, c1),
+        p_c: corner(d2, s2, c2),
+    };
+    let shape: rv_SdlFaceBounds = rv_sdl_triangle_bounds(t) as rv_SdlFaceBounds;
+    if shape.p_area == 0 {
+        return true;
+    }
+    let dst_locked: bool = (*dst).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags;
+    if dst_locked as c_int != 0 && !SDL_LockSurface_REAL(dst) {
+        return false;
+    }
+    let mut result: bool = true;
+    let src_locked: bool = (*src).flags & SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags
+        == SDL_SURFACE_LOCK_NEEDED as SDL_SurfaceFlags;
+    if src_locked as c_int != 0 && !SDL_LockSurface_REAL(src) {
+        result = false;
+    } else {
+        blend = 0;
+        SDL_GetSurfaceBlendMode_REAL(src, &raw mut blend);
+        r = bounds(shape.p_box);
+        clip = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+        SDL_GetSurfaceClipRect_REAL(dst, &raw mut clip);
+        SDL_GetRectIntersection_REAL(&raw mut r, &raw mut clip, &raw mut r);
+        e = rv_sdl_triangle_edges(t, shape.p_area, r.x as i64, r.y as i64)
+            as rv_SdlEdges;
+        white = t.p_a.p_rgba & t.p_b.p_rgba & t.p_c.p_rgba == SDL_MAX_UINT32 as int;
+        direct = blend == SDL_BLENDMODE_NONE as SDL_BlendMode
+            && (*src).format as c_uint == (*dst).format as c_uint && white as c_int != 0;
+        if !fits_product((*s2).x, e.p_area as i64)
+            || !fits_product((*s2).y, e.p_area as i64)
+        {
+            result = SDL_SetError_REAL(c"triangle area overflow".as_ptr());
+        } else if !direct
+            && (!checked(e.p_area as i64, c"area".as_ptr())
+                || !checked(e.p_row.p_a as i64, c"w0_row".as_ptr())
+                || !checked(e.p_row.p_b as i64, c"w1_row".as_ptr())
+                || !checked(e.p_row.p_c as i64, c"w2_row".as_ptr()))
+        {
+            result = false;
+        } else if !SDL_RectEmpty(&raw mut r)
+            && (*(*src).fmt).bytes_per_pixel as c_int <= 4i32
+            && (*(*dst).fmt).bytes_per_pixel as c_int <= 4i32
+        {
+            let mode: rv_SdlTexture = rv_SdlTexture {
+                p_direct: direct,
+                p_wrap_u: u as c_int == SDL_TEXTURE_ADDRESS_WRAP as c_int,
+                p_wrap_v: v as c_int == SDL_TEXTURE_ADDRESS_WRAP as c_int,
+                p_src_2101010: (*src).format as c_uint
+                    == SDL_PIXELFORMAT_ARGB2101010 as c_int as c_uint,
+                p_dst_2101010: (*dst).format as c_uint
+                    == SDL_PIXELFORMAT_ARGB2101010 as c_int as c_uint,
+                p_flags: (*src).map.info.flags as int,
+                p_key: (*src).map.info.colorkey as int,
+            };
+            let from: rv_SdlPlane = rv_SdlPlane {
+                p_width: (*src).w as int,
+                p_height: (*src).h as int,
+                p_pitch: (*src).pitch as int,
+            };
+            let to: rv_SdlPlane = rv_SdlPlane {
+                p_width: r.w as int,
+                p_height: r.h as int,
+                p_pitch: (*dst).pitch as int,
+            };
+            let input: RustV_View = RustV_View {
+                data: (*src).pixels as *const u8,
+                size: if (*src).h > 0i32 {
+                    (((*src).h - 1i32) as int)
+                        .wrapping_mul((*src).pitch as int)
+                        .wrapping_add(
+                            ((*src).w as int)
+                                .wrapping_mul((*(*src).fmt).bytes_per_pixel as int),
+                        )
+                } else {
+                    0u64
+                },
+            };
+            let output: RustV_Buffer = region(dst, r.x, r.y, r.w, r.h) as RustV_Buffer;
+            if rv_sdl_blit_triangle(
+                input,
+                from,
+                details(src),
+                colors(src),
+                output,
+                to,
+                details(dst),
+                mode,
+                t,
+                e,
+            ) == 0
+            {
+                result = SDL_SetError_REAL(c"Invalid triangle surface".as_ptr());
+            }
+        }
+        if src_locked {
+            SDL_UnlockSurface_REAL(src);
+        }
+    }
+    if dst_locked {
+        SDL_UnlockSurface_REAL(dst);
+    }
+    return result;
+}
+pub const INT_MAX: c_int = __INT_MAX__;
+pub const INT_MIN: c_int = -__INT_MAX__ - 1i32;
+pub const __INT_MAX__: c_int = 2147483647i32;

@@ -106,6 +106,14 @@ int main(void)
     assert(!SDL_SetError(FORMAT, VALUES));
     assert(!strcmp(SDL_GetError(), expected));
     assert(SDL_ClearError());
+    /* Exceed the dispatcher's inline buffer, then reuse the error store. */
+    char long_message[1500];
+    memset(long_message, 'x', sizeof(long_message) - 1);
+    long_message[sizeof(long_message) - 1] = 0;
+    assert(!SDL_SetError("%s:%d", long_message, 1234));
+    assert(!strncmp(SDL_GetError(), long_message, sizeof(long_message) - 1));
+    assert(!strcmp(SDL_GetError() + sizeof(long_message) - 1, ":1234"));
+    assert(SDL_ClearError());
     SDL_IOStream *stream = SDL_IOFromDynamicMem();
     assert(stream && SDL_IOprintf(stream, FORMAT, VALUES) == (size_t)length);
     assert(SDL_SeekIO(stream, 0, SDL_IO_SEEK_SET) == 0);

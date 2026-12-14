@@ -1,0 +1,247 @@
+use rust native;
+// RustV-SDL, an independent port based on SDL 3.4.14.
+// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+// Native RustV counterpart of the portable adapter rv_time.c.in.
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetSystemTimeLocalePreferences(
+        *mut SDL_DateFormat df,
+        *mut SDL_TimeFormat tf,
+    );
+    fn rv_sdl_civil_day(i64 p_year, i64 p_month, i64 p_day) -> rv_SdlDay;
+    fn rv_sdl_from_filetime(int p_ticks) -> i64;
+    fn rv_sdl_month_days(i64 p_year, i64 p_month) -> i64;
+    fn rv_sdl_timestamp(rv_SdlDateTime p_dt) -> rv_SdlStamp;
+    fn rv_sdl_to_filetime(i64 p_nanos) -> int;
+}
+pub type SDL_Time = i64;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_DateTime {
+    pub c_int year,
+    pub c_int month,
+    pub c_int day,
+    pub c_int hour,
+    pub c_int minute,
+    pub c_int second,
+    pub c_int nanosecond,
+    pub c_int day_of_week,
+    pub c_int utc_offset,
+}
+pub type SDL_DateFormat = c_uint;
+pub const SDL_DATE_FORMAT_YYYYMMDD: SDL_DateFormat = 0;
+pub type SDL_TimeFormat = c_uint;
+pub const SDL_TIME_FORMAT_24HR: SDL_TimeFormat = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlStamp {
+    pub i64 p_nanos,
+    pub int p_error,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlDateTime {
+    pub i64 p_year,
+    pub i64 p_month,
+    pub i64 p_day,
+    pub i64 p_hour,
+    pub i64 p_minute,
+    pub i64 p_second,
+    pub i64 p_nanosecond,
+    pub i64 p_offset,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlDay {
+    pub i64 p_days,
+    pub i64 p_weekday,
+    pub i64 p_ordinal,
+    pub i64 p_length,
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetDateTimeLocalePreferences_REAL(
+    mut *mut SDL_DateFormat date,
+    mut *mut SDL_TimeFormat time,
+) -> bool {
+    if !date.is_null() {
+        *date = SDL_DATE_FORMAT_YYYYMMDD;
+    }
+    if !time.is_null() {
+        *time = SDL_TIME_FORMAT_24HR;
+    }
+    SDL_GetSystemTimeLocalePreferences(date, time);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CivilToDays(
+    c_int year,
+    c_int month,
+    c_int day,
+    mut *mut c_int weekday,
+    mut *mut c_int ordinal,
+) -> i64 {
+    let value: rv_SdlDay = rv_sdl_civil_day(year as i64, month as i64, day as i64)
+        as rv_SdlDay;
+    if !weekday.is_null() {
+        *weekday = value.p_weekday as c_int;
+    }
+    if !ordinal.is_null() {
+        *ordinal = value.p_ordinal as c_int;
+    }
+    return value.p_days as i64;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetDaysInMonth_REAL(c_int year, c_int month) -> c_int {
+    let days: c_int = rv_sdl_month_days(year as i64, month as i64) as c_int;
+    if days == 0 {
+        SDL_SetError_REAL(c"Month out of range [1-12], requested: %i".as_ptr(), month);
+        return -(1i32);
+    }
+    return days;
+}
+unsafe extern "C" fn GetCalendarIndex(
+    c_int year,
+    c_int month,
+    c_int day,
+    bool weekday,
+) -> c_int {
+    let value: rv_SdlDay = rv_sdl_civil_day(year as i64, month as i64, day as i64)
+        as rv_SdlDay;
+    if value.p_length == 0 {
+        SDL_SetError_REAL(c"Month out of range [1-12], requested: %i".as_ptr(), month);
+    } else if value.p_ordinal < 0i64 {
+        SDL_SetError_REAL(
+            c"Day out of range [1-%i], requested: %i".as_ptr(),
+            value.p_length as c_int,
+            day,
+        );
+    }
+    return (if weekday as c_int != 0 { value.p_weekday } else { value.p_ordinal })
+        as c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetDayOfYear_REAL(
+    c_int year,
+    c_int month,
+    c_int day,
+) -> c_int {
+    return GetCalendarIndex(year, month, day, false);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetDayOfWeek_REAL(
+    c_int year,
+    c_int month,
+    c_int day,
+) -> c_int {
+    return GetCalendarIndex(year, month, day, true);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DateTimeToTime_REAL(
+    *const SDL_DateTime dt,
+    mut *mut SDL_Time ticks,
+) -> bool {
+    if dt.is_null() {
+        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"dt".as_ptr());
+    }
+    if ticks.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"ticks".as_ptr(),
+        );
+    }
+    let value: rv_SdlDateTime = rv_SdlDateTime {
+        p_year: (*dt).year as i64,
+        p_month: (*dt).month as i64,
+        p_day: (*dt).day as i64,
+        p_hour: (*dt).hour as i64,
+        p_minute: (*dt).minute as i64,
+        p_second: (*dt).second as i64,
+        p_nanosecond: (*dt).nanosecond as i64,
+        p_offset: (*dt).utc_offset as i64,
+    };
+    let stamp: rv_SdlStamp = rv_sdl_timestamp(value) as rv_SdlStamp;
+    match stamp.p_error {
+        0 => {
+            *ticks = stamp.p_nanos as SDL_Time;
+            return true;
+        }
+        1 => {
+            return SDL_SetError_REAL(
+                c"Malformed SDL_DateTime: month out of range [1-12], current: %i"
+                    .as_ptr(),
+                (*dt).month,
+            );
+        }
+        2 => {
+            return SDL_SetError_REAL(
+                c"Malformed SDL_DateTime: day of month out of range [1-%i], current: %i"
+                    .as_ptr(),
+                SDL_GetDaysInMonth_REAL((*dt).year, (*dt).month),
+                (*dt).day,
+            );
+        }
+        3 => {
+            return SDL_SetError_REAL(
+                c"Malformed SDL_DateTime: hour out of range [0-23], current: %i"
+                    .as_ptr(),
+                (*dt).hour,
+            );
+        }
+        4 => {
+            return SDL_SetError_REAL(
+                c"Malformed SDL_DateTime: minute out of range [0-59], current: %i"
+                    .as_ptr(),
+                (*dt).minute,
+            );
+        }
+        5 => {
+            return SDL_SetError_REAL(
+                c"Malformed SDL_DateTime: second out of range [0-60], current: %i"
+                    .as_ptr(),
+                (*dt).second,
+            );
+        }
+        6 => {
+            return SDL_SetError_REAL(
+                c"Malformed SDL_DateTime: nanosecond out of range [0-999999999], current: %i"
+                    .as_ptr(),
+                (*dt).nanosecond,
+            );
+        }
+        8 => {
+            *ticks = stamp.p_nanos as SDL_Time;
+            return SDL_SetError_REAL(
+                c"Date out of range for SDL_Time representation; SDL_Time value clamped"
+                    .as_ptr(),
+            );
+        }
+        _ => {
+            return SDL_SetError_REAL(
+                c"Parameter '%s' is invalid".as_ptr(),
+                c"dt".as_ptr(),
+            );
+        }
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TimeToWindows_REAL(
+    SDL_Time ticks,
+    mut *mut u32 low,
+    mut *mut u32 high,
+) {
+    let value: int = rv_sdl_to_filetime(ticks as i64) as int;
+    if !low.is_null() {
+        *low = value as u32;
+    }
+    if !high.is_null() {
+        *high = (value >> 32i32) as u32;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TimeFromWindows_REAL(u32 low, u32 high) -> SDL_Time {
+    return rv_sdl_from_filetime((high as int) << 32i32 | low as int) as SDL_Time;
+}

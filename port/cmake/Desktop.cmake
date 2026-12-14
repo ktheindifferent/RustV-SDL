@@ -62,6 +62,21 @@ macro(rustv_linux_group group)
     list(APPEND rv_groups "${group}")
 endmacro()
 
+# Wayland headers are still generated for C callers, but the interface
+# descriptors themselves come from the RustV tables in protocol_data.rv.
+function(rustv_wayland_protocol name sha256)
+    set(xml "${SDL3_SOURCE_DIR}/wayland-protocols/${name}.xml")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${xml}")
+    file(SHA256 "${xml}" actual)
+    if(NOT actual STREQUAL sha256)
+        message(FATAL_ERROR "Review ${name}.xml and regenerate the RustV protocol tables.")
+    endif()
+    set_source_files_properties("${SDL3_BINARY_DIR}/wayland-generated-protocols/${name}-protocol.c"
+        PROPERTIES HEADER_FILE_ONLY TRUE)
+    list(APPEND rv_protocols "${name}.xml")
+    set(rv_protocols "${rv_protocols}" PARENT_SCOPE)
+endfunction()
+
 set(rv_groups)
 rustv_config_matches(rv_desktop_video
     HAVE_MEMFD_CREATE HAVE_DBUS_DBUS_H HAVE_LIBDECOR_H HAVE_IBUS_IBUS_H HAVE_FCITX
@@ -94,6 +109,13 @@ rustv_config_matches(rv_desktop_video
 if(rv_desktop_video)
     rustv_linux_group(X11)
     rustv_linux_group(Wayland)
+    set(rv_protocols)
+    rustv_linux_group(Protocols)
+    file(GLOB rv_xml RELATIVE "${SDL3_SOURCE_DIR}/wayland-protocols" CONFIGURE_DEPENDS
+         "${SDL3_SOURCE_DIR}/wayland-protocols/*.xml")
+    if(NOT rv_protocols STREQUAL rv_xml)
+        message(FATAL_ERROR "Review SDL's protocol list and run tools/wayland.py.")
+    endif()
     rustv_linux_group(Kms)
     rustv_linux_group(Video)
 endif()
@@ -148,6 +170,24 @@ if(rv_desktop_video AND rv_desktop_api)
         rustv_linux_group(Streams ${stream_flags})
     endif()
 endif()
+# These adapters and their portable counterparts share one ABI. Keep the
+# C fallbacks for configurations that do not select the native code.
+function(rustv_software_adapter name sha256)
+    set(file "${rustv_port}/adapter/${name}.c.in")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+    file(SHA256 "${file}" actual)
+    if(NOT actual STREQUAL sha256)
+        message(FATAL_ERROR "Check ${name}.rv against the updated ${name}.c.in.")
+    endif()
+endfunction()
+
+if(TARGET rustv_sdl_streams AND TARGET rustv_sdl_cpu)
+    rustv_linux_group(Software)
+endif()
+if(TARGET rustv_sdl_logging AND TARGET rustv_sdl_io)
+    rustv_linux_group(Dynamic)
+endif()
+
 # Both HID implementations are included through SDL header shims. Pin the
 # included sources as well, without adding them to the target.
 function(rustv_linux_include relative sha256)
