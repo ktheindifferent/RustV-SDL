@@ -20,10 +20,64 @@ if test -z "$driver" || ! test -x "$driver" || ! test -x "$(dirname "$driver")/r
 fi
 RUSTV_COMPILER=$(realpath "$driver")
 export RUSTV_COMPILER
+export CARGO_TARGET_DIR="${RUSTV_SDL_TARGET_DIR:-$PWD/target/rustv-sdl}"
+case ${RUSTV_SDL_DIRECT:-0} in
+    0) ;;
+    1)
+        # Select the host, CARGO_BUILD_TARGET or an explicit target. Ignore
+        # application and test arguments following Cargo's "--".
+        triple=''
+        next=''
+        for arg do
+            if test -n "$next"; then
+                triple=$arg
+                next=
+                continue
+            fi
+            case "$arg" in
+                --) break ;;
+                --target|--target=*)
+                    if test -n "$triple"; then
+                        echo "Build one RustV-SDL target at a time." >&2
+                        exit 2
+                    fi
+                    case "$arg" in
+                        --target) next=1 ;;
+                        *) triple=${arg#--target=} ;;
+                    esac ;;
+            esac
+        done
+        if test -n "$next"; then
+            echo "Missing target after --target." >&2
+            exit 2
+        fi
+        triple=${triple:-${CARGO_BUILD_TARGET:-x86_64-unknown-linux-gnu}}
+        case "$triple" in
+            x86_64-unknown-linux-gnu) target=linux ;;
+            aarch64-linux-android) target=android ;;
+            wasm32-unknown-emscripten) target=wasm ;;
+            *) echo "No direct Cargo binding for $triple." >&2; exit 2 ;;
+        esac
+        profile=${RUSTV_SDL_PROFILE:-engine}
+        case "$profile" in
+            engine|full) ;;
+            *) echo "RUSTV_SDL_PROFILE must be engine or full." >&2; exit 2 ;;
+        esac
+        build=${RUSTV_SDL_DIRECT_DIR:-$CARGO_TARGET_DIR/direct/$target-$profile}
+        # Reserve stdout for Cargo's JSON stream. Always refresh the input
+        # digest before Cargo decides which bindings and programs to reuse.
+        env -u CMAKE_TOOLCHAIN_FILE cmake -S "$root/port/cmake" -B "$build" -G Ninja \
+            -DRUSTV_SDL_TARGET="$target" -DRUSTV_SDL_PROFILE="$profile" \
+            -DRUSTV_COMPILER="$RUSTV_COMPILER" >&2
+        cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" \
+            --target SDL3-static SDL3-cargo >&2
+        exec cargo --config "$build/rustv-sdl.toml" "$@" ;;
+    *) echo "RUSTV_SDL_DIRECT must be 0 or 1." >&2; exit 2 ;;
+esac
+
 export CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_gnu="$root/port/cmake/Cargo.cmake"
 export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$root/port/cmake/EmCargo.cmake"
 export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$root/port/cmake/android.toolchain.cmake"
-export CARGO_TARGET_DIR="${RUSTV_SDL_TARGET_DIR:-$PWD/target/rustv-sdl}"
 exec env "CMAKE_TOOLCHAIN_FILE_x86_64-unknown-linux-gnu=$CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_gnu" \
     "CMAKE_TOOLCHAIN_FILE_wasm32-unknown-emscripten=$CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten" \
     "CMAKE_TOOLCHAIN_FILE_aarch64-linux-android=$CMAKE_TOOLCHAIN_FILE_aarch64_linux_android" \

@@ -13,21 +13,24 @@ install(FILES "${archive}" DESTINATION lib)
 install(FILES "${rustv_port}/LICENSE.txt" "${rustv_port}/LICENSE.rotate.txt"
               "${rustv_port}/LICENSE.yuv2rgb.txt" DESTINATION share/licenses/RustV-SDL)
 
-# The sdl3-sys consumer uses a static archive on Linux and Emscripten.
-# Emit an opt-in Cargo configuration without modifying the user's project.
-if(RUSTV_SDL_TARGET STREQUAL "linux" OR RUSTV_SDL_TARGET STREQUAL "wasm")
+# The application keeps its SDL bindings. Its Cargo invocation may opt
+# into this exact library without building the upstream implementation.
+function(rv_cargo_config library kind)
     if(rustv_direct_target)
         set(triple "${rustv_direct_target}")
     else()
         set(triple x86_64-unknown-linux-gnu)
     endif()
     set(config "${CMAKE_CURRENT_BINARY_DIR}/rustv-sdl.toml")
-    set(generator "${CMAKE_CURRENT_LIST_DIR}/DirectCargo.cmake")
+    set(generator "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/DirectCargo.cmake")
     add_custom_command(OUTPUT "${config}"
-        COMMAND "${CMAKE_COMMAND}" "-DARCHIVE=${archive}" "-DCONFIG=${config}" "-DTRIPLE=${triple}"
-                -P "${generator}"
-        DEPENDS "${archive}" "${generator}" VERBATIM)
+        COMMAND "${CMAKE_COMMAND}" "-DLIBRARY=${library}" "-DKIND=${kind}"
+                "-DCONFIG=${config}" "-DTRIPLE=${triple}" -P "${generator}"
+        DEPENDS "${library}" "${generator}" VERBATIM)
     add_custom_target(SDL3-cargo ALL DEPENDS "${config}")
+endfunction()
+if(RUSTV_SDL_TARGET STREQUAL "linux" OR RUSTV_SDL_TARGET STREQUAL "wasm")
+    rv_cargo_config("${archive}" static)
 endif()
 if(RUSTV_SDL_TARGET STREQUAL "wasm")
     return()
@@ -87,6 +90,7 @@ else()
                 -Wl,-z,max-page-size=16384,-z,common-page-size=16384 -o libSDL3.so
                 ${objects} -lOpenSLES -ldl -llog -landroid -lGLESv1_CM -lGLESv2 -latomic -lm
             DEPENDS ${objects} "${map}" "${CMAKE_CURRENT_LIST_FILE}" VERBATIM)
+        rv_cargo_config("${folder}/libSDL3.so" dylib)
     endif()
     install(FILES ${outputs} DESTINATION lib)
 endif()

@@ -57,7 +57,11 @@ port=/absolute/path/to/RustV-SDL
 python3 "$port/tests/binding.py" target/rustv-sdl/debug
 ```
 
-The helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invocation. Cargo keeps the application’s lockfile, features and ordinary source dependencies. The toolchain disables XTest, uses static SDL and registers the port and compilers as build inputs. Set `RUSTV_SDL_TARGET_DIR` to choose another dedicated Cargo cache. The Cargo helper accepts `RUSTV_SDL_VARIADIC=ON` or `OFF` in the environment. The [binding check](tests/binding.py) reads the actual static archives and Rust bindings. It rejects missing or duplicate members, linked originals and mismatched RustV objects.
+Set `RUSTV_SDL_DIRECT=1` for the [standalone Cargo build](docs/direct.md#use-the-library-in-cargo).
+This uses the smaller engine device set and passes Cargo the exact selected
+SDL library. Omit the variable for the workflow above.
+
+By default the helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invocation. Cargo keeps the application’s lockfile, features and ordinary source dependencies. The toolchain disables XTest, uses static SDL and registers the port and compilers as build inputs. Set `RUSTV_SDL_TARGET_DIR` to choose another dedicated Cargo cache. The Cargo helper accepts `RUSTV_SDL_VARIADIC=ON` or `OFF` in the environment. The [binding check](tests/binding.py) reads the actual static archives and Rust bindings. It rejects missing or duplicate members, linked originals and mismatched RustV objects.
 
 ## What runs in RustV
 

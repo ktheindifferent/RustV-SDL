@@ -62,10 +62,32 @@ and [cross-build](cross.md) guides.
 
 ## Use the library in Cargo
 
-Linux and Emscripten builds generate `rustv-sdl.toml` beside `libSDL3.a`.
-Use it with the SDL 3.4.14 `sdl3-sys` static binding. Cargo's
+From a client directory, the [Cargo helper](../tools/cargo.sh) can build the
+library, generate the configuration and pass it to Cargo in one step.
+
+```sh
+export RUSTV_COMPILER=/absolute/path/to/rustv1
+export RUSTV_SDL_DIRECT=1
+/absolute/path/to/RustV-SDL/tools/cargo.sh test --locked --lib
+```
+
+The helper defaults to the Linux x86-64 host and the `engine` profile.
+Select a target using Cargo's `--target` or `CARGO_BUILD_TARGET`, one per
+invocation. Set `RUSTV_SDL_PROFILE=full` for the full driver set. Select
+a cache with `RUSTV_SDL_TARGET_DIR`. Set `RUSTV_SDL_DIRECT_DIR` to reuse an
+existing matching direct build directory. With `RUSTV_SDL_DIRECT=0` or
+the variable unset, the helper uses the upstream CMake integration.
+
+On Android, `tools/cargo.sh rustc --target aarch64-linux-android --lib
+--crate-type cdylib` links a dynamic SDL. Package the build directory's
+`libSDL3.so` and the binding's matching Java template with the application.
+Use the [Android instructions](cross.md) for the NDK and Cargo environment.
+
+Linux, Emscripten and Android builds generate `rustv-sdl.toml` beside the
+library. Use it with the SDL 3.4.14 `sdl3-sys` binding. Linux and Emscripten
+link `libSDL3.a`. Android links `libSDL3.so`. Cargo's
 [links override](https://doc.rust-lang.org/cargo/reference/build-scripts.html#overriding-build-scripts)
-selects the archive for the given target. The file contains its absolute
+selects the library for the given target. The file contains its absolute
 directory and content digest. Rebuild after moving the library or changing
 the RustV source. The digest updates Cargo's fingerprint even if the path
 stays the same.
