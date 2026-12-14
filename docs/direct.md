@@ -119,20 +119,52 @@ Use `RUSTV_SDL_VARIADIC=SYSV` if you need to select the stable System V
 entry points on Linux x86-64. With `--target aarch64-unknown-linux-gnu` the
 helper selects [Linux ARM64](linux-arm64.md) and its AAPCS64 entry points.
 
+Select exactly one assertion level in the binding's Cargo features, such
+as `assert-level-release`. A direct Cargo override skips the binding's build
+script, which otherwise chooses an assertion level automatically.
+
+For Win64, use the GNU or MSVC Rust target for the application. The DLL
+uses MinGW-w64 in both cases. Install `llvm-dlltool` for MSVC and provide
+the matching application linker and SDK. The helper sets
+`LANTERN_SDL3_LIB_DIR` for engines that link the library themselves. It
+prints the runtime DLL path on standard error. Keep that DLL beside
+your executable when running it.
+
+```sh
+export RUSTV_SDL_DIRECT=1
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+export RUSTV_SDL_DIRECT_DIR="$PWD/target/sdl-win64"
+/absolute/path/to/RustV-SDL/tools/cargo.sh build --release --target x86_64-pc-windows-gnu
+cp "$RUSTV_SDL_DIRECT_DIR/SDL3.dll" target/rustv-sdl/x86_64-pc-windows-gnu/release/
+```
+
 On Android, choose `--target aarch64-linux-android` or
 `--target x86_64-linux-android` with `tools/cargo.sh rustc --lib --crate-type
 cdylib`. Each target links a dynamic SDL. Package the build directory's
 `libSDL3.so` and the binding's matching Java template with the application.
 Use the [Android instructions](cross.md) for the NDK and Cargo environment.
 
-Linux, Emscripten and Android builds generate `rustv-sdl.toml` beside the
+All direct builds generate `rustv-sdl.toml` beside the
 library. Use it with the SDL 3.4.14 `sdl3-sys` binding. Linux and Emscripten
-link `libSDL3.a`. Android links `libSDL3.so`. Cargo's
+link `libSDL3.a`. Android links `libSDL3.so`. Windows links `SDL3.dll`
+through a target-specific import library. Cargo's
 [links override](https://doc.rust-lang.org/cargo/reference/build-scripts.html#overriding-build-scripts)
 selects the library for the given target. The file contains its absolute
 directory and content digest. Rebuild after moving the library or changing
 the RustV source. The digest updates Cargo's fingerprint even if the path
-stays the same.
+stays the same. Win64 includes separate digests for the DLL and each
+selected import library. From the RustV-SDL checkout, verify the binding
+with Python 3.11 or later and a backend with the selected Rust target.
+
+```sh
+python3 tests/cargo.py build/win64 --target x86_64-pc-windows-gnu
+python3 tests/cargo.py build/win64 --target x86_64-pc-windows-msvc
+```
+
+Omit `--target` to test every binding in a build directory. The probe
+builds an offline Cargo package whose build script would fail if invoked.
+The compiler checks that each fingerprint is available. With `--check-only`
+the probe verifies the paths, linkage and digests without invoking Cargo.
 
 From the RustV-SDL root, run the following with a local LanternEngine checkout.
 

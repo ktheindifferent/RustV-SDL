@@ -57,6 +57,7 @@ case ${RUSTV_SDL_DIRECT:-0} in
             aarch64-unknown-linux-gnu) target=linux-arm64 ;;
             aarch64-linux-android) target=android ;;
             x86_64-linux-android) target=android-x86_64 ;;
+            x86_64-pc-windows-gnu|x86_64-pc-windows-msvc) target=windows ;;
             wasm32-unknown-emscripten) target=wasm ;;
             *) echo "No direct Cargo binding for $triple." >&2; exit 2 ;;
         esac
@@ -73,6 +74,17 @@ case ${RUSTV_SDL_DIRECT:-0} in
             -DRUSTV_COMPILER="$RUSTV_COMPILER" -DRUSTV_SDL_CARGO_BUILD=ON >&2
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" \
             --target SDL3-static SDL3-cargo >&2
+        if test "$target" = windows; then
+            if ! grep -Fxq "[target.$triple.SDL3]" "$build/rustv-sdl.toml"; then
+                echo "No import library for $triple. Install llvm-dlltool for MSVC." >&2
+                exit 1
+            fi
+            # Some engines link SDL themselves with sdl3-sys's no-link feature.
+            # Resolve relative paths before Cargo enters a package directory.
+            LANTERN_SDL3_LIB_DIR=$(CDPATH='' cd -- "$build" && pwd -P)
+            export LANTERN_SDL3_LIB_DIR
+            echo "Use the matching runtime DLL: $LANTERN_SDL3_LIB_DIR/SDL3.dll" >&2
+        fi
         exec cargo --config "$build/rustv-sdl.toml" "$@" ;;
     *) echo "RUSTV_SDL_DIRECT must be 0 or 1." >&2; exit 2 ;;
 esac

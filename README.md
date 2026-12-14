@@ -63,6 +63,10 @@ SDL library. Omit the variable for the workflow above.
 
 By default the helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invocation. Cargo keeps the application’s lockfile, features and ordinary source dependencies. The toolchain disables XTest, uses static SDL and registers the port and compilers as build inputs. Set `RUSTV_SDL_TARGET_DIR` to choose another dedicated Cargo cache. The Cargo helper accepts `RUSTV_SDL_VARIADIC=ON` or `OFF` in the environment. The [binding check](tests/binding.py) reads the actual static archives and Rust bindings. It rejects missing or duplicate members, linked originals and mismatched RustV objects.
 
+The [direct Cargo guide](docs/direct.md#use-the-library-in-cargo) also
+covers Linux ARM64, Win64 GNU and MSVC clients, Android ARM64 and x86-64,
+and Emscripten. Use `RUSTV_SDL_DIRECT=1` for those builds.
+
 ## What runs in RustV
 
 The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [native build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles position-independent `no_std` objects shared by both libraries. It calls SDL’s allocator and platform math library. [Dynamic dispatch](port/adapter/SDL_dynapi.rv) implements the versioned jump table, concurrent initialization and selection of an external SDL provider. Its [test](tests/dynamic.c) compares every valid byte prefix and 1,270 function slots with the original.
