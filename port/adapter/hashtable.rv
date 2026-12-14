@@ -7,7 +7,7 @@ use rust native;
 //! Robin Hood hashing for SDL's internal dictionaries. Only the opaque
 //! table pointer crosses the ABI. Keys and values remain caller-owned
 //! until the registered destructor runs, including during replacement.
-use super::{SDL_calloc_REAL, SDL_free_REAL, SDL_SetError_REAL};
+use super::{SDL_calloc, SDL_free, SDL_SetError};
 use core::{cell::UnsafeCell, ffi::{c_char, c_int, c_void, CStr}, mem::size_of, ptr};
 
 type Data = *mut c_void;
@@ -18,12 +18,18 @@ type Destroy = unsafe extern "C" fn(Data, Key, Key);
 type Visit = unsafe extern "C" fn(Data, *const Table, Key, Key) -> bool;
 
 unsafe extern "C" {
-    fn SDL_CreateRWLock_REAL() -> Data;
-    fn SDL_DestroyRWLock_REAL(lock: Data);
-    fn SDL_LockRWLockForReading_REAL(lock: Data);
-    fn SDL_LockRWLockForWriting_REAL(lock: Data);
-    fn SDL_UnlockRWLock_REAL(lock: Data);
-    fn SDL_murmur3_32_REAL(data: Key, len: usize, seed: u32) -> u32;
+    #[link_name = api_name!(SDL_CreateRWLock)]
+    fn SDL_CreateRWLock() -> Data;
+    #[link_name = api_name!(SDL_DestroyRWLock)]
+    fn SDL_DestroyRWLock(lock: Data);
+    #[link_name = api_name!(SDL_LockRWLockForReading)]
+    fn SDL_LockRWLockForReading(lock: Data);
+    #[link_name = api_name!(SDL_LockRWLockForWriting)]
+    fn SDL_LockRWLockForWriting(lock: Data);
+    #[link_name = api_name!(SDL_UnlockRWLock)]
+    fn SDL_UnlockRWLock(lock: Data);
+    #[link_name = api_name!(SDL_murmur3_32)]
+    fn SDL_murmur3_32(data: Key, len: usize, seed: u32) -> u32;
 }
 
 const LIMIT: usize = 0x8000_0000 / 32;
@@ -57,7 +63,7 @@ struct Guard(Data);
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if !self.0.is_null() { unsafe { SDL_UnlockRWLock_REAL(self.0) }; }
+        if !self.0.is_null() { unsafe { SDL_UnlockRWLock(self.0) }; }
     }
 }
 
@@ -67,8 +73,8 @@ impl Table {
     fn acquire(&self, bool writing) -> Guard {
         if !self.lock.is_null() {
             unsafe {
-                if writing { SDL_LockRWLockForWriting_REAL(self.lock); }
-                else { SDL_LockRWLockForReading_REAL(self.lock); }
+                if writing { SDL_LockRWLockForWriting(self.lock); }
+                else { SDL_LockRWLockForReading(self.lock); }
             }
         }
         Guard(self.lock)
@@ -132,7 +138,7 @@ impl Table {
 
 impl Storage {
     fn allocate(usize capacity) -> Option<Self> {
-        let slots = unsafe { SDL_calloc_REAL(capacity, size_of::<Bucket>()) }.cast::<Bucket>();
+        let slots = unsafe { SDL_calloc(capacity, size_of::<Bucket>()) }.cast::<Bucket>();
         if slots.is_null() { None } else { Some(Self { slots, mask: capacity - 1, used: 0 }) }
     }
 
@@ -165,7 +171,7 @@ impl Storage {
                 let item = *self.slots.add(i);
                 if item.probes != 0 { larger.place(item); }
             }
-            SDL_free_REAL(self.slots.cast());
+            SDL_free(self.slots.cast());
         }
         *self = larger;
         true
@@ -173,7 +179,7 @@ impl Storage {
 }
 
 fn invalid(&CStr name) -> bool {
-    unsafe { SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), name.as_ptr()) }
+    unsafe { SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), name.as_ptr()) }
 }
 
 #[unsafe(no_mangle)]
@@ -184,17 +190,17 @@ pub unsafe extern "C" fn SDL_CreateHashTable(
     let Some(hash) = hash else { invalid(c"hash"); return ptr::null_mut() };
     let Some(equal) = equal else { invalid(c"keymatch"); return ptr::null_mut() };
     let capacity = if estimate <= 0 { 4 } else { (estimate as usize).next_power_of_two().min(LIMIT) };
-    let table = unsafe { SDL_calloc_REAL(1, size_of::<Table>()) }.cast::<Table>();
+    let table = unsafe { SDL_calloc(1, size_of::<Table>()) }.cast::<Table>();
     if table.is_null() { return table; }
     unsafe {
-        let lock = if threadsafe { SDL_CreateRWLock_REAL() } else { ptr::null_mut() };
+        let lock = if threadsafe { SDL_CreateRWLock() } else { ptr::null_mut() };
         if threadsafe && lock.is_null() {
-            SDL_free_REAL(table.cast());
+            SDL_free(table.cast());
             return ptr::null_mut();
         }
         let Some(storage) = Storage::allocate(capacity) else {
-            if !lock.is_null() { SDL_DestroyRWLock_REAL(lock); }
-            SDL_free_REAL(table.cast());
+            if !lock.is_null() { SDL_DestroyRWLock(lock); }
+            SDL_free(table.cast());
             return ptr::null_mut();
         };
         table.write(Table { lock, hash, equal, destroy, userdata, storage: UnsafeCell::new(storage) });
@@ -213,7 +219,7 @@ pub unsafe extern "C" fn SDL_InsertIntoHashTable(
         let hash = (table.hash)(table.userdata, key).wrapping_mul(MIX);
         if let Some(index) = table.locate(store, key, hash) {
             if !replace {
-                return SDL_SetError_REAL(c"key already exists and replace is disabled".as_ptr());
+                return SDL_SetError(c"key already exists and replace is disabled".as_ptr());
             }
             table.discard(store, index);
         }
@@ -294,16 +300,16 @@ pub unsafe extern "C" fn SDL_DestroyHashTable(*mut Table raw) {
         unsafe {
             let store = &mut *table.storage.get();
             table.clear(store);
-            if !table.lock.is_null() { SDL_DestroyRWLock_REAL(table.lock); }
-            SDL_free_REAL(store.slots.cast());
-            SDL_free_REAL(raw.cast());
+            if !table.lock.is_null() { SDL_DestroyRWLock(table.lock); }
+            SDL_free(store.slots.cast());
+            SDL_free(raw.cast());
         }
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_HashPointer(Data _ctx, Key key) -> u32 {
-    unsafe { SDL_murmur3_32_REAL((&raw const key).cast(), size_of::<Key>(), 0) }
+    unsafe { SDL_murmur3_32((&raw const key).cast(), size_of::<Key>(), 0) }
 }
 
 #[unsafe(no_mangle)]
@@ -335,15 +341,15 @@ pub extern "C" fn SDL_KeyMatchID(Data _ctx, Key a, Key b) -> bool { a == b }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_DestroyHashKeyAndValue(Data _ctx, Key key, Key value) {
-    unsafe { SDL_free_REAL(key.cast_mut()); SDL_free_REAL(value.cast_mut()); }
+    unsafe { SDL_free(key.cast_mut()); SDL_free(value.cast_mut()); }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_DestroyHashKey(Data _ctx, Key key, Key _value) {
-    unsafe { SDL_free_REAL(key.cast_mut()) };
+    unsafe { SDL_free(key.cast_mut()) };
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_DestroyHashValue(Data _ctx, Key _key, Key value) {
-    unsafe { SDL_free_REAL(value.cast_mut()) };
+    unsafe { SDL_free(value.cast_mut()) };
 }

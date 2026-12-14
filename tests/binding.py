@@ -42,7 +42,7 @@ def linux_members(group="Linux"):
         return {f"{name}-protocol.c.o" for name in
                 re.findall(r"^rustv_wayland_protocol\((\S+) ", manifest, re.M)}
     return {Path(source).name + ".o" for source in
-            re.findall(r"^ *rustv_linux_source\((\S+\.c) ", manifest, re.M)}
+            re.findall(r"^ *rustv_(?:linux|target)_source\((\S+\.c) ", manifest, re.M)}
 
 
 def members(groups=DESKTOP):
@@ -60,7 +60,7 @@ def members(groups=DESKTOP):
     if groups == DESKTOP:
         inactive = inactive.split("if(rv_minimal)")[0]
     excluded.update(Path(file).name + ".o" for file in
-                    re.findall(r"^ *rustv_linux_source\((\S+\.c) ", inactive, re.M))
+                    re.findall(r"^ *rustv_(?:linux|target)_source\((\S+\.c) ", inactive, re.M))
     for group in groups:
         required.update(bridge_members(group))
     for group in set(DESKTOP + MINIMAL):

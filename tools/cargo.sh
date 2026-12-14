@@ -21,5 +21,8 @@ fi
 RUSTV_COMPILER=$(realpath "$driver")
 export RUSTV_COMPILER
 export CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_gnu="$root/port/cmake/Cargo.cmake"
+export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$root/port/cmake/EmCargo.cmake"
 export CARGO_TARGET_DIR="${RUSTV_SDL_TARGET_DIR:-$PWD/target/rustv-sdl}"
-exec env "CMAKE_TOOLCHAIN_FILE_x86_64-unknown-linux-gnu=$CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_gnu" cargo "$@"
+exec env "CMAKE_TOOLCHAIN_FILE_x86_64-unknown-linux-gnu=$CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_gnu" \
+    "CMAKE_TOOLCHAIN_FILE_wasm32-unknown-emscripten=$CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten" \
+    cargo "$@"

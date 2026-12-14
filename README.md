@@ -21,6 +21,10 @@ Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers.
 
 For a native-only SDL implementation, configure with `-DRUSTV_SDL_VARIADIC=ON` and add `--require-rustv` to the [native ABI test](tests/native_abi.py) or [Cargo binding check](tests/binding.py). CMake tries a small program with the selected compiler by default. `OFF` selects C variadic entry points for compatibility testing. The strict check rejects both leftover SDL implementations and code in the header-check objects. This check covers SDL itself. The application still calls platform libraries such as glibc.
 
+For Emscripten and MinGW-w64, use the [cross-build guide](docs/cross.md).
+It covers building both libraries, checking the linked Cargo binding, and
+comparing target binaries with upstream SDL.
+
 ## Link a local Cargo application
 
 For a Linux x86-64 project that uses `sdl3-sys` with `build-from-source-static` and SDL 3.4.14, run the [local Cargo helper](tools/cargo.sh) from the consuming project. For example, in a LanternEngine checkout run
@@ -36,7 +40,7 @@ The helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invoca
 
 ## What runs in RustV
 
-The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [Linux build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles position-independent `no_std` objects shared by both libraries. It calls SDL’s allocator and platform math library. [Dynamic dispatch](port/adapter/SDL_dynapi.rv) implements the versioned jump table, concurrent initialization and selection of an external SDL provider. Its [test](tests/dynamic.c) compares every valid byte prefix and 1,270 function slots with the original.
+The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [native build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles position-independent `no_std` objects shared by both libraries. It calls SDL’s allocator and platform math library. [Dynamic dispatch](port/adapter/SDL_dynapi.rv) implements the versioned jump table, concurrent initialization and selection of an external SDL provider. Its [test](tests/dynamic.c) compares every valid byte prefix and 1,270 function slots with the original.
 
 - [Atomics](port/adapter/atomic.rv) cover signed, unsigned and pointer operations, memory barriers and spinlocks. The exchange and addition calls return the previous value.
 - [Dictionaries](port/adapter/hashtable.rv) use Robin Hood hashing with backward-shift deletion and optional SDL read/write locks. Rehashing preserves caller-owned keys and values. Replacement and removal call the registered destructor.

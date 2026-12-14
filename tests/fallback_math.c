@@ -44,8 +44,14 @@ static double number(uint64_t word)
     return value;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    // Node treats its normal stdout as text. Write to a binary file when
+    // comparing the WebAssembly implementations through Emscripten.
+    FILE *out = argc == 2 ? fopen(argv[1], "wb") : stdout;
+    if (!out) {
+        return 2;
+    }
     static const uint64_t edge[] = {
         0, 1, 0x8000000000000000u, 0x8000000000000001u,
         0x000fffffffffffffu, 0x0010000000000000u, 0x8010000000000000u,
@@ -75,9 +81,9 @@ int main(void)
             SDL_uclibc_scalbln(x, exponent), SDL_uclibc_scalbn(x, exponent),
             SDL_uclibc_sin(x), SDL_uclibc_sqrt(x), SDL_uclibc_tan(x)
         };
-        if (fwrite(values, sizeof(values), 1, stdout) != 1) {
+        if (fwrite(values, sizeof(values), 1, out) != 1) {
             return 1;
         }
     }
-    return fflush(stdout) != 0;
+    return (out == stdout ? fflush(out) : fclose(out)) != 0;
 }

@@ -1,6 +1,5 @@
-# The desktop Linux build exposes SDL_*_REAL symbols to SDL's dynamic API.
-# Android, WebAssembly and other targets have different platform ABIs.
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING)
+# Emscripten uses direct entry points. Linux and Win64 use SDL's dynapi.
+if(NOT rustv_library_target AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING))
     return()
 endif()
 
@@ -10,15 +9,37 @@ set(native_deps "${RUSTV_COMPILER}" "${RUSTV_NATIVE_RUSTC}")
 if(EXISTS "${rv_compiler_dir}/rustv-import")
     list(APPEND native_deps "${rv_compiler_dir}/rustv-import")
 endif()
-file(GLOB native_modules CONFIGURE_DEPENDS "${rustv_port}/adapter/*.rv")
+set(native_source "${rustv_port}/adapter")
+if(rustv_library_target)
+    set(native_source "${rustv_gen}/target-modules")
+    set(native_modules)
+    set(entries abi api_names atomic hashtable identifiers lists memory sort standard
+        math math_layout software software_layout)
+    file(STRINGS "${rustv_port}/cmake/SoftwareSources.cmake" adapters REGEX "^rustv_software_adapter")
+    foreach(line IN LISTS adapters)
+        string(REGEX REPLACE "^rustv_software_adapter\\(([a-z0-9_]+) .*" "\\1" name "${line}")
+        list(APPEND entries "${name}")
+    endforeach()
+    file(STRINGS "${rustv_port}/adapter/math.rv" math_modules REGEX "^mod [eks]_[a-z0-9_]+;")
+    foreach(line IN LISTS math_modules)
+        string(REGEX REPLACE "^mod ([a-z0-9_]+).*" "\\1" name "${line}")
+        list(APPEND entries "${name}")
+    endforeach()
+    foreach(name IN LISTS entries)
+        configure_file("${rustv_port}/adapter/${name}.rv" "${native_source}/${name}.rv" COPYONLY)
+        list(APPEND native_modules "${native_source}/${name}.rv")
+    endforeach()
+else()
+    file(GLOB native_modules CONFIGURE_DEPENDS "${native_source}/*.rv")
+endif()
 set(native_tree "${rustv_gen}/native")
 set(rustv_native_object "${rustv_gen}/rustv_native.o")
 add_custom_command(OUTPUT "${rustv_native_object}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${rustv_gen}"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${native_tree}"
-    COMMAND "${RUSTV_COMPILER}" project emit "${rustv_port}/adapter"
+    COMMAND "${RUSTV_COMPILER}" project emit "${native_source}"
             -o "${native_tree}" --modules-only
-    COMMAND "${RUSTV_NATIVE_RUSTC}" --edition=2024 --crate-name rustv_sdl_native
+    COMMAND "${RUSTV_NATIVE_RUSTC}" ${rustv_backend_flags} --edition=2024 --crate-name rustv_sdl_native
             --crate-type=lib -Ccodegen-units=1 -Cpanic=abort -Copt-level=3
             -Crelocation-model=pic "--emit=obj=${rustv_native_object}" "${native_tree}/abi.rs"
     DEPENDS ${native_modules} ${native_deps} "${CMAKE_CURRENT_LIST_FILE}"

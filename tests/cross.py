@@ -1,0 +1,194 @@
+"""Compare a cross-compiled static SDL with an unchanged build for the same target."""
+# SPDX-License-Identifier: Zlib
+import argparse
+from collections import Counter, defaultdict
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+from binding import PORT, linux_members
+
+TEST = Path(__file__).resolve().parent
+INCLUDE = PORT.parent / "upstream/include"
+
+
+def tools(target):
+    if target == "wasm":
+        # Use the SDK's own LLVM. A host nm may silently skip the wasm members.
+        emcc = shutil.which("emcc")
+        if not emcc:
+            raise SystemExit("Activate the Emscripten SDK first")
+        binary = Path(emcc).resolve().parents[1] / "bin"
+        return str(binary / "llvm-ar"), str(binary / "llvm-nm")
+    return "x86_64-w64-mingw32-ar", "x86_64-w64-mingw32-nm"
+
+
+def read(archive, ar, nm):
+    objects = Counter(subprocess.check_output([ar, "t", archive], text=True).splitlines())
+    symbols = defaultdict(set)
+    result = subprocess.run([nm, "-A", "-g", "--defined-only", archive], text=True,
+                            check=True, capture_output=True)
+    for line in result.stdout.splitlines():
+        _, member, definition = line.rsplit(":", 2)
+        fields = definition.split()
+        if len(fields) >= 2 and fields[-2] in {"T", "D", "R", "B"}:
+            symbols[member].add(fields[-1])
+    return objects, symbols
+
+
+def cross_check(target, reference, port, bindings):
+    ar, nm = tools(target)
+    old, before = read(reference, ar, nm)
+    new, after = read(port, ar, nm)
+    suffix = ".o" if target == "wasm" else ".obj"
+    portable = {"rv_" + export for source in (PORT / "src").glob("*.rv")
+                for export in re.findall(r"^export fn (\w+)\(", source.read_text(), re.M)}
+    if not portable or portable != {name for name in after["rustv_sdl.o"] if name.startswith("rv_")}:
+        raise AssertionError("The portable RustV API differs from the source exports")
+    excluded = set()
+    for module in ("Native", "RustVSDL"):
+        manifest = (PORT / f"cmake/{module}.cmake").read_text()
+        names = re.findall(r'"\$\{SDL3_SOURCE_DIR\}/src/([^"]+\.c)"', manifest)
+        units = {Path(name).name + suffix for name in names}
+        if module == "Native":
+            native = units
+        else:
+            software = {Path(name).name + suffix for name in names
+                        if "yuv2rgb/" not in name and not name.endswith("SDL_blit_auto.c")}
+        excluded.update(units)
+    math = {Path(name).stem + suffix for name in linux_members("Math")}
+    excluded.update(math)
+    overlay = (PORT / "cmake/Overlay.cmake").read_text()
+    excluded.update(Path(source).name + suffix for source in
+                    re.findall(r'^rustv_source_begin\("?([^\s"]+\.c)', overlay, re.M))
+    # The Unix time overlay shares a basename with the Windows driver.
+    if target == "windows":
+        excluded.discard("SDL_systime.c.obj")
+    fallbacks = {file.stem + suffix for file in (PORT / "adapter").glob("*.c.in")}
+    if fallbacks.intersection(new):
+        raise AssertionError(f"Software fallbacks still linked {fallbacks.intersection(new)}")
+    if excluded.intersection(new):
+        raise AssertionError(f"Replaced C members still present {excluded.intersection(new)}")
+    objects = [member for member in new if member.startswith("rustv_") and member.endswith(".o")]
+    for member in ("rustv_sdl.o", "rustv_native.o", "rustv_math.o", "rustv_software.o", *objects):
+        if new[member] != 1:
+            raise AssertionError(f"Expected one {member}, found {new[member]}")
+
+    def check_group(members, expected):
+        if members - old.keys():
+            raise AssertionError(f"Missing reference members {members - old.keys()}")
+        names = {name for unit in members for name in before[unit] if name.startswith("SDL_")}
+        missing = names - after[expected]
+        if not names or missing:
+            raise AssertionError(f"Check {expected}, missing {missing}")
+        return len(names)
+
+    native_count = check_group(native, "rustv_native.o")
+    math_count = check_group(math, "rustv_math.o")
+    software_count = check_group(software, "rustv_software.o")
+    # The software renderer replaces the generated lookup table and
+    # format-specific YUV internals with shared dispatchers.
+    def sdl_api(symbols):
+        return {name for names in symbols.values() for name in names if name.startswith("SDL_")}
+
+    missing = sdl_api(before) - sdl_api(after) - {"SDL_GeneratedBlitFuncTable"}
+    if missing:
+        raise AssertionError(f"Missing SDL symbols {missing}")
+    print(f"Replaced {len(excluded.intersection(old))} original members, checked "
+          f"{len(portable)} portable exports, {native_count} native, {software_count} software "
+          f"and {math_count} SDL math entries")
+
+    def digest(path, member):
+        return sha256(subprocess.check_output([ar, "p", path, member])).digest()
+
+    for binding in bindings:
+        members = Counter(subprocess.check_output([ar, "t", binding], text=True).splitlines())
+        for member in objects:
+            if members[member] != 1 or digest(port, member) != digest(binding, member):
+                raise AssertionError(f"Missing or stale {member} in {binding}")
+        if excluded.intersection(members):
+            raise AssertionError(f"Unexpected original C members in {binding}")
+        print(f"Matched {len(objects)} RustV objects in {binding.name}")
+
+
+def wasm_probes(reference, port):
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        dummy = work / "dummy.js"
+        dummy.write_text("Module.preRun = [() => { ENV.SDL_VIDEO_DRIVER='dummy'; "
+                         "ENV.SDL_AUDIO_DRIVER='dummy'; }];\n")
+
+        def run(archive, source, name, *args):
+            script = work / (name + ".cjs")
+            flags = ["-sNODERAWFS=1"] if args else ["--pre-js", dummy]
+            subprocess.run(["emcc", "-O1", "-I", INCLUDE, TEST / (source + ".c"), archive,
+                            "-sENVIRONMENT=node", "-sASSERTIONS=1", "-sALLOW_MEMORY_GROWTH=1",
+                            "-sEXIT_RUNTIME=1", *flags, "-o", script], check=True)
+            subprocess.run(["node", script, *args], check=True, timeout=60)
+
+        run(port, "native_abi", "abi")
+        run(port, "smoke", "renderer")
+        for name, archive in (("old", reference), ("new", port)):
+            run(archive, "fallback_math", name, work / name)
+        compare_math(work / "old", work / "new")
+
+
+def windows_probes(reference, port, runner):
+    # A private working directory holds the program and its binary transcript.
+    # The runner may also be a wrapper for a dedicated Wine prefix.
+    libraries = ["-l" + name for name in (
+        "kernel32", "user32", "gdi32", "winmm", "imm32", "ole32", "oleaut32", "version",
+        "uuid", "advapi32", "setupapi", "shell32", "dinput8", "stdc++",
+    )]
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+
+        def run(archive, source, name, *args):
+            binary = work / (name + ".exe")
+            subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-I", INCLUDE, "-DSDL_STATIC_LIB",
+                            TEST / (source + ".c"), archive, *libraries, "-o", binary],
+                           check=True)
+            env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
+            subprocess.run([runner, binary, *args], cwd=work, env=env, check=True, timeout=180)
+
+        run(port, "native_abi", "abi")
+        run(port, "smoke", "renderer")
+        for name, archive in (("old", reference), ("new", port)):
+            run(archive, "fallback_math", name, name + ".bin")
+        compare_math(work / "old.bin", work / "new.bin")
+
+
+def compare_math(old, new):
+    left, right = old.read_bytes(), new.read_bytes()
+    if len(left) != 33092 * 25 * 8 or len(right) != len(left):
+        raise AssertionError("Incomplete math transcript")
+    if left != right:
+        index = next(n for n, (a, b) in enumerate(zip(left, right)) if a != b)
+        row, field = divmod(index // 8, 25)
+        raise AssertionError(f"Fallback math differs at record {row}, field {field}")
+    print("Matched all 728,024 fallback math values bit for bit")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", choices=("wasm", "windows"))
+    parser.add_argument("reference", type=Path, help="Unmodified static SDL archive")
+    parser.add_argument("port", type=Path, help="Ported static SDL archive")
+    parser.add_argument("--binding", type=Path, action="append", default=[],
+                        help="Also check the copy of SDL linked by sdl3-sys")
+    parser.add_argument("--no-run", action="store_true", help="Only inspect the static libraries")
+    parser.add_argument("--runner", default="wine", help="Runner for 64-bit Windows probes")
+    args = parser.parse_args()
+    cross_check(args.target, args.reference, args.port, args.binding)
+    if not args.no_run and args.target == "wasm":
+        wasm_probes(args.reference, args.port)
+    elif not args.no_run:
+        windows_probes(args.reference, args.port, args.runner)
+
+
+if __name__ == "__main__":
+    main()
