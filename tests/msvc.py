@@ -32,6 +32,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="direct Windows build with SDL3.lib")
     parser.add_argument("--runner", type=Path, help="also execute the client with this Wine wrapper")
+    parser.add_argument("--bindings", action="store_true",
+                        help="compile the direct RustV binding declarations for the MSVC ABI")
     args = parser.parse_args()
     directory = args.build.resolve()
     check(directory)
@@ -45,8 +47,17 @@ def main():
         source = Path(__file__).with_name("msvc.rv")
         with code.open("wb") as out:
             subprocess.run([compiler, "project", "lower", source], stdout=out, check=True)
-        subprocess.run([rustc, "--target", "x86_64-pc-windows-msvc", "--edition=2024",
-                        "-C", "panic=abort", "-C", "opt-level=2", "--emit=obj",
+        backend = [rustc, "--target", "x86_64-pc-windows-msvc", "--edition=2024",
+                   "-C", "panic=abort", "-C", "opt-level=2"]
+        if args.bindings:
+            api = directory / "rustv/sdl3-sys/src/lib.rs"
+            if not api.is_file():
+                raise SystemExit("Build with RUSTV_SDL_BINDINGS=ON before using --bindings")
+            rlib = root / "libsdl3_sys.rlib"
+            subprocess.run([*backend, "--crate-type=rlib", "--crate-name", "sdl3_sys",
+                            "--cfg", 'feature="assert-level-release"', api, "-o", rlib], check=True)
+            backend += ["--extern", f"sdl3_sys={rlib}", "--cfg", "rustv_bindings"]
+        subprocess.run([*backend, "--emit=obj",
                         code, "-o", obj], check=True)
         subprocess.run(["lld-link", "/machine:x64", "/subsystem:console", "/nodefaultlib",
                         "/entry:mainCRTStartup", f"/out:{client}", obj, directory / "SDL3.lib"],

@@ -96,7 +96,56 @@ the executable path as its first argument.
 python3 tests/msvc.py build/win64 --runner /absolute/path/to/wine-wrapper
 ```
 
-Omit `--runner` to check the imports and link without execution.
+Omit `--runner` to check the imports and link without execution. With
+`RUSTV_SDL_BINDINGS=ON`, add `--bindings` to compile the RustV declarations
+for MSVC and use them in the same freestanding client.
+
+## Compile a native RustV client
+
+With the [bindings](../bindings/native/lib.rv) enabled, the build also
+produces `libsdl3_sys.rlib` for the selected backend and target. Rebuild it
+if you change compiler versions. The [event and surface example](../bindings/examples/surface.rv)
+runs without a graphics session. From the root of this repository on Linux x86-64,
+use the same compiler pair for the library and the application.
+
+```sh
+export RUSTV_COMPILER=/absolute/path/to/rustv1
+export RUSTV_NATIVE_RUSTC="$(rustup which rustc)"
+cmake -S port/cmake -B build/client -G Ninja -DRUSTV_SDL_BINDINGS=ON
+python3 tools/client.py build/client bindings/examples/surface.rv -o build/client/surface
+build/client/surface
+python3 tests/client.py build/client
+```
+
+The [client helper](../tools/client.py) refreshes the `SDL3-rustv` target,
+lowers the application in a temporary directory and links the target's
+`libsdl3_sys.rlib`. The source may also be a directory containing a native
+`main.rv` and sibling modules. Pass `-O` for optimization or `--linker` to
+override the platform linker. For an Emscripten application, use an output
+name ending in `.js`. Keep both the JavaScript and WebAssembly files.
+
+The example prints SDL 3.4.14, event 42 and the RGBA values 31, 159, 220, 255.
+The [client test](../tests/client.py) additionally takes the address of
+every SDL entry point available to the target. It links the example
+for cross builds and runs it on Linux x86-64. Use `--output PATH` to keep
+the test binary for a target runner.
+
+Linux and Emscripten include the SDL objects in the rlib. For Android and
+Win64 GNU, the helper supplies the import directory. Distribute the
+matching runtime library with the client. MSVC clients can use the Cargo option below
+to compile the declarations for MSVC while consuming the same Windows DLL.
+
+These 116 native modules are a RustV adaptation of
+[sdl3-sys 0.6.8](https://crates.io/crates/sdl3-sys/0.6.8+SDL-3.4.14).
+Keep its [notice](../bindings/License.sdl3-sys.md) and the [SDL notice](../port/LICENSE.txt)
+with the sources. The optional [reproduction check](../tools/bindings.py)
+takes a local crate archive, checks its SHA-256 and compares every module
+after lowering. It needs no network access. The normal build reads only the
+checked-in RustV modules.
+
+```sh
+python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
+```
 
 ## Use the library in Cargo
 
@@ -118,6 +167,17 @@ the variable unset, the helper uses the upstream CMake integration.
 Use `RUSTV_SDL_VARIADIC=SYSV` if you need to select the stable System V
 entry points on Linux x86-64. With `--target aarch64-unknown-linux-gnu` the
 helper selects [Linux ARM64](linux-arm64.md) and its AAPCS64 entry points.
+
+For a project locked to `sdl3-sys 0.6.8+SDL-3.4.14`, add
+`RUSTV_SDL_BINDINGS=1` to the direct invocation. The helper lowers
+`bindings/native` and passes a second configuration, `rustv-bindings.toml`.
+This [paths override](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#paths-overrides)
+selects the generated package for this command. It preserves Cargo's
+dependency graph, selected features and lockfile. Cargo still resolves
+the original registry dependencies. If your tool reads Cargo package IDs
+after the build, use `cargo --config /path/to/rustv-bindings.toml metadata`
+to see the same local binding. Omit the option to keep the project's
+regular binding declarations.
 
 Select exactly one assertion level in the binding's Cargo features, such
 as `assert-level-release`. A direct Cargo override skips the binding's build

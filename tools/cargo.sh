@@ -21,8 +21,16 @@ fi
 RUSTV_COMPILER=$(realpath "$driver")
 export RUSTV_COMPILER
 export CARGO_TARGET_DIR="${RUSTV_SDL_TARGET_DIR:-$PWD/target/rustv-sdl}"
+case ${RUSTV_SDL_BINDINGS:-0} in
+    0|1) ;;
+    *) echo "RUSTV_SDL_BINDINGS must be 0 or 1." >&2; exit 2 ;;
+esac
 case ${RUSTV_SDL_DIRECT:-0} in
-    0) ;;
+    0)
+        if test "${RUSTV_SDL_BINDINGS:-0}" = 1; then
+            echo "RustV bindings require RUSTV_SDL_DIRECT=1." >&2
+            exit 2
+        fi ;;
     1)
         # Select the host, CARGO_BUILD_TARGET or an explicit target. Ignore
         # application and test arguments following Cargo's "--".
@@ -71,7 +79,8 @@ case ${RUSTV_SDL_DIRECT:-0} in
         # digest before Cargo decides which bindings and programs to reuse.
         env -u CMAKE_TOOLCHAIN_FILE cmake -S "$root/port/cmake" -B "$build" -G Ninja \
             -DRUSTV_SDL_TARGET="$target" -DRUSTV_SDL_PROFILE="$profile" \
-            -DRUSTV_COMPILER="$RUSTV_COMPILER" -DRUSTV_SDL_CARGO_BUILD=ON >&2
+            -DRUSTV_COMPILER="$RUSTV_COMPILER" -DRUSTV_SDL_CARGO_BUILD=ON \
+            -DRUSTV_SDL_BINDINGS="${RUSTV_SDL_BINDINGS:-0}" >&2
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" \
             --target SDL3-static SDL3-cargo >&2
         if test "$target" = windows; then
@@ -84,6 +93,9 @@ case ${RUSTV_SDL_DIRECT:-0} in
             LANTERN_SDL3_LIB_DIR=$(CDPATH='' cd -- "$build" && pwd -P)
             export LANTERN_SDL3_LIB_DIR
             echo "Use the matching runtime DLL: $LANTERN_SDL3_LIB_DIR/SDL3.dll" >&2
+        fi
+        if test "${RUSTV_SDL_BINDINGS:-0}" = 1; then
+            set -- --config "$build/rustv-bindings.toml" "$@"
         fi
         exec cargo --config "$build/rustv-sdl.toml" "$@" ;;
     *) echo "RUSTV_SDL_DIRECT must be 0 or 1." >&2; exit 2 ;;

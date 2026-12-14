@@ -93,10 +93,10 @@ def check_direct(archive, groups):
     expected = Counter(rustv_objects(groups))
     actual = Counter(subprocess.check_output(["ar", "t", archive], text=True).splitlines())
     if archive.suffix == ".rlib":
-        # Only sdl3-sys itself and Cargo's Rust metadata accompany the archive.
+        # Only sdl3-sys itself and the backend's metadata accompany the archive.
         for name in list(actual):
             if name in ("lib.rmeta", "lib.rmeta-link") or re.fullmatch(
-                    r"sdl3_sys[-.][A-Za-z0-9_.-]+\.rcgu\.o", name):
+                    r"(?:lib)?sdl3_sys[-.][A-Za-z0-9_.-]+\.rcgu\.o", name):
                 del actual[name]
     if actual != expected:
         raise SystemExit(f"{archive} missing {expected - actual}, extra {actual - expected}")
@@ -141,8 +141,9 @@ def main():
                         help="compare against a standalone RustV libSDL3.a")
     args = parser.parse_args()
     if args.target.is_file():
-        if not args.direct or not args.target.match("libsdl3_sys-*.rlib"):
-            parser.error("Only --direct accepts a single libsdl3_sys-*.rlib file")
+        if not args.direct or not (args.target.name == "libsdl3_sys.rlib"
+                                   or args.target.match("libsdl3_sys-*.rlib")):
+            parser.error("Use --direct with the standalone or Cargo SDL3 binding rlib")
         libraries = [args.target]
     else:
         libraries = list(args.target.rglob("libsdl3_sys-*.rlib"))
