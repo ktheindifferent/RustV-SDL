@@ -1,0 +1,967 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/events/SDL_keymap.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_strlen(*const c_char str) -> usize;
+    fn SDL_strcasecmp(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_UCS4ToUTF8(u32 codepoint, *mut c_char dst) -> *mut c_char;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_GetKeyFromScancode(
+        SDL_Scancode scancode,
+        SDL_Keymod modstate,
+        bool key_event,
+    ) -> SDL_Keycode;
+    fn SDL_GetPersistentString(*const c_char string) -> *const c_char;
+    fn SDL_CreateHashTable(
+        c_int estimated_capacity,
+        bool threadsafe,
+        SDL_HashCallback hash,
+        SDL_HashKeyMatchCallback keymatch,
+        SDL_HashDestroyCallback destroy,
+        *mut c_void userdata,
+    ) -> *mut SDL_HashTable;
+    fn SDL_DestroyHashTable(*mut SDL_HashTable table);
+    fn SDL_InsertIntoHashTable(
+        *mut SDL_HashTable table,
+        *const c_void key,
+        *const c_void value,
+        bool replace,
+    ) -> bool;
+    fn SDL_FindInHashTable(
+        *const SDL_HashTable table,
+        *const c_void key,
+        *mut *const c_void value,
+    ) -> bool;
+    fn SDL_HashID(*mut c_void unused, *const c_void key) -> u32;
+    fn SDL_KeyMatchID(*mut c_void unused, *const c_void a, *const c_void b) -> bool;
+    fn SDL_GetCurrentKeymap(bool ignore_options) -> *mut SDL_Keymap;
+    fn SDL_SetKeymap(*mut SDL_Keymap keymap, bool send_event);
+    fn rv_sdl_key_candidates(RustV_Buffer p_out, int p_modifiers) -> int;
+    fn rv_sdl_key_character(RustV_View p_name) -> int;
+    fn rv_sdl_key_default(int p_code, int p_modifiers, bool p_apple) -> int;
+    fn rv_sdl_key_normalize(int p_modifiers) -> int;
+    fn rv_sdl_key_reverse(int p_key) -> rv_SdlKeyStroke;
+}
+pub const SDL_SCANCODE_RESERVED: SDL_Scancode = 400;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlKeyStroke {
+    pub int p_code,
+    pub int p_modifiers,
+}
+pub const SDLK_EXTENDED_MASK: c_uint = (1u32) << 29i32;
+pub const SDLK_RETURN: c_uint = 13;
+pub const SDLK_ESCAPE: c_uint = 27;
+pub const SDLK_BACKSPACE: c_uint = 8;
+pub const SDLK_TAB: c_uint = 9;
+pub const SDLK_SPACE: c_uint = 32;
+pub const SDLK_DELETE: c_uint = 127;
+pub const SDL_KMOD_CAPS: c_uint = 0x2000u32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateKeymap(mut bool auto_release) -> *mut SDL_Keymap {
+    let mut keymap: *mut SDL_Keymap = SDL_calloc(
+        1usize,
+        core::mem::size_of::<SDL_Keymap>() as usize,
+    ) as *mut SDL_Keymap;
+    if keymap.is_null() {
+        return core::ptr::null_mut::<SDL_Keymap>();
+    }
+    (*keymap).auto_release = auto_release;
+    (*keymap).scancode_to_keycode = SDL_CreateHashTable(
+        256i32,
+        false,
+        some(SDL_HashID as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32),
+        some(
+            SDL_KeyMatchID
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        none(),
+        NULL,
+    );
+    (*keymap).keycode_to_scancode = SDL_CreateHashTable(
+        256i32,
+        false,
+        some(SDL_HashID as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32),
+        some(
+            SDL_KeyMatchID
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_void,
+                    *const c_void,
+                ) -> bool,
+        ),
+        none(),
+        NULL,
+    );
+    if (*keymap).scancode_to_keycode.is_null() || (*keymap).keycode_to_scancode.is_null()
+    {
+        SDL_DestroyKeymap(keymap);
+        return core::ptr::null_mut::<SDL_Keymap>();
+    }
+    return keymap;
+}
+unsafe extern "C" fn NormalizeModifierStateForKeymap(
+    SDL_Keymod modstate,
+) -> SDL_Keymod {
+    return rv_sdl_key_normalize(modstate as int) as SDL_Keymod;
+}
+unsafe extern "C" fn SDL_GetDefaultKeyFromScancode(
+    SDL_Scancode scancode,
+    SDL_Keymod modstate,
+) -> SDL_Keycode {
+    if (scancode as c_int) < SDL_SCANCODE_UNKNOWN as c_int
+        || scancode as c_uint >= SDL_SCANCODE_COUNT as c_int as c_uint
+    {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"scancode".as_ptr());
+        return SDLK_UNKNOWN as SDL_Keycode;
+    }
+    let apple: bool = false;
+    return rv_sdl_key_default(scancode as int, modstate as int, apple) as SDL_Keycode;
+}
+unsafe extern "C" fn SDL_GetDefaultScancodeFromKey(
+    SDL_Keycode key,
+    mut *mut SDL_Keymod modstate,
+) -> SDL_Scancode {
+    let stroke: rv_SdlKeyStroke = rv_sdl_key_reverse(key as int);
+    if !modstate.is_null() {
+        *modstate = stroke.p_modifiers as SDL_Keymod;
+    }
+    return stroke.p_code as SDL_Scancode;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeymapKeycode(
+    *mut SDL_Keymap keymap,
+    SDL_Scancode scancode,
+    SDL_Keymod modstate,
+) -> SDL_Keycode {
+    if !keymap.is_null() {
+        let mut levels: [SDL_Keymod; 11] = [0; 11];
+        let out: RustV_Buffer = RustV_Buffer {
+            data: &raw mut levels as *mut SDL_Keymod as *mut u8,
+            size: core::mem::size_of::<[SDL_Keymod; 11]>() as int,
+        };
+        let count: c_int = rv_sdl_key_candidates(out, modstate as int) as c_int;
+        let mut i: c_int = 0i32;
+        while i < count {
+            let key: u32 = (levels[i as usize] as u32) << 16i32 | scancode as u32;
+            let mut value: *const c_void = core::ptr::null::<c_void>();
+            if SDL_FindInHashTable(
+                (*keymap).scancode_to_keycode,
+                key as usize as *mut c_void,
+                &raw mut value,
+            ) {
+                return value as usize as SDL_Keycode;
+            }
+            i += 1;
+        }
+    }
+    return SDL_GetDefaultKeyFromScancode(scancode, modstate);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetKeymapEntry(
+    *mut SDL_Keymap keymap,
+    SDL_Scancode scancode,
+    mut SDL_Keymod modstate,
+    SDL_Keycode keycode,
+) {
+    if keymap.is_null() {
+        return;
+    }
+    modstate = NormalizeModifierStateForKeymap(modstate);
+    let key: u32 = (modstate as u32) << 16i32 | scancode as u32;
+    let mut value: *const c_void = core::ptr::null::<c_void>();
+    if SDL_FindInHashTable(
+        (*keymap).scancode_to_keycode,
+        key as usize as *mut c_void,
+        &raw mut value,
+    ) {
+        let existing_keycode: SDL_Keycode = value as usize as SDL_Keycode;
+        if existing_keycode == keycode {
+            return;
+        }
+    }
+    SDL_InsertIntoHashTable(
+        (*keymap).scancode_to_keycode,
+        key as usize as *mut c_void,
+        keycode as usize as *mut c_void,
+        true,
+    );
+    let mut update_keycode: bool = true;
+    if SDL_FindInHashTable(
+        (*keymap).keycode_to_scancode,
+        keycode as usize as *mut c_void,
+        &raw mut value,
+    ) {
+        let existing_value: u32 = value as usize as u32;
+        let existing_modstate: SDL_Keymod = (existing_value >> 16i32) as SDL_Keymod;
+        if existing_modstate as c_int <= modstate as c_int {
+            update_keycode = false;
+        }
+    }
+    if update_keycode {
+        SDL_InsertIntoHashTable(
+            (*keymap).keycode_to_scancode,
+            keycode as usize as *mut c_void,
+            key as usize as *mut c_void,
+            true,
+        );
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeymapScancode(
+    *mut SDL_Keymap keymap,
+    SDL_Keycode keycode,
+    mut *mut SDL_Keymod modstate,
+) -> SDL_Scancode {
+    let mut scancode: SDL_Scancode = SDL_SCANCODE_UNKNOWN;
+    let mut value: *const c_void = core::ptr::null::<c_void>();
+    if !keymap.is_null()
+        && SDL_FindInHashTable(
+            (*keymap).keycode_to_scancode,
+            keycode as usize as *mut c_void,
+            &raw mut value,
+        ) as c_int != 0
+    {
+        scancode = (value as usize & 0xffffi32 as usize) as SDL_Scancode;
+        if !modstate.is_null() {
+            *modstate = (value as usize >> 16i32) as SDL_Keymod;
+        }
+    } else {
+        scancode = SDL_GetDefaultScancodeFromKey(keycode, modstate);
+    }
+    return scancode;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeymapNextReservedScancode(
+    mut *mut SDL_Keymap keymap,
+) -> SDL_Scancode {
+    let mut scancode: SDL_Scancode = SDL_SCANCODE_UNKNOWN;
+    if keymap.is_null() {
+        return SDL_SCANCODE_UNKNOWN;
+    }
+    if (*keymap).next_reserved_scancode as c_uint != 0
+        && ((*keymap).next_reserved_scancode as c_uint)
+            < (SDL_SCANCODE_RESERVED as c_int + 100i32) as c_uint
+    {
+        scancode = (*keymap).next_reserved_scancode;
+    } else {
+        scancode = SDL_SCANCODE_RESERVED;
+    }
+    (*keymap).next_reserved_scancode = (scancode as c_uint).wrapping_add(1u32)
+        as SDL_Scancode;
+    return scancode;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyKeymap(*mut SDL_Keymap keymap) {
+    if keymap.is_null() {
+        return;
+    }
+    if !(*keymap).auto_release && keymap == SDL_GetCurrentKeymap(true) {
+        SDL_SetKeymap(core::ptr::null_mut::<SDL_Keymap>(), false);
+    }
+    SDL_DestroyHashTable((*keymap).scancode_to_keycode);
+    SDL_DestroyHashTable((*keymap).keycode_to_scancode);
+    SDL_free(keymap as *mut c_void);
+}
+static mut SDL_scancode_names: [*const c_char; 512] = [
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    c"A".as_ptr(),
+    c"B".as_ptr(),
+    c"C".as_ptr(),
+    c"D".as_ptr(),
+    c"E".as_ptr(),
+    c"F".as_ptr(),
+    c"G".as_ptr(),
+    c"H".as_ptr(),
+    c"I".as_ptr(),
+    c"J".as_ptr(),
+    c"K".as_ptr(),
+    c"L".as_ptr(),
+    c"M".as_ptr(),
+    c"N".as_ptr(),
+    c"O".as_ptr(),
+    c"P".as_ptr(),
+    c"Q".as_ptr(),
+    c"R".as_ptr(),
+    c"S".as_ptr(),
+    c"T".as_ptr(),
+    c"U".as_ptr(),
+    c"V".as_ptr(),
+    c"W".as_ptr(),
+    c"X".as_ptr(),
+    c"Y".as_ptr(),
+    c"Z".as_ptr(),
+    c"1".as_ptr(),
+    c"2".as_ptr(),
+    c"3".as_ptr(),
+    c"4".as_ptr(),
+    c"5".as_ptr(),
+    c"6".as_ptr(),
+    c"7".as_ptr(),
+    c"8".as_ptr(),
+    c"9".as_ptr(),
+    c"0".as_ptr(),
+    c"Return".as_ptr(),
+    c"Escape".as_ptr(),
+    c"Backspace".as_ptr(),
+    c"Tab".as_ptr(),
+    c"Space".as_ptr(),
+    c"-".as_ptr(),
+    c"=".as_ptr(),
+    c"[".as_ptr(),
+    c"]".as_ptr(),
+    b"\\\0" as *const u8 as *const c_char,
+    c"#".as_ptr(),
+    c";".as_ptr(),
+    c"'".as_ptr(),
+    c"`".as_ptr(),
+    c",".as_ptr(),
+    c".".as_ptr(),
+    c"/".as_ptr(),
+    c"CapsLock".as_ptr(),
+    c"F1".as_ptr(),
+    c"F2".as_ptr(),
+    c"F3".as_ptr(),
+    c"F4".as_ptr(),
+    c"F5".as_ptr(),
+    c"F6".as_ptr(),
+    c"F7".as_ptr(),
+    c"F8".as_ptr(),
+    c"F9".as_ptr(),
+    c"F10".as_ptr(),
+    c"F11".as_ptr(),
+    c"F12".as_ptr(),
+    c"PrintScreen".as_ptr(),
+    c"ScrollLock".as_ptr(),
+    c"Pause".as_ptr(),
+    c"Insert".as_ptr(),
+    c"Home".as_ptr(),
+    c"PageUp".as_ptr(),
+    c"Delete".as_ptr(),
+    c"End".as_ptr(),
+    c"PageDown".as_ptr(),
+    c"Right".as_ptr(),
+    c"Left".as_ptr(),
+    c"Down".as_ptr(),
+    c"Up".as_ptr(),
+    c"Numlock".as_ptr(),
+    c"Keypad /".as_ptr(),
+    c"Keypad *".as_ptr(),
+    c"Keypad -".as_ptr(),
+    c"Keypad +".as_ptr(),
+    c"Keypad Enter".as_ptr(),
+    c"Keypad 1".as_ptr(),
+    c"Keypad 2".as_ptr(),
+    c"Keypad 3".as_ptr(),
+    c"Keypad 4".as_ptr(),
+    c"Keypad 5".as_ptr(),
+    c"Keypad 6".as_ptr(),
+    c"Keypad 7".as_ptr(),
+    c"Keypad 8".as_ptr(),
+    c"Keypad 9".as_ptr(),
+    c"Keypad 0".as_ptr(),
+    c"Keypad .".as_ptr(),
+    c"NonUSBackslash".as_ptr(),
+    c"Application".as_ptr(),
+    c"Power".as_ptr(),
+    c"Keypad =".as_ptr(),
+    c"F13".as_ptr(),
+    c"F14".as_ptr(),
+    c"F15".as_ptr(),
+    c"F16".as_ptr(),
+    c"F17".as_ptr(),
+    c"F18".as_ptr(),
+    c"F19".as_ptr(),
+    c"F20".as_ptr(),
+    c"F21".as_ptr(),
+    c"F22".as_ptr(),
+    c"F23".as_ptr(),
+    c"F24".as_ptr(),
+    c"Execute".as_ptr(),
+    c"Help".as_ptr(),
+    c"Menu".as_ptr(),
+    c"Select".as_ptr(),
+    c"Stop".as_ptr(),
+    c"Again".as_ptr(),
+    c"Undo".as_ptr(),
+    c"Cut".as_ptr(),
+    c"Copy".as_ptr(),
+    c"Paste".as_ptr(),
+    c"Find".as_ptr(),
+    c"Mute".as_ptr(),
+    c"VolumeUp".as_ptr(),
+    c"VolumeDown".as_ptr(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    c"Keypad ,".as_ptr(),
+    c"Keypad = (AS400)".as_ptr(),
+    c"International 1".as_ptr(),
+    c"International 2".as_ptr(),
+    c"International 3".as_ptr(),
+    c"International 4".as_ptr(),
+    c"International 5".as_ptr(),
+    c"International 6".as_ptr(),
+    c"International 7".as_ptr(),
+    c"International 8".as_ptr(),
+    c"International 9".as_ptr(),
+    c"Language 1".as_ptr(),
+    c"Language 2".as_ptr(),
+    c"Language 3".as_ptr(),
+    c"Language 4".as_ptr(),
+    c"Language 5".as_ptr(),
+    c"Language 6".as_ptr(),
+    c"Language 7".as_ptr(),
+    c"Language 8".as_ptr(),
+    c"Language 9".as_ptr(),
+    c"AltErase".as_ptr(),
+    c"SysReq".as_ptr(),
+    c"Cancel".as_ptr(),
+    c"Clear".as_ptr(),
+    c"Prior".as_ptr(),
+    c"Return".as_ptr(),
+    c"Separator".as_ptr(),
+    c"Out".as_ptr(),
+    c"Oper".as_ptr(),
+    c"Clear / Again".as_ptr(),
+    c"CrSel".as_ptr(),
+    c"ExSel".as_ptr(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    c"Keypad 00".as_ptr(),
+    c"Keypad 000".as_ptr(),
+    c"ThousandsSeparator".as_ptr(),
+    c"DecimalSeparator".as_ptr(),
+    c"CurrencyUnit".as_ptr(),
+    c"CurrencySubUnit".as_ptr(),
+    c"Keypad (".as_ptr(),
+    c"Keypad )".as_ptr(),
+    c"Keypad {".as_ptr(),
+    c"Keypad }".as_ptr(),
+    c"Keypad Tab".as_ptr(),
+    c"Keypad Backspace".as_ptr(),
+    c"Keypad A".as_ptr(),
+    c"Keypad B".as_ptr(),
+    c"Keypad C".as_ptr(),
+    c"Keypad D".as_ptr(),
+    c"Keypad E".as_ptr(),
+    c"Keypad F".as_ptr(),
+    c"Keypad XOR".as_ptr(),
+    c"Keypad ^".as_ptr(),
+    c"Keypad %".as_ptr(),
+    c"Keypad <".as_ptr(),
+    c"Keypad >".as_ptr(),
+    c"Keypad &".as_ptr(),
+    c"Keypad &&".as_ptr(),
+    c"Keypad |".as_ptr(),
+    c"Keypad ||".as_ptr(),
+    c"Keypad :".as_ptr(),
+    c"Keypad #".as_ptr(),
+    c"Keypad Space".as_ptr(),
+    c"Keypad @".as_ptr(),
+    c"Keypad !".as_ptr(),
+    c"Keypad MemStore".as_ptr(),
+    c"Keypad MemRecall".as_ptr(),
+    c"Keypad MemClear".as_ptr(),
+    c"Keypad MemAdd".as_ptr(),
+    c"Keypad MemSubtract".as_ptr(),
+    c"Keypad MemMultiply".as_ptr(),
+    c"Keypad MemDivide".as_ptr(),
+    c"Keypad +/-".as_ptr(),
+    c"Keypad Clear".as_ptr(),
+    c"Keypad ClearEntry".as_ptr(),
+    c"Keypad Binary".as_ptr(),
+    c"Keypad Octal".as_ptr(),
+    c"Keypad Decimal".as_ptr(),
+    c"Keypad Hexadecimal".as_ptr(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    c"Left Ctrl".as_ptr(),
+    c"Left Shift".as_ptr(),
+    c"Left Alt".as_ptr(),
+    c"Left GUI".as_ptr(),
+    c"Right Ctrl".as_ptr(),
+    c"Right Shift".as_ptr(),
+    c"Right Alt".as_ptr(),
+    c"Right GUI".as_ptr(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    c"ModeSwitch".as_ptr(),
+    c"Sleep".as_ptr(),
+    c"Wake".as_ptr(),
+    c"ChannelUp".as_ptr(),
+    c"ChannelDown".as_ptr(),
+    c"MediaPlay".as_ptr(),
+    c"MediaPause".as_ptr(),
+    c"MediaRecord".as_ptr(),
+    c"MediaFastForward".as_ptr(),
+    c"MediaRewind".as_ptr(),
+    c"MediaTrackNext".as_ptr(),
+    c"MediaTrackPrevious".as_ptr(),
+    c"MediaStop".as_ptr(),
+    c"Eject".as_ptr(),
+    c"MediaPlayPause".as_ptr(),
+    c"MediaSelect".as_ptr(),
+    c"AC New".as_ptr(),
+    c"AC Open".as_ptr(),
+    c"AC Close".as_ptr(),
+    c"AC Exit".as_ptr(),
+    c"AC Save".as_ptr(),
+    c"AC Print".as_ptr(),
+    c"AC Properties".as_ptr(),
+    c"AC Search".as_ptr(),
+    c"AC Home".as_ptr(),
+    c"AC Back".as_ptr(),
+    c"AC Forward".as_ptr(),
+    c"AC Stop".as_ptr(),
+    c"AC Refresh".as_ptr(),
+    c"AC Bookmarks".as_ptr(),
+    c"SoftLeft".as_ptr(),
+    c"SoftRight".as_ptr(),
+    c"Call".as_ptr(),
+    c"EndCall".as_ptr(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+    core::ptr::null::<c_char>(),
+];
+static mut SDL_extended_key_names: [*const c_char; 7] = [
+    c"LeftTab".as_ptr(),
+    c"Level5Shift".as_ptr(),
+    c"MultiKeyCompose".as_ptr(),
+    c"Left Meta".as_ptr(),
+    c"Right Meta".as_ptr(),
+    c"Left Hyper".as_ptr(),
+    c"Right Hyper".as_ptr(),
+];
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetScancodeName(
+    mut SDL_Scancode scancode,
+    *const c_char name,
+) -> bool {
+    if (scancode as c_int) < SDL_SCANCODE_UNKNOWN as c_int
+        || scancode as c_uint >= SDL_SCANCODE_COUNT as c_int as c_uint
+    {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"scancode".as_ptr());
+    }
+    SDL_scancode_names[scancode as usize] = name;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetScancodeName(SDL_Scancode scancode) -> *const c_char {
+    let mut name: *const c_char = core::ptr::null::<c_char>();
+    if (scancode as c_int) < SDL_SCANCODE_UNKNOWN as c_int
+        || scancode as c_uint >= SDL_SCANCODE_COUNT as c_int as c_uint
+    {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"scancode".as_ptr());
+        return c"".as_ptr();
+    }
+    name = SDL_scancode_names[scancode as usize];
+    if name.is_null() {
+        name = c"".as_ptr();
+    }
+    return name;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetScancodeFromName(*const c_char name) -> SDL_Scancode {
+    let mut i: c_int = 0;
+    if name.is_null() || *name == 0 {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"name".as_ptr());
+        return SDL_SCANCODE_UNKNOWN;
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[*const c_char; 512]>() as usize)
+            .wrapping_div(core::mem::size_of::<*const c_char>() as usize)
+    {
+        if !{ SDL_scancode_names[i as usize] }.is_null() {
+            if SDL_strcasecmp(name, SDL_scancode_names[i as usize]) == 0i32 {
+                return i as SDL_Scancode;
+            }
+        }
+        i += 1;
+    }
+    SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"name".as_ptr());
+    return SDL_SCANCODE_UNKNOWN;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeyName(mut SDL_Keycode key) -> *const c_char {
+    let uppercase: bool = true;
+    let mut name: [c_char; 8] = [0; 8];
+    let mut end: *mut c_char = core::ptr::null_mut::<c_char>();
+    if key & SDLK_SCANCODE_MASK as SDL_Keycode != 0 {
+        return SDL_GetScancodeName(
+            (key & !(SDLK_SCANCODE_MASK as SDL_Keycode)) as SDL_Scancode,
+        );
+    }
+    if key & SDLK_EXTENDED_MASK as SDL_Keycode != 0 {
+        let idx: SDL_Keycode = key & !(SDLK_EXTENDED_MASK as SDL_Keycode);
+        if idx > 0 as SDL_Keycode
+            && (idx.wrapping_sub(1 as SDL_Keycode) as usize)
+                < (core::mem::size_of::<[*const c_char; 7]>() as usize)
+                    .wrapping_div(core::mem::size_of::<*const c_char>() as usize)
+        {
+            return SDL_extended_key_names[idx.wrapping_sub(1 as SDL_Keycode) as usize];
+        }
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"key".as_ptr());
+        return c"".as_ptr();
+    }
+    match key {
+        SDLK_RETURN => return SDL_GetScancodeName(SDL_SCANCODE_RETURN),
+        SDLK_ESCAPE => return SDL_GetScancodeName(SDL_SCANCODE_ESCAPE),
+        SDLK_BACKSPACE => return SDL_GetScancodeName(SDL_SCANCODE_BACKSPACE),
+        SDLK_TAB => return SDL_GetScancodeName(SDL_SCANCODE_TAB),
+        SDLK_SPACE => return SDL_GetScancodeName(SDL_SCANCODE_SPACE),
+        SDLK_DELETE => return SDL_GetScancodeName(SDL_SCANCODE_DELETE),
+        _ => {
+            if uppercase {
+                if key > 0x7f as SDL_Keycode
+                    || key >= 'a' as i32 as SDL_Keycode
+                        && key <= 'z' as i32 as SDL_Keycode
+                {
+                    let keymap: *mut SDL_Keymap = SDL_GetCurrentKeymap(false);
+                    let mut modstate: SDL_Keymod = 0;
+                    let scancode: SDL_Scancode = SDL_GetKeymapScancode(
+                        keymap,
+                        key,
+                        &raw mut modstate,
+                    );
+                    if scancode as c_uint != SDL_SCANCODE_UNKNOWN as c_int as c_uint
+                        && modstate as c_uint & SDL_KMOD_SHIFT == 0
+                    {
+                        let capital: SDL_Keycode = SDL_GetKeymapKeycode(
+                            keymap,
+                            scancode,
+                            SDL_KMOD_SHIFT as SDL_Keymod,
+                        );
+                        if capital > 0x7f as SDL_Keycode
+                            || capital >= 'A' as i32 as SDL_Keycode
+                                && capital <= 'Z' as i32 as SDL_Keycode
+                        {
+                            key = capital;
+                        }
+                    }
+                }
+            }
+            end = SDL_UCS4ToUTF8(key as u32, &raw mut name as *mut c_char);
+            *end = '\0' as i32 as c_char;
+            return SDL_GetPersistentString(&raw mut name as *mut c_char);
+        }
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetKeyFromName(*const c_char name) -> SDL_Keycode {
+    if name.is_null() {
+        return SDLK_UNKNOWN as SDL_Keycode;
+    }
+    let view: RustV_View = RustV_View {
+        data: name as *const u8,
+        size: SDL_strlen(name) as int,
+    };
+    let key: SDL_Keycode = rv_sdl_key_character(view) as SDL_Keycode;
+    if key != SDLK_UNKNOWN as SDL_Keycode {
+        let keymap: *mut SDL_Keymap = SDL_GetCurrentKeymap(false);
+        let mut modifiers: SDL_Keymod = 0;
+        let code: SDL_Scancode = SDL_GetKeymapScancode(keymap, key, &raw mut modifiers);
+        if code as c_uint != SDL_SCANCODE_UNKNOWN as c_int as c_uint
+            && modifiers as c_uint & (SDL_KMOD_SHIFT | SDL_KMOD_CAPS) != 0
+        {
+            return SDL_GetKeymapKeycode(keymap, code, SDL_KMOD_NONE as SDL_Keymod);
+        }
+        return key;
+    }
+    let mut i: SDL_Keycode = 0 as SDL_Keycode;
+    while (i as usize)
+        < (core::mem::size_of::<[*const c_char; 7]>() as usize)
+            .wrapping_div(core::mem::size_of::<*const c_char>() as usize)
+    {
+        if SDL_strcasecmp(name, SDL_extended_key_names[i as usize]) == 0i32 {
+            return i.wrapping_add(1 as SDL_Keycode) | SDLK_EXTENDED_MASK as SDL_Keycode;
+        }
+        i = i.wrapping_add(1);
+    }
+    return SDL_GetKeyFromScancode(
+        SDL_GetScancodeFromName(name),
+        SDL_KMOD_NONE as SDL_Keymod,
+        false,
+    );
+}

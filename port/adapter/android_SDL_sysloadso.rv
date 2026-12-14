@@ -1,0 +1,98 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/loadso/dlopen/SDL_sysloadso.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _, *const c_void _, usize _) -> *mut c_void;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_strlen(*const c_char str) -> usize;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn dlopen(*const c_char __filename, c_int __flag) -> *mut c_void;
+    fn dlclose(*mut c_void __handle) -> c_int;
+    fn dlerror() -> *mut c_char;
+    fn dlsym(*mut c_void __handle, *const c_char __symbol) -> *mut c_void;
+}
+#[cfg(not(rv_android_devices))]
+pub const RTLD_LOCAL: c_int = 0i32;
+#[cfg(not(rv_android_devices))]
+pub const RTLD_NOW: c_int = 0x2i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LoadObject(*const c_char sofile) -> *mut SDL_SharedObject {
+    let mut handle: *mut c_void = core::ptr::null_mut::<c_void>();
+    let mut loaderror: *const c_char = core::ptr::null::<c_char>();
+    handle = dlopen(sofile as *const c_char, RTLD_NOW | RTLD_LOCAL) as *mut c_void;
+    loaderror = dlerror() as *const c_char;
+    if handle.is_null() {
+        SDL_SetError(c"Failed loading %s: %s".as_ptr(), sofile, loaderror);
+    }
+    return handle as *mut SDL_SharedObject;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LoadFunction(
+    *mut SDL_SharedObject handle,
+    *const c_char name,
+) -> SDL_FunctionPointer {
+    let mut stack_1 = [0u128; 8];
+    let mut symbol: *mut c_void = dlsym(handle as *mut c_void, name as *const c_char)
+        as *mut c_void;
+    if symbol.is_null() {
+        let mut isstack: bool = false;
+        let len: usize = SDL_strlen(name).wrapping_add(1usize);
+        isstack = (core::mem::size_of::<c_char>() as usize)
+            .wrapping_mul((len as usize).wrapping_add(1usize))
+            < SDL_MAX_SMALL_ALLOC_STACKSIZE as usize;
+        let mut _name: *mut c_char = (if isstack as c_int != 0 {
+            stack_1.as_mut_ptr().cast::<u8>() as *mut c_char
+        } else {
+            SDL_malloc(
+                (core::mem::size_of::<c_char>() as usize)
+                    .wrapping_mul(len.wrapping_add(1usize)),
+            ) as *mut c_char
+        });
+        *_name.offset(0i32 as isize) = '_' as i32 as c_char;
+        memcpy(
+            _name.offset(1i32 as isize) as *mut c_char as *mut c_void,
+            name as *const c_void,
+            len,
+        );
+        symbol = dlsym(handle as *mut c_void, _name as *const c_char) as *mut c_void;
+        if !isstack {
+            SDL_free(_name as *mut c_void);
+        }
+        if symbol.is_null() {
+            SDL_SetError(
+                c"Failed loading %s: %s".as_ptr(),
+                name,
+                dlerror() as *const c_char,
+            );
+        }
+    }
+    return core::mem::transmute::<*mut c_void, SDL_FunctionPointer>(symbol);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnloadObject(*mut SDL_SharedObject handle) {
+    if !handle.is_null() {
+        dlclose(handle as *mut c_void);
+    }
+}

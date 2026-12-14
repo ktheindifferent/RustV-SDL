@@ -1,0 +1,792 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/SDL_thread.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void __dst, c_int __ch, usize __n) -> *mut c_void;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_realloc(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_GetOriginalMemoryFunctions(
+        *mut SDL_malloc_func malloc_func,
+        *mut SDL_calloc_func calloc_func,
+        *mut SDL_realloc_func realloc_func,
+        *mut SDL_free_func free_func,
+    );
+    fn SDL_strdup(*const c_char str) -> *mut c_char;
+    fn SDL_CompareAndSwapAtomicInt(
+        *mut SDL_AtomicInt a,
+        c_int oldval,
+        c_int newval,
+    ) -> bool;
+    fn SDL_SetAtomicInt(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_AddAtomicInt(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateProperties() -> SDL_PropertiesID;
+    fn SDL_SetPointerProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_SetStringProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *const c_char value,
+    ) -> bool;
+    fn SDL_SetNumberProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 value,
+    ) -> bool;
+    fn SDL_GetPointerProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_GetStringProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *const c_char default_value,
+    ) -> *const c_char;
+    fn SDL_GetNumberProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 default_value,
+    ) -> i64;
+    fn SDL_DestroyProperties(SDL_PropertiesID props);
+    fn SDL_GetCurrentThreadID() -> SDL_ThreadID;
+    fn SDL_CreateMutex() -> *mut SDL_Mutex;
+    fn SDL_LockMutex(*mut SDL_Mutex mutex);
+    fn SDL_UnlockMutex(*mut SDL_Mutex mutex);
+    fn SDL_DestroyMutex(*mut SDL_Mutex mutex);
+    fn SDL_Delay(u32 ms);
+    fn SDL_SetObjectValid(*mut c_void object, SDL_ObjectType r#type, bool valid);
+    fn SDL_FindObject(*mut c_void object, SDL_ObjectType r#type) -> bool;
+    static mut SDL_object_validation: bool;
+    fn SDL_GetPersistentString(*const c_char string) -> *const c_char;
+    fn SDL_InitMainThread();
+    fn SDL_WaitSemaphoreTimeoutNS(*mut SDL_Semaphore sem, i64 timeoutNS) -> bool;
+    fn SDL_WaitConditionTimeoutNS(
+        *mut SDL_Condition cond,
+        *mut SDL_Mutex mutex,
+        i64 timeoutNS,
+    ) -> bool;
+    fn SDL_SYS_CreateThread(
+        *mut SDL_Thread thread,
+        SDL_FunctionPointer pfnBeginThread,
+        SDL_FunctionPointer pfnEndThread,
+    ) -> bool;
+    fn SDL_SYS_SetupThread(*const c_char name);
+    fn SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority) -> bool;
+    fn SDL_SYS_WaitThread(*mut SDL_Thread thread);
+    fn SDL_SYS_DetachThread(*mut SDL_Thread thread);
+    fn SDL_SYS_InitTLSData();
+    fn SDL_SYS_GetTLSData() -> *mut SDL_TLSData;
+    fn SDL_SYS_SetTLSData(*mut SDL_TLSData data) -> bool;
+    fn SDL_SYS_QuitTLSData();
+}
+pub type SDL_ThreadState = c_uint;
+pub const SDL_THREAD_COMPLETE: SDL_ThreadState = 3;
+pub const SDL_THREAD_DETACHED: SDL_ThreadState = 2;
+pub const SDL_THREAD_ALIVE: SDL_ThreadState = 1;
+pub const SDL_THREAD_UNKNOWN: SDL_ThreadState = 0;
+pub const SDL_OBJECT_TYPE_THREAD: SDL_ObjectType = 10;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_thread_Layout {
+    pub *mut c_void data,
+    pub option<unsafe extern "C" fn(*mut c_void)> destructor,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_TLSData {
+    pub c_int limit,
+    pub [SDL_thread_Layout; 0] array,
+}
+pub const SDL_INIT_STATUS_UNINITIALIZING: SDL_InitStatus = 3;
+pub const SDL_INIT_STATUS_UNINITIALIZED: SDL_InitStatus = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_TLSEntry {
+    pub SDL_ThreadID thread,
+    pub *mut SDL_TLSData storage,
+    pub *mut SDL_TLSEntry next,
+}
+pub const SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER: [c_char; 33] = unsafe {
+    core::mem::transmute::<
+        [u8; 33],
+        [c_char; 33],
+    >(*b"SDL.thread.create.entry_function\0")
+};
+pub const SDL_PROP_THREAD_CREATE_NAME_STRING: [c_char; 23] = unsafe {
+    core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"SDL.thread.create.name\0")
+};
+pub const SDL_PROP_THREAD_CREATE_USERDATA_POINTER: [c_char; 27] = unsafe {
+    core::mem::transmute::<[u8; 27], [c_char; 27]>(*b"SDL.thread.create.userdata\0")
+};
+pub const SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER: [c_char; 28] = unsafe {
+    core::mem::transmute::<[u8; 28], [c_char; 28]>(*b"SDL.thread.create.stacksize\0")
+};
+#[inline(always)]
+unsafe extern "C" fn SDL_ObjectValid(
+    *mut c_void object,
+    SDL_ObjectType r#type,
+) -> bool {
+    if object.is_null() {
+        return false;
+    }
+    if !SDL_object_validation {
+        return true;
+    }
+    return SDL_FindObject(object, r#type);
+}
+pub const TLS_ALLOC_CHUNKSIZE: c_int = 4i32;
+static mut SDL_tls_allocated: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+static mut SDL_tls_id: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitTLSData() {
+    SDL_SYS_InitTLSData();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetTLS(*mut SDL_TLSID id) -> *mut c_void {
+    let mut storage: *mut SDL_TLSData = core::ptr::null_mut::<SDL_TLSData>();
+    let mut storage_index: c_int = 0;
+    if id.is_null() {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"id".as_ptr());
+        return NULL;
+    }
+    storage_index = SDL_GetAtomicInt(id as *mut SDL_AtomicInt) - 1i32;
+    storage = SDL_SYS_GetTLSData();
+    if storage.is_null() || storage_index < 0i32 || storage_index >= (*storage).limit {
+        return NULL;
+    }
+    return (*(&raw mut (*storage).array as *mut SDL_thread_Layout)
+        .offset(storage_index as isize))
+        .data;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetTLS(
+    *mut SDL_TLSID id,
+    *const c_void value,
+    SDL_TLSDestructorCallback destructor,
+) -> bool {
+    let mut storage: *mut SDL_TLSData = core::ptr::null_mut::<SDL_TLSData>();
+    let mut storage_index: c_int = 0;
+    if id.is_null() {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"id".as_ptr());
+    }
+    SDL_InitTLSData();
+    storage_index = SDL_GetAtomicInt(id as *mut SDL_AtomicInt) - 1i32;
+    if storage_index < 0i32 {
+        let new_id: c_int = SDL_AddAtomicInt(&raw mut SDL_tls_id, 1i32) + 1i32;
+        SDL_CompareAndSwapAtomicInt(id as *mut SDL_AtomicInt, 0i32, new_id);
+        storage_index = SDL_GetAtomicInt(id as *mut SDL_AtomicInt) - 1i32;
+    } else {
+        let mut tls_id: c_int = SDL_GetAtomicInt(&raw mut SDL_tls_id);
+        while storage_index >= tls_id {
+            if SDL_CompareAndSwapAtomicInt(
+                &raw mut SDL_tls_id,
+                tls_id,
+                storage_index + 1i32,
+            ) {
+                break;
+            }
+            tls_id = SDL_GetAtomicInt(&raw mut SDL_tls_id);
+        }
+    }
+    storage = SDL_SYS_GetTLSData();
+    if storage.is_null() || storage_index >= (*storage).limit {
+        let mut i: c_uint = 0;
+        let mut oldlimit: c_uint = 0;
+        let mut newlimit: c_uint = 0;
+        let mut new_storage: *mut SDL_TLSData = core::ptr::null_mut::<SDL_TLSData>();
+        oldlimit = (if !storage.is_null() { (*storage).limit } else { 0i32 }) as c_uint;
+        newlimit = (storage_index + TLS_ALLOC_CHUNKSIZE) as c_uint;
+        new_storage = SDL_realloc(
+            storage as *mut c_void,
+            (core::mem::size_of::<SDL_TLSData>() as usize)
+                .wrapping_add(
+                    (newlimit as usize)
+                        .wrapping_mul(core::mem::size_of::<SDL_thread_Layout>() as usize),
+                ),
+        ) as *mut SDL_TLSData;
+        if new_storage.is_null() {
+            return false;
+        }
+        storage = new_storage;
+        (*storage).limit = newlimit as c_int;
+        i = oldlimit;
+        while i < newlimit {
+            let ref mut fresh0 = (*(&raw mut (*storage).array as *mut SDL_thread_Layout)
+                .offset(i as isize))
+                .data;
+            *fresh0 = NULL;
+            let ref mut fresh1 = (*(&raw mut (*storage).array as *mut SDL_thread_Layout)
+                .offset(i as isize))
+                .destructor;
+            *fresh1 = none();
+            i = i.wrapping_add(1);
+        }
+        if !SDL_SYS_SetTLSData(storage) {
+            SDL_free(storage as *mut c_void);
+            return false;
+        }
+        SDL_AddAtomicInt(&raw mut SDL_tls_allocated, 1i32);
+    }
+    let ref mut fresh2 = (*(&raw mut (*storage).array as *mut SDL_thread_Layout)
+        .offset(storage_index as isize))
+        .data;
+    *fresh2 = value as *mut c_void;
+    let ref mut fresh3 = (*(&raw mut (*storage).array as *mut SDL_thread_Layout)
+        .offset(storage_index as isize))
+        .destructor;
+    *fresh3 = destructor as option<unsafe extern "C" fn(*mut c_void)>;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CleanupTLS() {
+    let mut storage: *mut SDL_TLSData = SDL_SYS_GetTLSData();
+    if !storage.is_null() {
+        let mut i: c_int = 0i32;
+        while i < (*storage).limit {
+            if (*(&raw mut (*storage).array as *mut SDL_thread_Layout)
+                .offset(i as isize))
+                .destructor
+                .is_some()
+            {
+                (*(&raw mut (*storage).array as *mut SDL_thread_Layout)
+                    .offset(i as isize))
+                    .destructor
+                    .unwrap_or_else(|| abort_process())(
+                    (*(&raw mut (*storage).array as *mut SDL_thread_Layout)
+                        .offset(i as isize))
+                        .data,
+                );
+            }
+            i += 1;
+        }
+        SDL_SYS_SetTLSData(core::ptr::null_mut::<SDL_TLSData>());
+        SDL_free(storage as *mut c_void);
+        SDL_AddAtomicInt(&raw mut SDL_tls_allocated, -(1i32));
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitTLSData() {
+    SDL_CleanupTLS();
+    if SDL_GetAtomicInt(&raw mut SDL_tls_allocated) == 0i32 {
+        SDL_SYS_QuitTLSData();
+    }
+}
+static mut SDL_generic_TLS_mutex: *mut SDL_Mutex = core::ptr::null::<SDL_Mutex>()
+    as *mut SDL_Mutex;
+static mut SDL_generic_TLS: *mut SDL_TLSEntry = core::ptr::null::<SDL_TLSEntry>()
+    as *mut SDL_TLSEntry;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Generic_InitTLSData() {
+    if { SDL_generic_TLS_mutex }.is_null() {
+        SDL_generic_TLS_mutex = SDL_CreateMutex();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Generic_GetTLSData() -> *mut SDL_TLSData {
+    let thread: SDL_ThreadID = SDL_GetCurrentThreadID();
+    let mut entry: *mut SDL_TLSEntry = core::ptr::null_mut::<SDL_TLSEntry>();
+    let mut storage: *mut SDL_TLSData = core::ptr::null_mut::<SDL_TLSData>();
+    SDL_LockMutex(SDL_generic_TLS_mutex);
+    entry = SDL_generic_TLS;
+    while !entry.is_null() {
+        if (*entry).thread == thread {
+            storage = (*entry).storage;
+            break;
+        } else {
+            entry = (*entry).next as *mut SDL_TLSEntry;
+        }
+    }
+    SDL_UnlockMutex(SDL_generic_TLS_mutex);
+    return storage;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Generic_SetTLSData(*mut SDL_TLSData data) -> bool {
+    let mut thread: SDL_ThreadID = SDL_GetCurrentThreadID();
+    let mut prev: *mut SDL_TLSEntry = core::ptr::null_mut::<SDL_TLSEntry>();
+    let mut entry: *mut SDL_TLSEntry = core::ptr::null_mut::<SDL_TLSEntry>();
+    let mut result: bool = true;
+    SDL_LockMutex(SDL_generic_TLS_mutex);
+    prev = core::ptr::null_mut::<SDL_TLSEntry>();
+    entry = SDL_generic_TLS;
+    while !entry.is_null() {
+        if (*entry).thread == thread {
+            if !data.is_null() {
+                (*entry).storage = data;
+            } else {
+                if !prev.is_null() {
+                    (*prev).next = (*entry).next;
+                } else {
+                    SDL_generic_TLS = (*entry).next as *mut SDL_TLSEntry;
+                }
+                SDL_free(entry as *mut c_void);
+            }
+            break;
+        } else {
+            prev = entry;
+            entry = (*entry).next as *mut SDL_TLSEntry;
+        }
+    }
+    if entry.is_null() && !data.is_null() {
+        entry = SDL_malloc(core::mem::size_of::<SDL_TLSEntry>() as usize)
+            as *mut SDL_TLSEntry;
+        if !entry.is_null() {
+            (*entry).thread = thread;
+            (*entry).storage = data;
+            (*entry).next = SDL_generic_TLS as *mut SDL_TLSEntry;
+            SDL_generic_TLS = entry;
+        } else {
+            result = false;
+        }
+    }
+    SDL_UnlockMutex(SDL_generic_TLS_mutex);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Generic_QuitTLSData() {
+    let mut entry: *mut SDL_TLSEntry = core::ptr::null_mut::<SDL_TLSEntry>();
+    if !{ SDL_generic_TLS }.is_null() {
+        SDL_LockMutex(SDL_generic_TLS_mutex);
+        entry = SDL_generic_TLS;
+        while !entry.is_null() {
+            let next: *mut SDL_TLSEntry = (*entry).next as *mut SDL_TLSEntry;
+            SDL_free((*entry).storage as *mut c_void);
+            SDL_free(entry as *mut c_void);
+            entry = next;
+        }
+        SDL_generic_TLS = core::ptr::null_mut::<SDL_TLSEntry>();
+        SDL_UnlockMutex(SDL_generic_TLS_mutex);
+    }
+    if !{ SDL_generic_TLS_mutex }.is_null() {
+        SDL_DestroyMutex(SDL_generic_TLS_mutex);
+        SDL_generic_TLS_mutex = core::ptr::null_mut::<SDL_Mutex>();
+    }
+}
+unsafe extern "C" fn SDL_GetStaticErrBuf() -> *mut SDL_error {
+    static mut SDL_global_error: SDL_error = SDL_error {
+        info: [SDL_ErrorInfo {
+            error: SDL_ErrorCodeNone,
+            str_0: core::ptr::null::<c_char>() as *mut c_char,
+            len: 0,
+        }; 2],
+        current: 0,
+        realloc_func: none(),
+        free_func: none(),
+    };
+    static mut SDL_global_error_str1: [c_char; 128] = [0; 128];
+    static mut SDL_global_error_str2: [c_char; 128] = [0; 128];
+    SDL_global_error.info[0i32 as usize].str_0 = &raw mut SDL_global_error_str1
+        as *mut c_char;
+    SDL_global_error.info[0i32 as usize].len = core::mem::size_of::<[c_char; 128]>()
+        as usize;
+    SDL_global_error.info[1i32 as usize].str_0 = &raw mut SDL_global_error_str2
+        as *mut c_char;
+    SDL_global_error.info[1i32 as usize].len = core::mem::size_of::<[c_char; 128]>()
+        as usize;
+    return &raw mut SDL_global_error;
+}
+unsafe extern "C" fn SDL_FreeErrBuf(*mut c_void data) {
+    let errbuf: *mut SDL_error = data as *mut SDL_error;
+    if !(*errbuf).info[0i32 as usize].str_0.is_null() {
+        (*errbuf)
+            .free_func
+            .unwrap_or_else(|| abort_process())(
+            (*errbuf).info[0i32 as usize].str_0 as *mut c_void,
+        );
+    }
+    if !(*errbuf).info[1i32 as usize].str_0.is_null() {
+        (*errbuf)
+            .free_func
+            .unwrap_or_else(|| abort_process())(
+            (*errbuf).info[1i32 as usize].str_0 as *mut c_void,
+        );
+    }
+    (*errbuf).free_func.unwrap_or_else(|| abort_process())(errbuf as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetErrBuf(bool create) -> *mut SDL_error {
+    static mut tls_errbuf: SDL_TLSID = SDL_AtomicInt { value: 0 };
+    let mut errbuf: *mut SDL_error = SDL_GetTLS(&raw mut tls_errbuf) as *mut SDL_error;
+    if errbuf.is_null() {
+        if !create {
+            return core::ptr::null_mut::<SDL_error>();
+        }
+        let mut realloc_func: SDL_realloc_func = none();
+        let mut free_func: SDL_free_func = none();
+        SDL_GetOriginalMemoryFunctions(
+            core::ptr::null_mut::<SDL_malloc_func>(),
+            core::ptr::null_mut::<SDL_calloc_func>(),
+            &raw mut realloc_func,
+            &raw mut free_func,
+        );
+        errbuf = realloc_func
+            .unwrap_or_else(|| abort_process())(
+            NULL,
+            core::mem::size_of::<SDL_error>() as usize,
+        ) as *mut SDL_error;
+        if errbuf.is_null() {
+            return SDL_GetStaticErrBuf();
+        }
+        memset(errbuf as *mut c_void, 0i32, core::mem::size_of::<SDL_error>() as usize);
+        (*errbuf).realloc_func = realloc_func;
+        (*errbuf).free_func = free_func;
+        SDL_SetTLS(
+            &raw mut tls_errbuf,
+            errbuf as *const c_void,
+            some(SDL_FreeErrBuf as unsafe extern "C" fn(*mut c_void)),
+        );
+    }
+    return errbuf;
+}
+unsafe extern "C" fn ThreadValid(*mut SDL_Thread thread) -> bool {
+    return SDL_ObjectValid(thread as *mut c_void, SDL_OBJECT_TYPE_THREAD);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RunThread(mut *mut SDL_Thread thread) {
+    let userdata: *mut c_void = (*thread).userdata;
+    let userfunc: option<unsafe extern "C" fn(*mut c_void) -> c_int> = (*thread)
+        .userfunc;
+    let mut statusloc: *mut c_int = &raw mut (*thread).status;
+    SDL_SYS_SetupThread((*thread).name);
+    *statusloc = userfunc.unwrap_or_else(|| abort_process())(userdata);
+    SDL_CleanupTLS();
+    if !SDL_CompareAndSwapAtomicInt(
+        &raw mut (*thread).state,
+        SDL_THREAD_ALIVE as c_int,
+        SDL_THREAD_COMPLETE as c_int,
+    ) {
+        if SDL_GetAtomicInt(&raw mut (*thread).state) == SDL_THREAD_DETACHED as c_int {
+            SDL_free((*thread).name as *mut c_void);
+            SDL_free(thread as *mut c_void);
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateThreadWithPropertiesRuntime(
+    SDL_PropertiesID props,
+    SDL_FunctionPointer pfnBeginThread,
+    SDL_FunctionPointer pfnEndThread,
+) -> *mut SDL_Thread {
+    if is_some(pfnBeginThread) || is_some(pfnEndThread) {
+        SDL_SetError(
+            c"_beginthreadex/_endthreadex not supported on this platform".as_ptr(),
+        );
+        return core::ptr::null_mut::<SDL_Thread>();
+    }
+    let r#fn: SDL_ThreadFunction = core::mem::transmute::<
+        *mut c_void,
+        SDL_ThreadFunction,
+    >(
+        SDL_GetPointerProperty(
+            props,
+            SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER.as_ptr(),
+            NULL,
+        ),
+    );
+    let mut name: *const c_char = SDL_GetStringProperty(
+        props,
+        SDL_PROP_THREAD_CREATE_NAME_STRING.as_ptr(),
+        core::ptr::null::<c_char>(),
+    );
+    let stacksize: usize = SDL_GetNumberProperty(
+        props,
+        SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER.as_ptr(),
+        0i64,
+    ) as usize;
+    let mut userdata: *mut c_void = SDL_GetPointerProperty(
+        props,
+        SDL_PROP_THREAD_CREATE_USERDATA_POINTER.as_ptr(),
+        NULL,
+    );
+    if is_none(r#fn) {
+        SDL_SetError(c"Thread entry function is NULL".as_ptr());
+        return core::ptr::null_mut::<SDL_Thread>();
+    }
+    SDL_InitMainThread();
+    let mut thread: *mut SDL_Thread = SDL_calloc(
+        1usize,
+        core::mem::size_of::<SDL_Thread>() as usize,
+    ) as *mut SDL_Thread;
+    if thread.is_null() {
+        return core::ptr::null_mut::<SDL_Thread>();
+    }
+    (*thread).status = -(1i32);
+    SDL_SetAtomicInt(&raw mut (*thread).state, SDL_THREAD_ALIVE as c_int);
+    if !name.is_null() {
+        (*thread).name = SDL_strdup(name);
+        if (*thread).name.is_null() {
+            SDL_free(thread as *mut c_void);
+            return core::ptr::null_mut::<SDL_Thread>();
+        }
+    }
+    (*thread).userfunc = r#fn as option<unsafe extern "C" fn(*mut c_void) -> c_int>;
+    (*thread).userdata = userdata;
+    (*thread).stacksize = stacksize;
+    SDL_SetObjectValid(thread as *mut c_void, SDL_OBJECT_TYPE_THREAD, true);
+    if !SDL_SYS_CreateThread(thread, pfnBeginThread, pfnEndThread) {
+        SDL_SetObjectValid(thread as *mut c_void, SDL_OBJECT_TYPE_THREAD, false);
+        SDL_free((*thread).name as *mut c_void);
+        SDL_free(thread as *mut c_void);
+        return core::ptr::null_mut::<SDL_Thread>();
+    }
+    return thread;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateThreadRuntime(
+    SDL_ThreadFunction r#fn,
+    *const c_char name,
+    *mut c_void userdata,
+    SDL_FunctionPointer pfnBeginThread,
+    SDL_FunctionPointer pfnEndThread,
+) -> *mut SDL_Thread {
+    let props: SDL_PropertiesID = SDL_CreateProperties() as SDL_PropertiesID;
+    SDL_SetPointerProperty(
+        props,
+        SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER.as_ptr(),
+        core::mem::transmute::<SDL_ThreadFunction, *mut c_void>(r#fn),
+    );
+    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING.as_ptr(), name);
+    SDL_SetPointerProperty(
+        props,
+        SDL_PROP_THREAD_CREATE_USERDATA_POINTER.as_ptr(),
+        userdata,
+    );
+    let thread: *mut SDL_Thread = SDL_CreateThreadWithPropertiesRuntime(
+        props,
+        pfnBeginThread,
+        pfnEndThread,
+    );
+    SDL_DestroyProperties(props);
+    return thread;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateThreadWithStackSize(
+    SDL_ThreadFunction r#fn,
+    *const c_char name,
+    usize stacksize,
+    *mut c_void userdata,
+) -> *mut SDL_Thread {
+    let props: SDL_PropertiesID = SDL_CreateProperties() as SDL_PropertiesID;
+    SDL_SetPointerProperty(
+        props,
+        SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER.as_ptr(),
+        core::mem::transmute::<SDL_ThreadFunction, *mut c_void>(r#fn),
+    );
+    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING.as_ptr(), name);
+    SDL_SetPointerProperty(
+        props,
+        SDL_PROP_THREAD_CREATE_USERDATA_POINTER.as_ptr(),
+        userdata,
+    );
+    SDL_SetNumberProperty(
+        props,
+        SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER.as_ptr(),
+        stacksize as i64,
+    );
+    let thread: *mut SDL_Thread = SDL_CreateThreadWithPropertiesRuntime(
+        props,
+        core::mem::transmute::<
+            *mut c_void,
+            SDL_FunctionPointer,
+        >(core::ptr::null_mut::<c_void>()),
+        core::mem::transmute::<
+            *mut c_void,
+            SDL_FunctionPointer,
+        >(core::ptr::null_mut::<c_void>()),
+    );
+    SDL_DestroyProperties(props);
+    return thread;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetThreadID(*mut SDL_Thread thread) -> SDL_ThreadID {
+    let mut id: SDL_ThreadID = 0 as SDL_ThreadID;
+    if !thread.is_null() {
+        if ThreadValid(thread) {
+            id = (*thread).threadid;
+        }
+    } else {
+        id = SDL_GetCurrentThreadID();
+    }
+    return id;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetThreadName(*mut SDL_Thread thread) -> *const c_char {
+    if ThreadValid(thread) {
+        return SDL_GetPersistentString((*thread).name)
+    } else {
+        return core::ptr::null::<c_char>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetCurrentThreadPriority(
+    SDL_ThreadPriority priority,
+) -> bool {
+    return SDL_SYS_SetThreadPriority(priority);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitThread(
+    *mut SDL_Thread thread,
+    mut *mut c_int status,
+) {
+    if !ThreadValid(thread) {
+        if !status.is_null() {
+            *status = -(1i32);
+        }
+        return;
+    }
+    SDL_SYS_WaitThread(thread);
+    if !status.is_null() {
+        *status = (*thread).status;
+    }
+    SDL_SetObjectValid(thread as *mut c_void, SDL_OBJECT_TYPE_THREAD, false);
+    SDL_free((*thread).name as *mut c_void);
+    SDL_free(thread as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetThreadState(
+    mut *mut SDL_Thread thread,
+) -> SDL_ThreadState {
+    if !ThreadValid(thread) {
+        return SDL_THREAD_UNKNOWN;
+    }
+    return SDL_GetAtomicInt(&raw mut (*thread).state) as SDL_ThreadState;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DetachThread(mut *mut SDL_Thread thread) {
+    if !ThreadValid(thread) {
+        return;
+    }
+    if SDL_CompareAndSwapAtomicInt(
+        &raw mut (*thread).state,
+        SDL_THREAD_ALIVE as c_int,
+        SDL_THREAD_DETACHED as c_int,
+    ) {
+        SDL_SetObjectValid(thread as *mut c_void, SDL_OBJECT_TYPE_THREAD, false);
+        SDL_SYS_DetachThread(thread);
+    } else {
+        let thread_state: SDL_ThreadState = SDL_GetThreadState(thread);
+        if thread_state as c_uint == SDL_THREAD_DETACHED as c_int as c_uint {
+            return
+        } else if thread_state as c_uint == SDL_THREAD_COMPLETE as c_int as c_uint {
+            SDL_WaitThread(thread, core::ptr::null_mut::<c_int>());
+        }
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitSemaphore(*mut SDL_Semaphore sem) {
+    SDL_WaitSemaphoreTimeoutNS(sem, -(1i32) as i64);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TryWaitSemaphore(*mut SDL_Semaphore sem) -> bool {
+    return SDL_WaitSemaphoreTimeoutNS(sem, 0i64);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitSemaphoreTimeout(
+    *mut SDL_Semaphore sem,
+    i32 timeoutMS,
+) -> bool {
+    let mut timeoutNS: i64 = 0;
+    if timeoutMS >= 0i32 {
+        timeoutNS = (timeoutMS as int).wrapping_mul(SDL_NS_PER_MS as int) as i64;
+    } else {
+        timeoutNS = -(1i32) as i64;
+    }
+    return SDL_WaitSemaphoreTimeoutNS(sem, timeoutNS);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitCondition(
+    *mut SDL_Condition cond,
+    *mut SDL_Mutex mutex,
+) {
+    SDL_WaitConditionTimeoutNS(cond, mutex, -(1i32) as i64);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitConditionTimeout(
+    *mut SDL_Condition cond,
+    *mut SDL_Mutex mutex,
+    i32 timeoutMS,
+) -> bool {
+    let mut timeoutNS: i64 = 0;
+    if timeoutMS >= 0i32 {
+        timeoutNS = (timeoutMS as int).wrapping_mul(SDL_NS_PER_MS as int) as i64;
+    } else {
+        timeoutNS = -(1i32) as i64;
+    }
+    return SDL_WaitConditionTimeoutNS(cond, mutex, timeoutNS);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ShouldInit(mut *mut SDL_InitState state) -> bool {
+    while SDL_GetAtomicInt(&raw mut (*state).status)
+        != SDL_INIT_STATUS_INITIALIZED as c_int
+    {
+        if SDL_CompareAndSwapAtomicInt(
+            &raw mut (*state).status,
+            SDL_INIT_STATUS_UNINITIALIZED as c_int,
+            SDL_INIT_STATUS_INITIALIZING as c_int,
+        ) {
+            (*state).thread = SDL_GetCurrentThreadID();
+            return true;
+        }
+        SDL_Delay(1u32);
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ShouldQuit(mut *mut SDL_InitState state) -> bool {
+    while SDL_GetAtomicInt(&raw mut (*state).status)
+        != SDL_INIT_STATUS_UNINITIALIZED as c_int
+    {
+        if SDL_CompareAndSwapAtomicInt(
+            &raw mut (*state).status,
+            SDL_INIT_STATUS_INITIALIZED as c_int,
+            SDL_INIT_STATUS_UNINITIALIZING as c_int,
+        ) {
+            (*state).thread = SDL_GetCurrentThreadID();
+            return true;
+        }
+        SDL_Delay(1u32);
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetInitialized(
+    mut *mut SDL_InitState state,
+    bool initialized,
+) {
+    if initialized {
+        SDL_SetAtomicInt(&raw mut (*state).status, SDL_INIT_STATUS_INITIALIZED as c_int);
+    } else {
+        SDL_SetAtomicInt(
+            &raw mut (*state).status,
+            SDL_INIT_STATUS_UNINITIALIZED as c_int,
+        );
+    };
+}

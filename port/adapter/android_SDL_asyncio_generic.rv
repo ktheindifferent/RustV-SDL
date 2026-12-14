@@ -1,0 +1,560 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/io/generic/SDL_asyncio_generic.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _, *const c_void _, usize _) -> *mut c_void;
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_snprintf(*mut c_char text, usize maxlen, *const c_char fmt, ...) -> c_int;
+    fn SDL_CreateThreadRuntime(
+        SDL_ThreadFunction r#fn,
+        *const c_char name,
+        *mut c_void data,
+        SDL_FunctionPointer pfnBeginThread,
+        SDL_FunctionPointer pfnEndThread,
+    ) -> *mut SDL_Thread;
+    fn SDL_DetachThread(*mut SDL_Thread thread);
+    fn SDL_CreateMutex() -> *mut SDL_Mutex;
+    fn SDL_LockMutex(*mut SDL_Mutex mutex);
+    fn SDL_UnlockMutex(*mut SDL_Mutex mutex);
+    fn SDL_DestroyMutex(*mut SDL_Mutex mutex);
+    fn SDL_CreateCondition() -> *mut SDL_Condition;
+    fn SDL_DestroyCondition(*mut SDL_Condition cond);
+    fn SDL_SignalCondition(*mut SDL_Condition cond);
+    fn SDL_BroadcastCondition(*mut SDL_Condition cond);
+    fn SDL_WaitCondition(*mut SDL_Condition cond, *mut SDL_Mutex mutex);
+    fn SDL_WaitConditionTimeout(
+        *mut SDL_Condition cond,
+        *mut SDL_Mutex mutex,
+        i32 timeoutMS,
+    ) -> bool;
+    fn SDL_ShouldInit(*mut SDL_InitState state) -> bool;
+    fn SDL_ShouldQuit(*mut SDL_InitState state) -> bool;
+    fn SDL_SetInitialized(*mut SDL_InitState state, bool initialized);
+    fn SDL_IOFromFile(*const c_char file, *const c_char mode) -> *mut SDL_IOStream;
+    fn SDL_CloseIO(*mut SDL_IOStream context) -> bool;
+    fn SDL_GetIOStatus(*mut SDL_IOStream context) -> SDL_IOStatus;
+    fn SDL_GetIOSize(*mut SDL_IOStream context) -> i64;
+    fn SDL_SeekIO(*mut SDL_IOStream context, i64 offset, SDL_IOWhence whence) -> i64;
+    fn SDL_ReadIO(*mut SDL_IOStream context, *mut c_void ptr, usize size) -> usize;
+    fn SDL_WriteIO(*mut SDL_IOStream context, *const c_void ptr, usize size) -> usize;
+    fn SDL_FlushIO(*mut SDL_IOStream context) -> bool;
+    fn SDL_GetNumLogicalCPUCores() -> c_int;
+}
+pub const SDL_ASYNCIO_CANCELED: SDL_AsyncIOResult = 2;
+pub const SDL_ASYNCIO_FAILURE: SDL_AsyncIOResult = 1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct GenericAsyncIOData {
+    pub *mut SDL_Mutex lock,
+    pub *mut SDL_IOStream io,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct GenericAsyncIOQueueData {
+    pub *mut SDL_Mutex lock,
+    pub *mut SDL_Condition condition,
+    pub SDL_AsyncIOTask completed_tasks,
+}
+unsafe extern "C" fn AsyncIOTaskComplete(mut *mut SDL_AsyncIOTask task) {
+    let mut data: *mut GenericAsyncIOQueueData = (*(*task).queue).userdata
+        as *mut GenericAsyncIOQueueData;
+    SDL_LockMutex((*data).lock);
+    (*task).queueprev = &raw mut (*data).completed_tasks as *mut SDL_AsyncIOTask;
+    (*task).queuenext = (*data).completed_tasks.queuenext;
+    if !(*task).queuenext.is_null() {
+        (*(*task).queuenext).queueprev = task as *mut SDL_AsyncIOTask;
+    }
+    (*data).completed_tasks.queuenext = task as *mut SDL_AsyncIOTask;
+    SDL_SignalCondition((*data).condition);
+    SDL_UnlockMutex((*data).lock);
+}
+unsafe extern "C" fn SynchronousIO(mut *mut SDL_AsyncIOTask task) {
+    let data: *mut GenericAsyncIOData = (*(*task).asyncio).userdata
+        as *mut GenericAsyncIOData;
+    let io: *mut SDL_IOStream = (*data).io;
+    let size: usize = (*task).requested_size as usize;
+    let ptr: *mut c_void = (*task).buffer;
+    SDL_LockMutex((*data).lock);
+    if (*task).r#type as c_uint == SDL_ASYNCIO_TASK_CLOSE as c_int as c_uint {
+        let mut okay: bool = true;
+        if (*task).flush {
+            okay = SDL_FlushIO((*data).io);
+        }
+        okay = SDL_CloseIO((*data).io) as c_int != 0 && okay as c_int != 0;
+        (*task).result = (if okay as c_int != 0 {
+            SDL_ASYNCIO_COMPLETE as c_int
+        } else {
+            SDL_ASYNCIO_FAILURE as c_int
+        }) as SDL_AsyncIOResult;
+    } else if SDL_SeekIO(io, (*task).offset as i64, SDL_IO_SEEK_SET) < 0i64 {
+        (*task).result = SDL_ASYNCIO_FAILURE;
+    } else {
+        let writing: bool = (*task).r#type as c_uint
+            == SDL_ASYNCIO_TASK_WRITE as c_int as c_uint;
+        (*task).result_size = (if writing as c_int != 0 {
+            SDL_WriteIO(io, ptr, size)
+        } else {
+            SDL_ReadIO(io, ptr, size)
+        }) as int;
+        if (*task).result_size == (*task).requested_size {
+            (*task).result = SDL_ASYNCIO_COMPLETE;
+        } else if writing {
+            (*task).result = SDL_ASYNCIO_FAILURE;
+        } else {
+            let status: SDL_IOStatus = SDL_GetIOStatus(io) as SDL_IOStatus;
+            (*task).result = (if status as c_uint == SDL_IO_STATUS_EOF as c_int as c_uint
+            {
+                SDL_ASYNCIO_COMPLETE as c_int
+            } else {
+                SDL_ASYNCIO_FAILURE as c_int
+            }) as SDL_AsyncIOResult;
+        }
+    }
+    SDL_UnlockMutex((*data).lock);
+    AsyncIOTaskComplete(task);
+}
+static mut threadpool_init: SDL_InitState = SDL_InitState {
+    status: SDL_AtomicInt { value: 0 },
+    thread: 0,
+    reserved: core::ptr::null::<c_void>() as *mut c_void,
+};
+static mut threadpool_lock: *mut SDL_Mutex = core::ptr::null::<SDL_Mutex>()
+    as *mut SDL_Mutex;
+static mut stop_threadpool: bool = false;
+static mut threadpool_tasks: SDL_AsyncIOTask = SDL_AsyncIOTask {
+    asyncio: core::ptr::null::<SDL_AsyncIO>() as *mut SDL_AsyncIO,
+    r#type: SDL_ASYNCIO_TASK_READ,
+    queue: core::ptr::null::<SDL_AsyncIOQueue>() as *mut SDL_AsyncIOQueue,
+    offset: 0,
+    flush: false,
+    buffer: core::ptr::null::<c_void>() as *mut c_void,
+    error: core::ptr::null::<c_char>() as *mut c_char,
+    result: SDL_ASYNCIO_COMPLETE,
+    requested_size: 0,
+    result_size: 0,
+    app_userdata: core::ptr::null::<c_void>() as *mut c_void,
+    asyncioprev: core::ptr::null::<SDL_AsyncIOTask>() as *mut SDL_AsyncIOTask,
+    asyncionext: core::ptr::null::<SDL_AsyncIOTask>() as *mut SDL_AsyncIOTask,
+    queueprev: core::ptr::null::<SDL_AsyncIOTask>() as *mut SDL_AsyncIOTask,
+    queuenext: core::ptr::null::<SDL_AsyncIOTask>() as *mut SDL_AsyncIOTask,
+    threadpoolprev: core::ptr::null::<SDL_AsyncIOTask>() as *mut SDL_AsyncIOTask,
+    threadpoolnext: core::ptr::null::<SDL_AsyncIOTask>() as *mut SDL_AsyncIOTask,
+};
+static mut threadpool_condition: *mut SDL_Condition = core::ptr::null::<SDL_Condition>()
+    as *mut SDL_Condition;
+static mut max_threadpool_threads: c_int = 0i32;
+static mut running_threadpool_threads: c_int = 0i32;
+static mut idle_threadpool_threads: c_int = 0i32;
+static mut threadpool_threads_spun: c_int = 0i32;
+unsafe extern "C" fn AsyncIOThreadpoolWorker(*mut c_void data) -> c_int {
+    SDL_LockMutex(threadpool_lock);
+    while !stop_threadpool {
+        let mut task: *mut SDL_AsyncIOTask = threadpool_tasks.threadpoolnext
+            as *mut SDL_AsyncIOTask;
+        if task.is_null() {
+            idle_threadpool_threads += 1;
+            let rc: bool = SDL_WaitConditionTimeout(
+                threadpool_condition,
+                threadpool_lock,
+                30000i32,
+            ) as bool;
+            idle_threadpool_threads -= 1;
+            if rc {
+                continue;
+            }
+            if idle_threadpool_threads != 0 {
+                break;
+            }
+        } else {
+            if !(*task).threadpoolnext.is_null() {
+                (*(*task).threadpoolnext).threadpoolprev = (*task).threadpoolprev;
+            }
+            (*(*task).threadpoolprev).threadpoolnext = (*task).threadpoolnext;
+            (*task).threadpoolnext = core::ptr::null_mut::<SDL_AsyncIOTask>();
+            (*task).threadpoolprev = (*task).threadpoolnext;
+            SDL_UnlockMutex(threadpool_lock);
+            SynchronousIO(task);
+            SDL_LockMutex(threadpool_lock);
+        }
+    }
+    running_threadpool_threads -= 1;
+    if stop_threadpool {
+        SDL_BroadcastCondition(threadpool_condition);
+    }
+    SDL_UnlockMutex(threadpool_lock);
+    return 0i32;
+}
+unsafe extern "C" fn MaybeSpinNewWorkerThread() -> bool {
+    if idle_threadpool_threads == 0i32
+        && running_threadpool_threads < max_threadpool_threads
+    {
+        let mut threadname: [c_char; 32] = [0; 32];
+        SDL_snprintf(
+            &raw mut threadname as *mut c_char,
+            core::mem::size_of::<[c_char; 32]>() as usize,
+            c"SDLasyncio%d".as_ptr(),
+            threadpool_threads_spun,
+        );
+        let thread: *mut SDL_Thread = SDL_CreateThreadRuntime(
+            some(AsyncIOThreadpoolWorker as unsafe extern "C" fn(*mut c_void) -> c_int),
+            &raw mut threadname as *mut c_char,
+            core::ptr::null_mut::<c_void>(),
+            core::mem::transmute::<
+                *mut c_void,
+                SDL_FunctionPointer,
+            >(core::ptr::null_mut::<c_void>()),
+            core::mem::transmute::<
+                *mut c_void,
+                SDL_FunctionPointer,
+            >(core::ptr::null_mut::<c_void>()),
+        );
+        if thread.is_null() {
+            return false;
+        }
+        SDL_DetachThread(thread);
+        running_threadpool_threads += 1;
+        threadpool_threads_spun += 1;
+    }
+    return true;
+}
+unsafe extern "C" fn QueueAsyncIOTask(mut *mut SDL_AsyncIOTask task) {
+    SDL_LockMutex(threadpool_lock);
+    if stop_threadpool {
+        (*task).result = SDL_ASYNCIO_CANCELED;
+        AsyncIOTaskComplete(task);
+    } else {
+        (*task).threadpoolprev = &raw mut threadpool_tasks as *mut SDL_AsyncIOTask;
+        (*task).threadpoolnext = threadpool_tasks.threadpoolnext;
+        if !(*task).threadpoolnext.is_null() {
+            (*(*task).threadpoolnext).threadpoolprev = task as *mut SDL_AsyncIOTask;
+        }
+        threadpool_tasks.threadpoolnext = task as *mut SDL_AsyncIOTask;
+        MaybeSpinNewWorkerThread();
+        SDL_BroadcastCondition(threadpool_condition);
+    }
+    SDL_UnlockMutex(threadpool_lock);
+}
+unsafe extern "C" fn PrepareThreadpool() -> bool {
+    let mut okay: bool = true;
+    if SDL_ShouldInit(&raw mut threadpool_init) {
+        max_threadpool_threads = SDL_GetNumLogicalCPUCores() * 2i32 + 1i32;
+        max_threadpool_threads = if max_threadpool_threads < 1i32 {
+            1i32
+        } else if max_threadpool_threads > 8i32 {
+            8i32
+        } else {
+            max_threadpool_threads
+        };
+        okay = okay as c_int != 0
+            && {
+                threadpool_lock = SDL_CreateMutex();
+                !{ threadpool_lock }.is_null()
+            };
+        okay = okay as c_int != 0
+            && {
+                threadpool_condition = SDL_CreateCondition();
+                !{ threadpool_condition }.is_null()
+            };
+        okay = okay as c_int != 0 && MaybeSpinNewWorkerThread() as c_int != 0;
+        if !okay {
+            if !{ threadpool_condition }.is_null() {
+                SDL_DestroyCondition(threadpool_condition);
+                threadpool_condition = core::ptr::null_mut::<SDL_Condition>();
+            }
+            if !{ threadpool_lock }.is_null() {
+                SDL_DestroyMutex(threadpool_lock);
+                threadpool_lock = core::ptr::null_mut::<SDL_Mutex>();
+            }
+        }
+        SDL_SetInitialized(&raw mut threadpool_init, okay);
+    }
+    return okay;
+}
+unsafe extern "C" fn ShutdownThreadpool() {
+    if SDL_ShouldQuit(&raw mut threadpool_init) {
+        SDL_LockMutex(threadpool_lock);
+        let mut task: *mut SDL_AsyncIOTask = core::ptr::null_mut::<SDL_AsyncIOTask>();
+        loop {
+            task = threadpool_tasks.threadpoolnext as *mut SDL_AsyncIOTask;
+            if task.is_null() {
+                break;
+            }
+            if !(*task).threadpoolnext.is_null() {
+                (*(*task).threadpoolnext).threadpoolprev = (*task).threadpoolprev;
+            }
+            (*(*task).threadpoolprev).threadpoolnext = (*task).threadpoolnext;
+            (*task).threadpoolnext = core::ptr::null_mut::<SDL_AsyncIOTask>();
+            (*task).threadpoolprev = (*task).threadpoolnext;
+            (*task).result = SDL_ASYNCIO_CANCELED;
+            AsyncIOTaskComplete(task);
+        }
+        stop_threadpool = true;
+        SDL_BroadcastCondition(threadpool_condition);
+        while running_threadpool_threads > 0i32 {
+            SDL_WaitCondition(threadpool_condition, threadpool_lock);
+        }
+        SDL_UnlockMutex(threadpool_lock);
+        SDL_DestroyMutex(threadpool_lock);
+        threadpool_lock = core::ptr::null_mut::<SDL_Mutex>();
+        SDL_DestroyCondition(threadpool_condition);
+        threadpool_condition = core::ptr::null_mut::<SDL_Condition>();
+        threadpool_threads_spun = 0i32;
+        idle_threadpool_threads = threadpool_threads_spun;
+        running_threadpool_threads = idle_threadpool_threads;
+        max_threadpool_threads = running_threadpool_threads;
+        stop_threadpool = false;
+        SDL_SetInitialized(&raw mut threadpool_init, false);
+    }
+}
+unsafe extern "C" fn generic_asyncio_size(*mut c_void userdata) -> i64 {
+    let data: *mut GenericAsyncIOData = userdata as *mut GenericAsyncIOData;
+    return SDL_GetIOSize((*data).io);
+}
+unsafe extern "C" fn generic_asyncio_io(
+    *mut c_void userdata,
+    *mut SDL_AsyncIOTask task,
+) -> bool {
+    return (*(*task).queue)
+        .iface
+        .queue_task
+        .unwrap_or_else(|| abort_process())((*(*task).queue).userdata, task);
+}
+unsafe extern "C" fn generic_asyncio_destroy(*mut c_void userdata) {
+    let data: *mut GenericAsyncIOData = userdata as *mut GenericAsyncIOData;
+    SDL_DestroyMutex((*data).lock);
+    SDL_free(data as *mut c_void);
+}
+unsafe extern "C" fn generic_asyncioqueue_queue_task(
+    *mut c_void userdata,
+    *mut SDL_AsyncIOTask task,
+) -> bool {
+    QueueAsyncIOTask(task);
+    return true;
+}
+unsafe extern "C" fn generic_asyncioqueue_cancel_task(
+    *mut c_void userdata,
+    mut *mut SDL_AsyncIOTask task,
+) {
+    SDL_LockMutex(threadpool_lock);
+    if !(*task).threadpoolprev.is_null() {
+        if !(*task).threadpoolnext.is_null() {
+            (*(*task).threadpoolnext).threadpoolprev = (*task).threadpoolprev;
+        }
+        (*(*task).threadpoolprev).threadpoolnext = (*task).threadpoolnext;
+        (*task).threadpoolnext = core::ptr::null_mut::<SDL_AsyncIOTask>();
+        (*task).threadpoolprev = (*task).threadpoolnext;
+        (*task).result = SDL_ASYNCIO_CANCELED;
+        AsyncIOTaskComplete(task);
+    }
+    SDL_UnlockMutex(threadpool_lock);
+}
+unsafe extern "C" fn generic_asyncioqueue_get_results(
+    *mut c_void userdata,
+) -> *mut SDL_AsyncIOTask {
+    let data: *mut GenericAsyncIOQueueData = userdata as *mut GenericAsyncIOQueueData;
+    SDL_LockMutex((*data).lock);
+    let mut task: *mut SDL_AsyncIOTask = (*data).completed_tasks.queuenext
+        as *mut SDL_AsyncIOTask;
+    if !task.is_null() {
+        if !(*task).queuenext.is_null() {
+            (*(*task).queuenext).queueprev = (*task).queueprev;
+        }
+        (*(*task).queueprev).queuenext = (*task).queuenext;
+        (*task).queuenext = core::ptr::null_mut::<SDL_AsyncIOTask>();
+        (*task).queueprev = (*task).queuenext;
+    }
+    SDL_UnlockMutex((*data).lock);
+    return task;
+}
+unsafe extern "C" fn generic_asyncioqueue_wait_results(
+    *mut c_void userdata,
+    i32 timeoutMS,
+) -> *mut SDL_AsyncIOTask {
+    let data: *mut GenericAsyncIOQueueData = userdata as *mut GenericAsyncIOQueueData;
+    SDL_LockMutex((*data).lock);
+    let mut task: *mut SDL_AsyncIOTask = (*data).completed_tasks.queuenext
+        as *mut SDL_AsyncIOTask;
+    if task.is_null() {
+        SDL_WaitConditionTimeout((*data).condition, (*data).lock, timeoutMS);
+        task = (*data).completed_tasks.queuenext as *mut SDL_AsyncIOTask;
+    }
+    if !task.is_null() {
+        if !(*task).queuenext.is_null() {
+            (*(*task).queuenext).queueprev = (*task).queueprev;
+        }
+        (*(*task).queueprev).queuenext = (*task).queuenext;
+        (*task).queuenext = core::ptr::null_mut::<SDL_AsyncIOTask>();
+        (*task).queueprev = (*task).queuenext;
+    }
+    SDL_UnlockMutex((*data).lock);
+    return task;
+}
+unsafe extern "C" fn generic_asyncioqueue_signal(*mut c_void userdata) {
+    let data: *mut GenericAsyncIOQueueData = userdata as *mut GenericAsyncIOQueueData;
+    SDL_LockMutex((*data).lock);
+    SDL_BroadcastCondition((*data).condition);
+    SDL_UnlockMutex((*data).lock);
+}
+unsafe extern "C" fn generic_asyncioqueue_destroy(*mut c_void userdata) {
+    let data: *mut GenericAsyncIOQueueData = userdata as *mut GenericAsyncIOQueueData;
+    SDL_DestroyMutex((*data).lock);
+    SDL_DestroyCondition((*data).condition);
+    SDL_free(data as *mut c_void);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_CreateAsyncIOQueue_Generic(
+    mut *mut SDL_AsyncIOQueue queue,
+) -> bool {
+    if !PrepareThreadpool() {
+        return false;
+    }
+    let mut data: *mut GenericAsyncIOQueueData = SDL_calloc(
+        1usize,
+        core::mem::size_of::<GenericAsyncIOQueueData>() as usize,
+    ) as *mut GenericAsyncIOQueueData;
+    if data.is_null() {
+        return false;
+    }
+    (*data).lock = SDL_CreateMutex();
+    if (*data).lock.is_null() {
+        SDL_free(data as *mut c_void);
+        return false;
+    }
+    (*data).condition = SDL_CreateCondition();
+    if (*data).condition.is_null() {
+        SDL_DestroyMutex((*data).lock);
+        SDL_free(data as *mut c_void);
+        return false;
+    }
+    static mut SDL_AsyncIOQueue_Generic: SDL_AsyncIOQueueInterface = unsafe {
+        SDL_AsyncIOQueueInterface {
+            queue_task: some(
+                generic_asyncioqueue_queue_task
+                    as unsafe extern "C" fn(*mut c_void, *mut SDL_AsyncIOTask) -> bool,
+            ),
+            cancel_task: some(
+                generic_asyncioqueue_cancel_task
+                    as unsafe extern "C" fn(*mut c_void, *mut SDL_AsyncIOTask),
+            ),
+            get_results: some(
+                generic_asyncioqueue_get_results
+                    as unsafe extern "C" fn(*mut c_void) -> *mut SDL_AsyncIOTask,
+            ),
+            wait_results: some(
+                generic_asyncioqueue_wait_results
+                    as unsafe extern "C" fn(*mut c_void, i32) -> *mut SDL_AsyncIOTask,
+            ),
+            signal: some(
+                generic_asyncioqueue_signal as unsafe extern "C" fn(*mut c_void),
+            ),
+            destroy: some(
+                generic_asyncioqueue_destroy as unsafe extern "C" fn(*mut c_void),
+            ),
+        }
+    };
+    memcpy(
+        &raw mut (*queue).iface as *mut c_void,
+        &raw const SDL_AsyncIOQueue_Generic as *const c_void,
+        core::mem::size_of::<SDL_AsyncIOQueueInterface>() as usize,
+    );
+    (*queue).userdata = data as *mut c_void;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_AsyncIOFromFile_Generic(
+    *const c_char file,
+    *const c_char mode,
+    mut *mut SDL_AsyncIO asyncio,
+) -> bool {
+    if !PrepareThreadpool() {
+        return false;
+    }
+    let mut data: *mut GenericAsyncIOData = SDL_calloc(
+        1usize,
+        core::mem::size_of::<GenericAsyncIOData>() as usize,
+    ) as *mut GenericAsyncIOData;
+    if data.is_null() {
+        return false;
+    }
+    (*data).lock = SDL_CreateMutex();
+    if (*data).lock.is_null() {
+        SDL_free(data as *mut c_void);
+        return false;
+    }
+    (*data).io = SDL_IOFromFile(file, mode);
+    if (*data).io.is_null() {
+        SDL_DestroyMutex((*data).lock);
+        SDL_free(data as *mut c_void);
+        return false;
+    }
+    static mut SDL_AsyncIOFile_Generic: SDL_AsyncIOInterface = unsafe {
+        SDL_AsyncIOInterface {
+            size: some(generic_asyncio_size as unsafe extern "C" fn(*mut c_void) -> i64),
+            read: some(
+                generic_asyncio_io
+                    as unsafe extern "C" fn(*mut c_void, *mut SDL_AsyncIOTask) -> bool,
+            ),
+            write: some(
+                generic_asyncio_io
+                    as unsafe extern "C" fn(*mut c_void, *mut SDL_AsyncIOTask) -> bool,
+            ),
+            close: some(
+                generic_asyncio_io
+                    as unsafe extern "C" fn(*mut c_void, *mut SDL_AsyncIOTask) -> bool,
+            ),
+            destroy: some(generic_asyncio_destroy as unsafe extern "C" fn(*mut c_void)),
+        }
+    };
+    memcpy(
+        &raw mut (*asyncio).iface as *mut c_void,
+        &raw const SDL_AsyncIOFile_Generic as *const c_void,
+        core::mem::size_of::<SDL_AsyncIOInterface>() as usize,
+    );
+    (*asyncio).userdata = data as *mut c_void;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_QuitAsyncIO_Generic() {
+    ShutdownThreadpool();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_AsyncIOFromFile(
+    *const c_char file,
+    *const c_char mode,
+    *mut SDL_AsyncIO asyncio,
+) -> bool {
+    return SDL_SYS_AsyncIOFromFile_Generic(file, mode, asyncio);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_CreateAsyncIOQueue(
+    *mut SDL_AsyncIOQueue queue,
+) -> bool {
+    return SDL_SYS_CreateAsyncIOQueue_Generic(queue);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_QuitAsyncIO() {
+    SDL_SYS_QuitAsyncIO_Generic();
+}

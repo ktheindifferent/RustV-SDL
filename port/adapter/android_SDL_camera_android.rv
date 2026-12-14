@@ -1,0 +1,2039 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/camera/android/SDL_camera_android.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct AImage {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct ACameraMetadata {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct ACameraManager {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memcpy(*mut c_void _, *const c_void _, usize _) -> *mut c_void;
+    fn memset(*mut c_void __dst, c_int __ch, usize __n) -> *mut c_void;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_aligned_alloc(usize alignment, usize size) -> *mut c_void;
+    fn SDL_aligned_free(*mut c_void mem);
+    fn SDL_strlcpy(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strdup(*const c_char str) -> *mut c_char;
+    fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_snprintf(*mut c_char text, usize maxlen, *const c_char fmt, ...) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_GetSIMDAlignment() -> usize;
+    fn SDL_Log(*const c_char fmt, ...);
+    fn SDL_RequestAndroidPermission(
+        *const c_char permission,
+        SDL_RequestAndroidPermissionCallback cb,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_AddCamera(
+        *const c_char name,
+        SDL_CameraPosition position,
+        c_int num_specs,
+        *const SDL_CameraSpec specs,
+        *mut c_void handle,
+    ) -> *mut SDL_Camera;
+    fn SDL_CameraDisconnected(*mut SDL_Camera device);
+    fn SDL_FindPhysicalCameraByCallback(
+        option<unsafe extern "C" fn(*mut SDL_Camera, *mut c_void) -> bool> callback,
+        *mut c_void userdata,
+    ) -> *mut SDL_Camera;
+    fn SDL_CameraPermissionOutcome(*mut SDL_Camera device, bool approved);
+    fn RefPhysicalCamera(*mut SDL_Camera device);
+    fn UnrefPhysicalCamera(*mut SDL_Camera device);
+    fn SDL_CameraThreadIterate(*mut SDL_Camera device) -> bool;
+    fn SDL_AddCameraFormat(
+        *mut CameraFormatAddData data,
+        SDL_PixelFormat format,
+        SDL_Colorspace colorspace,
+        c_int w,
+        c_int h,
+        c_int framerate_numerator,
+        c_int framerate_denominator,
+    ) -> bool;
+    fn dlopen(*const c_char __filename, c_int __flag) -> *mut c_void;
+    fn dlclose(*mut c_void __handle) -> c_int;
+    fn dlerror() -> *mut c_char;
+    fn dlsym(*mut c_void __handle, *const c_char __symbol) -> *mut c_void;
+    fn Android_JNI_GetDisplayCurrentOrientation() -> SDL_DisplayOrientation;
+}
+pub const SDL_COLORSPACE_BT709_LIMITED: SDL_Colorspace = 554697761;
+pub const SDL_CAMERA_POSITION_BACK_FACING: SDL_CameraPosition = 2;
+pub const SDL_CAMERA_POSITION_FRONT_FACING: SDL_CameraPosition = 1;
+pub type pfnAImageReader_new = option<
+    unsafe extern "C" fn(i32, i32, i32, i32, *mut *mut AImageReader) -> media_status_t,
+>;
+pub type media_status_t = c_int;
+pub const AMEDIA_OK: media_status_t = 0;
+pub type pfnAImageReader_getWindow = option<
+    unsafe extern "C" fn(*mut AImageReader, *mut *mut ANativeWindow) -> media_status_t,
+>;
+pub type pfnAImageReader_setImageListener = option<
+    unsafe extern "C" fn(
+        *mut AImageReader,
+        *mut AImageReader_ImageListener,
+    ) -> media_status_t,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct AImageReader_ImageListener {
+    pub *mut c_void context,
+    pub AImageReader_ImageCallback onImageAvailable,
+}
+pub type AImageReader_ImageCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut AImageReader),
+>;
+pub type pfnAImageReader_delete = option<unsafe extern "C" fn(*mut AImageReader)>;
+pub type pfnAImageReader_acquireNextImage = option<
+    unsafe extern "C" fn(*mut AImageReader, *mut *mut AImage) -> media_status_t,
+>;
+pub type pfnAImage_getPlaneData = option<
+    unsafe extern "C" fn(
+        *const AImage,
+        c_int,
+        *mut *mut u8,
+        *mut c_int,
+    ) -> media_status_t,
+>;
+pub type pfnAImage_getPlaneRowStride = option<
+    unsafe extern "C" fn(*const AImage, c_int, *mut i32) -> media_status_t,
+>;
+pub type pfnAImage_getNumberOfPlanes = option<
+    unsafe extern "C" fn(*const AImage, *mut i32) -> media_status_t,
+>;
+pub type pfnAImage_getTimestamp = option<
+    unsafe extern "C" fn(*const AImage, *mut i64) -> media_status_t,
+>;
+pub type pfnAImage_delete = option<unsafe extern "C" fn(*mut AImage)>;
+pub type pfnACaptureSessionOutput_create = option<
+    unsafe extern "C" fn(
+        *mut ACameraWindowType,
+        *mut *mut ACaptureSessionOutput,
+    ) -> camera_status_t,
+>;
+pub type ACameraWindowType = ANativeWindow;
+pub type camera_status_t = c_int;
+pub const ACAMERA_OK: camera_status_t = 0;
+pub type pfnACaptureSessionOutputContainer_create = option<
+    unsafe extern "C" fn(*mut *mut ACaptureSessionOutputContainer) -> camera_status_t,
+>;
+pub type pfnACaptureSessionOutputContainer_add = option<
+    unsafe extern "C" fn(
+        *mut ACaptureSessionOutputContainer,
+        *const ACaptureSessionOutput,
+    ) -> camera_status_t,
+>;
+pub type pfnACaptureRequest_addTarget = option<
+    unsafe extern "C" fn(
+        *mut ACaptureRequest,
+        *const ACameraOutputTarget,
+    ) -> camera_status_t,
+>;
+pub type pfnACameraOutputTarget_create = option<
+    unsafe extern "C" fn(
+        *mut ACameraWindowType,
+        *mut *mut ACameraOutputTarget,
+    ) -> camera_status_t,
+>;
+pub type pfnACameraCaptureSession_setRepeatingRequest = option<
+    unsafe extern "C" fn(
+        *mut ACameraCaptureSession,
+        *mut ACameraCaptureSession_captureCallbacks,
+        c_int,
+        *mut *mut ACaptureRequest,
+        *mut c_int,
+    ) -> camera_status_t,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ACameraCaptureSession_captureCallbacks {
+    pub *mut c_void context,
+    pub ACameraCaptureSession_captureCallback_start onCaptureStarted,
+    pub ACameraCaptureSession_captureCallback_result onCaptureProgressed,
+    pub ACameraCaptureSession_captureCallback_result onCaptureCompleted,
+    pub ACameraCaptureSession_captureCallback_failed onCaptureFailed,
+    pub ACameraCaptureSession_captureCallback_sequenceEnd onCaptureSequenceCompleted,
+    pub ACameraCaptureSession_captureCallback_sequenceAbort onCaptureSequenceAborted,
+    pub ACameraCaptureSession_captureCallback_bufferLost onCaptureBufferLost,
+}
+pub type ACameraCaptureSession_captureCallback_bufferLost = option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        *mut ACameraCaptureSession,
+        *mut ACaptureRequest,
+        *mut ACameraWindowType,
+        i64,
+    ),
+>;
+pub type ACameraCaptureSession_captureCallback_sequenceAbort = option<
+    unsafe extern "C" fn(*mut c_void, *mut ACameraCaptureSession, c_int),
+>;
+pub type ACameraCaptureSession_captureCallback_sequenceEnd = option<
+    unsafe extern "C" fn(*mut c_void, *mut ACameraCaptureSession, c_int, i64),
+>;
+pub type ACameraCaptureSession_captureCallback_failed = option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        *mut ACameraCaptureSession,
+        *mut ACaptureRequest,
+        *mut ACameraCaptureFailure,
+    ),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ACameraCaptureFailure {
+    pub i64 frameNumber,
+    pub c_int reason,
+    pub c_int sequenceId,
+    pub bool wasImageCaptured,
+}
+pub type ACameraCaptureSession_captureCallback_result = option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        *mut ACameraCaptureSession,
+        *mut ACaptureRequest,
+        *const ACameraMetadata,
+    ),
+>;
+pub type ACameraCaptureSession_captureCallback_start = option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        *mut ACameraCaptureSession,
+        *const ACaptureRequest,
+        i64,
+    ),
+>;
+pub type pfnACameraMetadata_getConstEntry = option<
+    unsafe extern "C" fn(
+        *const ACameraMetadata,
+        u32,
+        *mut ACameraMetadata_const_entry,
+    ) -> camera_status_t,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ACameraMetadata_const_entry {
+    pub u32 tag,
+    pub u8 r#type,
+    pub u32 count,
+    pub ACameraMetadata_const_entry_Data data,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union ACameraMetadata_const_entry_Data {
+    pub u8_0: *const u8,
+    pub i32_0: *const i32,
+    pub f: *const c_float,
+    pub i64_0: *const i64,
+    pub d: *const c_double,
+    pub r: *const ACameraMetadata_rational,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ACameraMetadata_rational {
+    pub i32 numerator,
+    pub i32 denominator,
+}
+pub type pfnACameraMetadata_free = option<unsafe extern "C" fn(*mut ACameraMetadata)>;
+pub type pfnACameraManager_getCameraCharacteristics = option<
+    unsafe extern "C" fn(
+        *mut ACameraManager,
+        *const c_char,
+        *mut *mut ACameraMetadata,
+    ) -> camera_status_t,
+>;
+pub type pfnACameraDevice_createCaptureSession = option<
+    unsafe extern "C" fn(
+        *mut ACameraDevice,
+        *const ACaptureSessionOutputContainer,
+        *const ACameraCaptureSession_stateCallbacks,
+        *mut *mut ACameraCaptureSession,
+    ) -> camera_status_t,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ACameraCaptureSession_stateCallbacks {
+    pub *mut c_void context,
+    pub ACameraCaptureSession_stateCallback onClosed,
+    pub ACameraCaptureSession_stateCallback onReady,
+    pub ACameraCaptureSession_stateCallback onActive,
+}
+pub type ACameraCaptureSession_stateCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut ACameraCaptureSession),
+>;
+pub type pfnACameraDevice_createCaptureRequest = option<
+    unsafe extern "C" fn(
+        *const ACameraDevice,
+        ACameraDevice_request_template,
+        *mut *mut ACaptureRequest,
+    ) -> camera_status_t,
+>;
+pub type ACameraDevice_request_template = c_uint;
+pub const TEMPLATE_RECORD: ACameraDevice_request_template = 3;
+pub type pfnACameraManager_openCamera = option<
+    unsafe extern "C" fn(
+        *mut ACameraManager,
+        *const c_char,
+        *mut ACameraDevice_StateCallbacks,
+        *mut *mut ACameraDevice,
+    ) -> camera_status_t,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ACameraDevice_StateCallbacks {
+    pub *mut c_void context,
+    pub ACameraDevice_StateCallback onDisconnected,
+    pub ACameraDevice_ErrorStateCallback onError,
+}
+pub type ACameraDevice_ErrorStateCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut ACameraDevice, c_int),
+>;
+pub type ACameraDevice_StateCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut ACameraDevice),
+>;
+pub type pfnACaptureSessionOutput_free = option<
+    unsafe extern "C" fn(*mut ACaptureSessionOutput),
+>;
+pub type pfnACaptureSessionOutputContainer_free = option<
+    unsafe extern "C" fn(*mut ACaptureSessionOutputContainer),
+>;
+pub type pfnACameraManager_delete = option<unsafe extern "C" fn(*mut ACameraManager)>;
+pub type pfnACameraDevice_close = option<
+    unsafe extern "C" fn(*mut ACameraDevice) -> camera_status_t,
+>;
+pub type pfnACameraOutputTarget_free = option<
+    unsafe extern "C" fn(*mut ACameraOutputTarget),
+>;
+pub type pfnACaptureRequest_free = option<unsafe extern "C" fn(*mut ACaptureRequest)>;
+pub type pfnACameraCaptureSession_close = option<
+    unsafe extern "C" fn(*mut ACameraCaptureSession),
+>;
+pub type pfnACameraManager_deleteCameraIdList = option<
+    unsafe extern "C" fn(*mut ACameraIdList),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ACameraIdList {
+    pub c_int numCameras,
+    pub *mut *const c_char cameraIds,
+}
+pub type pfnACameraManager_getCameraIdList = option<
+    unsafe extern "C" fn(*mut ACameraManager, *mut *mut ACameraIdList) -> camera_status_t,
+>;
+pub type pfnACameraManager_unregisterAvailabilityCallback = option<
+    unsafe extern "C" fn(
+        *mut ACameraManager,
+        *const ACameraManager_AvailabilityCallbacks,
+    ) -> camera_status_t,
+>;
+pub type ACameraManager_AvailabilityCallbacks = ACameraManager_AvailabilityListener;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ACameraManager_AvailabilityListener {
+    pub *mut c_void context,
+    pub ACameraManager_AvailabilityCallback onCameraAvailable,
+    pub ACameraManager_AvailabilityCallback onCameraUnavailable,
+}
+pub type ACameraManager_AvailabilityCallback = option<
+    unsafe extern "C" fn(*mut c_void, *const c_char),
+>;
+pub type pfnACameraManager_registerAvailabilityCallback = option<
+    unsafe extern "C" fn(
+        *mut ACameraManager,
+        *const ACameraManager_AvailabilityCallbacks,
+    ) -> camera_status_t,
+>;
+pub type pfnACameraManager_create = option<
+    unsafe extern "C" fn() -> *mut ACameraManager,
+>;
+pub const AIMAGE_FORMAT_RGBX_8888: AIMAGE_FORMATS = 2;
+pub const AIMAGE_FORMAT_RGBA_8888: AIMAGE_FORMATS = 1;
+pub const AIMAGE_FORMAT_RGB_888: AIMAGE_FORMATS = 3;
+pub const AIMAGE_FORMAT_RGB_565: AIMAGE_FORMATS = 4;
+pub const AIMAGE_FORMAT_YUV_420_888: AIMAGE_FORMATS = 35;
+pub const ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_INPUT: acamera_metadata_enum_acamera_scaler_available_stream_configurations = 1;
+pub const ACAMERA_LENS_FACING_BACK: acamera_metadata_enum_acamera_lens_facing = 1;
+pub const ACAMERA_LENS_FACING_FRONT: acamera_metadata_enum_acamera_lens_facing = 0;
+pub const ACAMERA_LENS_FACING: acamera_metadata_tag = 524293;
+pub const ACAMERA_INFO_VERSION: acamera_metadata_tag = 1376257;
+pub const ACAMERA_SCALER_AVAILABLE_MIN_FRAME_DURATIONS: acamera_metadata_tag = 851979;
+pub const ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS: acamera_metadata_tag = 851978;
+pub const ACAMERA_SENSOR_ORIENTATION: acamera_metadata_tag = 917518;
+pub type pfnAImage_getHeight = option<
+    unsafe extern "C" fn(*const AImage, *mut i32) -> media_status_t,
+>;
+pub type pfnAImage_getWidth = option<
+    unsafe extern "C" fn(*const AImage, *mut i32) -> media_status_t,
+>;
+pub type acamera_metadata_tag = c_uint;
+pub type acamera_metadata_enum_acamera_lens_facing = c_uint;
+pub type acamera_metadata_enum_acamera_scaler_available_stream_configurations = c_uint;
+pub type AIMAGE_FORMATS = c_uint;
+static mut libcamera2ndk: *mut c_void = NULL;
+static mut pACameraManager_create: pfnACameraManager_create = none();
+static mut pACameraManager_registerAvailabilityCallback: pfnACameraManager_registerAvailabilityCallback = none();
+static mut pACameraManager_unregisterAvailabilityCallback: pfnACameraManager_unregisterAvailabilityCallback = none();
+static mut pACameraManager_getCameraIdList: pfnACameraManager_getCameraIdList = none();
+static mut pACameraManager_deleteCameraIdList: pfnACameraManager_deleteCameraIdList = none();
+static mut pACameraCaptureSession_close: pfnACameraCaptureSession_close = none();
+static mut pACaptureRequest_free: pfnACaptureRequest_free = none();
+static mut pACameraOutputTarget_free: pfnACameraOutputTarget_free = none();
+static mut pACameraDevice_close: pfnACameraDevice_close = none();
+static mut pACameraManager_delete: pfnACameraManager_delete = none();
+static mut pACaptureSessionOutputContainer_free: pfnACaptureSessionOutputContainer_free = none();
+static mut pACaptureSessionOutput_free: pfnACaptureSessionOutput_free = none();
+static mut pACameraManager_openCamera: pfnACameraManager_openCamera = none();
+static mut pACameraDevice_createCaptureRequest: pfnACameraDevice_createCaptureRequest = none();
+static mut pACameraDevice_createCaptureSession: pfnACameraDevice_createCaptureSession = none();
+static mut pACameraManager_getCameraCharacteristics: pfnACameraManager_getCameraCharacteristics = none();
+static mut pACameraMetadata_free: pfnACameraMetadata_free = none();
+static mut pACameraMetadata_getConstEntry: pfnACameraMetadata_getConstEntry = none();
+static mut pACameraCaptureSession_setRepeatingRequest: pfnACameraCaptureSession_setRepeatingRequest = none();
+static mut pACameraOutputTarget_create: pfnACameraOutputTarget_create = none();
+static mut pACaptureRequest_addTarget: pfnACaptureRequest_addTarget = none();
+static mut pACaptureSessionOutputContainer_add: pfnACaptureSessionOutputContainer_add = none();
+static mut pACaptureSessionOutputContainer_create: pfnACaptureSessionOutputContainer_create = none();
+static mut pACaptureSessionOutput_create: pfnACaptureSessionOutput_create = none();
+static mut libmediandk: *mut c_void = NULL;
+static mut pAImage_delete: pfnAImage_delete = none();
+static mut pAImage_getTimestamp: pfnAImage_getTimestamp = none();
+static mut pAImage_getNumberOfPlanes: pfnAImage_getNumberOfPlanes = none();
+static mut pAImage_getPlaneRowStride: pfnAImage_getPlaneRowStride = none();
+static mut pAImage_getPlaneData: pfnAImage_getPlaneData = none();
+static mut pAImageReader_acquireNextImage: pfnAImageReader_acquireNextImage = none();
+static mut pAImageReader_delete: pfnAImageReader_delete = none();
+static mut pAImageReader_setImageListener: pfnAImageReader_setImageListener = none();
+static mut pAImageReader_getWindow: pfnAImageReader_getWindow = none();
+static mut pAImageReader_new: pfnAImageReader_new = none();
+static mut pAImage_getWidth: pfnAImage_getWidth = none();
+static mut pAImage_getHeight: pfnAImage_getHeight = none();
+unsafe extern "C" fn SetErrorStr(
+    *const c_char what,
+    mut *const c_char errstr,
+    c_int rc,
+) -> bool {
+    let mut errbuf: [c_char; 128] = [0; 128];
+    if errstr.is_null() {
+        SDL_snprintf(
+            &raw mut errbuf as *mut c_char,
+            core::mem::size_of::<[c_char; 128]>() as usize,
+            c"Unknown error #%d".as_ptr(),
+            rc,
+        );
+        errstr = &raw mut errbuf as *mut c_char;
+    }
+    return SDL_SetError(c"%s: %s".as_ptr(), what, errstr);
+}
+unsafe extern "C" fn CameraStatusStr(camera_status_t rc) -> *const c_char {
+    match rc as c_int {
+        0 => return c"no error".as_ptr(),
+        -10000 => return c"unknown error".as_ptr(),
+        -10001 => {
+            return c"invalid parameter".as_ptr();
+        }
+        -10002 => {
+            return c"camera disconnected".as_ptr();
+        }
+        -10003 => {
+            return c"not enough memory".as_ptr();
+        }
+        -10004 => {
+            return c"metadata not found".as_ptr();
+        }
+        -10005 => {
+            return c"camera device error".as_ptr();
+        }
+        -10006 => {
+            return c"camera service error".as_ptr();
+        }
+        -10007 => return c"session closed".as_ptr(),
+        -10008 => {
+            return c"invalid operation".as_ptr();
+        }
+        -10009 => {
+            return c"configure failure".as_ptr();
+        }
+        -10010 => return c"camera in use".as_ptr(),
+        -10011 => {
+            return c"max cameras in use".as_ptr();
+        }
+        -10012 => return c"camera disabled".as_ptr(),
+        -10013 => {
+            return c"permission denied".as_ptr();
+        }
+        -10014 => {
+            return c"unsupported operation".as_ptr();
+        }
+        _ => {}
+    }
+    return core::ptr::null::<c_char>();
+}
+unsafe extern "C" fn SetCameraError(*const c_char what, camera_status_t rc) -> bool {
+    return SetErrorStr(what, CameraStatusStr(rc), rc as c_int);
+}
+unsafe extern "C" fn MediaStatusStr(media_status_t rc) -> *const c_char {
+    match rc as c_int {
+        0 => return c"no error".as_ptr(),
+        1100 => {
+            return c"insufficient resources".as_ptr();
+        }
+        1101 => return c"reclaimed".as_ptr(),
+        -10000 => return c"unknown error".as_ptr(),
+        -10001 => return c"malformed".as_ptr(),
+        -10002 => return c"unsupported".as_ptr(),
+        -10003 => return c"invalid object".as_ptr(),
+        -10004 => {
+            return c"invalid parameter".as_ptr();
+        }
+        -10005 => {
+            return c"invalid operation".as_ptr();
+        }
+        -10006 => return c"end of stream".as_ptr(),
+        -10007 => return c"i/o error".as_ptr(),
+        -10008 => {
+            return c"operation would block".as_ptr();
+        }
+        -20001 => {
+            return c"DRM not provisioned".as_ptr();
+        }
+        -20002 => {
+            return c"DRM resource busy".as_ptr();
+        }
+        -20003 => {
+            return c"DRM device revoked".as_ptr();
+        }
+        -20004 => return c"DRM short buffer".as_ptr(),
+        -20005 => {
+            return c"DRM session not opened".as_ptr();
+        }
+        -20006 => {
+            return c"DRM tampering detected".as_ptr();
+        }
+        -20007 => {
+            return c"DRM verify failed".as_ptr();
+        }
+        -20008 => return c"DRM need key".as_ptr(),
+        -20009 => {
+            return c"DRM license expired".as_ptr();
+        }
+        -30001 => {
+            return c"no buffer available".as_ptr();
+        }
+        -30002 => {
+            return c"maximum images acquired".as_ptr();
+        }
+        -30003 => {
+            return c"cannot lock image".as_ptr();
+        }
+        -30004 => {
+            return c"cannot unlock image".as_ptr();
+        }
+        -30005 => return c"image not locked".as_ptr(),
+        _ => {}
+    }
+    return core::ptr::null::<c_char>();
+}
+unsafe extern "C" fn SetMediaError(*const c_char what, media_status_t rc) -> bool {
+    return SetErrorStr(what, MediaStatusStr(rc), rc as c_int);
+}
+static mut cameraMgr: *mut ACameraManager = core::ptr::null::<ACameraManager>()
+    as *mut ACameraManager;
+unsafe extern "C" fn CreateCameraManager() -> bool {
+    cameraMgr = pACameraManager_create.unwrap_or_else(|| abort_process())();
+    if { cameraMgr }.is_null() {
+        return SDL_SetError(c"Error creating ACameraManager".as_ptr());
+    }
+    return true;
+}
+unsafe extern "C" fn DestroyCameraManager() {
+    if !{ cameraMgr }.is_null() {
+        pACameraManager_delete.unwrap_or_else(|| abort_process())(cameraMgr);
+        cameraMgr = core::ptr::null_mut::<ACameraManager>();
+    }
+}
+unsafe extern "C" fn format_android_to_sdl(
+    u32 fmt,
+    mut *mut SDL_PixelFormat format,
+    mut *mut SDL_Colorspace colorspace,
+) {
+    match fmt {
+        35 => {
+            *format = SDL_PIXELFORMAT_NV12;
+            *colorspace = SDL_COLORSPACE_BT709_LIMITED;
+            return;
+        }
+        4 => {
+            *format = SDL_PIXELFORMAT_RGB565;
+            *colorspace = SDL_COLORSPACE_SRGB;
+            return;
+        }
+        3 => {
+            *format = SDL_PIXELFORMAT_XRGB8888;
+            *colorspace = SDL_COLORSPACE_SRGB;
+            return;
+        }
+        1 => {
+            *format = SDL_PIXELFORMAT_RGBA8888;
+            *colorspace = SDL_COLORSPACE_SRGB;
+            return;
+        }
+        2 => {
+            *format = SDL_PIXELFORMAT_RGBX8888;
+            *colorspace = SDL_COLORSPACE_SRGB;
+            return;
+        }
+        22 => {
+            *format = SDL_PIXELFORMAT_RGBA64_FLOAT;
+            *colorspace = SDL_COLORSPACE_SRGB;
+            return;
+        }
+        _ => {}
+    }
+    *format = SDL_PIXELFORMAT_UNKNOWN;
+    *colorspace = SDL_COLORSPACE_UNKNOWN;
+}
+unsafe extern "C" fn format_sdl_to_android(SDL_PixelFormat fmt) -> u32 {
+    match fmt as c_uint {
+        842094158 => return AIMAGE_FORMAT_YUV_420_888 as c_int as u32,
+        353701890 => return AIMAGE_FORMAT_RGB_565 as c_int as u32,
+        370546692 => return AIMAGE_FORMAT_RGB_888 as c_int as u32,
+        373694468 => return AIMAGE_FORMAT_RGBA_8888 as c_int as u32,
+        371595268 => return AIMAGE_FORMAT_RGBX_8888 as c_int as u32,
+        _ => return 0u32,
+    };
+}
+unsafe extern "C" fn ANDROIDCAMERA_WaitDevice(*mut SDL_Camera device) -> bool {
+    return true;
+}
+unsafe extern "C" fn ANDROIDCAMERA_AcquireFrame(
+    *mut SDL_Camera device,
+    mut *mut SDL_Surface frame,
+    mut *mut int timestampNS,
+    mut *mut c_float rotation,
+) -> SDL_CameraFrameResult {
+    let mut result: SDL_CameraFrameResult = SDL_CAMERA_FRAME_READY;
+    let mut res: media_status_t = AMEDIA_OK;
+    let mut image: *mut AImage = core::ptr::null_mut::<AImage>();
+    res = pAImageReader_acquireNextImage
+        .unwrap_or_else(|| abort_process())(
+        (*(*device).hidden).reader,
+        &raw mut image,
+    );
+    if res as c_int != AMEDIA_OK as c_int {
+        SetMediaError(c"Error AImageReader_acquireNextImage".as_ptr(), res);
+        return SDL_CAMERA_FRAME_ERROR;
+    }
+    let mut atimestamp: i64 = 0i64;
+    if pAImage_getTimestamp
+        .unwrap_or_else(|| abort_process())(image, &raw mut atimestamp) as c_int
+        == AMEDIA_OK as c_int
+    {
+        *timestampNS = atimestamp as int;
+    } else {
+        *timestampNS = 0u64;
+    }
+    let mut num_planes: i32 = 0i32;
+    pAImage_getNumberOfPlanes
+        .unwrap_or_else(|| abort_process())(image, &raw mut num_planes);
+    if num_planes == 3i32
+        && (*device).spec.format as c_uint == SDL_PIXELFORMAT_NV12 as c_int as c_uint
+    {
+        num_planes -= 1;
+    }
+    let mut buflen: usize = 0usize;
+    pAImage_getPlaneRowStride
+        .unwrap_or_else(|| abort_process())(image, 0i32, &raw mut (*frame).pitch);
+    let mut i: c_int = 0i32;
+    while (i as i32) < num_planes && i < 3i32 {
+        let mut expected: i32 = 0;
+        if i == 0i32 {
+            expected = ((*frame).pitch * (*frame).h) as i32;
+        } else {
+            expected = ((*frame).pitch * ((*frame).h + 1i32) / 2i32) as i32;
+        }
+        buflen = buflen.wrapping_add(expected as usize);
+        i += 1;
+    }
+    (*frame).pixels = SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
+    if (*frame).pixels.is_null() {
+        result = SDL_CAMERA_FRAME_ERROR;
+    } else {
+        let mut dst: *mut u8 = (*frame).pixels as *mut u8;
+        let mut i_0: c_int = 0i32;
+        while (i_0 as i32) < num_planes && i_0 < 3i32 {
+            let mut data: *mut u8 = core::ptr::null_mut::<u8>();
+            let mut datalen: i32 = 0i32;
+            let mut expected_0: i32 = 0;
+            if i_0 == 0i32 {
+                expected_0 = ((*frame).pitch * (*frame).h) as i32;
+            } else {
+                expected_0 = ((*frame).pitch * ((*frame).h + 1i32) / 2i32) as i32;
+            }
+            pAImage_getPlaneData
+                .unwrap_or_else(|| abort_process())(
+                image,
+                i_0,
+                &raw mut data,
+                &raw mut datalen,
+            );
+            let mut row_stride: i32 = 0i32;
+            pAImage_getPlaneRowStride
+                .unwrap_or_else(|| abort_process())(image, i_0, &raw mut row_stride);
+            memcpy(
+                dst as *mut c_void,
+                data as *const c_void,
+                (if expected_0 < datalen { expected_0 } else { datalen }) as usize,
+            );
+            dst = dst.offset(expected_0 as isize);
+            i_0 += 1;
+        }
+    }
+    pAImage_delete.unwrap_or_else(|| abort_process())(image);
+    let mut dev_rotation: c_int = 0i32;
+    match Android_JNI_GetDisplayCurrentOrientation() as c_uint {
+        3 => {
+            dev_rotation = 0i32;
+        }
+        1 => {
+            dev_rotation = 90i32;
+        }
+        4 => {
+            dev_rotation = 180i32;
+        }
+        2 => {
+            dev_rotation = 270i32;
+        }
+        _ => {
+            dev_rotation = 0i32;
+        }
+    }
+    if (*device).position as c_uint == SDL_CAMERA_POSITION_BACK_FACING as c_int as c_uint
+    {
+        dev_rotation = -dev_rotation;
+    }
+    *rotation = (dev_rotation + (*(*device).hidden).rotation) as c_float;
+    return result;
+}
+unsafe extern "C" fn ANDROIDCAMERA_ReleaseFrame(
+    *mut SDL_Camera device,
+    *mut SDL_Surface frame,
+) {
+    SDL_aligned_free((*frame).pixels);
+}
+unsafe extern "C" fn onImageAvailable(*mut c_void context, *mut AImageReader reader) {
+    let device: *mut SDL_Camera = context as *mut SDL_Camera;
+    SDL_CameraThreadIterate(device);
+}
+unsafe extern "C" fn onDisconnected(*mut c_void context, *mut ACameraDevice device) {
+    SDL_CameraDisconnected(context as *mut SDL_Camera);
+}
+unsafe extern "C" fn onError(
+    *mut c_void context,
+    *mut ACameraDevice device,
+    c_int error,
+) {
+    SDL_CameraDisconnected(context as *mut SDL_Camera);
+}
+unsafe extern "C" fn onClosed(
+    *mut c_void context,
+    *mut ACameraCaptureSession session,
+) {}
+unsafe extern "C" fn onReady(*mut c_void context, *mut ACameraCaptureSession session) {}
+unsafe extern "C" fn onActive(
+    *mut c_void context,
+    *mut ACameraCaptureSession session,
+) {}
+unsafe extern "C" fn ANDROIDCAMERA_CloseDevice(mut *mut SDL_Camera device) {
+    if !device.is_null() && !(*device).hidden.is_null() {
+        let mut hidden: *mut SDL_PrivateCameraData = (*device).hidden
+            as *mut SDL_PrivateCameraData;
+        (*device).hidden = core::ptr::null_mut::<SDL_PrivateCameraData>();
+        if !(*hidden).reader.is_null() {
+            pAImageReader_setImageListener
+                .unwrap_or_else(|| abort_process())(
+                (*hidden).reader,
+                core::ptr::null_mut::<AImageReader_ImageListener>(),
+            );
+        }
+        if !(*hidden).session.is_null() {
+            pACameraCaptureSession_close
+                .unwrap_or_else(|| abort_process())((*hidden).session);
+        }
+        if !(*hidden).request.is_null() {
+            pACaptureRequest_free
+                .unwrap_or_else(|| abort_process())((*hidden).request);
+        }
+        if !(*hidden).outputTarget.is_null() {
+            pACameraOutputTarget_free
+                .unwrap_or_else(|| abort_process())((*hidden).outputTarget);
+        }
+        if !(*hidden).sessionOutputContainer.is_null() {
+            pACaptureSessionOutputContainer_free
+                .unwrap_or_else(|| abort_process())(
+                (*hidden).sessionOutputContainer,
+            );
+        }
+        if !(*hidden).sessionOutput.is_null() {
+            pACaptureSessionOutput_free
+                .unwrap_or_else(|| abort_process())((*hidden).sessionOutput);
+        }
+        if !(*hidden).reader.is_null() {
+            pAImageReader_delete
+                .unwrap_or_else(|| abort_process())((*hidden).reader);
+        }
+        if !(*hidden).device.is_null() {
+            pACameraDevice_close
+                .unwrap_or_else(|| abort_process())((*hidden).device);
+        }
+        SDL_free(hidden as *mut c_void);
+    }
+}
+unsafe extern "C" fn PrepareCamera(mut *mut SDL_Camera device) -> bool {
+    let mut res: camera_status_t = ACAMERA_OK;
+    let mut res2: media_status_t = AMEDIA_OK;
+    let mut dev_callbacks: ACameraDevice_StateCallbacks = ACameraDevice_StateCallbacks {
+        context: core::ptr::null_mut::<c_void>(),
+        onDisconnected: none(),
+        onError: none(),
+    };
+    memset(
+        &raw mut dev_callbacks as *mut c_void,
+        0i32,
+        core::mem::size_of::<ACameraDevice_StateCallbacks>() as usize,
+    );
+    dev_callbacks.context = device as *mut c_void;
+    dev_callbacks.onDisconnected = some(
+        onDisconnected as unsafe extern "C" fn(*mut c_void, *mut ACameraDevice),
+    ) as ACameraDevice_StateCallback;
+    dev_callbacks.onError = some(
+        onError as unsafe extern "C" fn(*mut c_void, *mut ACameraDevice, c_int),
+    ) as ACameraDevice_ErrorStateCallback;
+    let mut capture_callbacks: ACameraCaptureSession_stateCallbacks = ACameraCaptureSession_stateCallbacks {
+        context: core::ptr::null_mut::<c_void>(),
+        onClosed: none(),
+        onReady: none(),
+        onActive: none(),
+    };
+    memset(
+        &raw mut capture_callbacks as *mut c_void,
+        0i32,
+        core::mem::size_of::<ACameraCaptureSession_stateCallbacks>() as usize,
+    );
+    capture_callbacks.context = device as *mut c_void;
+    capture_callbacks.onClosed = some(
+        onClosed as unsafe extern "C" fn(*mut c_void, *mut ACameraCaptureSession),
+    ) as ACameraCaptureSession_stateCallback;
+    capture_callbacks.onReady = some(
+        onReady as unsafe extern "C" fn(*mut c_void, *mut ACameraCaptureSession),
+    ) as ACameraCaptureSession_stateCallback;
+    capture_callbacks.onActive = some(
+        onActive as unsafe extern "C" fn(*mut c_void, *mut ACameraCaptureSession),
+    ) as ACameraCaptureSession_stateCallback;
+    let mut imglistener: AImageReader_ImageListener = AImageReader_ImageListener {
+        context: core::ptr::null_mut::<c_void>(),
+        onImageAvailable: none(),
+    };
+    memset(
+        &raw mut imglistener as *mut c_void,
+        0i32,
+        core::mem::size_of::<AImageReader_ImageListener>() as usize,
+    );
+    imglistener.context = device as *mut c_void;
+    imglistener.onImageAvailable = some(
+        onImageAvailable as unsafe extern "C" fn(*mut c_void, *mut AImageReader),
+    ) as AImageReader_ImageCallback;
+    let devid: *const c_char = (*device).handle as *const c_char;
+    (*(*device).hidden).rotation = 0i32;
+    let mut metadata: *mut ACameraMetadata = core::ptr::null_mut::<ACameraMetadata>();
+    let mut orientationentry: ACameraMetadata_const_entry = ACameraMetadata_const_entry {
+        tag: 0,
+        r#type: 0,
+        count: 0,
+        data: ACameraMetadata_const_entry_Data {
+            u8_0: core::ptr::null::<u8>(),
+        },
+    };
+    if pACameraManager_getCameraCharacteristics
+        .unwrap_or_else(|| abort_process())(cameraMgr, devid, &raw mut metadata)
+        as c_int == ACAMERA_OK as c_int
+    {
+        if pACameraMetadata_getConstEntry
+            .unwrap_or_else(|| abort_process())(
+            metadata,
+            ACAMERA_SENSOR_ORIENTATION as c_int as u32,
+            &raw mut orientationentry,
+        ) as c_int == ACAMERA_OK as c_int
+        {
+            (*(*device).hidden).rotation = (*orientationentry.data.i32_0 % 360i32)
+                as c_int;
+        }
+        pACameraMetadata_free.unwrap_or_else(|| abort_process())(metadata);
+    }
+    let spec: *const SDL_CameraSpec = &raw mut (*(*device).hidden).requested_spec;
+    res = pACameraManager_openCamera
+        .unwrap_or_else(|| abort_process())(
+        cameraMgr,
+        devid,
+        &raw mut dev_callbacks,
+        &raw mut (*(*device).hidden).device,
+    );
+    if res as c_int != ACAMERA_OK as c_int {
+        return SetCameraError(c"Failed to open camera".as_ptr(), res)
+    } else {
+        res2 = pAImageReader_new
+            .unwrap_or_else(|| abort_process())(
+            (*spec).width as i32,
+            (*spec).height as i32,
+            format_sdl_to_android((*spec).format) as i32,
+            10i32,
+            &raw mut (*(*device).hidden).reader,
+        );
+        if res2 as c_int != AMEDIA_OK as c_int {
+            return SetMediaError(c"Error AImageReader_new".as_ptr(), res2)
+        } else {
+            res2 = pAImageReader_getWindow
+                .unwrap_or_else(|| abort_process())(
+                (*(*device).hidden).reader,
+                &raw mut (*(*device).hidden).window,
+            );
+            if res2 as c_int != AMEDIA_OK as c_int {
+                return SetMediaError(c"Error AImageReader_getWindow".as_ptr(), res2)
+            } else {
+                res = pACaptureSessionOutput_create
+                    .unwrap_or_else(|| abort_process())(
+                    (*(*device).hidden).window as *mut ACameraWindowType,
+                    &raw mut (*(*device).hidden).sessionOutput,
+                );
+                if res as c_int != ACAMERA_OK as c_int {
+                    return SetCameraError(
+                        c"Error ACaptureSessionOutput_create".as_ptr(),
+                        res,
+                    )
+                } else {
+                    res = pACaptureSessionOutputContainer_create
+                        .unwrap_or_else(|| abort_process())(
+                        &raw mut (*(*device).hidden).sessionOutputContainer,
+                    );
+                    if res as c_int != ACAMERA_OK as c_int {
+                        return SetCameraError(
+                            c"Error ACaptureSessionOutputContainer_create".as_ptr(),
+                            res,
+                        )
+                    } else {
+                        res = pACaptureSessionOutputContainer_add
+                            .unwrap_or_else(|| abort_process())(
+                            (*(*device).hidden).sessionOutputContainer,
+                            (*(*device).hidden).sessionOutput,
+                        );
+                        if res as c_int != ACAMERA_OK as c_int {
+                            return SetCameraError(
+                                c"Error ACaptureSessionOutputContainer_add".as_ptr(),
+                                res,
+                            )
+                        } else {
+                            res = pACameraOutputTarget_create
+                                .unwrap_or_else(|| abort_process())(
+                                (*(*device).hidden).window as *mut ACameraWindowType,
+                                &raw mut (*(*device).hidden).outputTarget,
+                            );
+                            if res as c_int != ACAMERA_OK as c_int {
+                                return SetCameraError(
+                                    c"Error ACameraOutputTarget_create".as_ptr(),
+                                    res,
+                                )
+                            } else {
+                                res = pACameraDevice_createCaptureRequest
+                                    .unwrap_or_else(|| abort_process())(
+                                    (*(*device).hidden).device,
+                                    TEMPLATE_RECORD,
+                                    &raw mut (*(*device).hidden).request,
+                                );
+                                if res as c_int != ACAMERA_OK as c_int {
+                                    return SetCameraError(
+                                        c"Error ACameraDevice_createCaptureRequest".as_ptr(),
+                                        res,
+                                    )
+                                } else {
+                                    res = pACaptureRequest_addTarget
+                                        .unwrap_or_else(|| abort_process())(
+                                        (*(*device).hidden).request,
+                                        (*(*device).hidden).outputTarget,
+                                    );
+                                    if res as c_int != ACAMERA_OK as c_int {
+                                        return SetCameraError(
+                                            c"Error ACaptureRequest_addTarget".as_ptr(),
+                                            res,
+                                        )
+                                    } else {
+                                        res = pACameraDevice_createCaptureSession
+                                            .unwrap_or_else(|| abort_process())(
+                                            (*(*device).hidden).device,
+                                            (*(*device).hidden).sessionOutputContainer,
+                                            &raw mut capture_callbacks,
+                                            &raw mut (*(*device).hidden).session,
+                                        );
+                                        if res as c_int != ACAMERA_OK as c_int {
+                                            return SetCameraError(
+                                                c"Error ACameraDevice_createCaptureSession".as_ptr(),
+                                                res,
+                                            )
+                                        } else {
+                                            res = pACameraCaptureSession_setRepeatingRequest
+                                                .unwrap_or_else(|| abort_process())(
+                                                (*(*device).hidden).session,
+                                                core::ptr::null_mut::<
+                                                    ACameraCaptureSession_captureCallbacks,
+                                                >(),
+                                                1i32,
+                                                &raw mut (*(*device).hidden).request,
+                                                core::ptr::null_mut::<c_int>(),
+                                            );
+                                            if res as c_int != ACAMERA_OK as c_int {
+                                                return SetCameraError(
+                                                    c"Error ACameraCaptureSession_setRepeatingRequest".as_ptr(),
+                                                    res,
+                                                )
+                                            } else {
+                                                res2 = pAImageReader_setImageListener
+                                                    .unwrap_or_else(|| abort_process())(
+                                                    (*(*device).hidden).reader,
+                                                    &raw mut imglistener,
+                                                );
+                                                if res2 as c_int != AMEDIA_OK as c_int {
+                                                    return SetMediaError(
+                                                        c"Error AImageReader_setImageListener".as_ptr(),
+                                                        res2,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn CameraPermissionCallback(
+    *mut c_void userdata,
+    *const c_char permission,
+    bool granted,
+) {
+    let device: *mut SDL_Camera = userdata as *mut SDL_Camera;
+    if !(*device).hidden.is_null() {
+        if !granted {
+            SDL_CameraPermissionOutcome(device, false);
+        } else if !PrepareCamera(device) {
+            SDL_CameraDisconnected(device);
+        } else {
+            SDL_CameraPermissionOutcome(device, true);
+        }
+    }
+    UnrefPhysicalCamera(device);
+}
+unsafe extern "C" fn ANDROIDCAMERA_OpenDevice(
+    mut *mut SDL_Camera device,
+    *const SDL_CameraSpec spec,
+) -> bool {
+    (*device).hidden = SDL_calloc(
+        1usize,
+        core::mem::size_of::<SDL_PrivateCameraData>() as usize,
+    ) as *mut SDL_PrivateCameraData;
+    if (*device).hidden.is_null() {
+        return false;
+    }
+    RefPhysicalCamera(device);
+    memcpy(
+        &raw mut (*(*device).hidden).requested_spec as *mut c_void,
+        spec as *const c_void,
+        core::mem::size_of::<SDL_CameraSpec>() as usize,
+    );
+    if !SDL_RequestAndroidPermission(
+        c"android.permission.CAMERA".as_ptr(),
+        some(
+            CameraPermissionCallback
+                as unsafe extern "C" fn(*mut c_void, *const c_char, bool),
+        ),
+        device as *mut c_void,
+    ) {
+        UnrefPhysicalCamera(device);
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn ANDROIDCAMERA_FreeDeviceHandle(*mut SDL_Camera device) {
+    if !device.is_null() {
+        SDL_free((*device).handle);
+    }
+}
+unsafe extern "C" fn GatherCameraSpecs(
+    *const c_char devid,
+    *mut CameraFormatAddData add_data,
+    mut *mut *mut c_char fullname,
+    mut *mut SDL_CameraPosition position,
+) {
+    memset(
+        add_data as *mut c_void,
+        0i32,
+        core::mem::size_of::<CameraFormatAddData>() as usize,
+    );
+    let mut metadata: *mut ACameraMetadata = core::ptr::null_mut::<ACameraMetadata>();
+    let mut cfgentry: ACameraMetadata_const_entry = ACameraMetadata_const_entry {
+        tag: 0,
+        r#type: 0,
+        count: 0,
+        data: ACameraMetadata_const_entry_Data {
+            u8_0: core::ptr::null::<u8>(),
+        },
+    };
+    let mut durentry: ACameraMetadata_const_entry = ACameraMetadata_const_entry {
+        tag: 0,
+        r#type: 0,
+        count: 0,
+        data: ACameraMetadata_const_entry_Data {
+            u8_0: core::ptr::null::<u8>(),
+        },
+    };
+    let mut infoentry: ACameraMetadata_const_entry = ACameraMetadata_const_entry {
+        tag: 0,
+        r#type: 0,
+        count: 0,
+        data: ACameraMetadata_const_entry_Data {
+            u8_0: core::ptr::null::<u8>(),
+        },
+    };
+    if pACameraManager_getCameraCharacteristics
+        .unwrap_or_else(|| abort_process())(cameraMgr, devid, &raw mut metadata)
+        as c_int != ACAMERA_OK as c_int
+    {
+        return
+    } else if pACameraMetadata_getConstEntry
+        .unwrap_or_else(|| abort_process())(
+        metadata,
+        ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS as c_int as u32,
+        &raw mut cfgentry,
+    ) as c_int != ACAMERA_OK as c_int
+    {
+        pACameraMetadata_free.unwrap_or_else(|| abort_process())(metadata);
+        return;
+    } else if pACameraMetadata_getConstEntry
+        .unwrap_or_else(|| abort_process())(
+        metadata,
+        ACAMERA_SCALER_AVAILABLE_MIN_FRAME_DURATIONS as c_int as u32,
+        &raw mut durentry,
+    ) as c_int != ACAMERA_OK as c_int
+    {
+        pACameraMetadata_free.unwrap_or_else(|| abort_process())(metadata);
+        return;
+    }
+    *fullname = core::ptr::null_mut::<c_char>();
+    if pACameraMetadata_getConstEntry
+        .unwrap_or_else(|| abort_process())(
+        metadata,
+        ACAMERA_INFO_VERSION as c_int as u32,
+        &raw mut infoentry,
+    ) as c_int == ACAMERA_OK as c_int
+    {
+        *fullname = SDL_malloc(infoentry.count.wrapping_add(1u32) as usize)
+            as *mut c_char;
+        if !(*fullname).is_null() {
+            SDL_strlcpy(
+                *fullname,
+                infoentry.data.u8_0 as *const c_char,
+                infoentry.count.wrapping_add(1u32) as usize,
+            );
+        }
+    }
+    let mut posentry: ACameraMetadata_const_entry = ACameraMetadata_const_entry {
+        tag: 0,
+        r#type: 0,
+        count: 0,
+        data: ACameraMetadata_const_entry_Data {
+            u8_0: core::ptr::null::<u8>(),
+        },
+    };
+    if pACameraMetadata_getConstEntry
+        .unwrap_or_else(|| abort_process())(
+        metadata,
+        ACAMERA_LENS_FACING as c_int as u32,
+        &raw mut posentry,
+    ) as c_int == ACAMERA_OK as c_int
+    {
+        if *posentry.data.u8_0 as c_int == ACAMERA_LENS_FACING_FRONT as c_int {
+            *position = SDL_CAMERA_POSITION_FRONT_FACING;
+            if (*fullname).is_null() {
+                *fullname = SDL_strdup(c"Front-facing camera".as_ptr());
+            }
+        } else if *posentry.data.u8_0 as c_int == ACAMERA_LENS_FACING_BACK as c_int {
+            *position = SDL_CAMERA_POSITION_BACK_FACING;
+            if (*fullname).is_null() {
+                *fullname = SDL_strdup(c"Back-facing camera".as_ptr());
+            }
+        }
+    }
+    if (*fullname).is_null() {
+        *fullname = SDL_strdup(c"Generic camera".as_ptr());
+    }
+    let mut i32ptr: *const i32 = cfgentry.data.i32_0;
+    let mut i: c_int = 0i32;
+    while (i as u32) < cfgentry.count {
+        let fmt: i32 = *i32ptr.offset(0i32 as isize);
+        let w: c_int = *i32ptr.offset(1i32 as isize) as c_int;
+        let h: c_int = *i32ptr.offset(2i32 as isize) as c_int;
+        let r#type: i32 = *i32ptr.offset(3i32 as isize);
+        let mut sdlfmt: SDL_PixelFormat = SDL_PIXELFORMAT_UNKNOWN;
+        let mut colorspace: SDL_Colorspace = SDL_COLORSPACE_UNKNOWN;
+        if !(r#type
+            == ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_INPUT as c_int as i32)
+        {
+            if !(w <= 0i32 || h <= 0i32) {
+                format_android_to_sdl(fmt as u32, &raw mut sdlfmt, &raw mut colorspace);
+                if !(sdlfmt as c_uint == SDL_PIXELFORMAT_UNKNOWN as c_int as c_uint) {
+                    SDL_AddCameraFormat(add_data, sdlfmt, colorspace, w, h, 30i32, 1i32);
+                }
+            }
+        }
+        i += 1;
+        i32ptr = i32ptr.offset(4i32 as isize);
+    }
+    pACameraMetadata_free.unwrap_or_else(|| abort_process())(metadata);
+}
+unsafe extern "C" fn FindAndroidCameraByID(
+    *mut SDL_Camera device,
+    *mut c_void userdata,
+) -> bool {
+    let devid: *const c_char = userdata as *const c_char;
+    return SDL_strcmp(devid, (*device).handle as *const c_char) == 0i32;
+}
+unsafe extern "C" fn MaybeAddDevice(*const c_char devid) {
+    if !SDL_FindPhysicalCameraByCallback(
+            some(
+                FindAndroidCameraByID
+                    as unsafe extern "C" fn(*mut SDL_Camera, *mut c_void) -> bool,
+            ),
+            devid as *mut c_void,
+        )
+        .is_null()
+    {
+        return;
+    }
+    let mut position: SDL_CameraPosition = SDL_CAMERA_POSITION_UNKNOWN;
+    let mut fullname: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut add_data: CameraFormatAddData = CameraFormatAddData {
+        specs: core::ptr::null_mut::<SDL_CameraSpec>(),
+        num_specs: 0,
+        allocated_specs: 0,
+    };
+    GatherCameraSpecs(devid, &raw mut add_data, &raw mut fullname, &raw mut position);
+    if add_data.num_specs > 0i32 {
+        let namecpy: *mut c_char = SDL_strdup(devid);
+        if !namecpy.is_null() {
+            let device: *mut SDL_Camera = SDL_AddCamera(
+                fullname,
+                position,
+                add_data.num_specs,
+                add_data.specs,
+                namecpy as *mut c_void,
+            );
+            if device.is_null() {
+                SDL_free(namecpy as *mut c_void);
+            }
+        }
+    }
+    SDL_free(fullname as *mut c_void);
+    SDL_free(add_data.specs as *mut c_void);
+}
+unsafe extern "C" fn onCameraAvailable(*mut c_void context, *const c_char cameraId) {
+    MaybeAddDevice(cameraId);
+}
+unsafe extern "C" fn onCameraUnavailable(*mut c_void context, *const c_char cameraId) {
+    let device: *mut SDL_Camera = SDL_FindPhysicalCameraByCallback(
+        some(
+            FindAndroidCameraByID
+                as unsafe extern "C" fn(*mut SDL_Camera, *mut c_void) -> bool,
+        ),
+        cameraId as *mut c_void,
+    );
+    if !device.is_null() && (*device).hidden.is_null() {
+        SDL_CameraDisconnected(device);
+    }
+}
+static mut camera_availability_listener: ACameraManager_AvailabilityCallbacks = unsafe {
+    ACameraManager_AvailabilityListener {
+        context: NULL,
+        onCameraAvailable: some(
+            onCameraAvailable as unsafe extern "C" fn(*mut c_void, *const c_char),
+        ),
+        onCameraUnavailable: some(
+            onCameraUnavailable as unsafe extern "C" fn(*mut c_void, *const c_char),
+        ),
+    }
+};
+unsafe extern "C" fn ANDROIDCAMERA_DetectDevices() {
+    let mut list: *mut ACameraIdList = core::ptr::null_mut::<ACameraIdList>();
+    let res: camera_status_t = pACameraManager_getCameraIdList
+        .unwrap_or_else(|| abort_process())(cameraMgr, &raw mut list);
+    if res as c_int == ACAMERA_OK as c_int && !list.is_null() {
+        let total: c_int = (*list).numCameras;
+        let mut i: c_int = 0i32;
+        while i < total {
+            MaybeAddDevice(*(*list).cameraIds.offset(i as isize));
+            i += 1;
+        }
+        pACameraManager_deleteCameraIdList.unwrap_or_else(|| abort_process())(list);
+    }
+    pACameraManager_registerAvailabilityCallback
+        .unwrap_or_else(|| abort_process())(
+        cameraMgr,
+        &raw const camera_availability_listener,
+    );
+}
+unsafe extern "C" fn ANDROIDCAMERA_Deinitialize() {
+    pACameraManager_unregisterAvailabilityCallback
+        .unwrap_or_else(|| abort_process())(
+        cameraMgr,
+        &raw const camera_availability_listener,
+    );
+    DestroyCameraManager();
+    dlclose(libcamera2ndk as *mut c_void);
+    libcamera2ndk = NULL;
+    pACameraManager_create = none();
+    pACameraManager_registerAvailabilityCallback = none();
+    pACameraManager_unregisterAvailabilityCallback = none();
+    pACameraManager_getCameraIdList = none();
+    pACameraManager_deleteCameraIdList = none();
+    pACameraCaptureSession_close = none();
+    pACaptureRequest_free = none();
+    pACameraOutputTarget_free = none();
+    pACameraDevice_close = none();
+    pACameraManager_delete = none();
+    pACaptureSessionOutputContainer_free = none();
+    pACaptureSessionOutput_free = none();
+    pACameraManager_openCamera = none();
+    pACameraDevice_createCaptureRequest = none();
+    pACameraDevice_createCaptureSession = none();
+    pACameraManager_getCameraCharacteristics = none();
+    pACameraMetadata_free = none();
+    pACameraMetadata_getConstEntry = none();
+    pACameraCaptureSession_setRepeatingRequest = none();
+    pACameraOutputTarget_create = none();
+    pACaptureRequest_addTarget = none();
+    pACaptureSessionOutputContainer_add = none();
+    pACaptureSessionOutputContainer_create = none();
+    pACaptureSessionOutput_create = none();
+    dlclose(libmediandk as *mut c_void);
+    libmediandk = NULL;
+    pAImage_delete = none();
+    pAImage_getTimestamp = none();
+    pAImage_getNumberOfPlanes = none();
+    pAImage_getPlaneRowStride = none();
+    pAImage_getPlaneData = none();
+    pAImageReader_acquireNextImage = none();
+    pAImageReader_delete = none();
+    pAImageReader_setImageListener = none();
+    pAImageReader_getWindow = none();
+    pAImageReader_new = none();
+}
+unsafe extern "C" fn ANDROIDCAMERA_Init(mut *mut SDL_CameraDriverImpl r#impl) -> bool {
+    let libcamera2: *mut c_void = dlopen(
+        c"libcamera2ndk.so".as_ptr(),
+        RTLD_NOW | RTLD_LOCAL,
+    ) as *mut c_void;
+    if libcamera2.is_null() {
+        SDL_Log(c"CAMERA: libcamera2ndk.so can't be loaded: %s".as_ptr(), dlerror());
+        return false;
+    }
+    let libmedia: *mut c_void = dlopen(c"libmediandk.so".as_ptr(), RTLD_NOW | RTLD_LOCAL)
+        as *mut c_void;
+    if libmedia.is_null() {
+        SDL_Log(c"CAMERA: libmediandk.so can't be loaded: %s".as_ptr(), dlerror());
+        dlclose(libcamera2 as *mut c_void);
+        return false;
+    }
+    let mut okay: bool = true;
+    if okay {
+        pACameraManager_create = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraManager_create,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraManager_create".as_ptr()));
+        if is_none({ pACameraManager_create }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraManager_create".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraManager_registerAvailabilityCallback = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraManager_registerAvailabilityCallback,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACameraManager_registerAvailabilityCallback".as_ptr(),
+            ),
+        );
+        if is_none({ pACameraManager_registerAvailabilityCallback }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraManager_registerAvailabilityCallback".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraManager_unregisterAvailabilityCallback = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraManager_unregisterAvailabilityCallback,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACameraManager_unregisterAvailabilityCallback".as_ptr(),
+            ),
+        );
+        if is_none({ pACameraManager_unregisterAvailabilityCallback }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraManager_unregisterAvailabilityCallback".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraManager_getCameraIdList = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraManager_getCameraIdList,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraManager_getCameraIdList".as_ptr()));
+        if is_none({ pACameraManager_getCameraIdList }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraManager_getCameraIdList".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraManager_deleteCameraIdList = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraManager_deleteCameraIdList,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACameraManager_deleteCameraIdList".as_ptr(),
+            ),
+        );
+        if is_none({ pACameraManager_deleteCameraIdList }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraManager_deleteCameraIdList".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraCaptureSession_close = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraCaptureSession_close,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraCaptureSession_close".as_ptr()));
+        if is_none({ pACameraCaptureSession_close }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraCaptureSession_close".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACaptureRequest_free = core::mem::transmute::<
+            *mut c_void,
+            pfnACaptureRequest_free,
+        >(dlsym(libcamera2 as *mut c_void, c"ACaptureRequest_free".as_ptr()));
+        if is_none({ pACaptureRequest_free }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACaptureRequest_free".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraOutputTarget_free = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraOutputTarget_free,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraOutputTarget_free".as_ptr()));
+        if is_none({ pACameraOutputTarget_free }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraOutputTarget_free".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraDevice_close = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraDevice_close,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraDevice_close".as_ptr()));
+        if is_none({ pACameraDevice_close }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraDevice_close".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraManager_delete = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraManager_delete,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraManager_delete".as_ptr()));
+        if is_none({ pACameraManager_delete }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraManager_delete".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACaptureSessionOutputContainer_free = core::mem::transmute::<
+            *mut c_void,
+            pfnACaptureSessionOutputContainer_free,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACaptureSessionOutputContainer_free".as_ptr(),
+            ),
+        );
+        if is_none({ pACaptureSessionOutputContainer_free }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACaptureSessionOutputContainer_free".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACaptureSessionOutput_free = core::mem::transmute::<
+            *mut c_void,
+            pfnACaptureSessionOutput_free,
+        >(dlsym(libcamera2 as *mut c_void, c"ACaptureSessionOutput_free".as_ptr()));
+        if is_none({ pACaptureSessionOutput_free }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACaptureSessionOutput_free".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraManager_openCamera = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraManager_openCamera,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraManager_openCamera".as_ptr()));
+        if is_none({ pACameraManager_openCamera }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraManager_openCamera".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraDevice_createCaptureRequest = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraDevice_createCaptureRequest,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACameraDevice_createCaptureRequest".as_ptr(),
+            ),
+        );
+        if is_none({ pACameraDevice_createCaptureRequest }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraDevice_createCaptureRequest".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraDevice_createCaptureSession = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraDevice_createCaptureSession,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACameraDevice_createCaptureSession".as_ptr(),
+            ),
+        );
+        if is_none({ pACameraDevice_createCaptureSession }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraDevice_createCaptureSession".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraManager_getCameraCharacteristics = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraManager_getCameraCharacteristics,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACameraManager_getCameraCharacteristics".as_ptr(),
+            ),
+        );
+        if is_none({ pACameraManager_getCameraCharacteristics }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraManager_getCameraCharacteristics".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraMetadata_free = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraMetadata_free,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraMetadata_free".as_ptr()));
+        if is_none({ pACameraMetadata_free }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraMetadata_free".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraMetadata_getConstEntry = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraMetadata_getConstEntry,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraMetadata_getConstEntry".as_ptr()));
+        if is_none({ pACameraMetadata_getConstEntry }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraMetadata_getConstEntry".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraCaptureSession_setRepeatingRequest = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraCaptureSession_setRepeatingRequest,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACameraCaptureSession_setRepeatingRequest".as_ptr(),
+            ),
+        );
+        if is_none({ pACameraCaptureSession_setRepeatingRequest }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraCaptureSession_setRepeatingRequest".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACameraOutputTarget_create = core::mem::transmute::<
+            *mut c_void,
+            pfnACameraOutputTarget_create,
+        >(dlsym(libcamera2 as *mut c_void, c"ACameraOutputTarget_create".as_ptr()));
+        if is_none({ pACameraOutputTarget_create }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACameraOutputTarget_create".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACaptureRequest_addTarget = core::mem::transmute::<
+            *mut c_void,
+            pfnACaptureRequest_addTarget,
+        >(dlsym(libcamera2 as *mut c_void, c"ACaptureRequest_addTarget".as_ptr()));
+        if is_none({ pACaptureRequest_addTarget }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACaptureRequest_addTarget".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACaptureSessionOutputContainer_add = core::mem::transmute::<
+            *mut c_void,
+            pfnACaptureSessionOutputContainer_add,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACaptureSessionOutputContainer_add".as_ptr(),
+            ),
+        );
+        if is_none({ pACaptureSessionOutputContainer_add }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACaptureSessionOutputContainer_add".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACaptureSessionOutputContainer_create = core::mem::transmute::<
+            *mut c_void,
+            pfnACaptureSessionOutputContainer_create,
+        >(
+            dlsym(
+                libcamera2 as *mut c_void,
+                c"ACaptureSessionOutputContainer_create".as_ptr(),
+            ),
+        );
+        if is_none({ pACaptureSessionOutputContainer_create }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACaptureSessionOutputContainer_create".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pACaptureSessionOutput_create = core::mem::transmute::<
+            *mut c_void,
+            pfnACaptureSessionOutput_create,
+        >(dlsym(libcamera2 as *mut c_void, c"ACaptureSessionOutput_create".as_ptr()));
+        if is_none({ pACaptureSessionOutput_create }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"ACaptureSessionOutput_create".as_ptr(),
+                c"libcamera2ndk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImage_delete = core::mem::transmute::<
+            *mut c_void,
+            pfnAImage_delete,
+        >(dlsym(libmedia as *mut c_void, c"AImage_delete".as_ptr()));
+        if is_none({ pAImage_delete }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImage_delete".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImage_getTimestamp = core::mem::transmute::<
+            *mut c_void,
+            pfnAImage_getTimestamp,
+        >(dlsym(libmedia as *mut c_void, c"AImage_getTimestamp".as_ptr()));
+        if is_none({ pAImage_getTimestamp }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImage_getTimestamp".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImage_getNumberOfPlanes = core::mem::transmute::<
+            *mut c_void,
+            pfnAImage_getNumberOfPlanes,
+        >(dlsym(libmedia as *mut c_void, c"AImage_getNumberOfPlanes".as_ptr()));
+        if is_none({ pAImage_getNumberOfPlanes }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImage_getNumberOfPlanes".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImage_getPlaneRowStride = core::mem::transmute::<
+            *mut c_void,
+            pfnAImage_getPlaneRowStride,
+        >(dlsym(libmedia as *mut c_void, c"AImage_getPlaneRowStride".as_ptr()));
+        if is_none({ pAImage_getPlaneRowStride }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImage_getPlaneRowStride".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImage_getPlaneData = core::mem::transmute::<
+            *mut c_void,
+            pfnAImage_getPlaneData,
+        >(dlsym(libmedia as *mut c_void, c"AImage_getPlaneData".as_ptr()));
+        if is_none({ pAImage_getPlaneData }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImage_getPlaneData".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImageReader_acquireNextImage = core::mem::transmute::<
+            *mut c_void,
+            pfnAImageReader_acquireNextImage,
+        >(dlsym(libmedia as *mut c_void, c"AImageReader_acquireNextImage".as_ptr()));
+        if is_none({ pAImageReader_acquireNextImage }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImageReader_acquireNextImage".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImageReader_delete = core::mem::transmute::<
+            *mut c_void,
+            pfnAImageReader_delete,
+        >(dlsym(libmedia as *mut c_void, c"AImageReader_delete".as_ptr()));
+        if is_none({ pAImageReader_delete }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImageReader_delete".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImageReader_setImageListener = core::mem::transmute::<
+            *mut c_void,
+            pfnAImageReader_setImageListener,
+        >(dlsym(libmedia as *mut c_void, c"AImageReader_setImageListener".as_ptr()));
+        if is_none({ pAImageReader_setImageListener }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImageReader_setImageListener".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImageReader_getWindow = core::mem::transmute::<
+            *mut c_void,
+            pfnAImageReader_getWindow,
+        >(dlsym(libmedia as *mut c_void, c"AImageReader_getWindow".as_ptr()));
+        if is_none({ pAImageReader_getWindow }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImageReader_getWindow".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImageReader_new = core::mem::transmute::<
+            *mut c_void,
+            pfnAImageReader_new,
+        >(dlsym(libmedia as *mut c_void, c"AImageReader_new".as_ptr()));
+        if is_none({ pAImageReader_new }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImageReader_new".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImage_getWidth = core::mem::transmute::<
+            *mut c_void,
+            pfnAImage_getWidth,
+        >(dlsym(libmedia as *mut c_void, c"AImage_getWidth".as_ptr()));
+        if is_none({ pAImage_getWidth }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImage_getWidth".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if okay {
+        pAImage_getHeight = core::mem::transmute::<
+            *mut c_void,
+            pfnAImage_getHeight,
+        >(dlsym(libmedia as *mut c_void, c"AImage_getHeight".as_ptr()));
+        if is_none({ pAImage_getHeight }) {
+            SDL_Log(
+                c"CAMERA: symbol '%s' can't be found in %s: %s".as_ptr(),
+                c"AImage_getHeight".as_ptr(),
+                c"libmediandk.so".as_ptr(),
+                dlerror(),
+            );
+            okay = false;
+        }
+    }
+    if !okay {
+        dlclose(libmedia as *mut c_void);
+        dlclose(libcamera2 as *mut c_void);
+    }
+    if !CreateCameraManager() {
+        dlclose(libmedia as *mut c_void);
+        dlclose(libcamera2 as *mut c_void);
+        return false;
+    }
+    libcamera2ndk = libcamera2;
+    libmediandk = libmedia;
+    (*r#impl).DetectDevices = some(ANDROIDCAMERA_DetectDevices as unsafe extern "C" fn())
+        as option<unsafe extern "C" fn()>;
+    (*r#impl).OpenDevice = some(
+        ANDROIDCAMERA_OpenDevice
+            as unsafe extern "C" fn(*mut SDL_Camera, *const SDL_CameraSpec) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Camera, *const SDL_CameraSpec) -> bool>;
+    (*r#impl).CloseDevice = some(
+        ANDROIDCAMERA_CloseDevice as unsafe extern "C" fn(*mut SDL_Camera),
+    ) as option<unsafe extern "C" fn(*mut SDL_Camera)>;
+    (*r#impl).WaitDevice = some(
+        ANDROIDCAMERA_WaitDevice as unsafe extern "C" fn(*mut SDL_Camera) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_Camera) -> bool>;
+    (*r#impl).AcquireFrame = some(
+        ANDROIDCAMERA_AcquireFrame
+            as unsafe extern "C" fn(
+                *mut SDL_Camera,
+                *mut SDL_Surface,
+                *mut int,
+                *mut c_float,
+            ) -> SDL_CameraFrameResult,
+    )
+        as option<
+            unsafe extern "C" fn(
+                *mut SDL_Camera,
+                *mut SDL_Surface,
+                *mut int,
+                *mut c_float,
+            ) -> SDL_CameraFrameResult,
+        >;
+    (*r#impl).ReleaseFrame = some(
+        ANDROIDCAMERA_ReleaseFrame
+            as unsafe extern "C" fn(*mut SDL_Camera, *mut SDL_Surface),
+    ) as option<unsafe extern "C" fn(*mut SDL_Camera, *mut SDL_Surface)>;
+    (*r#impl).FreeDeviceHandle = some(
+        ANDROIDCAMERA_FreeDeviceHandle as unsafe extern "C" fn(*mut SDL_Camera),
+    ) as option<unsafe extern "C" fn(*mut SDL_Camera)>;
+    (*r#impl).Deinitialize = some(ANDROIDCAMERA_Deinitialize as unsafe extern "C" fn())
+        as option<unsafe extern "C" fn()>;
+    (*r#impl).ProvidesOwnCallbackThread = true;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub static mut ANDROIDCAMERA_bootstrap: CameraBootStrap = unsafe {
+    CameraBootStrap {
+        name: c"android".as_ptr(),
+        desc: c"SDL Android camera driver".as_ptr(),
+        init: some(
+            ANDROIDCAMERA_Init as unsafe extern "C" fn(*mut SDL_CameraDriverImpl) -> bool,
+        ),
+        demand_only: false,
+    }
+};

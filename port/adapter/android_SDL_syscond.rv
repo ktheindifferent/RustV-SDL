@@ -1,0 +1,132 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/pthread/SDL_syscond.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn clock_gettime(clockid_t __clock, *mut timespec __ts) -> c_int;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn pthread_cond_broadcast(*mut pthread_cond_t __cond) -> c_int;
+    fn pthread_cond_destroy(*mut pthread_cond_t __cond) -> c_int;
+    fn pthread_cond_init(
+        *mut pthread_cond_t __cond,
+        *const pthread_condattr_t __attr,
+    ) -> c_int;
+    fn pthread_cond_signal(*mut pthread_cond_t __cond) -> c_int;
+    fn pthread_cond_timedwait(
+        *mut pthread_cond_t __cond,
+        *mut pthread_mutex_t __mutex,
+        *const timespec __timeout,
+    ) -> c_int;
+    fn pthread_cond_wait(
+        *mut pthread_cond_t __cond,
+        *mut pthread_mutex_t __mutex,
+    ) -> c_int;
+}
+pub type pthread_condattr_t = c_long;
+pub const ETIMEDOUT: c_int = 110;
+pub const EINTR: c_int = 4;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateCondition() -> *mut SDL_Condition {
+    let mut cond: *mut SDL_Condition = SDL_malloc(
+        core::mem::size_of::<SDL_Condition>() as usize,
+    ) as *mut SDL_Condition;
+    if !cond.is_null() {
+        if pthread_cond_init(
+            &raw mut (*cond).cond,
+            core::ptr::null::<pthread_condattr_t>(),
+        ) != 0i32
+        {
+            SDL_SetError(c"pthread_cond_init() failed".as_ptr());
+            SDL_free(cond as *mut c_void);
+            cond = core::ptr::null_mut::<SDL_Condition>();
+        }
+    }
+    return cond;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyCondition(mut *mut SDL_Condition cond) {
+    if !cond.is_null() {
+        pthread_cond_destroy(&raw mut (*cond).cond);
+        SDL_free(cond as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SignalCondition(mut *mut SDL_Condition cond) {
+    if cond.is_null() {
+        return;
+    }
+    pthread_cond_signal(&raw mut (*cond).cond);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_BroadcastCondition(mut *mut SDL_Condition cond) {
+    if cond.is_null() {
+        return;
+    }
+    pthread_cond_broadcast(&raw mut (*cond).cond);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitConditionTimeoutNS(
+    mut *mut SDL_Condition cond,
+    mut *mut SDL_Mutex mutex,
+    i64 timeoutNS,
+) -> bool {
+    let mut abstime: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
+    if cond.is_null() || mutex.is_null() {
+        return true;
+    }
+    if timeoutNS < 0i64 {
+        return pthread_cond_wait(&raw mut (*cond).cond, &raw mut (*mutex).id) == 0i32;
+    }
+    clock_gettime(CLOCK_REALTIME, &raw mut abstime);
+    abstime.tv_sec = (abstime.tv_sec as c_longlong
+        + timeoutNS as c_longlong / SDL_NS_PER_SECOND) as time_t;
+    abstime.tv_nsec = (abstime.tv_nsec as c_longlong
+        + timeoutNS as c_longlong % SDL_NS_PER_SECOND) as c_long;
+    while abstime.tv_nsec >= 1000000000i64 {
+        abstime.tv_sec += 1 as time_t;
+        abstime.tv_nsec -= 1000000000i64;
+    }
+    let mut result: bool = false;
+    let mut rc: c_int = 0;
+    loop {
+        rc = pthread_cond_timedwait(
+            &raw mut (*cond).cond,
+            &raw mut (*mutex).id,
+            &raw mut abstime as *const timespec,
+        );
+        match rc {
+            EINTR => {}
+            ETIMEDOUT => {
+                result = false;
+                break;
+            }
+            _ => {
+                result = true;
+                break;
+            }
+        }
+    }
+    return result;
+}

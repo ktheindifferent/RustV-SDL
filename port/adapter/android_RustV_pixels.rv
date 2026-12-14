@@ -1,0 +1,1846 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/SDL_pixels.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _, *const c_void _, usize _) -> *mut c_void;
+    fn memset(*mut c_void __dst, c_int __ch, usize __n) -> *mut c_void;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_ShouldInit(*mut SDL_InitState state) -> bool;
+    fn SDL_ShouldQuit(*mut SDL_InitState state) -> bool;
+    fn SDL_SetInitialized(*mut SDL_InitState state, bool initialized);
+    fn SDL_CreateHashTable(
+        c_int estimated_capacity,
+        bool threadsafe,
+        SDL_HashCallback hash,
+        SDL_HashKeyMatchCallback keymatch,
+        SDL_HashDestroyCallback destroy,
+        *mut c_void userdata,
+    ) -> *mut SDL_HashTable;
+    fn SDL_DestroyHashTable(*mut SDL_HashTable table);
+    fn SDL_InsertIntoHashTable(
+        *mut SDL_HashTable table,
+        *const c_void key,
+        *const c_void value,
+        bool replace,
+    ) -> bool;
+    fn SDL_FindInHashTable(
+        *const SDL_HashTable table,
+        *const c_void key,
+        *mut *const c_void value,
+    ) -> bool;
+    fn SDL_HashID(*mut c_void unused, *const c_void key) -> u32;
+    fn SDL_KeyMatchID(*mut c_void unused, *const c_void a, *const c_void b) -> bool;
+    fn SDL_DestroyHashValue(
+        *mut c_void unused,
+        *const c_void key,
+        *const c_void value,
+    );
+    fn SDL_CalculateBlit(*mut SDL_Surface surface, *mut SDL_Surface dst) -> bool;
+    fn SDL_UnRLESurface(*mut SDL_Surface surface);
+    fn rv_sdl_alpha8888(RustV_View p_details) -> rv_SdlAlpha;
+    fn rv_sdl_color_matrix(int p_source, int p_target) -> RustV_View;
+    fn rv_sdl_colorspace(int p_format) -> int;
+    fn rv_sdl_detect_palette(RustV_View p_palette) -> rv_SdlPaletteAlpha;
+    fn rv_sdl_dither(RustV_Buffer p_palette);
+    fn rv_sdl_find_color(RustV_View p_palette, int p_rgba) -> int;
+    fn rv_sdl_format_for_masks(
+        int p_bpp,
+        int p_r,
+        int p_g,
+        int p_b,
+        int p_a,
+    ) -> int;
+    fn rv_sdl_index_colors(
+        RustV_View p_entries,
+        RustV_View p_dst,
+        int p_tint,
+        RustV_Buffer p_table,
+    ) -> u8;
+    fn rv_sdl_index_map(
+        RustV_View p_entries,
+        RustV_View p_colors,
+        RustV_Buffer p_table,
+    ) -> u8;
+    fn rv_sdl_init_format(RustV_Buffer p_out, int p_id, rv_SdlMasks p_info) -> u8;
+    fn rv_sdl_pack(RustV_View p_details, int p_rgba, bool p_include_alpha) -> int;
+    fn rv_sdl_palette_color(RustV_View p_palette, int p_pixel) -> int;
+    fn rv_sdl_pixel_masks(int p_format) -> rv_SdlMasks;
+    fn rv_sdl_pq_from_nits(c_float p_value) -> c_float;
+    fn rv_sdl_pq_to_nits(c_float p_value) -> c_float;
+    fn rv_sdl_primaries(rv_SdlTriple p_color, RustV_View p_matrix) -> rv_SdlTriple;
+    fn rv_sdl_same_palette(RustV_View p_src, RustV_View p_dst) -> u8;
+    fn rv_sdl_srgb_from_linear(c_float p_value) -> c_float;
+    fn rv_sdl_srgb_to_linear(c_float p_value) -> c_float;
+    fn rv_sdl_unpack(RustV_View p_details, int p_pixel) -> int;
+    fn rv_sdl_ycbcr_matrix(int p_space, i64 p_height, int p_depth) -> RustV_View;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlMasks {
+    pub int p_bpp,
+    pub int p_red,
+    pub int p_green,
+    pub int p_blue,
+    pub int p_alpha,
+    pub bool p_valid,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlAlpha {
+    pub int p_mask,
+    pub int p_shift,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlTriple {
+    pub c_float p_red,
+    pub c_float p_green,
+    pub c_float p_blue,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlPaletteAlpha {
+    pub bool p_opaque,
+    pub bool p_has_alpha,
+}
+static mut lookup_0: [u8; 1] = [255i32 as u8];
+static mut lookup_1: [u8; 2] = [0i32 as u8, 255i32 as u8];
+static mut lookup_2: [u8; 4] = [0i32 as u8, 85i32 as u8, 170i32 as u8, 255i32 as u8];
+static mut lookup_3: [u8; 8] = [
+    0i32 as u8,
+    36i32 as u8,
+    73i32 as u8,
+    109i32 as u8,
+    146i32 as u8,
+    182i32 as u8,
+    219i32 as u8,
+    255i32 as u8,
+];
+static mut lookup_4: [u8; 16] = [
+    0i32 as u8,
+    17i32 as u8,
+    34i32 as u8,
+    51i32 as u8,
+    68i32 as u8,
+    85i32 as u8,
+    102i32 as u8,
+    119i32 as u8,
+    136i32 as u8,
+    153i32 as u8,
+    170i32 as u8,
+    187i32 as u8,
+    204i32 as u8,
+    221i32 as u8,
+    238i32 as u8,
+    255i32 as u8,
+];
+static mut lookup_5: [u8; 32] = [
+    0i32 as u8,
+    8i32 as u8,
+    16i32 as u8,
+    24i32 as u8,
+    33i32 as u8,
+    41i32 as u8,
+    49i32 as u8,
+    57i32 as u8,
+    66i32 as u8,
+    74i32 as u8,
+    82i32 as u8,
+    90i32 as u8,
+    99i32 as u8,
+    107i32 as u8,
+    115i32 as u8,
+    123i32 as u8,
+    132i32 as u8,
+    140i32 as u8,
+    148i32 as u8,
+    156i32 as u8,
+    165i32 as u8,
+    173i32 as u8,
+    181i32 as u8,
+    189i32 as u8,
+    198i32 as u8,
+    206i32 as u8,
+    214i32 as u8,
+    222i32 as u8,
+    231i32 as u8,
+    239i32 as u8,
+    247i32 as u8,
+    255i32 as u8,
+];
+static mut lookup_6: [u8; 64] = [
+    0i32 as u8,
+    4i32 as u8,
+    8i32 as u8,
+    12i32 as u8,
+    16i32 as u8,
+    20i32 as u8,
+    24i32 as u8,
+    28i32 as u8,
+    32i32 as u8,
+    36i32 as u8,
+    40i32 as u8,
+    44i32 as u8,
+    48i32 as u8,
+    52i32 as u8,
+    56i32 as u8,
+    60i32 as u8,
+    65i32 as u8,
+    69i32 as u8,
+    73i32 as u8,
+    77i32 as u8,
+    81i32 as u8,
+    85i32 as u8,
+    89i32 as u8,
+    93i32 as u8,
+    97i32 as u8,
+    101i32 as u8,
+    105i32 as u8,
+    109i32 as u8,
+    113i32 as u8,
+    117i32 as u8,
+    121i32 as u8,
+    125i32 as u8,
+    130i32 as u8,
+    134i32 as u8,
+    138i32 as u8,
+    142i32 as u8,
+    146i32 as u8,
+    150i32 as u8,
+    154i32 as u8,
+    158i32 as u8,
+    162i32 as u8,
+    166i32 as u8,
+    170i32 as u8,
+    174i32 as u8,
+    178i32 as u8,
+    182i32 as u8,
+    186i32 as u8,
+    190i32 as u8,
+    195i32 as u8,
+    199i32 as u8,
+    203i32 as u8,
+    207i32 as u8,
+    211i32 as u8,
+    215i32 as u8,
+    219i32 as u8,
+    223i32 as u8,
+    227i32 as u8,
+    231i32 as u8,
+    235i32 as u8,
+    239i32 as u8,
+    243i32 as u8,
+    247i32 as u8,
+    251i32 as u8,
+    255i32 as u8,
+];
+static mut lookup_7: [u8; 128] = [
+    0i32 as u8,
+    2i32 as u8,
+    4i32 as u8,
+    6i32 as u8,
+    8i32 as u8,
+    10i32 as u8,
+    12i32 as u8,
+    14i32 as u8,
+    16i32 as u8,
+    18i32 as u8,
+    20i32 as u8,
+    22i32 as u8,
+    24i32 as u8,
+    26i32 as u8,
+    28i32 as u8,
+    30i32 as u8,
+    32i32 as u8,
+    34i32 as u8,
+    36i32 as u8,
+    38i32 as u8,
+    40i32 as u8,
+    42i32 as u8,
+    44i32 as u8,
+    46i32 as u8,
+    48i32 as u8,
+    50i32 as u8,
+    52i32 as u8,
+    54i32 as u8,
+    56i32 as u8,
+    58i32 as u8,
+    60i32 as u8,
+    62i32 as u8,
+    64i32 as u8,
+    66i32 as u8,
+    68i32 as u8,
+    70i32 as u8,
+    72i32 as u8,
+    74i32 as u8,
+    76i32 as u8,
+    78i32 as u8,
+    80i32 as u8,
+    82i32 as u8,
+    84i32 as u8,
+    86i32 as u8,
+    88i32 as u8,
+    90i32 as u8,
+    92i32 as u8,
+    94i32 as u8,
+    96i32 as u8,
+    98i32 as u8,
+    100i32 as u8,
+    102i32 as u8,
+    104i32 as u8,
+    106i32 as u8,
+    108i32 as u8,
+    110i32 as u8,
+    112i32 as u8,
+    114i32 as u8,
+    116i32 as u8,
+    118i32 as u8,
+    120i32 as u8,
+    122i32 as u8,
+    124i32 as u8,
+    126i32 as u8,
+    129i32 as u8,
+    131i32 as u8,
+    133i32 as u8,
+    135i32 as u8,
+    137i32 as u8,
+    139i32 as u8,
+    141i32 as u8,
+    143i32 as u8,
+    145i32 as u8,
+    147i32 as u8,
+    149i32 as u8,
+    151i32 as u8,
+    153i32 as u8,
+    155i32 as u8,
+    157i32 as u8,
+    159i32 as u8,
+    161i32 as u8,
+    163i32 as u8,
+    165i32 as u8,
+    167i32 as u8,
+    169i32 as u8,
+    171i32 as u8,
+    173i32 as u8,
+    175i32 as u8,
+    177i32 as u8,
+    179i32 as u8,
+    181i32 as u8,
+    183i32 as u8,
+    185i32 as u8,
+    187i32 as u8,
+    189i32 as u8,
+    191i32 as u8,
+    193i32 as u8,
+    195i32 as u8,
+    197i32 as u8,
+    199i32 as u8,
+    201i32 as u8,
+    203i32 as u8,
+    205i32 as u8,
+    207i32 as u8,
+    209i32 as u8,
+    211i32 as u8,
+    213i32 as u8,
+    215i32 as u8,
+    217i32 as u8,
+    219i32 as u8,
+    221i32 as u8,
+    223i32 as u8,
+    225i32 as u8,
+    227i32 as u8,
+    229i32 as u8,
+    231i32 as u8,
+    233i32 as u8,
+    235i32 as u8,
+    237i32 as u8,
+    239i32 as u8,
+    241i32 as u8,
+    243i32 as u8,
+    245i32 as u8,
+    247i32 as u8,
+    249i32 as u8,
+    251i32 as u8,
+    253i32 as u8,
+    255i32 as u8,
+];
+static mut lookup_8: [u8; 256] = [
+    0i32 as u8,
+    1i32 as u8,
+    2i32 as u8,
+    3i32 as u8,
+    4i32 as u8,
+    5i32 as u8,
+    6i32 as u8,
+    7i32 as u8,
+    8i32 as u8,
+    9i32 as u8,
+    10i32 as u8,
+    11i32 as u8,
+    12i32 as u8,
+    13i32 as u8,
+    14i32 as u8,
+    15i32 as u8,
+    16i32 as u8,
+    17i32 as u8,
+    18i32 as u8,
+    19i32 as u8,
+    20i32 as u8,
+    21i32 as u8,
+    22i32 as u8,
+    23i32 as u8,
+    24i32 as u8,
+    25i32 as u8,
+    26i32 as u8,
+    27i32 as u8,
+    28i32 as u8,
+    29i32 as u8,
+    30i32 as u8,
+    31i32 as u8,
+    32i32 as u8,
+    33i32 as u8,
+    34i32 as u8,
+    35i32 as u8,
+    36i32 as u8,
+    37i32 as u8,
+    38i32 as u8,
+    39i32 as u8,
+    40i32 as u8,
+    41i32 as u8,
+    42i32 as u8,
+    43i32 as u8,
+    44i32 as u8,
+    45i32 as u8,
+    46i32 as u8,
+    47i32 as u8,
+    48i32 as u8,
+    49i32 as u8,
+    50i32 as u8,
+    51i32 as u8,
+    52i32 as u8,
+    53i32 as u8,
+    54i32 as u8,
+    55i32 as u8,
+    56i32 as u8,
+    57i32 as u8,
+    58i32 as u8,
+    59i32 as u8,
+    60i32 as u8,
+    61i32 as u8,
+    62i32 as u8,
+    63i32 as u8,
+    64i32 as u8,
+    65i32 as u8,
+    66i32 as u8,
+    67i32 as u8,
+    68i32 as u8,
+    69i32 as u8,
+    70i32 as u8,
+    71i32 as u8,
+    72i32 as u8,
+    73i32 as u8,
+    74i32 as u8,
+    75i32 as u8,
+    76i32 as u8,
+    77i32 as u8,
+    78i32 as u8,
+    79i32 as u8,
+    80i32 as u8,
+    81i32 as u8,
+    82i32 as u8,
+    83i32 as u8,
+    84i32 as u8,
+    85i32 as u8,
+    86i32 as u8,
+    87i32 as u8,
+    88i32 as u8,
+    89i32 as u8,
+    90i32 as u8,
+    91i32 as u8,
+    92i32 as u8,
+    93i32 as u8,
+    94i32 as u8,
+    95i32 as u8,
+    96i32 as u8,
+    97i32 as u8,
+    98i32 as u8,
+    99i32 as u8,
+    100i32 as u8,
+    101i32 as u8,
+    102i32 as u8,
+    103i32 as u8,
+    104i32 as u8,
+    105i32 as u8,
+    106i32 as u8,
+    107i32 as u8,
+    108i32 as u8,
+    109i32 as u8,
+    110i32 as u8,
+    111i32 as u8,
+    112i32 as u8,
+    113i32 as u8,
+    114i32 as u8,
+    115i32 as u8,
+    116i32 as u8,
+    117i32 as u8,
+    118i32 as u8,
+    119i32 as u8,
+    120i32 as u8,
+    121i32 as u8,
+    122i32 as u8,
+    123i32 as u8,
+    124i32 as u8,
+    125i32 as u8,
+    126i32 as u8,
+    127i32 as u8,
+    128i32 as u8,
+    129i32 as u8,
+    130i32 as u8,
+    131i32 as u8,
+    132i32 as u8,
+    133i32 as u8,
+    134i32 as u8,
+    135i32 as u8,
+    136i32 as u8,
+    137i32 as u8,
+    138i32 as u8,
+    139i32 as u8,
+    140i32 as u8,
+    141i32 as u8,
+    142i32 as u8,
+    143i32 as u8,
+    144i32 as u8,
+    145i32 as u8,
+    146i32 as u8,
+    147i32 as u8,
+    148i32 as u8,
+    149i32 as u8,
+    150i32 as u8,
+    151i32 as u8,
+    152i32 as u8,
+    153i32 as u8,
+    154i32 as u8,
+    155i32 as u8,
+    156i32 as u8,
+    157i32 as u8,
+    158i32 as u8,
+    159i32 as u8,
+    160i32 as u8,
+    161i32 as u8,
+    162i32 as u8,
+    163i32 as u8,
+    164i32 as u8,
+    165i32 as u8,
+    166i32 as u8,
+    167i32 as u8,
+    168i32 as u8,
+    169i32 as u8,
+    170i32 as u8,
+    171i32 as u8,
+    172i32 as u8,
+    173i32 as u8,
+    174i32 as u8,
+    175i32 as u8,
+    176i32 as u8,
+    177i32 as u8,
+    178i32 as u8,
+    179i32 as u8,
+    180i32 as u8,
+    181i32 as u8,
+    182i32 as u8,
+    183i32 as u8,
+    184i32 as u8,
+    185i32 as u8,
+    186i32 as u8,
+    187i32 as u8,
+    188i32 as u8,
+    189i32 as u8,
+    190i32 as u8,
+    191i32 as u8,
+    192i32 as u8,
+    193i32 as u8,
+    194i32 as u8,
+    195i32 as u8,
+    196i32 as u8,
+    197i32 as u8,
+    198i32 as u8,
+    199i32 as u8,
+    200i32 as u8,
+    201i32 as u8,
+    202i32 as u8,
+    203i32 as u8,
+    204i32 as u8,
+    205i32 as u8,
+    206i32 as u8,
+    207i32 as u8,
+    208i32 as u8,
+    209i32 as u8,
+    210i32 as u8,
+    211i32 as u8,
+    212i32 as u8,
+    213i32 as u8,
+    214i32 as u8,
+    215i32 as u8,
+    216i32 as u8,
+    217i32 as u8,
+    218i32 as u8,
+    219i32 as u8,
+    220i32 as u8,
+    221i32 as u8,
+    222i32 as u8,
+    223i32 as u8,
+    224i32 as u8,
+    225i32 as u8,
+    226i32 as u8,
+    227i32 as u8,
+    228i32 as u8,
+    229i32 as u8,
+    230i32 as u8,
+    231i32 as u8,
+    232i32 as u8,
+    233i32 as u8,
+    234i32 as u8,
+    235i32 as u8,
+    236i32 as u8,
+    237i32 as u8,
+    238i32 as u8,
+    239i32 as u8,
+    240i32 as u8,
+    241i32 as u8,
+    242i32 as u8,
+    243i32 as u8,
+    244i32 as u8,
+    245i32 as u8,
+    246i32 as u8,
+    247i32 as u8,
+    248i32 as u8,
+    249i32 as u8,
+    250i32 as u8,
+    251i32 as u8,
+    252i32 as u8,
+    253i32 as u8,
+    254i32 as u8,
+    255i32 as u8,
+];
+#[unsafe(no_mangle)]
+pub static mut SDL_expand_byte: [*const u8; 9] = unsafe {
+    [
+        &raw const lookup_0 as *const u8,
+        &raw const lookup_1 as *const u8,
+        &raw const lookup_2 as *const u8,
+        &raw const lookup_3 as *const u8,
+        &raw const lookup_4 as *const u8,
+        &raw const lookup_5 as *const u8,
+        &raw const lookup_6 as *const u8,
+        &raw const lookup_7 as *const u8,
+        &raw const lookup_8 as *const u8,
+    ]
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_expand_byte_10: [u16; 256] = [
+    0i32 as u16,
+    4i32 as u16,
+    8i32 as u16,
+    12i32 as u16,
+    16i32 as u16,
+    20i32 as u16,
+    24i32 as u16,
+    28i32 as u16,
+    32i32 as u16,
+    36i32 as u16,
+    40i32 as u16,
+    44i32 as u16,
+    48i32 as u16,
+    52i32 as u16,
+    56i32 as u16,
+    60i32 as u16,
+    64i32 as u16,
+    68i32 as u16,
+    72i32 as u16,
+    76i32 as u16,
+    80i32 as u16,
+    84i32 as u16,
+    88i32 as u16,
+    92i32 as u16,
+    96i32 as u16,
+    100i32 as u16,
+    104i32 as u16,
+    108i32 as u16,
+    112i32 as u16,
+    116i32 as u16,
+    120i32 as u16,
+    124i32 as u16,
+    128i32 as u16,
+    132i32 as u16,
+    136i32 as u16,
+    140i32 as u16,
+    144i32 as u16,
+    148i32 as u16,
+    152i32 as u16,
+    156i32 as u16,
+    160i32 as u16,
+    164i32 as u16,
+    168i32 as u16,
+    173i32 as u16,
+    177i32 as u16,
+    181i32 as u16,
+    185i32 as u16,
+    189i32 as u16,
+    193i32 as u16,
+    197i32 as u16,
+    201i32 as u16,
+    205i32 as u16,
+    209i32 as u16,
+    213i32 as u16,
+    217i32 as u16,
+    221i32 as u16,
+    225i32 as u16,
+    229i32 as u16,
+    233i32 as u16,
+    237i32 as u16,
+    241i32 as u16,
+    245i32 as u16,
+    249i32 as u16,
+    253i32 as u16,
+    257i32 as u16,
+    261i32 as u16,
+    265i32 as u16,
+    269i32 as u16,
+    273i32 as u16,
+    277i32 as u16,
+    281i32 as u16,
+    285i32 as u16,
+    289i32 as u16,
+    293i32 as u16,
+    297i32 as u16,
+    301i32 as u16,
+    305i32 as u16,
+    309i32 as u16,
+    313i32 as u16,
+    317i32 as u16,
+    321i32 as u16,
+    325i32 as u16,
+    329i32 as u16,
+    333i32 as u16,
+    337i32 as u16,
+    341i32 as u16,
+    345i32 as u16,
+    349i32 as u16,
+    353i32 as u16,
+    357i32 as u16,
+    361i32 as u16,
+    365i32 as u16,
+    369i32 as u16,
+    373i32 as u16,
+    377i32 as u16,
+    381i32 as u16,
+    385i32 as u16,
+    389i32 as u16,
+    393i32 as u16,
+    397i32 as u16,
+    401i32 as u16,
+    405i32 as u16,
+    409i32 as u16,
+    413i32 as u16,
+    417i32 as u16,
+    421i32 as u16,
+    425i32 as u16,
+    429i32 as u16,
+    433i32 as u16,
+    437i32 as u16,
+    441i32 as u16,
+    445i32 as u16,
+    449i32 as u16,
+    453i32 as u16,
+    457i32 as u16,
+    461i32 as u16,
+    465i32 as u16,
+    469i32 as u16,
+    473i32 as u16,
+    477i32 as u16,
+    481i32 as u16,
+    485i32 as u16,
+    489i32 as u16,
+    493i32 as u16,
+    497i32 as u16,
+    501i32 as u16,
+    505i32 as u16,
+    509i32 as u16,
+    514i32 as u16,
+    518i32 as u16,
+    522i32 as u16,
+    526i32 as u16,
+    530i32 as u16,
+    534i32 as u16,
+    538i32 as u16,
+    542i32 as u16,
+    546i32 as u16,
+    550i32 as u16,
+    554i32 as u16,
+    558i32 as u16,
+    562i32 as u16,
+    566i32 as u16,
+    570i32 as u16,
+    574i32 as u16,
+    578i32 as u16,
+    582i32 as u16,
+    586i32 as u16,
+    590i32 as u16,
+    594i32 as u16,
+    598i32 as u16,
+    602i32 as u16,
+    606i32 as u16,
+    610i32 as u16,
+    614i32 as u16,
+    618i32 as u16,
+    622i32 as u16,
+    626i32 as u16,
+    630i32 as u16,
+    634i32 as u16,
+    638i32 as u16,
+    642i32 as u16,
+    646i32 as u16,
+    650i32 as u16,
+    654i32 as u16,
+    658i32 as u16,
+    662i32 as u16,
+    666i32 as u16,
+    670i32 as u16,
+    674i32 as u16,
+    678i32 as u16,
+    682i32 as u16,
+    686i32 as u16,
+    690i32 as u16,
+    694i32 as u16,
+    698i32 as u16,
+    702i32 as u16,
+    706i32 as u16,
+    710i32 as u16,
+    714i32 as u16,
+    718i32 as u16,
+    722i32 as u16,
+    726i32 as u16,
+    730i32 as u16,
+    734i32 as u16,
+    738i32 as u16,
+    742i32 as u16,
+    746i32 as u16,
+    750i32 as u16,
+    754i32 as u16,
+    758i32 as u16,
+    762i32 as u16,
+    766i32 as u16,
+    770i32 as u16,
+    774i32 as u16,
+    778i32 as u16,
+    782i32 as u16,
+    786i32 as u16,
+    790i32 as u16,
+    794i32 as u16,
+    798i32 as u16,
+    802i32 as u16,
+    806i32 as u16,
+    810i32 as u16,
+    814i32 as u16,
+    818i32 as u16,
+    822i32 as u16,
+    826i32 as u16,
+    830i32 as u16,
+    834i32 as u16,
+    838i32 as u16,
+    842i32 as u16,
+    846i32 as u16,
+    850i32 as u16,
+    855i32 as u16,
+    859i32 as u16,
+    863i32 as u16,
+    867i32 as u16,
+    871i32 as u16,
+    875i32 as u16,
+    879i32 as u16,
+    883i32 as u16,
+    887i32 as u16,
+    891i32 as u16,
+    895i32 as u16,
+    899i32 as u16,
+    903i32 as u16,
+    907i32 as u16,
+    911i32 as u16,
+    915i32 as u16,
+    919i32 as u16,
+    923i32 as u16,
+    927i32 as u16,
+    931i32 as u16,
+    935i32 as u16,
+    939i32 as u16,
+    943i32 as u16,
+    947i32 as u16,
+    951i32 as u16,
+    955i32 as u16,
+    959i32 as u16,
+    963i32 as u16,
+    967i32 as u16,
+    971i32 as u16,
+    975i32 as u16,
+    979i32 as u16,
+    983i32 as u16,
+    987i32 as u16,
+    991i32 as u16,
+    995i32 as u16,
+    999i32 as u16,
+    1003i32 as u16,
+    1007i32 as u16,
+    1011i32 as u16,
+    1015i32 as u16,
+    1019i32 as u16,
+    1023i32 as u16,
+];
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPixelFormatName(
+    SDL_PixelFormat format,
+) -> *const c_char {
+    match format as c_uint {
+        286261504 => {
+            return c"SDL_PIXELFORMAT_INDEX1LSB".as_ptr();
+        }
+        287310080 => {
+            return c"SDL_PIXELFORMAT_INDEX1MSB".as_ptr();
+        }
+        470811136 => {
+            return c"SDL_PIXELFORMAT_INDEX2LSB".as_ptr();
+        }
+        471859712 => {
+            return c"SDL_PIXELFORMAT_INDEX2MSB".as_ptr();
+        }
+        303039488 => {
+            return c"SDL_PIXELFORMAT_INDEX4LSB".as_ptr();
+        }
+        304088064 => {
+            return c"SDL_PIXELFORMAT_INDEX4MSB".as_ptr();
+        }
+        318769153 => {
+            return c"SDL_PIXELFORMAT_INDEX8".as_ptr();
+        }
+        336660481 => {
+            return c"SDL_PIXELFORMAT_RGB332".as_ptr();
+        }
+        353504258 => {
+            return c"SDL_PIXELFORMAT_XRGB4444".as_ptr();
+        }
+        357698562 => {
+            return c"SDL_PIXELFORMAT_XBGR4444".as_ptr();
+        }
+        353570562 => {
+            return c"SDL_PIXELFORMAT_XRGB1555".as_ptr();
+        }
+        357764866 => {
+            return c"SDL_PIXELFORMAT_XBGR1555".as_ptr();
+        }
+        355602434 => {
+            return c"SDL_PIXELFORMAT_ARGB4444".as_ptr();
+        }
+        356651010 => {
+            return c"SDL_PIXELFORMAT_RGBA4444".as_ptr();
+        }
+        359796738 => {
+            return c"SDL_PIXELFORMAT_ABGR4444".as_ptr();
+        }
+        360845314 => {
+            return c"SDL_PIXELFORMAT_BGRA4444".as_ptr();
+        }
+        355667970 => {
+            return c"SDL_PIXELFORMAT_ARGB1555".as_ptr();
+        }
+        356782082 => {
+            return c"SDL_PIXELFORMAT_RGBA5551".as_ptr();
+        }
+        359862274 => {
+            return c"SDL_PIXELFORMAT_ABGR1555".as_ptr();
+        }
+        360976386 => {
+            return c"SDL_PIXELFORMAT_BGRA5551".as_ptr();
+        }
+        353701890 => {
+            return c"SDL_PIXELFORMAT_RGB565".as_ptr();
+        }
+        357896194 => {
+            return c"SDL_PIXELFORMAT_BGR565".as_ptr();
+        }
+        386930691 => {
+            return c"SDL_PIXELFORMAT_RGB24".as_ptr();
+        }
+        390076419 => {
+            return c"SDL_PIXELFORMAT_BGR24".as_ptr();
+        }
+        370546692 => {
+            return c"SDL_PIXELFORMAT_XRGB8888".as_ptr();
+        }
+        371595268 => {
+            return c"SDL_PIXELFORMAT_RGBX8888".as_ptr();
+        }
+        374740996 => {
+            return c"SDL_PIXELFORMAT_XBGR8888".as_ptr();
+        }
+        375789572 => {
+            return c"SDL_PIXELFORMAT_BGRX8888".as_ptr();
+        }
+        372645892 => {
+            return c"SDL_PIXELFORMAT_ARGB8888".as_ptr();
+        }
+        373694468 => {
+            return c"SDL_PIXELFORMAT_RGBA8888".as_ptr();
+        }
+        376840196 => {
+            return c"SDL_PIXELFORMAT_ABGR8888".as_ptr();
+        }
+        377888772 => {
+            return c"SDL_PIXELFORMAT_BGRA8888".as_ptr();
+        }
+        370614276 => {
+            return c"SDL_PIXELFORMAT_XRGB2101010".as_ptr();
+        }
+        374808580 => {
+            return c"SDL_PIXELFORMAT_XBGR2101010".as_ptr();
+        }
+        372711428 => {
+            return c"SDL_PIXELFORMAT_ARGB2101010".as_ptr();
+        }
+        376905732 => {
+            return c"SDL_PIXELFORMAT_ABGR2101010".as_ptr();
+        }
+        403714054 => {
+            return c"SDL_PIXELFORMAT_RGB48".as_ptr();
+        }
+        406859782 => {
+            return c"SDL_PIXELFORMAT_BGR48".as_ptr();
+        }
+        404766728 => {
+            return c"SDL_PIXELFORMAT_RGBA64".as_ptr();
+        }
+        405815304 => {
+            return c"SDL_PIXELFORMAT_ARGB64".as_ptr();
+        }
+        407912456 => {
+            return c"SDL_PIXELFORMAT_BGRA64".as_ptr();
+        }
+        408961032 => {
+            return c"SDL_PIXELFORMAT_ABGR64".as_ptr();
+        }
+        437268486 => {
+            return c"SDL_PIXELFORMAT_RGB48_FLOAT".as_ptr();
+        }
+        440414214 => {
+            return c"SDL_PIXELFORMAT_BGR48_FLOAT".as_ptr();
+        }
+        438321160 => {
+            return c"SDL_PIXELFORMAT_RGBA64_FLOAT".as_ptr();
+        }
+        439369736 => {
+            return c"SDL_PIXELFORMAT_ARGB64_FLOAT".as_ptr();
+        }
+        441466888 => {
+            return c"SDL_PIXELFORMAT_BGRA64_FLOAT".as_ptr();
+        }
+        442515464 => {
+            return c"SDL_PIXELFORMAT_ABGR64_FLOAT".as_ptr();
+        }
+        454057996 => {
+            return c"SDL_PIXELFORMAT_RGB96_FLOAT".as_ptr();
+        }
+        457203724 => {
+            return c"SDL_PIXELFORMAT_BGR96_FLOAT".as_ptr();
+        }
+        455114768 => {
+            return c"SDL_PIXELFORMAT_RGBA128_FLOAT".as_ptr();
+        }
+        456163344 => {
+            return c"SDL_PIXELFORMAT_ARGB128_FLOAT".as_ptr();
+        }
+        458260496 => {
+            return c"SDL_PIXELFORMAT_BGRA128_FLOAT".as_ptr();
+        }
+        459309072 => {
+            return c"SDL_PIXELFORMAT_ABGR128_FLOAT".as_ptr();
+        }
+        842094169 => {
+            return c"SDL_PIXELFORMAT_YV12".as_ptr();
+        }
+        1448433993 => {
+            return c"SDL_PIXELFORMAT_IYUV".as_ptr();
+        }
+        844715353 => {
+            return c"SDL_PIXELFORMAT_YUY2".as_ptr();
+        }
+        1498831189 => {
+            return c"SDL_PIXELFORMAT_UYVY".as_ptr();
+        }
+        1431918169 => {
+            return c"SDL_PIXELFORMAT_YVYU".as_ptr();
+        }
+        842094158 => {
+            return c"SDL_PIXELFORMAT_NV12".as_ptr();
+        }
+        825382478 => {
+            return c"SDL_PIXELFORMAT_NV21".as_ptr();
+        }
+        808530000 => {
+            return c"SDL_PIXELFORMAT_P010".as_ptr();
+        }
+        542328143 => {
+            return c"SDL_PIXELFORMAT_EXTERNAL_OES".as_ptr();
+        }
+        1196444237 => {
+            return c"SDL_PIXELFORMAT_MJPG".as_ptr();
+        }
+        _ => {
+            return c"SDL_PIXELFORMAT_UNKNOWN".as_ptr();
+        }
+    };
+}
+unsafe extern "C" fn RustV_Format(*const SDL_PixelFormatDetails details) -> RustV_View {
+    let borrowed: RustV_View = RustV_View {
+        data: details as *const u8,
+        size: core::mem::size_of::<SDL_PixelFormatDetails>() as int,
+    };
+    return borrowed;
+}
+unsafe extern "C" fn RustV_FormatSupported(SDL_PixelFormat format) -> bool {
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetMasksForPixelFormat(
+    SDL_PixelFormat format,
+    mut *mut c_int bpp,
+    mut *mut u32 r,
+    mut *mut u32 g,
+    mut *mut u32 b,
+    mut *mut u32 a,
+) -> bool {
+    if !RustV_FormatSupported(format) {
+        return false;
+    }
+    let masks: rv_SdlMasks = rv_sdl_pixel_masks(format as int) as rv_SdlMasks;
+    *bpp = masks.p_bpp as c_int;
+    *r = masks.p_red as u32;
+    *g = masks.p_green as u32;
+    *b = masks.p_blue as u32;
+    *a = masks.p_alpha as u32;
+    return masks.p_valid as c_int != 0
+        || SDL_SetError(c"Unknown pixel format".as_ptr()) as c_int != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPixelFormatForMasks(
+    c_int bpp,
+    u32 r,
+    u32 g,
+    u32 b,
+    u32 a,
+) -> SDL_PixelFormat {
+    return rv_sdl_format_for_masks(
+        bpp as u32 as int,
+        r as int,
+        g as int,
+        b as int,
+        a as int,
+    ) as SDL_PixelFormat;
+}
+unsafe extern "C" fn SDL_InitPixelFormatDetails(
+    *mut SDL_PixelFormatDetails details,
+    SDL_PixelFormat format,
+) -> bool {
+    if !RustV_FormatSupported(format) {
+        return false;
+    }
+    let out: RustV_Buffer = RustV_Buffer {
+        data: details as *mut u8,
+        size: core::mem::size_of::<SDL_PixelFormatDetails>() as int,
+    };
+    return rv_sdl_init_format(out, format as int, rv_sdl_pixel_masks(format as int))
+        as c_int != 0 || SDL_SetError(c"Unknown pixel format".as_ptr()) as c_int != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Get8888AlphaMaskAndShift(
+    *const SDL_PixelFormatDetails format,
+    mut *mut u32 mask,
+    mut *mut u32 shift,
+) {
+    let alpha: rv_SdlAlpha = rv_sdl_alpha8888(RustV_Format(format)) as rv_SdlAlpha;
+    *mask = alpha.p_mask as u32;
+    *shift = alpha.p_shift as u32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetDefaultColorspaceForFormat(
+    SDL_PixelFormat format,
+) -> SDL_Colorspace {
+    return rv_sdl_colorspace(format as int) as SDL_Colorspace;
+}
+static mut SDL_format_details_init: SDL_InitState = SDL_InitState {
+    status: SDL_AtomicInt { value: 0 },
+    thread: 0,
+    reserved: core::ptr::null::<c_void>() as *mut c_void,
+};
+static mut SDL_format_details: *mut SDL_HashTable = core::ptr::null::<SDL_HashTable>()
+    as *mut SDL_HashTable;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPixelFormatDetails(
+    SDL_PixelFormat format,
+) -> *const SDL_PixelFormatDetails {
+    let mut details: *mut SDL_PixelFormatDetails = core::ptr::null_mut::<
+        SDL_PixelFormatDetails,
+    >();
+    if SDL_ShouldInit(&raw mut SDL_format_details_init) {
+        SDL_format_details = SDL_CreateHashTable(
+            0i32,
+            true,
+            some(SDL_HashID as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32),
+            some(
+                SDL_KeyMatchID
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_void,
+                        *const c_void,
+                    ) -> bool,
+            ),
+            some(
+                SDL_DestroyHashValue
+                    as unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void),
+            ),
+            NULL,
+        );
+        if { SDL_format_details }.is_null() {
+            SDL_SetInitialized(&raw mut SDL_format_details_init, false);
+            return core::ptr::null::<SDL_PixelFormatDetails>();
+        }
+        SDL_SetInitialized(&raw mut SDL_format_details_init, true);
+    }
+    if SDL_FindInHashTable(
+        SDL_format_details,
+        format as usize as *const c_void,
+        &raw mut details as *mut *const c_void,
+    ) {
+        return details;
+    }
+    details = SDL_malloc(core::mem::size_of::<SDL_PixelFormatDetails>() as usize)
+        as *mut SDL_PixelFormatDetails;
+    if details.is_null() {
+        return core::ptr::null::<SDL_PixelFormatDetails>();
+    }
+    if !SDL_InitPixelFormatDetails(details, format) {
+        SDL_free(details as *mut c_void);
+        return core::ptr::null::<SDL_PixelFormatDetails>();
+    }
+    if !SDL_InsertIntoHashTable(
+        SDL_format_details,
+        format as usize as *const c_void,
+        details as *mut c_void,
+        false,
+    ) {
+        SDL_free(details as *mut c_void);
+        if SDL_FindInHashTable(
+            SDL_format_details,
+            format as usize as *const c_void,
+            &raw mut details as *mut *const c_void,
+        ) {
+            return details;
+        }
+        return core::ptr::null::<SDL_PixelFormatDetails>();
+    }
+    return details;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitPixelFormatDetails() {
+    if SDL_ShouldQuit(&raw mut SDL_format_details_init) {
+        SDL_DestroyHashTable(SDL_format_details);
+        SDL_format_details = core::ptr::null_mut::<SDL_HashTable>();
+        SDL_SetInitialized(&raw mut SDL_format_details_init, false);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_sRGBtoLinear(c_float v) -> c_float {
+    return rv_sdl_srgb_to_linear(v);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_sRGBfromLinear(c_float v) -> c_float {
+    return rv_sdl_srgb_from_linear(v);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PQtoNits(c_float v) -> c_float {
+    return rv_sdl_pq_to_nits(v);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_PQfromNits(c_float v) -> c_float {
+    return rv_sdl_pq_from_nits(v);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetColorPrimariesConversionMatrix(
+    SDL_ColorPrimaries src,
+    SDL_ColorPrimaries dst,
+) -> *const c_float {
+    let values: RustV_View = rv_sdl_color_matrix(src as int, dst as int) as RustV_View;
+    return if values.size == (9u64).wrapping_mul(core::mem::size_of::<c_float>() as int)
+    {
+        values.data as *const c_float
+    } else {
+        core::ptr::null::<c_float>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetYCbCRtoRGBConversionMatrix(
+    SDL_Colorspace space,
+    c_int w,
+    c_int h,
+    c_int bits,
+) -> *const c_float {
+    let values: RustV_View = rv_sdl_ycbcr_matrix(
+        space as int,
+        h as i64,
+        bits as u32 as int,
+    ) as RustV_View;
+    return if values.size == (16u64).wrapping_mul(core::mem::size_of::<c_float>() as int)
+    {
+        values.data as *const c_float
+    } else {
+        core::ptr::null::<c_float>()
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ConvertColorPrimaries(
+    mut *mut c_float r,
+    mut *mut c_float g,
+    mut *mut c_float b,
+    *const c_float matrix,
+) {
+    let transform: RustV_View = RustV_View {
+        data: matrix as *const u8,
+        size: (9u64).wrapping_mul(core::mem::size_of::<c_float>() as int),
+    };
+    let input: rv_SdlTriple = rv_SdlTriple {
+        p_red: *r,
+        p_green: *g,
+        p_blue: *b,
+    };
+    let output: rv_SdlTriple = rv_sdl_primaries(input, transform) as rv_SdlTriple;
+    *r = output.p_red;
+    *g = output.p_green;
+    *b = output.p_blue;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreatePalette(mut c_int ncolors) -> *mut SDL_Palette {
+    let mut palette: *mut SDL_Palette = core::ptr::null_mut::<SDL_Palette>();
+    if ncolors < 1i32 {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"ncolors".as_ptr());
+        return core::ptr::null_mut::<SDL_Palette>();
+    }
+    palette = SDL_malloc(core::mem::size_of::<SDL_Palette>() as usize)
+        as *mut SDL_Palette;
+    if palette.is_null() {
+        return core::ptr::null_mut::<SDL_Palette>();
+    }
+    (*palette).colors = SDL_malloc(
+        (ncolors as usize).wrapping_mul(core::mem::size_of::<SDL_Color>() as usize),
+    ) as *mut SDL_Color;
+    if (*palette).colors.is_null() {
+        SDL_free(palette as *mut c_void);
+        return core::ptr::null_mut::<SDL_Palette>();
+    }
+    (*palette).ncolors = ncolors;
+    (*palette).version = 1u32;
+    (*palette).refcount = 1i32;
+    memset(
+        (*palette).colors as *mut c_void,
+        0xffi32,
+        (ncolors as usize).wrapping_mul(core::mem::size_of::<SDL_Color>() as usize),
+    );
+    return palette;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetPaletteColors(
+    mut *mut SDL_Palette palette,
+    *const SDL_Color colors,
+    c_int firstcolor,
+    mut c_int ncolors,
+) -> bool {
+    let mut result: bool = true;
+    if palette.is_null() {
+        return false;
+    }
+    if ncolors > (*palette).ncolors - firstcolor {
+        ncolors = (*palette).ncolors - firstcolor;
+        result = false;
+    }
+    if colors != (*palette).colors.offset(firstcolor as isize) as *const SDL_Color {
+        memcpy(
+            (*palette).colors.offset(firstcolor as isize) as *mut c_void,
+            colors as *const c_void,
+            (ncolors as usize).wrapping_mul(core::mem::size_of::<SDL_Color>() as usize),
+        );
+    }
+    (*palette).version = (*palette).version.wrapping_add(1);
+    if (*palette).version == 0 {
+        (*palette).version = 1u32;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyPalette(mut *mut SDL_Palette palette) {
+    if palette.is_null() {
+        return;
+    }
+    (*palette).refcount -= 1;
+    if (*palette).refcount > 0i32 {
+        return;
+    }
+    SDL_free((*palette).colors as *mut c_void);
+    SDL_free(palette as *mut c_void);
+}
+unsafe extern "C" fn RustV_Colors(*const SDL_Palette palette) -> RustV_View {
+    let view: RustV_View = RustV_View {
+        data: if !palette.is_null() {
+            (*palette).colors as *const u8
+        } else {
+            core::ptr::null::<u8>()
+        },
+        size: if !palette.is_null() && (*palette).ncolors > 0i32 {
+            ((*palette).ncolors as int)
+                .wrapping_mul(core::mem::size_of::<SDL_Color>() as int)
+        } else {
+            0u64
+        },
+    };
+    return view;
+}
+unsafe extern "C" fn RustV_RGBA(u8 r, u8 g, u8 b, u8 a) -> u32 {
+    return (r as u32) << 24i32 | (g as u32) << 16i32 | (b as u32) << 8i32 | a as u32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DitherPalette(*mut SDL_Palette palette) {
+    let out: RustV_Buffer = RustV_Buffer {
+        data: (*palette).colors as *mut u8,
+        size: RustV_Colors(palette).size,
+    };
+    rv_sdl_dither(out);
+}
+unsafe extern "C" fn SDL_FindColor(
+    *const SDL_Palette palette,
+    u8 r,
+    u8 g,
+    u8 b,
+    u8 a,
+) -> u8 {
+    return rv_sdl_find_color(RustV_Colors(palette), RustV_RGBA(r, g, b, a) as int) as u8;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DetectPalette(
+    *const SDL_Palette palette,
+    mut *mut bool opaque,
+    mut *mut bool has_alpha,
+) {
+    let result: rv_SdlPaletteAlpha = rv_sdl_detect_palette(RustV_Colors(palette))
+        as rv_SdlPaletteAlpha;
+    *opaque = result.p_opaque;
+    *has_alpha = result.p_has_alpha;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsSamePalette(
+    *const SDL_Palette src,
+    *const SDL_Palette dst,
+) -> bool {
+    return src == dst
+        || rv_sdl_same_palette(RustV_Colors(src), RustV_Colors(dst)) as c_int != 0;
+}
+unsafe extern "C" fn RustV_MapColor(
+    *const SDL_PixelFormatDetails format,
+    *const SDL_Palette palette,
+    u8 r,
+    u8 g,
+    u8 b,
+    u8 a,
+    bool alpha,
+) -> u32 {
+    if format.is_null() {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"format".as_ptr());
+        return 0u32;
+    }
+    if !((*format).format as c_uint != 0
+        && (*format).format as c_uint >> 28i32 & 0xfu32 != 1u32)
+        && ((*format).format as c_uint >> 24i32 & 0xfu32
+            == SDL_PIXELTYPE_INDEX1 as c_int as c_uint
+            || (*format).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX2 as c_int as c_uint
+            || (*format).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX4 as c_int as c_uint
+            || (*format).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX8 as c_int as c_uint)
+    {
+        if palette.is_null() {
+            SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"palette".as_ptr());
+            return 0u32;
+        }
+        return SDL_FindColor(palette, r, g, b, a) as u32;
+    }
+    return rv_sdl_pack(RustV_Format(format), RustV_RGBA(r, g, b, a) as int, alpha)
+        as u32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_MapRGB(
+    *const SDL_PixelFormatDetails format,
+    *const SDL_Palette palette,
+    u8 r,
+    u8 g,
+    u8 b,
+) -> u32 {
+    return RustV_MapColor(format, palette, r, g, b, SDL_ALPHA_OPAQUE as u8, false);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_MapRGBA(
+    *const SDL_PixelFormatDetails format,
+    *const SDL_Palette palette,
+    u8 r,
+    u8 g,
+    u8 b,
+    u8 a,
+) -> u32 {
+    return RustV_MapColor(format, palette, r, g, b, a, true);
+}
+unsafe extern "C" fn RustV_GetColor(
+    u32 pixel,
+    *const SDL_PixelFormatDetails format,
+    *const SDL_Palette palette,
+    mut *mut u8 r,
+    mut *mut u8 g,
+    mut *mut u8 b,
+    mut *mut u8 a,
+) {
+    let mut rgba: u32 = 0u32;
+    if !format.is_null() {
+        if !((*format).format as c_uint != 0
+            && (*format).format as c_uint >> 28i32 & 0xfu32 != 1u32)
+            && ((*format).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX1 as c_int as c_uint
+                || (*format).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_INDEX2 as c_int as c_uint
+                || (*format).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_INDEX4 as c_int as c_uint
+                || (*format).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_INDEX8 as c_int as c_uint)
+        {
+            rgba = rv_sdl_palette_color(RustV_Colors(palette), pixel as int) as u32;
+        } else {
+            rgba = rv_sdl_unpack(RustV_Format(format), pixel as int) as u32;
+        }
+    }
+    if !r.is_null() {
+        *r = (rgba >> 24i32) as u8;
+    }
+    if !g.is_null() {
+        *g = (rgba >> 16i32) as u8;
+    }
+    if !b.is_null() {
+        *b = (rgba >> 8i32) as u8;
+    }
+    if !a.is_null() {
+        *a = rgba as u8;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRGB(
+    u32 pixel,
+    *const SDL_PixelFormatDetails format,
+    *const SDL_Palette palette,
+    *mut u8 r,
+    *mut u8 g,
+    *mut u8 b,
+) {
+    RustV_GetColor(pixel, format, palette, r, g, b, core::ptr::null_mut::<u8>());
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetRGBA(
+    u32 pixel,
+    *const SDL_PixelFormatDetails format,
+    *const SDL_Palette palette,
+    *mut u8 r,
+    *mut u8 g,
+    *mut u8 b,
+    *mut u8 a,
+) {
+    RustV_GetColor(pixel, format, palette, r, g, b, a);
+}
+unsafe extern "C" fn Map1to1(
+    *const SDL_Palette src,
+    *const SDL_Palette dst,
+    mut *mut c_int identical,
+) -> *mut u8 {
+    *identical = SDL_IsSamePalette(src, dst) as c_int;
+    if *identical != 0 {
+        return core::ptr::null_mut::<u8>();
+    }
+    let table: *mut u8 = SDL_malloc(256usize) as *mut u8;
+    if !table.is_null() {
+        let target: RustV_Buffer = RustV_Buffer {
+            data: table as *mut u8,
+            size: 256u64,
+        };
+        if rv_sdl_index_map(RustV_Colors(src), RustV_Colors(dst), target) == 0 {
+            SDL_free(table as *mut c_void);
+            SDL_SetError(c"Invalid indexed palette".as_ptr());
+            return core::ptr::null_mut::<u8>();
+        }
+    }
+    return table;
+}
+unsafe extern "C" fn Map1toN(
+    *const SDL_Palette src,
+    u8 r,
+    u8 g,
+    u8 b,
+    u8 a,
+    *const SDL_PixelFormatDetails dst,
+) -> *mut u8 {
+    if src.is_null() {
+        SDL_SetError(c"src does not have a palette set".as_ptr());
+        return core::ptr::null_mut::<u8>();
+    }
+    let bytes: c_int = (if (*dst).format as c_uint != 0
+        && (*dst).format as c_uint >> 28i32 & 0xfu32 != 1u32
+    {
+        (if (*dst).format as c_uint == SDL_PIXELFORMAT_YUY2 as c_int as c_uint
+            || (*dst).format as c_uint == SDL_PIXELFORMAT_UYVY as c_int as c_uint
+            || (*dst).format as c_uint == SDL_PIXELFORMAT_YVYU as c_int as c_uint
+            || (*dst).format as c_uint == SDL_PIXELFORMAT_P010 as c_int as c_uint
+        {
+            2i32
+        } else {
+            1i32
+        }) as c_uint
+    } else {
+        (*dst).format as c_uint >> 0i32 & 0xffu32
+    }) as c_int;
+    let size: usize = (256i32 * (if bytes == 3i32 { 4i32 } else { bytes })) as usize;
+    if bytes > 4i32 {
+        return SDL_calloc(1usize, size) as *mut u8;
+    }
+    let table: *mut u8 = SDL_malloc(size) as *mut u8;
+    if !table.is_null() {
+        let target: RustV_Buffer = RustV_Buffer {
+            data: table as *mut u8,
+            size: size as int,
+        };
+        if rv_sdl_index_colors(
+            RustV_Colors(src),
+            RustV_Format(dst),
+            RustV_RGBA(r, g, b, a) as int,
+            target,
+        ) == 0
+        {
+            SDL_free(table as *mut c_void);
+            SDL_SetError(c"Invalid pixel format or indexed palette".as_ptr());
+            return core::ptr::null_mut::<u8>();
+        }
+    }
+    return table;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LookupRGBAColor(
+    *mut SDL_HashTable palette_map,
+    u32 pixelvalue,
+    *const SDL_Palette pal,
+) -> u8 {
+    let mut color_index: u8 = 0u8;
+    if !pal.is_null() {
+        let mut value: *const c_void = core::ptr::null::<c_void>();
+        if SDL_FindInHashTable(
+            palette_map,
+            pixelvalue as usize as *const c_void,
+            &raw mut value,
+        ) {
+            color_index = value as usize as u8;
+        } else {
+            let r: u8 = (pixelvalue >> 24i32 & 0xffu32) as u8;
+            let g: u8 = (pixelvalue >> 16i32 & 0xffu32) as u8;
+            let b: u8 = (pixelvalue >> 8i32 & 0xffu32) as u8;
+            let a: u8 = (pixelvalue >> 0i32 & 0xffu32) as u8;
+            color_index = SDL_FindColor(pal, r, g, b, a);
+            SDL_InsertIntoHashTable(
+                palette_map,
+                pixelvalue as usize as *const c_void,
+                color_index as usize as *const c_void,
+                true,
+            );
+        }
+    }
+    return color_index;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ValidateMap(
+    mut *mut SDL_Surface src,
+    *mut SDL_Surface dst,
+) -> bool {
+    let mut map: *mut SDL_BlitMap = &raw mut (*src).map;
+    if (*map).info.dst_fmt != (*dst).fmt
+        || (*map).info.dst_pal != (*dst).palette as *const SDL_Palette
+        || !(*dst).palette.is_null()
+            && (*map).dst_palette_version != (*(*dst).palette).version
+        || !(*src).palette.is_null()
+            && (*map).src_palette_version != (*(*src).palette).version
+    {
+        if !SDL_MapSurface(src, dst) {
+            return false;
+        }
+    } else {
+        (*map).info.dst_surface = dst;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InvalidateMap(mut *mut SDL_BlitMap map) {
+    (*map).info.dst_fmt = core::ptr::null::<SDL_PixelFormatDetails>();
+    (*map).info.dst_pal = core::ptr::null::<SDL_Palette>();
+    (*map).src_palette_version = 0u32;
+    (*map).dst_palette_version = 0u32;
+    if !(*map).info.table.is_null() {
+        SDL_free((*map).info.table as *mut c_void);
+        (*map).info.table = core::ptr::null_mut::<u8>();
+    }
+    if !(*map).info.palette_map.is_null() {
+        SDL_DestroyHashTable((*map).info.palette_map);
+        (*map).info.palette_map = core::ptr::null_mut::<SDL_HashTable>();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_MapSurface(
+    mut *mut SDL_Surface src,
+    *mut SDL_Surface dst,
+) -> bool {
+    let mut srcfmt: *const SDL_PixelFormatDetails = core::ptr::null::<
+        SDL_PixelFormatDetails,
+    >();
+    let mut srcpal: *const SDL_Palette = core::ptr::null::<SDL_Palette>();
+    let mut dstfmt: *const SDL_PixelFormatDetails = core::ptr::null::<
+        SDL_PixelFormatDetails,
+    >();
+    let mut dstpal: *const SDL_Palette = core::ptr::null::<SDL_Palette>();
+    let mut map: *mut SDL_BlitMap = core::ptr::null_mut::<SDL_BlitMap>();
+    map = &raw mut (*src).map;
+    if (*src).internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL as SDL_SurfaceDataFlags != 0
+    {
+        SDL_UnRLESurface(src);
+    }
+    SDL_InvalidateMap(map);
+    (*map).identity = 0i32;
+    srcfmt = (*src).fmt;
+    srcpal = (*src).palette;
+    dstfmt = (*dst).fmt;
+    dstpal = (*dst).palette;
+    if !((*srcfmt).format as c_uint != 0
+        && (*srcfmt).format as c_uint >> 28i32 & 0xfu32 != 1u32)
+        && ((*srcfmt).format as c_uint >> 24i32 & 0xfu32
+            == SDL_PIXELTYPE_INDEX1 as c_int as c_uint
+            || (*srcfmt).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX2 as c_int as c_uint
+            || (*srcfmt).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX4 as c_int as c_uint
+            || (*srcfmt).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX8 as c_int as c_uint)
+    {
+        if !((*dstfmt).format as c_uint != 0
+            && (*dstfmt).format as c_uint >> 28i32 & 0xfu32 != 1u32)
+            && ((*dstfmt).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX1 as c_int as c_uint
+                || (*dstfmt).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_INDEX2 as c_int as c_uint
+                || (*dstfmt).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_INDEX4 as c_int as c_uint
+                || (*dstfmt).format as c_uint >> 24i32 & 0xfu32
+                    == SDL_PIXELTYPE_INDEX8 as c_int as c_uint)
+        {
+            if !srcpal.is_null() && !dstpal.is_null() {
+                (*map).info.table = Map1to1(srcpal, dstpal, &raw mut (*map).identity);
+            } else {
+                (*map).identity = 1i32;
+            }
+            if (*map).identity == 0 {
+                if (*map).info.table.is_null() {
+                    return false;
+                }
+            }
+            if (*srcfmt).bits_per_pixel as c_int != (*dstfmt).bits_per_pixel as c_int {
+                (*map).identity = 0i32;
+            }
+        } else {
+            (*map).info.table = Map1toN(
+                srcpal,
+                (*src).map.info.r,
+                (*src).map.info.g,
+                (*src).map.info.b,
+                (*src).map.info.a,
+                dstfmt,
+            );
+            if (*map).info.table.is_null() {
+                return false;
+            }
+        }
+    } else if !((*dstfmt).format as c_uint != 0
+        && (*dstfmt).format as c_uint >> 28i32 & 0xfu32 != 1u32)
+        && ((*dstfmt).format as c_uint >> 24i32 & 0xfu32
+            == SDL_PIXELTYPE_INDEX1 as c_int as c_uint
+            || (*dstfmt).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX2 as c_int as c_uint
+            || (*dstfmt).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX4 as c_int as c_uint
+            || (*dstfmt).format as c_uint >> 24i32 & 0xfu32
+                == SDL_PIXELTYPE_INDEX8 as c_int as c_uint)
+    {
+        (*map).info.palette_map = SDL_CreateHashTable(
+            0i32,
+            false,
+            some(SDL_HashID as unsafe extern "C" fn(*mut c_void, *const c_void) -> u32),
+            some(
+                SDL_KeyMatchID
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_void,
+                        *const c_void,
+                    ) -> bool,
+            ),
+            none(),
+            NULL,
+        );
+    } else if srcfmt == dstfmt {
+        (*map).identity = 1i32;
+    }
+    if !dstpal.is_null() {
+        (*map).dst_palette_version = (*dstpal).version;
+    } else {
+        (*map).dst_palette_version = 0u32;
+    }
+    if !srcpal.is_null() {
+        (*map).src_palette_version = (*srcpal).version;
+    } else {
+        (*map).src_palette_version = 0u32;
+    }
+    return SDL_CalculateBlit(src, dst);
+}

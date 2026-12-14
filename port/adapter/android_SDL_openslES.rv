@@ -1,0 +1,1325 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/audio/openslES/SDL_openslES.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _, *const c_void _, usize _) -> *mut c_void;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_SetAtomicInt(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateSemaphore(u32 initial_value) -> *mut SDL_Semaphore;
+    fn SDL_DestroySemaphore(*mut SDL_Semaphore sem);
+    fn SDL_WaitSemaphoreTimeout(*mut SDL_Semaphore sem, i32 timeoutMS) -> bool;
+    fn SDL_SignalSemaphore(*mut SDL_Semaphore sem);
+    fn SDL_GetAndroidSDKVersion() -> c_int;
+    fn SDL_RequestAndroidPermission(
+        *const c_char permission,
+        SDL_RequestAndroidPermissionCallback cb,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_Delay(u32 ms);
+    fn SDL_ClosestAudioFormats(SDL_AudioFormat format) -> *const SDL_AudioFormat;
+    fn SDL_UpdatedAudioDeviceFormat(*mut SDL_AudioDevice device);
+    fn Android_AudioThreadInit(*mut SDL_AudioDevice device);
+    static SL_IID_PLAY: SLInterfaceID;
+    static SL_IID_RECORD: SLInterfaceID;
+    static SL_IID_VOLUME: SLInterfaceID;
+    static SL_IID_ENGINE: SLInterfaceID;
+    fn slCreateEngine(
+        *mut SLObjectItf pEngine,
+        SLuint32 numOptions,
+        *const SLEngineOption pEngineOptions,
+        SLuint32 numInterfaces,
+        *const SLInterfaceID pInterfaceIds,
+        *const SLboolean pInterfaceRequired,
+    ) -> SLresult;
+    static SL_IID_ANDROIDSIMPLEBUFFERQUEUE: SLInterfaceID;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioStream {
+    pub *mut SDL_Mutex lock,
+    pub SDL_PropertiesID props,
+    pub SDL_AudioStreamCallback get_callback,
+    pub *mut c_void get_callback_userdata,
+    pub SDL_AudioStreamCallback put_callback,
+    pub *mut c_void put_callback_userdata,
+    pub SDL_AudioSpec src_spec,
+    pub SDL_AudioSpec dst_spec,
+    pub *mut c_int src_chmap,
+    pub *mut c_int dst_chmap,
+    pub c_float freq_ratio,
+    pub c_float gain,
+    pub *mut SDL_AudioQueue queue,
+    pub SDL_AudioSpec input_spec,
+    pub *mut c_int input_chmap,
+    pub [c_int; 8] input_chmap_storage,
+    pub i64 resample_offset,
+    pub *mut u8 work_buffer,
+    pub usize work_buffer_allocation,
+    pub bool simplified,
+    pub *mut SDL_LogicalAudioDevice bound_device,
+    pub *mut SDL_AudioStream next_binding,
+    pub *mut SDL_AudioStream prev_binding,
+    pub *mut SDL_AudioStream prev,
+    pub *mut SDL_AudioStream next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_LogicalAudioDevice {
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut SDL_AudioDevice physical_device,
+    pub SDL_AtomicInt paused,
+    pub c_float gain,
+    pub *mut SDL_AudioStream bound_streams,
+    pub bool opened_as_default,
+    pub bool simplified,
+    pub SDL_AudioPostmixCallback postmix,
+    pub *mut c_void postmix_userdata,
+    pub *mut SDL_LogicalAudioDevice next,
+    pub *mut SDL_LogicalAudioDevice prev,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDevice {
+    pub *mut SDL_Mutex lock,
+    pub *mut SDL_Condition close_cond,
+    pub SDL_AtomicInt refcount,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub *mut c_char name,
+    pub SDL_AudioDeviceID instance_id,
+    pub *mut c_void handle,
+    pub SDL_AudioSpec spec,
+    pub c_int buffer_size,
+    pub *mut c_int chmap,
+    pub SDL_AudioSpec default_spec,
+    pub c_int sample_frames,
+    pub c_int silence_value,
+    pub SDL_AtomicInt shutdown,
+    pub SDL_AtomicInt zombie,
+    pub bool recording,
+    pub bool simple_copy,
+    pub *mut u8 work_buffer,
+    pub *mut u8 mix_buffer,
+    pub *mut c_float postmix_buffer,
+    pub c_int work_buffer_size,
+    pub *mut SDL_Thread thread,
+    pub bool currently_opened,
+    pub *mut SDL_PrivateAudioData hidden,
+    pub *mut SDL_LogicalAudioDevice logical_devices,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_PrivateAudioData {
+    pub *mut u8 mixbuff,
+    pub c_int next_buffer,
+    pub [*mut u8; 2] pmixbuff,
+    pub *mut SDL_Semaphore playsem,
+}
+pub type SDL_AudioStreamCallback = option<
+    unsafe extern "C" fn(*mut c_void, *mut SDL_AudioStream, c_int, c_int),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDriverImpl {
+    pub option<
+        unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+    > DetectDevices,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> OpenDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadInit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadDeinit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> CloseDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FreeDeviceHandle,
+    pub option<unsafe extern "C" fn()> DeinitializeStart,
+    pub option<unsafe extern "C" fn()> Deinitialize,
+    pub bool ProvidesOwnCallbackThread,
+    pub bool HasRecordingSupport,
+    pub bool OnlyHasDefaultPlaybackDevice,
+    pub bool OnlyHasDefaultRecordingDevice,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct AudioBootStrap {
+    pub *const c_char name,
+    pub *const c_char desc,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool> init,
+    pub bool demand_only,
+    pub bool is_preferred,
+}
+pub type SLEngineItf = *const *const SLEngineItf_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLEngineItf_ {
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            SLuint32,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateLEDDevice,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            SLuint32,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateVibraDevice,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            *mut SLDataSource,
+            *mut SLDataSink,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateAudioPlayer,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            *mut SLDataSource,
+            *mut SLDataSink,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateAudioRecorder,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            *mut SLDataSource,
+            *mut SLDataSource,
+            *mut SLDataSink,
+            *mut SLDataSink,
+            *mut SLDataSink,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateMidiPlayer,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateListener,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > Create3DGroup,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateOutputMix,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            *mut SLDataSource,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateMetadataExtractor,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            *mut c_void,
+            SLuint32,
+            SLuint32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    > CreateExtensionObject,
+    pub option<
+        unsafe extern "C" fn(SLEngineItf, SLuint32, *mut SLuint32) -> SLresult,
+    > QueryNumSupportedInterfaces,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            SLuint32,
+            SLuint32,
+            *mut SLInterfaceID,
+        ) -> SLresult,
+    > QuerySupportedInterfaces,
+    pub option<
+        unsafe extern "C" fn(SLEngineItf, *mut SLuint32) -> SLresult,
+    > QueryNumSupportedExtensions,
+    pub option<
+        unsafe extern "C" fn(
+            SLEngineItf,
+            SLuint32,
+            *mut SLchar,
+            *mut SLint16,
+        ) -> SLresult,
+    > QuerySupportedExtension,
+    pub option<
+        unsafe extern "C" fn(SLEngineItf, *const SLchar, *mut SLboolean) -> SLresult,
+    > IsExtensionSupported,
+}
+pub type SLboolean = SLuint32;
+pub type SLuint32 = sl_uint32_t;
+pub type sl_uint32_t = c_uint;
+pub type SLchar = SLuint8;
+pub type SLuint8 = sl_uint8_t;
+pub type sl_uint8_t = c_uchar;
+pub type SLresult = SLuint32;
+pub type SLint16 = sl_int16_t;
+pub type sl_int16_t = c_short;
+pub type SLInterfaceID = *const SLInterfaceID_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLInterfaceID_ {
+    pub SLuint32 time_low,
+    pub SLuint16 time_mid,
+    pub SLuint16 time_hi_and_version,
+    pub SLuint16 clock_seq,
+    pub [SLuint8; 6] node,
+}
+pub type SLuint16 = sl_uint16_t;
+pub type sl_uint16_t = c_ushort;
+pub type SLObjectItf = *const *const SLObjectItf_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLObjectItf_ {
+    pub option<unsafe extern "C" fn(SLObjectItf, SLboolean) -> SLresult> Realize,
+    pub option<unsafe extern "C" fn(SLObjectItf, SLboolean) -> SLresult> Resume,
+    pub option<unsafe extern "C" fn(SLObjectItf, *mut SLuint32) -> SLresult> GetState,
+    pub option<
+        unsafe extern "C" fn(SLObjectItf, SLInterfaceID, *mut c_void) -> SLresult,
+    > GetInterface,
+    pub option<
+        unsafe extern "C" fn(SLObjectItf, slObjectCallback, *mut c_void) -> SLresult,
+    > RegisterCallback,
+    pub option<unsafe extern "C" fn(SLObjectItf)> AbortAsyncOperation,
+    pub option<unsafe extern "C" fn(SLObjectItf)> Destroy,
+    pub option<
+        unsafe extern "C" fn(SLObjectItf, SLint32, SLboolean) -> SLresult,
+    > SetPriority,
+    pub option<
+        unsafe extern "C" fn(SLObjectItf, *mut SLint32, *mut SLboolean) -> SLresult,
+    > GetPriority,
+    pub option<
+        unsafe extern "C" fn(
+            SLObjectItf,
+            SLint16,
+            *mut SLInterfaceID,
+            SLboolean,
+        ) -> SLresult,
+    > SetLossOfControlInterfaces,
+}
+pub type SLint32 = sl_int32_t;
+pub type sl_int32_t = c_int;
+pub type slObjectCallback = option<
+    unsafe extern "C" fn(
+        SLObjectItf,
+        *const c_void,
+        SLuint32,
+        SLresult,
+        SLuint32,
+        *mut c_void,
+    ),
+>;
+pub type SLDataSource = SLDataSource_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLDataSource_ {
+    pub *mut c_void pLocator,
+    pub *mut c_void pFormat,
+}
+pub type SLDataSink = SLDataSink_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLDataSink_ {
+    pub *mut c_void pLocator,
+    pub *mut c_void pFormat,
+}
+pub type SLAndroidSimpleBufferQueueItf = *const *const SLAndroidSimpleBufferQueueItf_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLAndroidSimpleBufferQueueItf_ {
+    pub option<
+        unsafe extern "C" fn(
+            SLAndroidSimpleBufferQueueItf,
+            *const c_void,
+            SLuint32,
+        ) -> SLresult,
+    > Enqueue,
+    pub option<unsafe extern "C" fn(SLAndroidSimpleBufferQueueItf) -> SLresult> Clear,
+    pub option<
+        unsafe extern "C" fn(
+            SLAndroidSimpleBufferQueueItf,
+            *mut SLAndroidSimpleBufferQueueState,
+        ) -> SLresult,
+    > GetState,
+    pub option<
+        unsafe extern "C" fn(
+            SLAndroidSimpleBufferQueueItf,
+            slAndroidSimpleBufferQueueCallback,
+            *mut c_void,
+        ) -> SLresult,
+    > RegisterCallback,
+}
+pub type slAndroidSimpleBufferQueueCallback = option<
+    unsafe extern "C" fn(SLAndroidSimpleBufferQueueItf, *mut c_void),
+>;
+pub type SLAndroidSimpleBufferQueueState = SLAndroidSimpleBufferQueueState_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLAndroidSimpleBufferQueueState_ {
+    pub SLuint32 count,
+    pub SLuint32 index,
+}
+pub type SLPlayItf = *const *const SLPlayItf_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLPlayItf_ {
+    pub option<unsafe extern "C" fn(SLPlayItf, SLuint32) -> SLresult> SetPlayState,
+    pub option<unsafe extern "C" fn(SLPlayItf, *mut SLuint32) -> SLresult> GetPlayState,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, *mut SLmillisecond) -> SLresult,
+    > GetDuration,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, *mut SLmillisecond) -> SLresult,
+    > GetPosition,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, slPlayCallback, *mut c_void) -> SLresult,
+    > RegisterCallback,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, SLuint32) -> SLresult,
+    > SetCallbackEventsMask,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, *mut SLuint32) -> SLresult,
+    > GetCallbackEventsMask,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, SLmillisecond) -> SLresult,
+    > SetMarkerPosition,
+    pub option<unsafe extern "C" fn(SLPlayItf) -> SLresult> ClearMarkerPosition,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, *mut SLmillisecond) -> SLresult,
+    > GetMarkerPosition,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, SLmillisecond) -> SLresult,
+    > SetPositionUpdatePeriod,
+    pub option<
+        unsafe extern "C" fn(SLPlayItf, *mut SLmillisecond) -> SLresult,
+    > GetPositionUpdatePeriod,
+}
+pub type SLmillisecond = SLuint32;
+pub type slPlayCallback = option<unsafe extern "C" fn(SLPlayItf, *mut c_void, SLuint32)>;
+pub type SLRecordItf = *const *const SLRecordItf_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLRecordItf_ {
+    pub option<unsafe extern "C" fn(SLRecordItf, SLuint32) -> SLresult> SetRecordState,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, *mut SLuint32) -> SLresult,
+    > GetRecordState,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, SLmillisecond) -> SLresult,
+    > SetDurationLimit,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, *mut SLmillisecond) -> SLresult,
+    > GetPosition,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, slRecordCallback, *mut c_void) -> SLresult,
+    > RegisterCallback,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, SLuint32) -> SLresult,
+    > SetCallbackEventsMask,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, *mut SLuint32) -> SLresult,
+    > GetCallbackEventsMask,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, SLmillisecond) -> SLresult,
+    > SetMarkerPosition,
+    pub option<unsafe extern "C" fn(SLRecordItf) -> SLresult> ClearMarkerPosition,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, *mut SLmillisecond) -> SLresult,
+    > GetMarkerPosition,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, SLmillisecond) -> SLresult,
+    > SetPositionUpdatePeriod,
+    pub option<
+        unsafe extern "C" fn(SLRecordItf, *mut SLmillisecond) -> SLresult,
+    > GetPositionUpdatePeriod,
+}
+pub type slRecordCallback = option<
+    unsafe extern "C" fn(SLRecordItf, *mut c_void, SLuint32),
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLDataLocator_OutputMix {
+    pub SLuint32 locatorType,
+    pub SLObjectItf outputMix,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLDataLocator_AndroidSimpleBufferQueue {
+    pub SLuint32 locatorType,
+    pub SLuint32 numBuffers,
+}
+pub type SLAndroidDataFormat_PCM_EX = SLAndroidDataFormat_PCM_EX_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLAndroidDataFormat_PCM_EX_ {
+    pub SLuint32 formatType,
+    pub SLuint32 numChannels,
+    pub SLuint32 sampleRate,
+    pub SLuint32 bitsPerSample,
+    pub SLuint32 containerSize,
+    pub SLuint32 channelMask,
+    pub SLuint32 endianness,
+    pub SLuint32 representation,
+}
+pub type SLDataFormat_PCM = SLDataFormat_PCM_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLDataFormat_PCM_ {
+    pub SLuint32 formatType,
+    pub SLuint32 numChannels,
+    pub SLuint32 samplesPerSec,
+    pub SLuint32 bitsPerSample,
+    pub SLuint32 containerSize,
+    pub SLuint32 channelMask,
+    pub SLuint32 endianness,
+}
+pub type SLDataLocator_IODevice = SLDataLocator_IODevice_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLDataLocator_IODevice_ {
+    pub SLuint32 locatorType,
+    pub SLuint32 deviceType,
+    pub SLuint32 deviceID,
+    pub SLObjectItf device,
+}
+pub type SLEngineOption = SLEngineOption_;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SLEngineOption_ {
+    pub SLuint32 feature,
+    pub SLuint32 data,
+}
+pub const SDL_AUDIO_MASK_FLOAT: c_uint = (1u32) << 8i32;
+pub const SDL_AUDIO_MASK_BIG_ENDIAN: c_uint = (1u32) << 12i32;
+pub const SL_BOOLEAN_FALSE: SLboolean = 0i32 as SLboolean;
+pub const SL_BOOLEAN_TRUE: SLboolean = 0x1i32 as SLboolean;
+pub const SL_SPEAKER_FRONT_LEFT: SLuint32 = 0x1i32 as SLuint32;
+pub const SL_SPEAKER_FRONT_RIGHT: SLuint32 = 0x2i32 as SLuint32;
+pub const SL_SPEAKER_FRONT_CENTER: SLuint32 = 0x4i32 as SLuint32;
+pub const SL_SPEAKER_LOW_FREQUENCY: SLuint32 = 0x8i32 as SLuint32;
+pub const SL_SPEAKER_BACK_LEFT: SLuint32 = 0x10i32 as SLuint32;
+pub const SL_SPEAKER_BACK_RIGHT: SLuint32 = 0x20i32 as SLuint32;
+pub const SL_SPEAKER_BACK_CENTER: SLuint32 = 0x100i32 as SLuint32;
+pub const SL_SPEAKER_SIDE_LEFT: SLuint32 = 0x200i32 as SLuint32;
+pub const SL_SPEAKER_SIDE_RIGHT: SLuint32 = 0x400i32 as SLuint32;
+pub const SL_RESULT_SUCCESS: SLuint32 = 0i32 as SLuint32;
+pub const SL_DATALOCATOR_IODEVICE: SLuint32 = 0x3i32 as SLuint32;
+pub const SL_DATALOCATOR_OUTPUTMIX: SLuint32 = 0x4i32 as SLuint32;
+pub const SL_IODEVICE_AUDIOINPUT: SLuint32 = 0x1i32 as SLuint32;
+pub const SL_DATAFORMAT_PCM: SLuint32 = 0x2i32 as SLuint32;
+pub const SL_BYTEORDER_BIGENDIAN: SLuint32 = 0x1i32 as SLuint32;
+pub const SL_BYTEORDER_LITTLEENDIAN: SLuint32 = 0x2i32 as SLuint32;
+pub const SL_DEFAULTDEVICEID_AUDIOINPUT: SLuint32 = 0xffffffffu32;
+pub const SL_PLAYSTATE_STOPPED: SLuint32 = 0x1i32 as SLuint32;
+pub const SL_PLAYSTATE_PAUSED: SLuint32 = 0x2i32 as SLuint32;
+pub const SL_PLAYSTATE_PLAYING: SLuint32 = 0x3i32 as SLuint32;
+pub const SL_RECORDSTATE_STOPPED: SLuint32 = 0x1i32 as SLuint32;
+pub const SL_RECORDSTATE_RECORDING: SLuint32 = 0x3i32 as SLuint32;
+pub const SL_ANDROID_PCM_REPRESENTATION_FLOAT: SLuint32 = 0x3i32 as SLuint32;
+pub const SL_ANDROID_DATAFORMAT_PCM_EX: SLuint32 = 0x4i32 as SLuint32;
+pub const SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE: SLuint32 = 0x800007bdu32;
+pub const NUM_BUFFERS: c_int = 2i32;
+pub const SL_ANDROID_SPEAKER_STEREO: SLuint32 = SL_SPEAKER_FRONT_LEFT
+    | SL_SPEAKER_FRONT_RIGHT;
+pub const SL_ANDROID_SPEAKER_QUAD: SLuint32 = SL_ANDROID_SPEAKER_STEREO
+    | SL_SPEAKER_BACK_LEFT | SL_SPEAKER_BACK_RIGHT;
+pub const SL_ANDROID_SPEAKER_5DOT1: SLuint32 = SL_ANDROID_SPEAKER_QUAD
+    | SL_SPEAKER_FRONT_CENTER | SL_SPEAKER_LOW_FREQUENCY;
+pub const SL_ANDROID_SPEAKER_7DOT1: SLuint32 = SL_ANDROID_SPEAKER_5DOT1
+    | SL_SPEAKER_SIDE_LEFT | SL_SPEAKER_SIDE_RIGHT;
+static mut engineObject: SLObjectItf = core::ptr::null::<*const SLObjectItf_>();
+static mut engineEngine: SLEngineItf = core::ptr::null::<*const SLEngineItf_>();
+static mut outputMixObject: SLObjectItf = core::ptr::null::<*const SLObjectItf_>();
+static mut bqPlayerObject: SLObjectItf = core::ptr::null::<*const SLObjectItf_>();
+static mut bqPlayerPlay: SLPlayItf = core::ptr::null::<*const SLPlayItf_>();
+static mut bqPlayerBufferQueue: SLAndroidSimpleBufferQueueItf = core::ptr::null::<
+    *const SLAndroidSimpleBufferQueueItf_,
+>();
+static mut recorderObject: SLObjectItf = core::ptr::null::<*const SLObjectItf_>();
+static mut recorderRecord: SLRecordItf = core::ptr::null::<*const SLRecordItf_>();
+static mut recorderBufferQueue: SLAndroidSimpleBufferQueueItf = core::ptr::null::<
+    *const SLAndroidSimpleBufferQueueItf_,
+>();
+unsafe extern "C" fn OPENSLES_DestroyEngine() {
+    if !{ outputMixObject }.is_null() {
+        (**outputMixObject)
+            .Destroy
+            .unwrap_or_else(|| abort_process())(outputMixObject);
+        outputMixObject = core::ptr::null::<*const SLObjectItf_>();
+    }
+    if !{ engineObject }.is_null() {
+        (**engineObject).Destroy.unwrap_or_else(|| abort_process())(engineObject);
+        engineObject = core::ptr::null::<*const SLObjectItf_>();
+        engineEngine = core::ptr::null::<*const SLEngineItf_>();
+    }
+}
+unsafe extern "C" fn OPENSLES_CreateEngine() -> bool {
+    let ids: [SLInterfaceID; 1] = [SL_IID_VOLUME];
+    let req: [SLboolean; 1] = [SL_BOOLEAN_FALSE];
+    let mut result: SLresult = slCreateEngine(
+        &raw mut engineObject,
+        0 as SLuint32,
+        core::ptr::null::<SLEngineOption>(),
+        0 as SLuint32,
+        core::ptr::null::<SLInterfaceID>(),
+        core::ptr::null::<SLboolean>(),
+    );
+    if !(SL_RESULT_SUCCESS != result) {
+        result = (**engineObject)
+            .Realize
+            .unwrap_or_else(|| abort_process())(engineObject, SL_BOOLEAN_FALSE);
+        if !(SL_RESULT_SUCCESS != result) {
+            result = (**engineObject)
+                .GetInterface
+                .unwrap_or_else(|| abort_process())(
+                engineObject,
+                SL_IID_ENGINE,
+                &raw mut engineEngine as *mut c_void,
+            );
+            if !(SL_RESULT_SUCCESS != result) {
+                result = (**engineEngine)
+                    .CreateOutputMix
+                    .unwrap_or_else(|| abort_process())(
+                    engineEngine,
+                    &raw mut outputMixObject,
+                    1 as SLuint32,
+                    &raw const ids as *const SLInterfaceID,
+                    &raw const req as *const SLboolean,
+                );
+                if !(SL_RESULT_SUCCESS != result) {
+                    result = (**outputMixObject)
+                        .Realize
+                        .unwrap_or_else(|| abort_process())(
+                        outputMixObject,
+                        SL_BOOLEAN_FALSE,
+                    );
+                    if !(SL_RESULT_SUCCESS != result) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    OPENSLES_DestroyEngine();
+    return false;
+}
+unsafe extern "C" fn bqRecorderCallback(
+    SLAndroidSimpleBufferQueueItf bq,
+    *mut c_void context,
+) {
+    let audiodata: *mut SDL_PrivateAudioData = context as *mut SDL_PrivateAudioData;
+    SDL_SignalSemaphore((*audiodata).playsem);
+}
+unsafe extern "C" fn OPENSLES_DestroyPCMRecorder(*mut SDL_AudioDevice device) {
+    let mut audiodata: *mut SDL_PrivateAudioData = (*device).hidden
+        as *mut SDL_PrivateAudioData;
+    let mut result: SLresult = 0;
+    if !{ recorderRecord }.is_null() {
+        result = (**recorderRecord)
+            .SetRecordState
+            .unwrap_or_else(|| abort_process())(
+            recorderRecord,
+            SL_RECORDSTATE_STOPPED,
+        );
+    }
+    if !{ recorderObject }.is_null() {
+        (**recorderObject)
+            .Destroy
+            .unwrap_or_else(|| abort_process())(recorderObject);
+        recorderObject = core::ptr::null::<*const SLObjectItf_>();
+        recorderRecord = core::ptr::null::<*const SLRecordItf_>();
+        recorderBufferQueue = core::ptr::null::<*const SLAndroidSimpleBufferQueueItf_>();
+    }
+    if !(*audiodata).playsem.is_null() {
+        SDL_DestroySemaphore((*audiodata).playsem);
+        (*audiodata).playsem = core::ptr::null_mut::<SDL_Semaphore>();
+    }
+    SDL_free((*audiodata).mixbuff as *mut c_void);
+}
+unsafe extern "C" fn RequestAndroidPermissionBlockingCallback(
+    *mut c_void userdata,
+    *const c_char permission,
+    bool granted,
+) {
+    SDL_SetAtomicInt(
+        userdata as *mut SDL_AtomicInt,
+        if granted as c_int != 0 { 1i32 } else { -(1i32) },
+    );
+}
+unsafe extern "C" fn OPENSLES_CreatePCMRecorder(
+    mut *mut SDL_AudioDevice device,
+) -> bool {
+    let mut current_block: int;
+    let mut audiodata: *mut SDL_PrivateAudioData = (*device).hidden
+        as *mut SDL_PrivateAudioData;
+    let mut format_pcm: SLDataFormat_PCM = SLDataFormat_PCM_ {
+        formatType: 0,
+        numChannels: 0,
+        samplesPerSec: 0,
+        bitsPerSample: 0,
+        containerSize: 0,
+        channelMask: 0,
+        endianness: 0,
+    };
+    let mut loc_bufq: SLDataLocator_AndroidSimpleBufferQueue = SLDataLocator_AndroidSimpleBufferQueue {
+        locatorType: 0,
+        numBuffers: 0,
+    };
+    let mut audioSnk: SLDataSink = SLDataSink_ {
+        pLocator: core::ptr::null_mut::<c_void>(),
+        pFormat: core::ptr::null_mut::<c_void>(),
+    };
+    let mut loc_dev: SLDataLocator_IODevice = SLDataLocator_IODevice_ {
+        locatorType: 0,
+        deviceType: 0,
+        deviceID: 0,
+        device: core::ptr::null::<*const SLObjectItf_>(),
+    };
+    let mut audioSrc: SLDataSource = SLDataSource_ {
+        pLocator: core::ptr::null_mut::<c_void>(),
+        pFormat: core::ptr::null_mut::<c_void>(),
+    };
+    let ids: [SLInterfaceID; 1] = [SL_IID_ANDROIDSIMPLEBUFFERQUEUE];
+    let req: [SLboolean; 1] = [SL_BOOLEAN_TRUE];
+    let mut result: SLresult = 0;
+    let mut i: c_int = 0;
+    let mut permission_response: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+    SDL_SetAtomicInt(&raw mut permission_response, 0i32);
+    if !SDL_RequestAndroidPermission(
+        c"android.permission.RECORD_AUDIO".as_ptr(),
+        some(
+            RequestAndroidPermissionBlockingCallback
+                as unsafe extern "C" fn(*mut c_void, *const c_char, bool),
+        ),
+        &raw mut permission_response as *mut c_void,
+    ) {
+        return false;
+    }
+    while SDL_GetAtomicInt(&raw mut permission_response) == 0i32 {
+        SDL_Delay(10u32);
+    }
+    if SDL_GetAtomicInt(&raw mut permission_response) < 0i32 {
+        return SDL_SetError(c"This app doesn't have RECORD_AUDIO permission".as_ptr());
+    }
+    (*device).spec.format = SDL_AUDIO_S16;
+    (*device).spec.channels = 1i32;
+    SDL_UpdatedAudioDeviceFormat(device);
+    loc_dev.locatorType = SL_DATALOCATOR_IODEVICE;
+    loc_dev.deviceType = SL_IODEVICE_AUDIOINPUT;
+    loc_dev.deviceID = SL_DEFAULTDEVICEID_AUDIOINPUT;
+    loc_dev.device = core::ptr::null::<*const SLObjectItf_>();
+    audioSrc.pLocator = &raw mut loc_dev as *mut c_void;
+    audioSrc.pFormat = NULL;
+    loc_bufq.locatorType = SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE;
+    loc_bufq.numBuffers = NUM_BUFFERS as SLuint32;
+    format_pcm.formatType = SL_DATAFORMAT_PCM;
+    format_pcm.numChannels = (*device).spec.channels as SLuint32;
+    format_pcm.samplesPerSec = ((*device).spec.freq * 1000i32) as SLuint32;
+    format_pcm.bitsPerSample = ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        as SLuint32;
+    format_pcm.containerSize = ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        as SLuint32;
+    format_pcm.endianness = SL_BYTEORDER_LITTLEENDIAN;
+    format_pcm.channelMask = SL_SPEAKER_FRONT_CENTER;
+    audioSnk.pLocator = &raw mut loc_bufq as *mut c_void;
+    audioSnk.pFormat = &raw mut format_pcm as *mut c_void;
+    result = (**engineEngine)
+        .CreateAudioRecorder
+        .unwrap_or_else(|| abort_process())(
+        engineEngine,
+        &raw mut recorderObject,
+        &raw mut audioSrc,
+        &raw mut audioSnk,
+        1 as SLuint32,
+        &raw const ids as *const SLInterfaceID,
+        &raw const req as *const SLboolean,
+    );
+    if !(SL_RESULT_SUCCESS != result) {
+        result = (**recorderObject)
+            .Realize
+            .unwrap_or_else(|| abort_process())(recorderObject, SL_BOOLEAN_FALSE);
+        if !(SL_RESULT_SUCCESS != result) {
+            result = (**recorderObject)
+                .GetInterface
+                .unwrap_or_else(|| abort_process())(
+                recorderObject,
+                SL_IID_RECORD,
+                &raw mut recorderRecord as *mut c_void,
+            );
+            if !(SL_RESULT_SUCCESS != result) {
+                result = (**recorderObject)
+                    .GetInterface
+                    .unwrap_or_else(|| abort_process())(
+                    recorderObject,
+                    SL_IID_ANDROIDSIMPLEBUFFERQUEUE,
+                    &raw mut recorderBufferQueue as *mut c_void,
+                );
+                if !(SL_RESULT_SUCCESS != result) {
+                    result = (**recorderBufferQueue)
+                        .RegisterCallback
+                        .unwrap_or_else(|| abort_process())(
+                        recorderBufferQueue,
+                        some(
+                            bqRecorderCallback
+                                as unsafe extern "C" fn(
+                                    SLAndroidSimpleBufferQueueItf,
+                                    *mut c_void,
+                                ),
+                        ),
+                        (*device).hidden as *mut c_void,
+                    );
+                    if !(SL_RESULT_SUCCESS != result) {
+                        (*audiodata).playsem = SDL_CreateSemaphore(0u32);
+                        if !(*audiodata).playsem.is_null() {
+                            (*audiodata).mixbuff = SDL_malloc(
+                                (NUM_BUFFERS * (*device).buffer_size) as usize,
+                            ) as *mut u8;
+                            if !(*audiodata).mixbuff.is_null() {
+                                i = 0i32;
+                                while i < NUM_BUFFERS {
+                                    (*audiodata).pmixbuff[i as usize] = (*audiodata)
+                                        .mixbuff
+                                        .offset((i * (*device).buffer_size) as isize);
+                                    i += 1;
+                                }
+                                result = (**recorderRecord)
+                                    .SetRecordState
+                                    .unwrap_or_else(|| abort_process())(
+                                    recorderRecord,
+                                    SL_RECORDSTATE_STOPPED,
+                                );
+                                if !(SL_RESULT_SUCCESS != result) {
+                                    i = 0i32;
+                                    loop {
+                                        if !(i < NUM_BUFFERS) {
+                                            current_block = 1;
+                                            break;
+                                        }
+                                        result = (**recorderBufferQueue)
+                                            .Enqueue
+                                            .unwrap_or_else(|| abort_process())(
+                                            recorderBufferQueue,
+                                            (*audiodata).pmixbuff[i as usize] as *const c_void,
+                                            (*device).buffer_size as SLuint32,
+                                        );
+                                        if SL_RESULT_SUCCESS != result {
+                                            current_block = 2;
+                                            break;
+                                        }
+                                        i += 1;
+                                    }
+                                    match current_block {
+                                        2 => {}
+                                        _ => {
+                                            result = (**recorderRecord)
+                                                .SetRecordState
+                                                .unwrap_or_else(|| abort_process())(
+                                                recorderRecord,
+                                                SL_RECORDSTATE_RECORDING,
+                                            );
+                                            if !(SL_RESULT_SUCCESS != result) {
+                                                return true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return SDL_SetError(c"Open device failed!".as_ptr());
+}
+unsafe extern "C" fn bqPlayerCallback(
+    SLAndroidSimpleBufferQueueItf bq,
+    *mut c_void context,
+) {
+    let audiodata: *mut SDL_PrivateAudioData = context as *mut SDL_PrivateAudioData;
+    SDL_SignalSemaphore((*audiodata).playsem);
+}
+unsafe extern "C" fn OPENSLES_DestroyPCMPlayer(*mut SDL_AudioDevice device) {
+    let mut audiodata: *mut SDL_PrivateAudioData = (*device).hidden
+        as *mut SDL_PrivateAudioData;
+    if !{ bqPlayerPlay }.is_null() {
+        let result: SLresult = (**bqPlayerPlay)
+            .SetPlayState
+            .unwrap_or_else(|| abort_process())(bqPlayerPlay, SL_PLAYSTATE_STOPPED)
+            as SLresult;
+    }
+    if !{ bqPlayerObject }.is_null() {
+        (**bqPlayerObject)
+            .Destroy
+            .unwrap_or_else(|| abort_process())(bqPlayerObject);
+        bqPlayerObject = core::ptr::null::<*const SLObjectItf_>();
+        bqPlayerPlay = core::ptr::null::<*const SLPlayItf_>();
+        bqPlayerBufferQueue = core::ptr::null::<*const SLAndroidSimpleBufferQueueItf_>();
+    }
+    if !(*audiodata).playsem.is_null() {
+        SDL_DestroySemaphore((*audiodata).playsem);
+        (*audiodata).playsem = core::ptr::null_mut::<SDL_Semaphore>();
+    }
+    SDL_free((*audiodata).mixbuff as *mut c_void);
+}
+unsafe extern "C" fn OPENSLES_CreatePCMPlayer(mut *mut SDL_AudioDevice device) -> bool {
+    let mut audiodata: *mut SDL_PrivateAudioData = core::ptr::null_mut::<
+        SDL_PrivateAudioData,
+    >();
+    if SDL_GetAndroidSDKVersion() >= 21i32 {
+        let mut closefmts: *const SDL_AudioFormat = SDL_ClosestAudioFormats(
+            (*device).spec.format,
+        );
+        let mut test_format: SDL_AudioFormat = SDL_AUDIO_UNKNOWN;
+        loop {
+            let fresh0 = closefmts;
+            closefmts = closefmts.offset(1);
+            test_format = *fresh0;
+            if !(test_format as c_uint != 0u32) {
+                break;
+            }
+            match test_format as c_uint {
+                8 | 32784 | 33056 => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if test_format as int == 0 {
+            test_format = SDL_AUDIO_S16LE;
+        }
+        (*device).spec.format = test_format;
+    } else {
+        (*device).spec.format = SDL_AUDIO_S16LE;
+    }
+    SDL_UpdatedAudioDeviceFormat(device);
+    let mut loc_bufq: SLDataLocator_AndroidSimpleBufferQueue = SLDataLocator_AndroidSimpleBufferQueue {
+        locatorType: 0,
+        numBuffers: 0,
+    };
+    loc_bufq.locatorType = SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE;
+    loc_bufq.numBuffers = NUM_BUFFERS as SLuint32;
+    let mut format_pcm: SLDataFormat_PCM = SLDataFormat_PCM_ {
+        formatType: 0,
+        numChannels: 0,
+        samplesPerSec: 0,
+        bitsPerSample: 0,
+        containerSize: 0,
+        channelMask: 0,
+        endianness: 0,
+    };
+    format_pcm.formatType = SL_DATAFORMAT_PCM;
+    format_pcm.numChannels = (*device).spec.channels as SLuint32;
+    format_pcm.samplesPerSec = ((*device).spec.freq * 1000i32) as SLuint32;
+    format_pcm.bitsPerSample = ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        as SLuint32;
+    format_pcm.containerSize = ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        as SLuint32;
+    if (*device).spec.format as c_uint & SDL_AUDIO_MASK_BIG_ENDIAN != 0 {
+        format_pcm.endianness = SL_BYTEORDER_BIGENDIAN;
+    } else {
+        format_pcm.endianness = SL_BYTEORDER_LITTLEENDIAN;
+    }
+    match (*device).spec.channels {
+        1 => {
+            format_pcm.channelMask = SL_SPEAKER_FRONT_LEFT;
+        }
+        2 => {
+            format_pcm.channelMask = SL_ANDROID_SPEAKER_STEREO;
+        }
+        3 => {
+            format_pcm.channelMask = SL_ANDROID_SPEAKER_STEREO | SL_SPEAKER_FRONT_CENTER;
+        }
+        4 => {
+            format_pcm.channelMask = SL_ANDROID_SPEAKER_QUAD;
+        }
+        5 => {
+            format_pcm.channelMask = SL_ANDROID_SPEAKER_QUAD | SL_SPEAKER_FRONT_CENTER;
+        }
+        6 => {
+            format_pcm.channelMask = SL_ANDROID_SPEAKER_5DOT1;
+        }
+        7 => {
+            format_pcm.channelMask = SL_ANDROID_SPEAKER_5DOT1 | SL_SPEAKER_BACK_CENTER;
+        }
+        8 => {
+            format_pcm.channelMask = SL_ANDROID_SPEAKER_7DOT1;
+        }
+        _ => {
+            (*device).spec.channels = 2i32;
+            format_pcm.channelMask = SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT;
+        }
+    }
+    let mut audioSnk: SLDataSink = SLDataSink_ {
+        pLocator: core::ptr::null_mut::<c_void>(),
+        pFormat: core::ptr::null_mut::<c_void>(),
+    };
+    let mut audioSrc: SLDataSource = SLDataSource_ {
+        pLocator: core::ptr::null_mut::<c_void>(),
+        pFormat: core::ptr::null_mut::<c_void>(),
+    };
+    audioSrc.pFormat = &raw mut format_pcm as *mut c_void;
+    let mut format_pcm_ex: SLAndroidDataFormat_PCM_EX = SLAndroidDataFormat_PCM_EX_ {
+        formatType: 0,
+        numChannels: 0,
+        sampleRate: 0,
+        bitsPerSample: 0,
+        containerSize: 0,
+        channelMask: 0,
+        endianness: 0,
+        representation: 0,
+    };
+    if (*device).spec.format as c_uint & SDL_AUDIO_MASK_FLOAT != 0 {
+        format_pcm_ex.formatType = SL_ANDROID_DATAFORMAT_PCM_EX;
+        format_pcm_ex.endianness = format_pcm.endianness;
+        format_pcm_ex.channelMask = format_pcm.channelMask;
+        format_pcm_ex.numChannels = format_pcm.numChannels;
+        format_pcm_ex.sampleRate = format_pcm.samplesPerSec;
+        format_pcm_ex.bitsPerSample = format_pcm.bitsPerSample;
+        format_pcm_ex.containerSize = format_pcm.containerSize;
+        format_pcm_ex.representation = SL_ANDROID_PCM_REPRESENTATION_FLOAT;
+        audioSrc.pFormat = &raw mut format_pcm_ex as *mut c_void;
+    }
+    audioSrc.pLocator = &raw mut loc_bufq as *mut c_void;
+    let mut loc_outmix: SLDataLocator_OutputMix = SLDataLocator_OutputMix {
+        locatorType: 0,
+        outputMix: core::ptr::null::<*const SLObjectItf_>(),
+    };
+    loc_outmix.locatorType = SL_DATALOCATOR_OUTPUTMIX;
+    loc_outmix.outputMix = outputMixObject;
+    audioSnk.pLocator = &raw mut loc_outmix as *mut c_void;
+    audioSnk.pFormat = NULL;
+    let ids: [SLInterfaceID; 2] = [SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_VOLUME];
+    let req: [SLboolean; 2] = [SL_BOOLEAN_TRUE, SL_BOOLEAN_FALSE];
+    let mut result: SLresult = (**engineEngine)
+        .CreateAudioPlayer
+        .unwrap_or_else(|| abort_process())(
+        engineEngine,
+        &raw mut bqPlayerObject,
+        &raw mut audioSrc,
+        &raw mut audioSnk,
+        2 as SLuint32,
+        &raw const ids as *const SLInterfaceID,
+        &raw const req as *const SLboolean,
+    );
+    if !(SL_RESULT_SUCCESS != result) {
+        result = (**bqPlayerObject)
+            .Realize
+            .unwrap_or_else(|| abort_process())(bqPlayerObject, SL_BOOLEAN_FALSE);
+        if !(SL_RESULT_SUCCESS != result) {
+            result = (**bqPlayerObject)
+                .GetInterface
+                .unwrap_or_else(|| abort_process())(
+                bqPlayerObject,
+                SL_IID_PLAY,
+                &raw mut bqPlayerPlay as *mut c_void,
+            );
+            if !(SL_RESULT_SUCCESS != result) {
+                result = (**bqPlayerObject)
+                    .GetInterface
+                    .unwrap_or_else(|| abort_process())(
+                    bqPlayerObject,
+                    SL_IID_ANDROIDSIMPLEBUFFERQUEUE,
+                    &raw mut bqPlayerBufferQueue as *mut c_void,
+                );
+                if !(SL_RESULT_SUCCESS != result) {
+                    result = (**bqPlayerBufferQueue)
+                        .RegisterCallback
+                        .unwrap_or_else(|| abort_process())(
+                        bqPlayerBufferQueue,
+                        some(
+                            bqPlayerCallback
+                                as unsafe extern "C" fn(
+                                    SLAndroidSimpleBufferQueueItf,
+                                    *mut c_void,
+                                ),
+                        ),
+                        (*device).hidden as *mut c_void,
+                    );
+                    if !(SL_RESULT_SUCCESS != result) {
+                        audiodata = (*device).hidden as *mut SDL_PrivateAudioData;
+                        (*audiodata).playsem = SDL_CreateSemaphore(
+                            (NUM_BUFFERS - 1i32) as u32,
+                        );
+                        if !(*audiodata).playsem.is_null() {
+                            (*audiodata).mixbuff = SDL_malloc(
+                                (NUM_BUFFERS * (*device).buffer_size) as usize,
+                            ) as *mut u8;
+                            if !(*audiodata).mixbuff.is_null() {
+                                let mut i: c_int = 0i32;
+                                while i < NUM_BUFFERS {
+                                    (*audiodata).pmixbuff[i as usize] = (*audiodata)
+                                        .mixbuff
+                                        .offset((i * (*device).buffer_size) as isize);
+                                    i += 1;
+                                }
+                                result = (**bqPlayerPlay)
+                                    .SetPlayState
+                                    .unwrap_or_else(|| abort_process())(
+                                    bqPlayerPlay,
+                                    SL_PLAYSTATE_PLAYING,
+                                );
+                                if !(SL_RESULT_SUCCESS != result) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+unsafe extern "C" fn OPENSLES_OpenDevice(mut *mut SDL_AudioDevice device) -> bool {
+    (*device).hidden = SDL_calloc(
+        1usize,
+        core::mem::size_of::<SDL_PrivateAudioData>() as usize,
+    ) as *mut SDL_PrivateAudioData;
+    if (*device).hidden.is_null() {
+        return false;
+    }
+    if (*device).recording {
+        return OPENSLES_CreatePCMRecorder(device)
+    } else {
+        let mut ret: bool = OPENSLES_CreatePCMPlayer(device);
+        if !ret {
+            if (*device).spec.freq > 48000i32 {
+                OPENSLES_DestroyPCMPlayer(device);
+                (*device).spec.freq = 48000i32;
+                ret = OPENSLES_CreatePCMPlayer(device);
+            }
+        }
+        if !ret {
+            return SDL_SetError(c"Open device failed!".as_ptr());
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn OPENSLES_WaitDevice(mut *mut SDL_AudioDevice device) -> bool {
+    let audiodata: *mut SDL_PrivateAudioData = (*device).hidden
+        as *mut SDL_PrivateAudioData;
+    while SDL_GetAtomicInt(&raw mut (*device).shutdown) == 0 {
+        if SDL_WaitSemaphoreTimeout((*audiodata).playsem, 100i32) {
+            return true;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn OPENSLES_PlayDevice(
+    *mut SDL_AudioDevice device,
+    *const u8 buffer,
+    c_int buflen,
+) -> bool {
+    let mut audiodata: *mut SDL_PrivateAudioData = (*device).hidden
+        as *mut SDL_PrivateAudioData;
+    let result: SLresult = (**bqPlayerBufferQueue)
+        .Enqueue
+        .unwrap_or_else(|| abort_process())(
+        bqPlayerBufferQueue,
+        buffer as *const c_void,
+        buflen as SLuint32,
+    ) as SLresult;
+    (*audiodata).next_buffer += 1;
+    if (*audiodata).next_buffer >= NUM_BUFFERS {
+        (*audiodata).next_buffer = 0i32;
+    }
+    if SL_RESULT_SUCCESS != result {
+        SDL_SignalSemaphore((*audiodata).playsem);
+    }
+    return true;
+}
+unsafe extern "C" fn OPENSLES_GetDeviceBuf(
+    *mut SDL_AudioDevice device,
+    *mut c_int bufsize,
+) -> *mut u8 {
+    let audiodata: *mut SDL_PrivateAudioData = (*device).hidden
+        as *mut SDL_PrivateAudioData;
+    return (*audiodata).pmixbuff[(*audiodata).next_buffer as usize];
+}
+unsafe extern "C" fn OPENSLES_RecordDevice(
+    *mut SDL_AudioDevice device,
+    *mut c_void buffer,
+    c_int buflen,
+) -> c_int {
+    let mut audiodata: *mut SDL_PrivateAudioData = (*device).hidden
+        as *mut SDL_PrivateAudioData;
+    memcpy(
+        buffer as *mut c_void,
+        (*audiodata).pmixbuff[(*audiodata).next_buffer as usize] as *const c_void,
+        (*device).buffer_size as usize,
+    );
+    let result: SLresult = (**recorderBufferQueue)
+        .Enqueue
+        .unwrap_or_else(|| abort_process())(
+        recorderBufferQueue,
+        (*audiodata).pmixbuff[(*audiodata).next_buffer as usize] as *const c_void,
+        (*device).buffer_size as SLuint32,
+    ) as SLresult;
+    if SL_RESULT_SUCCESS != result {
+        return -(1i32);
+    }
+    (*audiodata).next_buffer += 1;
+    if (*audiodata).next_buffer >= NUM_BUFFERS {
+        (*audiodata).next_buffer = 0i32;
+    }
+    return (*device).buffer_size;
+}
+unsafe extern "C" fn OPENSLES_CloseDevice(mut *mut SDL_AudioDevice device) {
+    if !(*device).hidden.is_null() {
+        if (*device).recording {
+            OPENSLES_DestroyPCMRecorder(device);
+        } else {
+            OPENSLES_DestroyPCMPlayer(device);
+        }
+        SDL_free((*device).hidden as *mut c_void);
+        (*device).hidden = core::ptr::null_mut::<SDL_PrivateAudioData>();
+    }
+}
+unsafe extern "C" fn OPENSLES_Init(mut *mut SDL_AudioDriverImpl r#impl) -> bool {
+    if !OPENSLES_CreateEngine() {
+        return false;
+    }
+    (*r#impl).ThreadInit = some(
+        Android_AudioThreadInit as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).OpenDevice = some(
+        OPENSLES_OpenDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).WaitDevice = some(
+        OPENSLES_WaitDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).PlayDevice = some(
+        OPENSLES_PlayDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool>;
+    (*r#impl).GetDeviceBuf = some(
+        OPENSLES_GetDeviceBuf
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8>;
+    (*r#impl).WaitRecordingDevice = some(
+        OPENSLES_WaitDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).RecordDevice = some(
+        OPENSLES_RecordDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int>;
+    (*r#impl).CloseDevice = some(
+        OPENSLES_CloseDevice as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).Deinitialize = some(OPENSLES_DestroyEngine as unsafe extern "C" fn())
+        as option<unsafe extern "C" fn()>;
+    (*r#impl).HasRecordingSupport = true;
+    (*r#impl).OnlyHasDefaultPlaybackDevice = true;
+    (*r#impl).OnlyHasDefaultRecordingDevice = true;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub static mut OPENSLES_bootstrap: AudioBootStrap = unsafe {
+    AudioBootStrap {
+        name: c"openslES".as_ptr(),
+        desc: c"OpenSL ES audio driver".as_ptr(),
+        init: some(
+            OPENSLES_Init as unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool,
+        ),
+        demand_only: false,
+        is_preferred: false,
+    }
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OPENSLES_ResumeDevices() {
+    if !{ bqPlayerPlay }.is_null() {
+        let result: SLresult = (**bqPlayerPlay)
+            .SetPlayState
+            .unwrap_or_else(|| abort_process())(bqPlayerPlay, SL_PLAYSTATE_PLAYING);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OPENSLES_PauseDevices() {
+    if !{ bqPlayerPlay }.is_null() {
+        let result: SLresult = (**bqPlayerPlay)
+            .SetPlayState
+            .unwrap_or_else(|| abort_process())(bqPlayerPlay, SL_PLAYSTATE_PAUSED);
+    }
+}

@@ -1,11 +1,11 @@
 #!/bin/sh
-# Build the static library and (on Windows) DLL with the engine's device set.
+# Build static and platform shared libraries with the engine's device set.
 # The reference uses the same source and configuration without the overlay.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 source_dir="${SDL3_SOURCE_DIR:-$root/upstream}"
 usage() {
-    echo "usage: $0 wasm|windows BUILD_DIR [--reference] [--all-devices]" >&2
+    echo "usage: $0 wasm|windows|android BUILD_DIR [--reference] [--all-devices]" >&2
     exit 2
 }
 test "$#" -ge 2 || usage
@@ -64,6 +64,27 @@ if test -z "$reference"; then
     fi
 fi
 case "$target" in
+    android)
+        ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+        if ! test -f "$ndk/build/cmake/android.toolchain.cmake"; then
+            echo "Set ANDROID_NDK_HOME to the Android NDK." >&2
+            exit 1
+        fi
+        ndk=$(realpath "$ndk")
+        archive="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+        if ! test -x "$archive"; then
+            echo "The Android preset requires the Linux x86-64 NDK." >&2
+            exit 1
+        fi
+        "$@" "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 -DSDL_SHARED=ON \
+            -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384,-z,common-page-size=16384"
+        set -- SDL3-static SDL3-shared
+        if test "$devices" = ON; then
+            set -- "$@" SDL3_test
+        fi
+        cmake --build "$build" --target "$@" ;;
     wasm)
         emcmake "$@" -DSDL_SHARED=OFF
         set -- SDL3-static
@@ -82,7 +103,7 @@ case "$target" in
         fi
         cmake --build "$build" --target "$@" ;;
     *)
-        echo "Choose wasm or windows." >&2
+        echo "Choose wasm, windows or android." >&2
         exit 2 ;;
 esac
 
@@ -92,6 +113,7 @@ esac
 if test -z "$reference"; then
     set -- sdl native software math
     case "$target" in
+        android) set -- "$@" android_args android_runtime ;;
         wasm) archive=emar; set -- "$@" web_args web_runtime web_threads web_services ;;
         windows) archive=x86_64-w64-mingw32-ar; set -- "$@" dynamic win_runtime ;;
     esac

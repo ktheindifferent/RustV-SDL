@@ -5,6 +5,8 @@ set(rustv_backend_flags)
 set(rustv_library_target)
 if(EMSCRIPTEN OR CMAKE_SYSTEM_NAME MATCHES "^[Ee]mscripten$")
     set(rustv_library_target wasm32-unknown-emscripten)
+elseif(CMAKE_CROSSCOMPILING AND ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+    set(rustv_library_target aarch64-linux-android)
 elseif(CMAKE_CROSSCOMPILING AND MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 8
        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     set(rustv_library_target x86_64-pc-windows-gnu)

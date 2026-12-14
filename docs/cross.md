@@ -1,4 +1,4 @@
-# Building SDL for the browser and Windows
+# Building SDL for Android, the browser and Windows
 
 Build on a Linux x86-64 host with CMake 3.20 or later, Ninja, and the regular
 RustV 0.0.2 SDK. Keep `rustv1` and `rustv-import` together. A Lantern SDK
@@ -87,8 +87,8 @@ x86_64-w64-mingw32-gcc -I upstream/include tests/gpu.c \
 ```
 
 Use `--runner /absolute/path/to/wine-wrapper` with the Windows checker for
-a custom prefix or a virtual display. On either target, `--no-run` limits
-the checks to the archive, any binding and Windows DLL exports. The execution checks compare
+a custom prefix or a virtual display. On all targets, `--no-run` limits the checks to
+the archive, any binding and shared-library exports. The execution checks compare
 728,024 math results bit for bit, including both signed zeros, infinities,
 subnormal values and the selected NaN payload.
 
@@ -115,16 +115,111 @@ compares input fields in the fixture descriptors and 512 generated reports,
 then tests packed bit reads and short inputs. Both runners accept
 `--runner /path/to/wine-wrapper`. No physical controller is required.
 
+## Android arm64
+
+Use the Linux x86-64 Android NDK and install the `aarch64-linux-android`
+target for your Rust backend. The Android preset builds for `arm64-v8a` at
+API level 21 with release assertions. It produces both `libSDL3.a` and
+`libSDL3.so`. Both presets support flexible memory page sizes with NDK 27
+or newer. The ELF checks verify each load segment's alignment and its file
+offset relative to the virtual address for 16 KiB pages. Use the same
+[Android linker settings](https://developer.android.com/guide/practices/page-sizes)
+for the application's own shared libraries. The following example uses NDK
+27.3.13750724 and qemu-user.
+
+```sh
+export RUSTV_COMPILER=/absolute/path/to/rustv1
+export RUSTV_NATIVE_RUSTC="$(rustup which rustc)"
+export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.3.13750724"
+export CMAKE_BUILD_PARALLEL_LEVEL=4
+tools/cross.sh android build/android
+tools/cross.sh android build/android-original --reference
+python3 tests/cross.py android build/android-original/libSDL3.a build/android/libSDL3.a
+```
+
+The engine configuration includes Android input, audio and video. Add
+`--all-devices` in a separate directory for the camera, sensors, haptics,
+HID, battery status, file dialogs, virtual joystick and SDL automation tests.
+
+```sh
+tools/cross.sh android build/android-devices --all-devices
+tools/cross.sh android build/android-devices-original --reference --all-devices
+python3 tests/cross.py android build/android-devices-original/libSDL3.a \
+  build/android-devices/libSDL3.a
+python3 tests/android.py build/android-devices
+python3 tests/android.py build/android-devices-original --reference
+```
+
+The [Android checker](../tests/android.py) compares ELF symbols and versions,
+shared dependencies and driver entries. It uses the NDK's static Bionic
+runtime and `qemu-aarch64` for the executable checks. Use `--runner PATH`
+for a different runner. The headless activity records all 67 JNI methods and
+41 static callback lookups. It supplies an empty assets directory, local app
+storage and dummy display and audio drivers. Attempts to use actual hardware
+in these tests trap. The [device probe](../tests/android_hid.c) exercises
+the registered HID callbacks with synthetic USB and Bluetooth packets,
+asynchronous replies, permissions, disconnects and activity restarts.
+The [power check](../tests/android_power.c) covers four battery states
+including the unknown time remaining on an unplugged device. General
+automation simulates USB power. Both libraries ran the same 376 cases
+with 362 passes and 14 skips using the NDK and runner above.
+
+For a Cargo app using `sdl3-sys` with `build-from-source`, point the target
+linker at the NDK. Run the wrapper from the application directory.
+
+```sh
+port=/absolute/path/to/RustV-SDL
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android21-clang"
+export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+export CXX_aarch64_linux_android="${CC_aarch64_linux_android}++"
+export AR_aarch64_linux_android="$bin/llvm-ar"
+export RANLIB_aarch64_linux_android="$bin/llvm-ranlib"
+"$port/tools/cargo.sh" rustc --locked --lib --release \
+  --target aarch64-linux-android --crate-type cdylib
+```
+
+Applications using Lantern's Android builder can set `RUSTV_SDL_DIR` to this
+checkout. SDLActivity loads `libSDL3.so` and the application library separately.
+Use the `sdl3-sys` output directory from the current Cargo build. Its
+`lib/libSDL3.so` must match `build/libSDL3.so`. The archive is available
+alongside the shared library for the checks above.
+
 ## Port coverage
 
-Both builds use the [portable kernels](../port/src), [native ABI](../port/adapter/abi.rv),
+All three presets use the [portable kernels](../port/src), [native ABI](../port/adapter/abi.rv),
 [software adapters](../port/adapter/software.rv) and [fallback math](../port/adapter/math.rv).
 Their archive members are `rustv_sdl.o`, `rustv_native.o`,
 `rustv_software.o` and `rustv_math.o`. The 18 software adapters call the
 same typed kernels as the Linux build. [API names](../port/adapter/api_names.rv)
-match SDL's direct browser calls and the Windows dynamic dispatch table.
+match SDL's direct browser and Android calls and the Windows dynamic dispatch table.
 Pointer limits follow the target address space. On Win64 a pointer is 64 bits
 and a C `long` is 32 bits.
+
+### Android library
+
+The [runtime](../port/adapter/android_runtime.rv) and [AAPCS64 entry points](../port/adapter/android_args.rv)
+complete the six-object archive. They replace 213 original members in the
+engine build and 246 with all devices. The runtime includes the JNI activity,
+OpenGL ES, Vulkan, OpenSL ES and AAudio paths. The Android shared library
+exports 1,270 versioned symbols, including `JNI_OnLoad`. It uses the Android
+system libraries and the Java activity from SDL 3.4.14.
+
+The [HID driver](../port/adapter/android_devices.rv) owns the JNI manager
+reference and tracks the active registration. It keeps the newest sixteen
+reports per device, reserves space for a Bluetooth report ID on short reads,
+and wakes readers when a device or its activity is removed. Android's math
+implementation uses fused operations at the same expression boundaries as
+NDK Clang. The static archive keeps the private range-reduction helpers
+internal because Bionic uses the same C symbols with a different ABI.
+
+The [Android manifest](../port/cmake/AndroidSources.cmake) checks the
+upstream sources. The [CMake selection](../port/cmake/Android.cmake)
+requires one of the tested device sets. The native modules were ported from
+SDL 3.4.14 with Clang and C2Rust and compile from RustV. JNI table offsets
+and the window, audio, event, sensor, camera and synchronization layouts have
+compile-time checks. A physical device is still needed to validate the
+display, microphone, camera, Bluetooth hardware and vendor graphics drivers.
 
 ### Browser library
 
@@ -195,7 +290,7 @@ Vulkan via a software driver. Physical controllers, audio endpoints and
 native Direct3D drivers require separate testing on Windows.
 
 The [archive check](../tools/cross.sh) rejects a mixed or stale archive in
-either cross preset. In a custom CMake build, unrecognized configurations
+any cross preset. In a custom CMake build, unrecognized configurations
 retain the matching subset of RustV-SDL and upstream drivers. The
 [Linux driver groups](linux.md) have their own ABI checks and selection rules.
 

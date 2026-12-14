@@ -1,0 +1,1334 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_hidapi_steamdeck.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 2023 Max Maisel <max.maisel@posteo.de>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+#[repr(C)]
+pub struct joystick_hwdata {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memset(*mut c_void __dst, c_int __ch, usize __n) -> *mut c_void;
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_GetJoystickFromID(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
+    fn SDL_hid_read_timeout(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+        c_int milliseconds,
+    ) -> c_int;
+    fn SDL_hid_read(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+    ) -> c_int;
+    fn SDL_hid_send_feature_report(
+        *mut SDL_hid_device dev,
+        *const c_uchar data,
+        usize length,
+    ) -> c_int;
+    fn SDL_hid_get_feature_report(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+    ) -> c_int;
+    fn SDL_GetHintBoolean(*const c_char name, bool default_value) -> bool;
+    fn SDL_AddHintCallback(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+    fn SDL_GetTicksNS() -> int;
+    fn SDL_AssertJoysticksLocked();
+    fn SDL_IsJoystickSteamDeck(u16 vendor_id, u16 product_id) -> bool;
+    fn SDL_PrivateJoystickAddTouchpad(*mut SDL_Joystick joystick, c_int nfingers);
+    fn SDL_PrivateJoystickAddSensor(
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        c_float rate,
+    );
+    fn SDL_SendJoystickAxis(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 axis,
+        i16 value,
+    );
+    fn SDL_SendJoystickHat(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 hat,
+        u8 value,
+    );
+    fn SDL_SendJoystickButton(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 button,
+        bool down,
+    );
+    fn SDL_SendJoystickTouchpad(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        c_int touchpad,
+        c_int finger,
+        bool down,
+        c_float x,
+        c_float y,
+        c_float pressure,
+    );
+    fn SDL_SendJoystickSensor(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        int sensor_timestamp,
+        *const c_float data,
+        c_int num_values,
+    );
+    fn HIDAPI_SetDeviceName(*mut SDL_HIDAPI_Device device, *const c_char name);
+    fn HIDAPI_JoystickConnected(
+        *mut SDL_HIDAPI_Device device,
+        *mut SDL_JoystickID pJoystickID,
+    ) -> bool;
+    fn HIDAPI_JoystickDisconnected(
+        *mut SDL_HIDAPI_Device device,
+        SDL_JoystickID joystickID,
+    );
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Joystick {
+    pub SDL_JoystickID instance_id,
+    pub *mut c_char name,
+    pub *mut c_char path,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub u16 firmware_version,
+    pub int steam_handle,
+    pub bool swap_face_buttons,
+    pub bool is_virtual,
+    pub c_int naxes,
+    pub *mut SDL_JoystickAxisInfo axes,
+    pub c_int nballs,
+    pub *mut SDL_JoystickBallData balls,
+    pub c_int nhats,
+    pub *mut u8 hats,
+    pub c_int nbuttons,
+    pub *mut bool buttons,
+    pub c_int ntouchpads,
+    pub *mut SDL_JoystickTouchpadInfo touchpads,
+    pub c_int nsensors,
+    pub c_int nsensors_enabled,
+    pub *mut SDL_JoystickSensorInfo sensors,
+    pub u16 low_frequency_rumble,
+    pub u16 high_frequency_rumble,
+    pub int rumble_expiration,
+    pub int rumble_resend,
+    pub u16 left_trigger_rumble,
+    pub u16 right_trigger_rumble,
+    pub int trigger_rumble_expiration,
+    pub int trigger_rumble_resend,
+    pub u8 led_red,
+    pub u8 led_green,
+    pub u8 led_blue,
+    pub int led_expiration,
+    pub bool attached,
+    pub SDL_JoystickConnectionState connection_state,
+    pub SDL_PowerState battery_state,
+    pub c_int battery_percent,
+    pub bool delayed_guide_button,
+    pub SDL_SensorID accel_sensor,
+    pub *mut SDL_Sensor accel,
+    pub SDL_SensorID gyro_sensor,
+    pub *mut SDL_Sensor gyro,
+    pub [[c_float; 3]; 3] sensor_transform,
+    pub int update_complete,
+    pub *mut SDL_JoystickDriver driver,
+    pub *mut joystick_hwdata hwdata,
+    pub SDL_PropertiesID props,
+    pub c_int ref_count,
+    pub *mut SDL_Joystick next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_JoystickDriver {
+    pub option<unsafe extern "C" fn() -> bool> Init,
+    pub option<unsafe extern "C" fn() -> c_int> GetCount,
+    pub option<unsafe extern "C" fn()> Detect,
+    pub option<
+        unsafe extern "C" fn(u16, u16, u16, *const c_char) -> bool,
+    > IsDevicePresent,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDeviceName,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDevicePath,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDeviceSteamVirtualGamepadSlot,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int, c_int)> SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_GUID> GetDeviceGUID,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_JoystickID> GetDeviceInstanceID,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, c_int) -> bool> Open,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool> Rumble,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleTriggers,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u8, u8, u8) -> bool> SetLED,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, *const c_void, c_int) -> bool,
+    > SendEffect,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, bool) -> bool> SetSensorsEnabled,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Update,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Close,
+    pub option<unsafe extern "C" fn()> Quit,
+    pub option<
+        unsafe extern "C" fn(c_int, *mut SDL_GamepadMapping) -> bool,
+    > GetGamepadMapping,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_HIDAPI_DeviceDriver {
+    pub *const c_char name,
+    pub bool enabled,
+    pub option<unsafe extern "C" fn(SDL_HintCallback, *mut c_void)> RegisterHints,
+    pub option<unsafe extern "C" fn(SDL_HintCallback, *mut c_void)> UnregisterHints,
+    pub option<unsafe extern "C" fn() -> bool> IsEnabled,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *const c_char,
+            SDL_GamepadType,
+            u16,
+            u16,
+            u16,
+            c_int,
+            c_int,
+            c_int,
+            c_int,
+        ) -> bool,
+    > IsSupportedDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool> InitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+    > GetDevicePlayerIndex,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+    > SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool> UpdateDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> bool,
+    > OpenJoystick,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleJoystick,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleJoystickTriggers,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+    > GetJoystickCapabilities,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *mut SDL_Joystick,
+            u8,
+            u8,
+            u8,
+        ) -> bool,
+    > SetJoystickLED,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *mut SDL_Joystick,
+            *const c_void,
+            c_int,
+        ) -> bool,
+    > SendJoystickEffect,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, bool) -> bool,
+    > SetJoystickSensorsEnabled,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+    > CloseJoystick,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device)> FreeDevice,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_HIDAPI_Device {
+    pub *mut c_char name,
+    pub *mut c_char manufacturer_string,
+    pub *mut c_char product_string,
+    pub *mut c_char path,
+    pub u16 vendor_id,
+    pub u16 product_id,
+    pub u16 version,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub c_int interface_number,
+    pub c_int interface_class,
+    pub c_int interface_subclass,
+    pub c_int interface_protocol,
+    pub u16 usage_page,
+    pub u16 usage,
+    pub bool is_bluetooth,
+    pub SDL_JoystickType joystick_type,
+    pub SDL_GamepadType r#type,
+    pub c_int steam_virtual_gamepad_slot,
+    pub *mut SDL_HIDAPI_DeviceDriver driver,
+    pub *mut c_void context,
+    pub *mut SDL_Mutex dev_lock,
+    pub *mut SDL_hid_device dev,
+    pub SDL_AtomicInt rumble_pending,
+    pub c_int num_joysticks,
+    pub *mut SDL_JoystickID joysticks,
+    pub bool seen,
+    pub bool updating,
+    pub bool broken,
+    pub *mut SDL_HIDAPI_Device parent,
+    pub c_int num_children,
+    pub *mut *mut SDL_HIDAPI_Device children,
+    pub *mut SDL_HIDAPI_Device next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union FeatureReportMsg_Payload {
+    pub setSettingsValues: MsgSetSettingsValues,
+    pub getSettingsValues: MsgGetSettingsValues,
+    pub getSettingsMaxs: MsgGetSettingsMaxs,
+    pub getSettingsDefaults: MsgGetSettingsDefaults,
+    pub getAttributes: MsgGetAttributes,
+    pub controllerMode: MsgSetControllerMode,
+    pub fireHapticPulse: MsgFireHapticPulse,
+    pub getStringAttribute: MsgGetStringAttribute,
+    pub hapticMode: MsgHapticSetMode,
+    pub triggerHaptic: MsgTriggerHaptic,
+    pub simpleRumble: MsgSimpleRumbleCmd,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed)]
+pub struct MsgGetSettingsDefaults {
+    pub [ControllerSetting; 20] settings,
+}
+pub type MsgGetSettingsMaxs = MsgGetSettingsDefaults;
+pub type MsgGetSettingsValues = MsgGetSettingsDefaults;
+pub type MsgSetSettingsValues = MsgGetSettingsDefaults;
+#[derive(Copy, Clone)]
+#[repr(C, packed)]
+pub struct FeatureReportMsg {
+    pub FeatureReportHeader header,
+    pub FeatureReportMsg_Payload payload,
+}
+pub const HAPTIC_INTENSITY_SYSTEM: SDL_hidapi_steamdeck_Layout_7 = 0;
+pub const ID_TRIGGER_RUMBLE_CMD: FeatureReportMessageIDs = 235;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_DriverSteamDeck_Context {
+    pub u32 update_rate_us,
+    pub int sensor_timestamp_ns,
+    pub int last_button_state,
+    pub u8 watchdog_counter,
+    pub bool left_touch_down,
+    pub c_float left_touch_x,
+    pub c_float left_touch_y,
+    pub bool right_touch_down,
+    pub c_float right_touch_x,
+    pub c_float right_touch_y,
+}
+pub const SDL_GAMEPAD_NUM_STEAM_DECK_BUTTONS: SDL_hidapi_steamdeck_Layout_11 = 20;
+pub const STEAMDECK_LBUTTON_RIGHT_TOUCHPAD_TOUCH: SDL_hidapi_steamdeck_Layout_12 = 1048576;
+pub const STEAMDECK_LBUTTON_LEFT_TOUCHPAD_TOUCH: SDL_hidapi_steamdeck_Layout_12 = 524288;
+pub const STEAMDECK_LBUTTON_DPAD_RIGHT: SDL_hidapi_steamdeck_Layout_12 = 512;
+pub const STEAMDECK_LBUTTON_DPAD_LEFT: SDL_hidapi_steamdeck_Layout_12 = 1024;
+pub const STEAMDECK_LBUTTON_DPAD_DOWN: SDL_hidapi_steamdeck_Layout_12 = 2048;
+pub const STEAMDECK_LBUTTON_DPAD_UP: SDL_hidapi_steamdeck_Layout_12 = 256;
+pub const STEAMDECK_HBUTTON_LSTICK_TOUCH: SDL_hidapi_steamdeck_Layout_12 = 16384;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_JOYSTICK_TOUCH: SDL_hidapi_steamdeck_Layout_11 = 19;
+pub const STEAMDECK_HBUTTON_RSTICK_TOUCH: SDL_hidapi_steamdeck_Layout_12 = 32768;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_JOYSTICK_TOUCH: SDL_hidapi_steamdeck_Layout_11 = 18;
+pub const STEAMDECK_LBUTTON_LEFT_PAD: SDL_hidapi_steamdeck_Layout_12 = 131072;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_TOUCHPAD: SDL_hidapi_steamdeck_Layout_11 = 17;
+pub const STEAMDECK_LBUTTON_RIGHT_PAD: SDL_hidapi_steamdeck_Layout_12 = 262144;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_TOUCHPAD: SDL_hidapi_steamdeck_Layout_11 = 16;
+pub const STEAMDECK_LBUTTON_L5: SDL_hidapi_steamdeck_Layout_12 = 32768;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_PADDLE2: SDL_hidapi_steamdeck_Layout_11 = 15;
+pub const STEAMDECK_LBUTTON_R5: SDL_hidapi_steamdeck_Layout_12 = 65536;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_PADDLE2: SDL_hidapi_steamdeck_Layout_11 = 14;
+pub const STEAMDECK_HBUTTON_L4: SDL_hidapi_steamdeck_Layout_12 = 512;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_PADDLE1: SDL_hidapi_steamdeck_Layout_11 = 13;
+pub const STEAMDECK_HBUTTON_R4: SDL_hidapi_steamdeck_Layout_12 = 1024;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_PADDLE1: SDL_hidapi_steamdeck_Layout_11 = 12;
+pub const STEAMDECK_LBUTTON_R3: SDL_hidapi_steamdeck_Layout_12 = 67108864;
+pub const STEAMDECK_LBUTTON_L3: SDL_hidapi_steamdeck_Layout_12 = 4194304;
+pub const STEAMDECK_HBUTTON_QAM: SDL_hidapi_steamdeck_Layout_12 = 262144;
+pub const SDL_GAMEPAD_BUTTON_STEAM_DECK_QAM: SDL_hidapi_steamdeck_Layout_11 = 11;
+pub const STEAMDECK_LBUTTON_STEAM: SDL_hidapi_steamdeck_Layout_12 = 8192;
+pub const STEAMDECK_LBUTTON_MENU: SDL_hidapi_steamdeck_Layout_12 = 16384;
+pub const STEAMDECK_LBUTTON_VIEW: SDL_hidapi_steamdeck_Layout_12 = 4096;
+pub const STEAMDECK_LBUTTON_R: SDL_hidapi_steamdeck_Layout_12 = 4;
+pub const STEAMDECK_LBUTTON_L: SDL_hidapi_steamdeck_Layout_12 = 8;
+pub const STEAMDECK_LBUTTON_Y: SDL_hidapi_steamdeck_Layout_12 = 16;
+pub const STEAMDECK_LBUTTON_X: SDL_hidapi_steamdeck_Layout_12 = 64;
+pub const STEAMDECK_LBUTTON_B: SDL_hidapi_steamdeck_Layout_12 = 32;
+pub const STEAMDECK_LBUTTON_A: SDL_hidapi_steamdeck_Layout_12 = 128;
+pub const ID_CONTROLLER_DECK_STATE: SDL_hidapi_steamdeck_Layout_8 = 9;
+pub const TRACKPAD_NONE: SDL_hidapi_steamdeck_Layout_9 = 7;
+pub const SETTING_RIGHT_TRACKPAD_MODE: SDL_hidapi_steamdeck_Layout_10 = 8;
+pub const SETTING_RIGHT_TRACKPAD_CLICK_PRESSURE: SDL_hidapi_steamdeck_Layout_10 = 53;
+pub const SETTING_LEFT_TRACKPAD_CLICK_PRESSURE: SDL_hidapi_steamdeck_Layout_10 = 52;
+pub const SETTING_LEFT_TRACKPAD_MODE: SDL_hidapi_steamdeck_Layout_10 = 7;
+pub const SETTING_SMOOTH_ABSOLUTE_MOUSE: SDL_hidapi_steamdeck_Layout_10 = 24;
+pub type SDL_hidapi_steamdeck_Layout_7 = c_uint;
+pub type SDL_hidapi_steamdeck_Layout_8 = c_uint;
+pub type SDL_hidapi_steamdeck_Layout_9 = c_uint;
+pub type SDL_hidapi_steamdeck_Layout_10 = c_uint;
+pub type SDL_hidapi_steamdeck_Layout_11 = c_uint;
+pub type SDL_hidapi_steamdeck_Layout_12 = c_uint;
+pub const SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"SDL_JOYSTICK_HIDAPI_STEAMDECK\0")
+};
+unsafe extern "C" fn DisableDeckLizardMode(*mut SDL_hid_device dev) -> bool {
+    let mut rc: c_int = 0;
+    let mut buffer: [u8; 65] = [
+        0i32 as u8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut msg: *mut FeatureReportMsg = (&raw mut buffer as *mut u8)
+        .offset(1i32 as isize) as *mut FeatureReportMsg;
+    (*msg).header.r#type = ID_CLEAR_DIGITAL_MAPPINGS as c_int as c_uchar;
+    rc = SDL_hid_send_feature_report(
+        dev,
+        &raw mut buffer as *mut u8,
+        core::mem::size_of::<[u8; 65]>() as usize,
+    );
+    if rc as usize != core::mem::size_of::<[u8; 65]>() as usize {
+        return false;
+    }
+    (*msg).header.r#type = ID_SET_SETTINGS_VALUES as c_int as c_uchar;
+    (*msg).header.length = (5usize)
+        .wrapping_mul(core::mem::size_of::<ControllerSetting>() as usize) as c_uchar;
+    (*msg).payload.setSettingsValues.settings[0i32 as usize].settingNum = SETTING_SMOOTH_ABSOLUTE_MOUSE
+        as c_int as c_uchar;
+    (*msg).payload.setSettingsValues.settings[0i32 as usize].settingValue = 0u16;
+    (*msg).payload.setSettingsValues.settings[1i32 as usize].settingNum = SETTING_LEFT_TRACKPAD_MODE
+        as c_int as c_uchar;
+    (*msg).payload.setSettingsValues.settings[1i32 as usize].settingValue = TRACKPAD_NONE
+        as c_int as c_ushort;
+    (*msg).payload.setSettingsValues.settings[2i32 as usize].settingNum = SETTING_RIGHT_TRACKPAD_MODE
+        as c_int as c_uchar;
+    (*msg).payload.setSettingsValues.settings[2i32 as usize].settingValue = TRACKPAD_NONE
+        as c_int as c_ushort;
+    (*msg).payload.setSettingsValues.settings[3i32 as usize].settingNum = SETTING_LEFT_TRACKPAD_CLICK_PRESSURE
+        as c_int as c_uchar;
+    (*msg).payload.setSettingsValues.settings[3i32 as usize].settingValue = 0xffffu16;
+    (*msg).payload.setSettingsValues.settings[4i32 as usize].settingNum = SETTING_RIGHT_TRACKPAD_CLICK_PRESSURE
+        as c_int as c_uchar;
+    (*msg).payload.setSettingsValues.settings[4i32 as usize].settingValue = 0xffffu16;
+    rc = SDL_hid_send_feature_report(
+        dev,
+        &raw mut buffer as *mut u8,
+        core::mem::size_of::<[u8; 65]>() as usize,
+    );
+    if rc as usize != core::mem::size_of::<[u8; 65]>() as usize {
+        return false;
+    }
+    SDL_hid_get_feature_report(
+        dev,
+        &raw mut buffer as *mut c_uchar,
+        core::mem::size_of::<[u8; 65]>() as usize,
+    );
+    return true;
+}
+unsafe extern "C" fn FeedDeckLizardWatchdog(*mut SDL_hid_device dev) -> bool {
+    let mut rc: c_int = 0;
+    let mut buffer: [u8; 65] = [
+        0i32 as u8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut msg: *mut FeatureReportMsg = (&raw mut buffer as *mut u8)
+        .offset(1i32 as isize) as *mut FeatureReportMsg;
+    (*msg).header.r#type = ID_CLEAR_DIGITAL_MAPPINGS as c_int as c_uchar;
+    rc = SDL_hid_send_feature_report(
+        dev,
+        &raw mut buffer as *mut u8,
+        core::mem::size_of::<[u8; 65]>() as usize,
+    );
+    if rc as usize != core::mem::size_of::<[u8; 65]>() as usize {
+        return false;
+    }
+    (*msg).header.r#type = ID_SET_SETTINGS_VALUES as c_int as c_uchar;
+    (*msg).header.length = (1usize)
+        .wrapping_mul(core::mem::size_of::<ControllerSetting>() as usize) as c_uchar;
+    (*msg).payload.setSettingsValues.settings[0i32 as usize].settingNum = SETTING_RIGHT_TRACKPAD_MODE
+        as c_int as c_uchar;
+    (*msg).payload.setSettingsValues.settings[0i32 as usize].settingValue = TRACKPAD_NONE
+        as c_int as c_ushort;
+    rc = SDL_hid_send_feature_report(
+        dev,
+        &raw mut buffer as *mut u8,
+        core::mem::size_of::<[u8; 65]>() as usize,
+    );
+    if rc as usize != core::mem::size_of::<[u8; 65]>() as usize {
+        return false;
+    }
+    SDL_hid_get_feature_report(
+        dev,
+        &raw mut buffer as *mut c_uchar,
+        core::mem::size_of::<[u8; 65]>() as usize,
+    );
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_HandleState(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    *mut ValveInReport_t pInReport,
+) {
+    let mut values: [c_float; 3] = [0.; 3];
+    let mut ctx: *mut SDL_DriverSteamDeck_Context = (*device).context
+        as *mut SDL_DriverSteamDeck_Context;
+    let timestamp: int = SDL_GetTicksNS();
+    if (*pInReport).payload.deckState.c2rust_unnamed.ulButtons
+        != (*ctx).last_button_state
+    {
+        let mut hat: u8 = 0u8;
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_A as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_B as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_X as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_Y as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_L as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_R as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_BACK as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_VIEW as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_START as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_MENU as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_GUIDE as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_STEAM as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_QAM as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsH
+                & STEAMDECK_HBUTTON_QAM as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_L3 as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_STICK as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_R3 as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_PADDLE1 as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsH
+                & STEAMDECK_HBUTTON_R4 as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_PADDLE1 as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsH
+                & STEAMDECK_HBUTTON_L4 as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_PADDLE2 as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_R5 as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_PADDLE2 as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_L5 as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_TOUCHPAD as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_RIGHT_PAD as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_TOUCHPAD as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+                & STEAMDECK_LBUTTON_LEFT_PAD as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_JOYSTICK_TOUCH as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsH
+                & STEAMDECK_HBUTTON_RSTICK_TOUCH as c_int as u32 != 0u32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_JOYSTICK_TOUCH as c_int as u8,
+            (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsH
+                & STEAMDECK_HBUTTON_LSTICK_TOUCH as c_int as u32 != 0u32,
+        );
+        if (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+            & STEAMDECK_LBUTTON_DPAD_UP as c_int as u32 != 0
+        {
+            hat = (hat as c_uint | SDL_HAT_UP) as u8;
+        }
+        if (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+            & STEAMDECK_LBUTTON_DPAD_DOWN as c_int as u32 != 0
+        {
+            hat = (hat as c_uint | SDL_HAT_DOWN) as u8;
+        }
+        if (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+            & STEAMDECK_LBUTTON_DPAD_LEFT as c_int as u32 != 0
+        {
+            hat = (hat as c_uint | SDL_HAT_LEFT) as u8;
+        }
+        if (*pInReport).payload.deckState.c2rust_unnamed.c2rust_unnamed.ulButtonsL
+            & STEAMDECK_LBUTTON_DPAD_RIGHT as c_int as u32 != 0
+        {
+            hat = (hat as c_uint | SDL_HAT_RIGHT) as u8;
+        }
+        SDL_SendJoystickHat(timestamp, joystick, 0u8, hat);
+        (*ctx).last_button_state = (*pInReport)
+            .payload
+            .deckState
+            .c2rust_unnamed
+            .ulButtons;
+    }
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFT_TRIGGER as c_int as u8,
+        ((*pInReport).payload.deckState.sTriggerRawL as c_int * 2i32 - 32768i32) as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHT_TRIGGER as c_int as u8,
+        ((*pInReport).payload.deckState.sTriggerRawR as c_int * 2i32 - 32768i32) as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        (*pInReport).payload.deckState.sLeftStickX as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        -((*pInReport).payload.deckState.sLeftStickY as c_int) as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+        (*pInReport).payload.deckState.sRightStickX as i16,
+    );
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+        -((*pInReport).payload.deckState.sRightStickY as c_int) as i16,
+    );
+    (*ctx).sensor_timestamp_ns = (*ctx)
+        .sensor_timestamp_ns
+        .wrapping_add(((*ctx).update_rate_us as int).wrapping_mul(SDL_NS_PER_US as int));
+    values[0i32 as usize] = (*pInReport).payload.deckState.sGyroX as c_int as c_float
+        / 32768.0f32 * (2000.0f32 * (SDL_PI_F / 180.0f32));
+    values[1i32 as usize] = (*pInReport).payload.deckState.sGyroZ as c_int as c_float
+        / 32768.0f32 * (2000.0f32 * (SDL_PI_F / 180.0f32));
+    values[2i32 as usize] = -((*pInReport).payload.deckState.sGyroY as c_int) as c_float
+        / 32768.0f32 * (2000.0f32 * (SDL_PI_F / 180.0f32));
+    SDL_SendJoystickSensor(
+        timestamp,
+        joystick,
+        SDL_SENSOR_GYRO,
+        (*ctx).sensor_timestamp_ns,
+        &raw mut values as *mut c_float,
+        3i32,
+    );
+    values[0i32 as usize] = (*pInReport).payload.deckState.sAccelX as c_int as c_float
+        / 32768.0f32 * 2.0f32 * SDL_STANDARD_GRAVITY;
+    values[1i32 as usize] = (*pInReport).payload.deckState.sAccelZ as c_int as c_float
+        / 32768.0f32 * 2.0f32 * SDL_STANDARD_GRAVITY;
+    values[2i32 as usize] = -((*pInReport).payload.deckState.sAccelY as c_int) as c_float
+        / 32768.0f32 * 2.0f32 * SDL_STANDARD_GRAVITY;
+    SDL_SendJoystickSensor(
+        timestamp,
+        joystick,
+        SDL_SENSOR_ACCEL,
+        (*ctx).sensor_timestamp_ns,
+        &raw mut values as *mut c_float,
+        3i32,
+    );
+    let mut left_touch_down: bool = if (*pInReport)
+        .payload
+        .deckState
+        .c2rust_unnamed
+        .c2rust_unnamed
+        .ulButtonsL & STEAMDECK_LBUTTON_LEFT_TOUCHPAD_TOUCH as c_int as u32 != 0
+    {
+        true_0
+    } else {
+        false_0
+    } != 0;
+    let mut right_touch_down: bool = if (*pInReport)
+        .payload
+        .deckState
+        .c2rust_unnamed
+        .c2rust_unnamed
+        .ulButtonsL & STEAMDECK_LBUTTON_RIGHT_TOUCHPAD_TOUCH as c_int as u32 != 0
+    {
+        true_0
+    } else {
+        false_0
+    } != 0;
+    if left_touch_down as c_int != 0 || (*ctx).left_touch_down as c_int != 0 {
+        if left_touch_down {
+            (*ctx).left_touch_x = (*pInReport).payload.deckState.sLeftPadX as c_int
+                as c_float / 65536.0f32 + 0.5f32;
+            (*ctx).left_touch_y = -((*pInReport).payload.deckState.sLeftPadY as c_float)
+                / 65536.0f32 + 0.5f32;
+        }
+        SDL_SendJoystickTouchpad(
+            timestamp,
+            joystick,
+            0i32,
+            0i32,
+            left_touch_down,
+            (*ctx).left_touch_x,
+            (*ctx).left_touch_y,
+            (*pInReport).payload.deckState.sPressurePadLeft as c_int as c_float
+                / 32768.0f32,
+        );
+        (*ctx).left_touch_down = left_touch_down;
+    }
+    if right_touch_down as c_int != 0 || (*ctx).right_touch_down as c_int != 0 {
+        if right_touch_down {
+            (*ctx).right_touch_x = (*pInReport).payload.deckState.sRightPadX as c_int
+                as c_float / 65536.0f32 + 0.5f32;
+            (*ctx).right_touch_y = -((*pInReport).payload.deckState.sRightPadY
+                as c_float) / 65536.0f32 + 0.5f32;
+        }
+        SDL_SendJoystickTouchpad(
+            timestamp,
+            joystick,
+            1i32,
+            0i32,
+            right_touch_down,
+            (*ctx).right_touch_x,
+            (*ctx).right_touch_y,
+            (*pInReport).payload.deckState.sPressurePadRight as c_int as c_float
+                / 32768.0f32,
+        );
+        (*ctx).right_touch_down = right_touch_down;
+    }
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_RegisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_AddHintCallback(SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK.as_ptr(), callback, userdata);
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_UnregisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_RemoveHintCallback(
+        SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK.as_ptr(),
+        callback,
+        userdata,
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_IsEnabled() -> bool {
+    return SDL_GetHintBoolean(
+        SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK.as_ptr(),
+        SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI.as_ptr(), SDL_HIDAPI_DEFAULT != 0),
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_IsSupportedDevice(
+    *mut SDL_HIDAPI_Device device,
+    *const c_char name,
+    SDL_GamepadType r#type,
+    u16 vendor_id,
+    u16 product_id,
+    u16 version,
+    c_int interface_number,
+    c_int interface_class,
+    c_int interface_subclass,
+    c_int interface_protocol,
+) -> bool {
+    return SDL_IsJoystickSteamDeck(vendor_id, product_id);
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_InitDevice(
+    mut *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut size: c_int = 0;
+    let mut data: [u8; 64] = [0; 64];
+    let mut ctx: *mut SDL_DriverSteamDeck_Context = SDL_calloc(
+        1usize,
+        core::mem::size_of::<SDL_DriverSteamDeck_Context>() as usize,
+    ) as *mut SDL_DriverSteamDeck_Context;
+    if ctx.is_null() {
+        return false;
+    }
+    (*ctx).update_rate_us = 4000u32;
+    (*device).context = ctx as *mut c_void;
+    size = SDL_hid_read_timeout(
+        (*device).dev,
+        &raw mut data as *mut c_uchar,
+        core::mem::size_of::<[u8; 64]>() as usize,
+        16i32,
+    );
+    if size == 0i32 {
+        return false;
+    }
+    if !DisableDeckLizardMode((*device).dev) {
+        return false;
+    }
+    HIDAPI_SetDeviceName(device, c"Steam Deck".as_ptr());
+    return HIDAPI_JoystickConnected(device, core::ptr::null_mut::<SDL_JoystickID>());
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_GetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+) -> c_int {
+    return -(1i32);
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_SetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+    c_int player_index,
+) {}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_UpdateDevice(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut ctx: *mut SDL_DriverSteamDeck_Context = (*device).context
+        as *mut SDL_DriverSteamDeck_Context;
+    let mut joystick: *mut SDL_Joystick = core::ptr::null_mut::<SDL_Joystick>();
+    let mut r: c_int = 0;
+    let mut data: [u8; 64] = [0; 64];
+    let pInReport: *mut ValveInReport_t = &raw mut data as *mut u8
+        as *mut ValveInReport_t;
+    if (*device).num_joysticks > 0i32 {
+        joystick = SDL_GetJoystickFromID(*(*device).joysticks.offset(0i32 as isize));
+        if joystick.is_null() {
+            return false;
+        }
+    } else {
+        return false
+    }
+    let fresh0 = (*ctx).watchdog_counter;
+    (*ctx).watchdog_counter = (*ctx).watchdog_counter.wrapping_add(1);
+    if fresh0 as c_int > 200i32 {
+        (*ctx).watchdog_counter = 0u8;
+        if !FeedDeckLizardWatchdog((*device).dev) {
+            return false;
+        }
+    }
+    memset(
+        &raw mut data as *mut u8 as *mut c_void,
+        0i32,
+        core::mem::size_of::<[u8; 64]>() as usize,
+    );
+    loop {
+        r = SDL_hid_read(
+            (*device).dev,
+            &raw mut data as *mut c_uchar,
+            core::mem::size_of::<[u8; 64]>() as usize,
+        );
+        if r < 0i32 {
+            HIDAPI_JoystickDisconnected(
+                device,
+                *(*device).joysticks.offset(0i32 as isize),
+            );
+            return false;
+        } else if r == 64i32
+            && (*pInReport).header.unReportVersion as c_int == k_ValveInReportMsgVersion
+            && (*pInReport).header.ucType as c_int == ID_CONTROLLER_DECK_STATE as c_int
+            && (*pInReport).header.ucLength as c_int == 64i32
+        {
+            HIDAPI_DriverSteamDeck_HandleState(device, joystick, pInReport);
+        }
+        if !(r > 0i32) {
+            break;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_OpenJoystick(
+    *mut SDL_HIDAPI_Device device,
+    mut *mut SDL_Joystick joystick,
+) -> bool {
+    let ctx: *mut SDL_DriverSteamDeck_Context = (*device).context
+        as *mut SDL_DriverSteamDeck_Context;
+    let update_rate_in_hz: c_float = 1.0f32 / (*ctx).update_rate_us as c_float
+        * 1.0e6f32;
+    SDL_AssertJoysticksLocked();
+    (*joystick).nbuttons = SDL_GAMEPAD_NUM_STEAM_DECK_BUTTONS as c_int;
+    (*joystick).naxes = SDL_GAMEPAD_AXIS_COUNT as c_int;
+    (*joystick).nhats = 1i32;
+    SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO, update_rate_in_hz);
+    SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_ACCEL, update_rate_in_hz);
+    SDL_PrivateJoystickAddTouchpad(joystick, 1i32);
+    SDL_PrivateJoystickAddTouchpad(joystick, 1i32);
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_RumbleJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    let mut rc: c_int = 0;
+    let mut buffer: [u8; 65] = [
+        0i32 as u8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut msg: *mut FeatureReportMsg = (&raw mut buffer as *mut u8)
+        .offset(1i32 as isize) as *mut FeatureReportMsg;
+    (*msg).header.r#type = ID_TRIGGER_RUMBLE_CMD as c_int as c_uchar;
+    (*msg).payload.simpleRumble.unRumbleType = 0u8;
+    (*msg).payload.simpleRumble.unIntensity = HAPTIC_INTENSITY_SYSTEM as c_int as u16;
+    (*msg).payload.simpleRumble.unLeftMotorSpeed = low_frequency_rumble as u16;
+    (*msg).payload.simpleRumble.unRightMotorSpeed = high_frequency_rumble as u16;
+    (*msg).payload.simpleRumble.nLeftGain = 2i8;
+    (*msg).payload.simpleRumble.nRightGain = 0i8;
+    rc = SDL_hid_send_feature_report(
+        (*device).dev,
+        &raw mut buffer as *mut u8,
+        core::mem::size_of::<[u8; 65]>() as usize,
+    );
+    if rc as usize != core::mem::size_of::<[u8; 65]>() as usize {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_RumbleJoystickTriggers(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 left_rumble,
+    u16 right_rumble,
+) -> bool {
+    return SDL_SetError(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_GetJoystickCapabilities(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) -> u32 {
+    return SDL_JOYSTICK_CAP_RUMBLE as u32;
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_SetJoystickLED(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u8 red,
+    u8 green,
+    u8 blue,
+) -> bool {
+    return SDL_SetError(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_SendJoystickEffect(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    *const c_void data,
+    c_int size,
+) -> bool {
+    return SDL_SetError(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_SetSensorsEnabled(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    bool enabled,
+) -> bool {
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_CloseJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) {}
+unsafe extern "C" fn HIDAPI_DriverSteamDeck_FreeDevice(*mut SDL_HIDAPI_Device device) {}
+#[unsafe(no_mangle)]
+pub static mut SDL_HIDAPI_DriverSteamDeck: SDL_HIDAPI_DeviceDriver = unsafe {
+    SDL_HIDAPI_DeviceDriver {
+        name: SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK.as_ptr(),
+        enabled: true,
+        RegisterHints: some(
+            HIDAPI_DriverSteamDeck_RegisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        UnregisterHints: some(
+            HIDAPI_DriverSteamDeck_UnregisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        IsEnabled: some(
+            HIDAPI_DriverSteamDeck_IsEnabled as unsafe extern "C" fn() -> bool,
+        ),
+        IsSupportedDevice: some(
+            HIDAPI_DriverSteamDeck_IsSupportedDevice
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *const c_char,
+                    SDL_GamepadType,
+                    u16,
+                    u16,
+                    u16,
+                    c_int,
+                    c_int,
+                    c_int,
+                    c_int,
+                ) -> bool,
+        ),
+        InitDevice: some(
+            HIDAPI_DriverSteamDeck_InitDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        GetDevicePlayerIndex: some(
+            HIDAPI_DriverSteamDeck_GetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+        ),
+        SetDevicePlayerIndex: some(
+            HIDAPI_DriverSteamDeck_SetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+        ),
+        UpdateDevice: some(
+            HIDAPI_DriverSteamDeck_UpdateDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        OpenJoystick: some(
+            HIDAPI_DriverSteamDeck_OpenJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                ) -> bool,
+        ),
+        RumbleJoystick: some(
+            HIDAPI_DriverSteamDeck_RumbleJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        RumbleJoystickTriggers: some(
+            HIDAPI_DriverSteamDeck_RumbleJoystickTriggers
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        GetJoystickCapabilities: some(
+            HIDAPI_DriverSteamDeck_GetJoystickCapabilities
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+        ),
+        SetJoystickLED: some(
+            HIDAPI_DriverSteamDeck_SetJoystickLED
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u8,
+                    u8,
+                    u8,
+                ) -> bool,
+        ),
+        SendJoystickEffect: some(
+            HIDAPI_DriverSteamDeck_SendJoystickEffect
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    *const c_void,
+                    c_int,
+                ) -> bool,
+        ),
+        SetJoystickSensorsEnabled: some(
+            HIDAPI_DriverSteamDeck_SetSensorsEnabled
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    bool,
+                ) -> bool,
+        ),
+        CloseJoystick: some(
+            HIDAPI_DriverSteamDeck_CloseJoystick
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+        ),
+        FreeDevice: some(
+            HIDAPI_DriverSteamDeck_FreeDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device),
+        ),
+    }
+};

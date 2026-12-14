@@ -1,0 +1,600 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_hidapi_combined.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct joystick_hwdata {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn SDL_realloc(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_strlen(*const c_char str) -> usize;
+    fn SDL_strlcpy(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strlcat(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn HIDAPI_JoystickConnected(
+        *mut SDL_HIDAPI_Device device,
+        *mut SDL_JoystickID pJoystickID,
+    ) -> bool;
+    fn SDL_AssertJoysticksLocked();
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Joystick {
+    pub SDL_JoystickID instance_id,
+    pub *mut c_char name,
+    pub *mut c_char path,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub u16 firmware_version,
+    pub int steam_handle,
+    pub bool swap_face_buttons,
+    pub bool is_virtual,
+    pub c_int naxes,
+    pub *mut SDL_JoystickAxisInfo axes,
+    pub c_int nballs,
+    pub *mut SDL_JoystickBallData balls,
+    pub c_int nhats,
+    pub *mut u8 hats,
+    pub c_int nbuttons,
+    pub *mut bool buttons,
+    pub c_int ntouchpads,
+    pub *mut SDL_JoystickTouchpadInfo touchpads,
+    pub c_int nsensors,
+    pub c_int nsensors_enabled,
+    pub *mut SDL_JoystickSensorInfo sensors,
+    pub u16 low_frequency_rumble,
+    pub u16 high_frequency_rumble,
+    pub int rumble_expiration,
+    pub int rumble_resend,
+    pub u16 left_trigger_rumble,
+    pub u16 right_trigger_rumble,
+    pub int trigger_rumble_expiration,
+    pub int trigger_rumble_resend,
+    pub u8 led_red,
+    pub u8 led_green,
+    pub u8 led_blue,
+    pub int led_expiration,
+    pub bool attached,
+    pub SDL_JoystickConnectionState connection_state,
+    pub SDL_PowerState battery_state,
+    pub c_int battery_percent,
+    pub bool delayed_guide_button,
+    pub SDL_SensorID accel_sensor,
+    pub *mut SDL_Sensor accel,
+    pub SDL_SensorID gyro_sensor,
+    pub *mut SDL_Sensor gyro,
+    pub [[c_float; 3]; 3] sensor_transform,
+    pub int update_complete,
+    pub *mut SDL_JoystickDriver driver,
+    pub *mut joystick_hwdata hwdata,
+    pub SDL_PropertiesID props,
+    pub c_int ref_count,
+    pub *mut SDL_Joystick next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_JoystickDriver {
+    pub option<unsafe extern "C" fn() -> bool> Init,
+    pub option<unsafe extern "C" fn() -> c_int> GetCount,
+    pub option<unsafe extern "C" fn()> Detect,
+    pub option<
+        unsafe extern "C" fn(u16, u16, u16, *const c_char) -> bool,
+    > IsDevicePresent,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDeviceName,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDevicePath,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDeviceSteamVirtualGamepadSlot,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int, c_int)> SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_GUID> GetDeviceGUID,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_JoystickID> GetDeviceInstanceID,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, c_int) -> bool> Open,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool> Rumble,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleTriggers,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u8, u8, u8) -> bool> SetLED,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, *const c_void, c_int) -> bool,
+    > SendEffect,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, bool) -> bool> SetSensorsEnabled,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Update,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Close,
+    pub option<unsafe extern "C" fn()> Quit,
+    pub option<
+        unsafe extern "C" fn(c_int, *mut SDL_GamepadMapping) -> bool,
+    > GetGamepadMapping,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_HIDAPI_DeviceDriver {
+    pub *const c_char name,
+    pub bool enabled,
+    pub option<unsafe extern "C" fn(SDL_HintCallback, *mut c_void)> RegisterHints,
+    pub option<unsafe extern "C" fn(SDL_HintCallback, *mut c_void)> UnregisterHints,
+    pub option<unsafe extern "C" fn() -> bool> IsEnabled,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *const c_char,
+            SDL_GamepadType,
+            u16,
+            u16,
+            u16,
+            c_int,
+            c_int,
+            c_int,
+            c_int,
+        ) -> bool,
+    > IsSupportedDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool> InitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+    > GetDevicePlayerIndex,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+    > SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool> UpdateDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> bool,
+    > OpenJoystick,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleJoystick,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleJoystickTriggers,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+    > GetJoystickCapabilities,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *mut SDL_Joystick,
+            u8,
+            u8,
+            u8,
+        ) -> bool,
+    > SetJoystickLED,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *mut SDL_Joystick,
+            *const c_void,
+            c_int,
+        ) -> bool,
+    > SendJoystickEffect,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, bool) -> bool,
+    > SetJoystickSensorsEnabled,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+    > CloseJoystick,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device)> FreeDevice,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_HIDAPI_Device {
+    pub *mut c_char name,
+    pub *mut c_char manufacturer_string,
+    pub *mut c_char product_string,
+    pub *mut c_char path,
+    pub u16 vendor_id,
+    pub u16 product_id,
+    pub u16 version,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub c_int interface_number,
+    pub c_int interface_class,
+    pub c_int interface_subclass,
+    pub c_int interface_protocol,
+    pub u16 usage_page,
+    pub u16 usage,
+    pub bool is_bluetooth,
+    pub SDL_JoystickType joystick_type,
+    pub SDL_GamepadType r#type,
+    pub c_int steam_virtual_gamepad_slot,
+    pub *mut SDL_HIDAPI_DeviceDriver driver,
+    pub *mut c_void context,
+    pub *mut SDL_Mutex dev_lock,
+    pub *mut SDL_hid_device dev,
+    pub SDL_AtomicInt rumble_pending,
+    pub c_int num_joysticks,
+    pub *mut SDL_JoystickID joysticks,
+    pub bool seen,
+    pub bool updating,
+    pub bool broken,
+    pub *mut SDL_HIDAPI_Device parent,
+    pub c_int num_children,
+    pub *mut *mut SDL_HIDAPI_Device children,
+    pub *mut SDL_HIDAPI_Device next,
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_RegisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {}
+unsafe extern "C" fn HIDAPI_DriverCombined_UnregisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {}
+unsafe extern "C" fn HIDAPI_DriverCombined_IsEnabled() -> bool {
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_IsSupportedDevice(
+    *mut SDL_HIDAPI_Device device,
+    *const c_char name,
+    SDL_GamepadType r#type,
+    u16 vendor_id,
+    u16 product_id,
+    u16 version,
+    c_int interface_number,
+    c_int interface_class,
+    c_int interface_subclass,
+    c_int interface_protocol,
+) -> bool {
+    return false;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_InitDevice(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    return HIDAPI_JoystickConnected(device, core::ptr::null_mut::<SDL_JoystickID>());
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_GetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+) -> c_int {
+    return -(1i32);
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_SetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+    c_int player_index,
+) {}
+unsafe extern "C" fn HIDAPI_DriverCombined_OpenJoystick(
+    *mut SDL_HIDAPI_Device device,
+    mut *mut SDL_Joystick joystick,
+) -> bool {
+    let mut i: c_int = 0;
+    let mut serial: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut new_serial: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut serial_length: usize = 0usize;
+    let mut new_length: usize = 0;
+    SDL_AssertJoysticksLocked();
+    i = 0i32;
+    while i < (*device).num_children {
+        let mut child: *mut SDL_HIDAPI_Device = *(*device).children.offset(i as isize)
+            as *mut SDL_HIDAPI_Device;
+        if !(*(*child).driver)
+            .OpenJoystick
+            .unwrap_or_else(|| abort_process())(child, joystick)
+        {
+            (*child).broken = true;
+            loop {
+                let fresh0 = i;
+                i = i - 1;
+                if !(fresh0 > 0i32) {
+                    break;
+                }
+                child = *(*device).children.offset(i as isize) as *mut SDL_HIDAPI_Device;
+                (*(*child).driver)
+                    .CloseJoystick
+                    .unwrap_or_else(|| abort_process())(child, joystick);
+            }
+            SDL_free(serial as *mut c_void);
+            return false;
+        }
+        if !(*joystick).serial.is_null() {
+            new_length = serial_length
+                .wrapping_add(1usize)
+                .wrapping_add(SDL_strlen((*joystick).serial));
+            new_serial = SDL_realloc(serial as *mut c_void, new_length) as *mut c_char;
+            if !new_serial.is_null() {
+                if !serial.is_null() {
+                    SDL_strlcat(new_serial, c",".as_ptr(), new_length);
+                    SDL_strlcat(new_serial, (*joystick).serial, new_length);
+                } else {
+                    SDL_strlcpy(new_serial, (*joystick).serial, new_length);
+                }
+                serial = new_serial;
+                serial_length = new_length;
+            }
+            SDL_free((*joystick).serial as *mut c_void);
+            (*joystick).serial = core::ptr::null_mut::<c_char>();
+        }
+        i += 1;
+    }
+    SDL_free((*joystick).serial as *mut c_void);
+    (*joystick).serial = serial;
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_RumbleJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    let mut i: c_int = 0;
+    let mut result: bool = false;
+    i = 0i32;
+    while i < (*device).num_children {
+        let child: *mut SDL_HIDAPI_Device = *(*device).children.offset(i as isize)
+            as *mut SDL_HIDAPI_Device;
+        if (*(*child).driver)
+            .RumbleJoystick
+            .unwrap_or_else(|| abort_process())(
+            child,
+            joystick,
+            low_frequency_rumble,
+            high_frequency_rumble,
+        )
+        {
+            result = true;
+        }
+        i += 1;
+    }
+    return result;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_RumbleJoystickTriggers(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 left_rumble,
+    u16 right_rumble,
+) -> bool {
+    let mut i: c_int = 0;
+    let mut result: bool = false;
+    i = 0i32;
+    while i < (*device).num_children {
+        let child: *mut SDL_HIDAPI_Device = *(*device).children.offset(i as isize)
+            as *mut SDL_HIDAPI_Device;
+        if (*(*child).driver)
+            .RumbleJoystickTriggers
+            .unwrap_or_else(|| abort_process())(
+            child,
+            joystick,
+            left_rumble,
+            right_rumble,
+        )
+        {
+            result = true;
+        }
+        i += 1;
+    }
+    return result;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_GetJoystickCapabilities(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) -> u32 {
+    let mut i: c_int = 0;
+    let mut caps: u32 = 0u32;
+    i = 0i32;
+    while i < (*device).num_children {
+        let child: *mut SDL_HIDAPI_Device = *(*device).children.offset(i as isize)
+            as *mut SDL_HIDAPI_Device;
+        caps
+            |= (*(*child).driver)
+                .GetJoystickCapabilities
+                .unwrap_or_else(|| abort_process())(child, joystick);
+        i += 1;
+    }
+    return caps;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_SetJoystickLED(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u8 red,
+    u8 green,
+    u8 blue,
+) -> bool {
+    let mut i: c_int = 0;
+    let mut result: bool = false;
+    i = 0i32;
+    while i < (*device).num_children {
+        let child: *mut SDL_HIDAPI_Device = *(*device).children.offset(i as isize)
+            as *mut SDL_HIDAPI_Device;
+        if (*(*child).driver)
+            .SetJoystickLED
+            .unwrap_or_else(|| abort_process())(child, joystick, red, green, blue)
+        {
+            result = true;
+        }
+        i += 1;
+    }
+    return result;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_SendJoystickEffect(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    *const c_void data,
+    c_int size,
+) -> bool {
+    return SDL_SetError(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_SetJoystickSensorsEnabled(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    bool enabled,
+) -> bool {
+    let mut i: c_int = 0;
+    let mut result: bool = false;
+    i = 0i32;
+    while i < (*device).num_children {
+        let child: *mut SDL_HIDAPI_Device = *(*device).children.offset(i as isize)
+            as *mut SDL_HIDAPI_Device;
+        if (*(*child).driver)
+            .SetJoystickSensorsEnabled
+            .unwrap_or_else(|| abort_process())(child, joystick, enabled)
+        {
+            result = true;
+        }
+        i += 1;
+    }
+    return result;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_UpdateDevice(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut i: c_int = 0;
+    let mut result: c_int = true_0;
+    i = 0i32;
+    while i < (*device).num_children {
+        let child: *mut SDL_HIDAPI_Device = *(*device).children.offset(i as isize)
+            as *mut SDL_HIDAPI_Device;
+        if !(*(*child).driver).UpdateDevice.unwrap_or_else(|| abort_process())(child)
+        {
+            result = false_0;
+        }
+        i += 1;
+    }
+    return result != 0;
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_CloseJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) {
+    let mut i: c_int = 0i32;
+    while i < (*device).num_children {
+        let child: *mut SDL_HIDAPI_Device = *(*device).children.offset(i as isize)
+            as *mut SDL_HIDAPI_Device;
+        (*(*child).driver)
+            .CloseJoystick
+            .unwrap_or_else(|| abort_process())(child, joystick);
+        i += 1;
+    }
+}
+unsafe extern "C" fn HIDAPI_DriverCombined_FreeDevice(*mut SDL_HIDAPI_Device device) {}
+#[unsafe(no_mangle)]
+pub static mut SDL_HIDAPI_DriverCombined: SDL_HIDAPI_DeviceDriver = unsafe {
+    SDL_HIDAPI_DeviceDriver {
+        name: c"SDL_JOYSTICK_HIDAPI_COMBINED".as_ptr(),
+        enabled: true,
+        RegisterHints: some(
+            HIDAPI_DriverCombined_RegisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        UnregisterHints: some(
+            HIDAPI_DriverCombined_UnregisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        IsEnabled: some(
+            HIDAPI_DriverCombined_IsEnabled as unsafe extern "C" fn() -> bool,
+        ),
+        IsSupportedDevice: some(
+            HIDAPI_DriverCombined_IsSupportedDevice
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *const c_char,
+                    SDL_GamepadType,
+                    u16,
+                    u16,
+                    u16,
+                    c_int,
+                    c_int,
+                    c_int,
+                    c_int,
+                ) -> bool,
+        ),
+        InitDevice: some(
+            HIDAPI_DriverCombined_InitDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        GetDevicePlayerIndex: some(
+            HIDAPI_DriverCombined_GetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+        ),
+        SetDevicePlayerIndex: some(
+            HIDAPI_DriverCombined_SetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+        ),
+        UpdateDevice: some(
+            HIDAPI_DriverCombined_UpdateDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        OpenJoystick: some(
+            HIDAPI_DriverCombined_OpenJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                ) -> bool,
+        ),
+        RumbleJoystick: some(
+            HIDAPI_DriverCombined_RumbleJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        RumbleJoystickTriggers: some(
+            HIDAPI_DriverCombined_RumbleJoystickTriggers
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        GetJoystickCapabilities: some(
+            HIDAPI_DriverCombined_GetJoystickCapabilities
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+        ),
+        SetJoystickLED: some(
+            HIDAPI_DriverCombined_SetJoystickLED
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u8,
+                    u8,
+                    u8,
+                ) -> bool,
+        ),
+        SendJoystickEffect: some(
+            HIDAPI_DriverCombined_SendJoystickEffect
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    *const c_void,
+                    c_int,
+                ) -> bool,
+        ),
+        SetJoystickSensorsEnabled: some(
+            HIDAPI_DriverCombined_SetJoystickSensorsEnabled
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    bool,
+                ) -> bool,
+        ),
+        CloseJoystick: some(
+            HIDAPI_DriverCombined_CloseJoystick
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+        ),
+        FreeDevice: some(
+            HIDAPI_DriverCombined_FreeDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device),
+        ),
+    }
+};

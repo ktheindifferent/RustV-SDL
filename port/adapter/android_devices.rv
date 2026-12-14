@@ -1,0 +1,898 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/hidapi/android/hid.cpp.
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 2022 Valve Corporation
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+// The device list owns one reference. Each successful open and every
+// operation that releases the list lock holds a separate reference.
+use super::android_SDL_android::{JNIEnv, jobject, jclass, jmethodID, jstring, jbyteArray};
+use super::layout::*;
+use core::ptr::{null, null_mut};
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+unsafe extern "C" {
+    fn SDL_GetAndroidJNIEnv() -> *mut JNIEnv;
+    fn SDL_GetAndroidSDKVersion() -> c_int;
+    fn SDL_GetHintBoolean(*const c_char name, bool default_value) -> bool;
+    fn SDL_RequestAndroidPermission(
+        *const c_char name, unsafe extern "C" fn(*mut c_void, *const c_char, bool) callback,
+        *mut c_void user,
+    ) -> bool;
+    fn SDL_SetError(*const c_char message, ...) -> bool;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_calloc(usize count, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void memory);
+    fn SDL_strdup(*const c_char value) -> *mut c_char;
+    fn SDL_strcmp(*const c_char a, *const c_char b) -> c_int;
+    fn SDL_wcsdup(*const wchar_t value) -> *mut wchar_t;
+    fn SDL_wcslcpy(*mut wchar_t dst, *const wchar_t src, usize capacity) -> usize;
+    fn pthread_mutex_lock(*mut pthread_mutex_t lock) -> c_int;
+    fn pthread_mutex_unlock(*mut pthread_mutex_t lock) -> c_int;
+    fn pthread_cond_broadcast(*mut pthread_cond_t event) -> c_int;
+    fn pthread_cond_timedwait(
+        *mut pthread_cond_t event, *mut pthread_mutex_t lock, *const timespec deadline,
+    ) -> c_int;
+    fn clock_gettime(c_int clock, *mut timespec time) -> c_int;
+}
+
+macro_rules! jni {
+    ($env:ident, $name:ident $(, $arg:expr)* $(,)?) => {
+        ((**$env).$name.unwrap_or_else(|| super::abort_process()))($env $(, $arg)*)
+    }
+}
+
+// A single lock protects the device list, each device's reports and the
+// global reference. Java can re-enter the driver before a call returns.
+// Release the lock before calling any method on the manager.
+static mut LOCK: pthread_mutex_t = pthread_mutex_t { __private: [0; 10] };
+static mut CHANGED: pthread_cond_t = pthread_cond_t { __private: [0; 12] };
+
+struct Guard;
+unsafe fn lock() -> Guard {
+    if pthread_mutex_lock(&raw mut LOCK) != 0 {
+        super::abort_process();
+    }
+    Guard
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe { pthread_mutex_unlock(&raw mut LOCK); }
+    }
+}
+unsafe fn wake() {
+    pthread_cond_broadcast(&raw mut CHANGED);
+}
+
+unsafe fn deadline(c_int millis) -> timespec {
+    let mut time = timespec { tv_sec: 0, tv_nsec: 0 };
+    clock_gettime(0, &raw mut time);
+    let ns = time.tv_nsec + i64::from(millis) * 1_000_000;
+    time.tv_sec += ns / 1_000_000_000;
+    time.tv_nsec = ns % 1_000_000_000;
+    time
+}
+
+#[derive(Copy, Clone)]
+struct Methods {
+    jmethodID initialize,
+    jmethodID open,
+    jmethodID write,
+    jmethodID read,
+    jmethodID close,
+}
+struct Manager {
+    jobject object,
+    Methods methods,
+    bool initialized,
+    usize generation,
+}
+static mut MANAGER: option<Manager> = None;
+static mut GENERATION: usize = 0;
+
+// A recreated activity can reuse an integer device ID. Check Java's object
+// identity on incoming events and match the generation on outgoing calls.
+// The caller holds LOCK while checking the registration.
+unsafe fn current(*mut JNIEnv env, jobject owner) -> bool {
+    (*(&raw const MANAGER)).as_ref().is_some_and(|manager| {
+        jni!(env, IsSameObject, manager.object, owner) != 0
+    })
+}
+
+struct Session {
+    *mut JNIEnv env,
+    jobject object,
+    Methods methods,
+    usize generation,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        let env = self.env;
+        unsafe { jni!(env, DeleteLocalRef, self.object); }
+    }
+}
+
+unsafe fn exception(*mut JNIEnv env) -> bool {
+    if jni!(env, ExceptionCheck) == 0 {
+        return false;
+    }
+    jni!(env, ExceptionClear);
+    SDL_SetError(c"Android HID callback raised an exception".as_ptr());
+    true
+}
+
+unsafe fn session(usize generation) -> option<Session> {
+    // No callbacks are possible before the activity registers a manager.
+    // Avoid attaching a thread to the JVM just to discover nothing is active.
+    {
+        let _guard = lock();
+        (*(&raw const MANAGER)).as_ref()?;
+    }
+    let env = SDL_GetAndroidJNIEnv();
+    if env.is_null() {
+        return None;
+    }
+    let _guard = lock();
+    let manager = (*(&raw mut MANAGER)).as_mut()?;
+    // Only initialization can start without a specific registration.
+    let initialize = generation == 0;
+    if (initialize && manager.initialized) || (!initialize && manager.generation != generation) {
+        return None;
+    }
+    // Keep the callback object alive across release or re-registration.
+    let object = jni!(env, NewLocalRef, manager.object);
+    if object.is_null() {
+        return None;
+    }
+    manager.initialized |= initialize;
+    Some(Session { env, object, methods: manager.methods, generation: manager.generation })
+}
+
+pub(super) unsafe fn register(*mut JNIEnv env, jobject object) {
+    let class = jni!(env, GetObjectClass, object);
+    if class.is_null() {
+        return;
+    }
+    macro_rules! method {
+        ($name:literal, $signature:literal) => {{
+            let id = jni!(env, GetMethodID, class, $name.as_ptr(), $signature.as_ptr());
+            if exception(env) || id.is_null() {
+                jni!(env, DeleteLocalRef, class);
+                return;
+            }
+            id
+        }};
+    }
+    let methods = Methods {
+        initialize: method!(c"initialize", c"(ZZ)Z"),
+        open: method!(c"openDevice", c"(I)Z"),
+        write: method!(c"writeReport", c"(I[BZ)I"),
+        read: method!(c"readReport", c"(I[BZ)Z"),
+        close: method!(c"closeDevice", c"(I)V"),
+    };
+    jni!(env, DeleteLocalRef, class);
+    let owner = jni!(env, NewGlobalRef, object);
+    if owner.is_null() {
+        return;
+    }
+    let previous = {
+        let _guard = lock();
+        if current(env, object) {
+            jni!(env, DeleteGlobalRef, owner);
+            return;
+        }
+        detach_all();
+        GENERATION = GENERATION.wrapping_add(1).max(1);
+        (&raw mut MANAGER).replace(Some(Manager {
+            object: owner, methods, initialized: false, generation: GENERATION,
+        }))
+    };
+    if let Some(old) = previous {
+        jni!(env, DeleteGlobalRef, old.object);
+    }
+}
+
+pub(super) unsafe fn release(*mut JNIEnv env, jobject object) {
+    let previous = {
+        let _guard = lock();
+        let slot = &mut *(&raw mut MANAGER);
+        if slot.as_ref().is_some_and(|m| jni!(env, IsSameObject, object, m.object) != 0) {
+            detach_all();
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some(old) = previous {
+        jni!(env, DeleteGlobalRef, old.object);
+    }
+}
+
+unsafe extern "C" fn permitted(*mut c_void user, *const c_char _permission, bool granted) {
+    if granted && let Some(call) = session(user.addr()) {
+        let env = call.env;
+        jni!(env, CallBooleanMethod, call.object, call.methods.initialize, 0i32, 1i32);
+        exception(env);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_init() -> c_int {
+    if let Some(call) = session(0) {
+        let env = call.env;
+        jni!(env, CallBooleanMethod, call.object, call.methods.initialize, 1i32, 0i32);
+        if !exception(env) && SDL_GetHintBoolean(c"SDL_JOYSTICK_HIDAPI_STEAM".as_ptr(), false) {
+            let registration = core::ptr::without_provenance_mut(call.generation);
+            if SDL_GetAndroidSDKVersion() < 31 {
+                permitted(registration, null(), true);
+            } else {
+                SDL_RequestAndroidPermission(
+                    c"android.permission.BLUETOOTH_CONNECT".as_ptr(), permitted, registration,
+                );
+            }
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn PLATFORM_hid_exit() -> c_int { 0 }
+
+// Input arrives on a Java thread. Preserve the most recent sixteen
+// packets in arrival order, including the per-device report identifier.
+const QUEUE: usize = 16;
+#[derive(Copy, Clone)]
+struct Report {
+    *mut u8 bytes,
+    usize length,
+}
+const EMPTY: Report = Report { bytes: null_mut(), length: 0 };
+unsafe fn discard(*mut Report slot) {
+    SDL_free((*slot).bytes.cast());
+    *slot = EMPTY;
+}
+
+pub struct Device {
+    AtomicUsize refs,
+    *mut Device next,
+    usize generation,
+    c_int id,
+    hid_device_info info,
+    u8 prefix,
+    bool prefixed,
+    bool connected,
+    bool opening,
+    bool waiting_permission,
+    bool skip_next,
+    bool allowed,
+    usize opens,
+    [Report; QUEUE] queue,
+    usize head,
+    usize length,
+    bool reading,
+    bool waiting,
+    c_int status,
+    Report reply,
+}
+static mut FIRST: *mut Device = null_mut();
+
+unsafe fn clear_reports(*mut Device device) {
+    for index in 0..QUEUE {
+        discard(&raw mut (*device).queue[index]);
+    }
+    (*device).length = 0;
+    (*device).head = 0;
+    discard(&raw mut (*device).reply);
+    (*device).waiting = false;
+    (*device).status = -104; // ECONNRESET
+    wake();
+}
+
+// HIDDeviceManager.shutdown() closes the Java devices and releases the
+// manager without sending a disconnect for each device. Wake readers and
+// drop only the list references. Open handles can still be closed safely.
+unsafe fn detach_all() {
+    while !FIRST.is_null() {
+        let device = FIRST;
+        FIRST = (*device).next;
+        (*device).next = null_mut();
+        (*device).connected = false;
+        (*device).allowed = false;
+        clear_reports(device);
+        drop(Pin(device));
+    }
+}
+
+unsafe fn free_fields(*mut hid_device_info info) {
+    SDL_free((*info).path.cast());
+    SDL_free((*info).manufacturer_string.cast());
+    SDL_free((*info).product_string.cast());
+    SDL_free((*info).serial_number.cast());
+}
+
+struct Pin(*mut Device);
+unsafe fn retain(*mut Device device) -> Pin {
+    if (*device).refs.fetch_add(1, Ordering::Relaxed) >= isize::MAX as usize {
+        super::abort_process();
+    }
+    Pin(device)
+}
+impl Drop for Pin {
+    fn drop(&mut self) {
+        unsafe {
+            let device = self.0;
+            if (*device).refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+                for index in 0..QUEUE {
+                    discard(&raw mut (*device).queue[index]);
+                }
+                discard(&raw mut (*device).reply);
+                free_fields(&raw mut (*device).info);
+                SDL_free(device.cast());
+            }
+        }
+    }
+}
+
+// Use a pointer to the owning link for insertion and removal. The caller
+// keeps the list locked until it has taken a reference or finished its work.
+unsafe fn link_for(c_int id) -> *mut *mut Device {
+    let mut link = &raw mut FIRST;
+    while !(*link).is_null() && (**link).id != id {
+        link = &raw mut (**link).next;
+    }
+    link
+}
+
+unsafe fn path_from_java(*mut JNIEnv env, jstring value) -> *mut c_char {
+    if value.is_null() {
+        return null_mut();
+    }
+    let chars = jni!(env, GetStringUTFChars, value, null_mut());
+    if chars.is_null() {
+        return null_mut();
+    }
+    let copy = SDL_strdup(chars);
+    jni!(env, ReleaseStringUTFChars, value, chars);
+    copy
+}
+
+unsafe fn wide_from_java(*mut JNIEnv env, jstring value) -> *mut wchar_t {
+    if value.is_null() {
+        return SDL_calloc(1, core::mem::size_of::<wchar_t>()).cast();
+    }
+    let count = jni!(env, GetStringLength, value);
+    if count < 0 {
+        return null_mut();
+    }
+    let chars = jni!(env, GetStringChars, value, null_mut());
+    if chars.is_null() {
+        return null_mut();
+    }
+    // Match SDL's Android device strings, one wchar_t per UTF-16 unit.
+    let copy = SDL_calloc(count as usize + 1, core::mem::size_of::<wchar_t>()).cast::<wchar_t>();
+    if !copy.is_null() {
+        for i in 0..count as usize {
+            *copy.add(i) = *chars.add(i) as wchar_t;
+        }
+    }
+    jni!(env, ReleaseStringChars, value, chars);
+    copy
+}
+
+pub(super) unsafe fn connected(
+    *mut JNIEnv env, jobject owner, c_int id, jstring path, c_int vendor, c_int product,
+    jstring serial, c_int revision, jstring maker, jstring label, c_int interface,
+    c_int class, c_int subclass, c_int protocol, u8 bluetooth, c_int report,
+) {
+    let device = SDL_calloc(1, core::mem::size_of::<Device>()).cast::<Device>();
+    if device.is_null() {
+        return;
+    }
+    (*device).refs = AtomicUsize::new(1);
+    let owned = Pin(device);
+    let info = &mut (*device).info;
+    info.path = path_from_java(env, path);
+    if info.path.is_null() { return; }
+    info.serial_number = wide_from_java(env, serial);
+    if info.serial_number.is_null() { return; }
+    info.manufacturer_string = wide_from_java(env, maker);
+    if info.manufacturer_string.is_null() { return; }
+    info.product_string = wide_from_java(env, label);
+    if info.product_string.is_null() { return; }
+    info.vendor_id = vendor as u16;
+    info.product_id = product as u16;
+    info.release_number = revision as u16;
+    info.interface_number = interface;
+    info.interface_class = class;
+    info.interface_subclass = subclass;
+    info.interface_protocol = protocol;
+    info.bus_type = if bluetooth != 0 { 2 } else { 1 };
+    (*device).id = id;
+    (*device).connected = true;
+    (*device).prefix = report as u8;
+    (*device).prefixed = vendor == 0x28de && matches!(product, 0x1106 | 0x1303);
+    let _guard = lock();
+    if !current(env, owner) { return; }
+    (*device).generation = GENERATION;
+    let link = link_for(id);
+    if (*link).is_null() {
+        *link = device;
+        core::mem::forget(owned);
+    }
+}
+
+pub(super) unsafe fn pending(*mut JNIEnv env, jobject owner, c_int id) {
+    let _guard = lock();
+    if !current(env, owner) { return; }
+    let device = *link_for(id);
+    if !device.is_null() {
+        (*device).waiting_permission = true;
+        (*device).skip_next = true;
+    }
+}
+pub(super) unsafe fn opened(*mut JNIEnv env, jobject owner, c_int id, u8 opened) {
+    let _guard = lock();
+    if !current(env, owner) { return; }
+    let device = *link_for(id);
+    if !device.is_null() && (*device).waiting_permission {
+        (*device).waiting_permission = false;
+        (*device).allowed = opened != 0;
+        wake();
+    }
+}
+
+unsafe fn close_java(c_int id, usize generation) {
+    if let Some(call) = session(generation) {
+        let env = call.env;
+        jni!(env, CallVoidMethod, call.object, call.methods.close, id);
+        exception(env);
+    }
+}
+pub(super) unsafe fn disconnected(*mut JNIEnv env, jobject owner, c_int id) {
+    let guard = lock();
+    if !current(env, owner) { return; }
+    let link = link_for(id);
+    let device = *link;
+    if device.is_null() {
+        return;
+    }
+    let _owned = Pin(device);
+    *link = (*device).next;
+    (*device).connected = false;
+    (*device).next = null_mut();
+    let close = (*device).allowed;
+    (*device).allowed = false;
+    clear_reports(device);
+    drop(guard);
+    if close {
+        close_java(id, (*device).generation);
+    }
+}
+
+unsafe fn duplicate(*const hid_device_info src) -> *mut hid_device_info {
+    let dst = SDL_malloc(core::mem::size_of::<hid_device_info>()).cast::<hid_device_info>();
+    if dst.is_null() {
+        return null_mut();
+    }
+    dst.write(src.read());
+    (*dst).next = null_mut();
+    (*dst).path = SDL_strdup((*src).path);
+    (*dst).manufacturer_string = SDL_wcsdup((*src).manufacturer_string);
+    (*dst).product_string = SDL_wcsdup((*src).product_string);
+    (*dst).serial_number = SDL_wcsdup((*src).serial_number);
+    if (*dst).path.is_null() || (*dst).manufacturer_string.is_null()
+        || (*dst).product_string.is_null() || (*dst).serial_number.is_null()
+    {
+        free_fields(dst);
+        SDL_free(dst.cast());
+        return null_mut();
+    }
+    dst
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_enumerate(u16 vendor, u16 product) -> *mut hid_device_info {
+    let _guard = lock();
+    let mut output = null_mut();
+    let mut position = FIRST;
+    while !position.is_null() {
+        let device = position;
+        position = (*device).next;
+        // A permission prompt removes the entry for at least one scan. On
+        // denial, do not trigger another prompt on every enumeration.
+        if (*device).skip_next {
+            if !(*device).waiting_permission && (*device).allowed {
+                (*device).skip_next = false;
+            }
+            continue;
+        }
+        let info = &(*device).info;
+        if (vendor != 0 && info.vendor_id != vendor)
+            || (product != 0 && info.product_id != product)
+            || super::android_SDL_hidapi::SDL_HIDAPI_ShouldIgnoreDevice(
+                0, info.vendor_id, info.product_id, 0, 0, false, false,
+            )
+        {
+            continue;
+        }
+        let entry = duplicate(info);
+        if !entry.is_null() {
+            (*entry).next = output;
+            output = entry;
+        }
+    }
+    output
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_free_enumeration(*mut hid_device_info entries) {
+    let mut head = entries;
+    while !head.is_null() {
+        let item = head;
+        head = (*item).next;
+        free_fields(item);
+        SDL_free(item.cast());
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_open_path(*const c_char path) -> *mut Device {
+    if path.is_null() {
+        return null_mut();
+    }
+    let guard = lock();
+    let mut device = FIRST;
+    while !device.is_null() && SDL_strcmp((*device).info.path, path) != 0 {
+        device = (*device).next;
+    }
+    if device.is_null() {
+        drop(guard);
+        SDL_SetError(c"Couldn't find device with path %s".as_ptr(), path);
+        return null_mut();
+    }
+    if (*device).waiting_permission || (*device).opening {
+        drop(guard);
+        SDL_SetError(c"Waiting for permission".as_ptr());
+        return null_mut();
+    }
+    let reference = retain(device);
+    if !(*device).allowed {
+        (*device).opening = true;
+        drop(guard);
+        let allowed = if let Some(call) = session((*device).generation) {
+            let env = call.env;
+            let ok = jni!(env, CallBooleanMethod, call.object, call.methods.open, (*device).id);
+            !exception(env) && ok != 0
+        } else {
+            false
+        };
+        let _guard = lock();
+        (*device).opening = false;
+        if !(*device).connected {
+            return null_mut();
+        }
+        if (*device).waiting_permission {
+            drop(_guard);
+            SDL_SetError(c"Waiting for permission".as_ptr());
+            return null_mut();
+        }
+        // A manager may deliver an open result synchronously.
+        if !allowed && !(*device).allowed {
+            drop(_guard);
+            SDL_SetError(c"Device open failed".as_ptr());
+            return null_mut();
+        }
+        (*device).allowed = true;
+        (*device).opens += 1;
+    } else {
+        (*device).opens += 1;
+    }
+    core::mem::forget(reference);
+    device
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_close(*mut Device device) {
+    if device.is_null() {
+        return;
+    }
+    let guard = lock();
+    if (*device).opens == 0 {
+        return;
+    }
+    let _reference = Pin(device);
+    (*device).opens -= 1;
+    if (*device).opens == 0 && (*device).allowed {
+        (*device).allowed = false;
+        (*device).opening = true;
+        clear_reports(device);
+        drop(guard);
+        close_java((*device).id, (*device).generation);
+        let _guard = lock();
+        (*device).opening = false;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_get_device_info(*mut Device device) -> *mut hid_device_info {
+    let _guard = lock();
+    if device.is_null() || !(*device).connected {
+        return null_mut();
+    }
+    &raw mut (*device).info
+}
+
+macro_rules! text_field {
+    ($name:ident, $field:ident) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(device: *mut Device, dst: *mut wchar_t, capacity: usize) -> c_int {
+            let info = PLATFORM_hid_get_device_info(device);
+            if info.is_null() || dst.is_null() || capacity == 0 {
+                return -1;
+            }
+            SDL_wcslcpy(dst, (*info).$field, capacity);
+            0
+        }
+    };
+}
+text_field!(PLATFORM_hid_get_product_string, product_string);
+text_field!(PLATFORM_hid_get_manufacturer_string, manufacturer_string);
+text_field!(PLATFORM_hid_get_serial_number_string, serial_number);
+
+// Unsupported operations on the SDL 3.4.14 Android backend. Callers use
+// open_path and the numbered report methods exposed by HIDDeviceManager.
+#[unsafe(no_mangle)]
+pub extern "C" fn PLATFORM_hid_open(u16 _vendor, u16 _product, *const wchar_t _serial) -> *mut Device {
+    null_mut()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn PLATFORM_hid_set_nonblocking(*mut Device _device, c_int _mode) -> c_int { -1 }
+#[unsafe(no_mangle)]
+pub extern "C" fn PLATFORM_hid_get_indexed_string(
+    *mut Device _device, c_int _index, *mut wchar_t _dst, usize _capacity,
+) -> c_int { -1 }
+#[unsafe(no_mangle)]
+pub extern "C" fn PLATFORM_hid_get_report_descriptor(
+    *mut Device _device, *mut u8 _dst, usize _capacity,
+) -> c_int { -1 }
+#[unsafe(no_mangle)]
+pub extern "C" fn PLATFORM_hid_error(*mut Device _device) -> *const wchar_t { null() }
+
+unsafe fn copy_array(*mut JNIEnv env, jbyteArray array) -> option<Report> {
+    if array.is_null() {
+        return None;
+    }
+    let size = jni!(env, GetArrayLength, array);
+    if size < 0 || exception(env) {
+        return None;
+    }
+    if size == 0 {
+        return Some(EMPTY);
+    }
+    let bytes = SDL_malloc(size as usize).cast::<u8>();
+    if bytes.is_null() {
+        return None;
+    }
+    jni!(env, GetByteArrayRegion, array, 0i32, size, bytes.cast());
+    if exception(env) {
+        SDL_free(bytes.cast());
+        return None;
+    }
+    Some(Report { bytes, length: size as usize })
+}
+
+pub(super) unsafe fn input(*mut JNIEnv env, jobject owner, c_int id, jbyteArray array) {
+    let Some(report) = copy_array(env, array) else { return; };
+    let _guard = lock();
+    if !current(env, owner) {
+        SDL_free(report.bytes.cast());
+        return;
+    }
+    let device = *link_for(id);
+    if device.is_null() {
+        SDL_free(report.bytes.cast());
+        return;
+    }
+    if (*device).length == QUEUE {
+        discard(&raw mut (*device).queue[(*device).head]);
+        (*device).head = ((*device).head + 1) % QUEUE;
+        (*device).length -= 1;
+    }
+    let tail = ((*device).head + (*device).length) % QUEUE;
+    (*device).queue[tail] = report;
+    (*device).length += 1;
+    wake();
+}
+
+pub(super) unsafe fn response(*mut JNIEnv env, jobject owner, c_int id, jbyteArray array) {
+    let Some(report) = copy_array(env, array) else { return; };
+    let _guard = lock();
+    if !current(env, owner) {
+        SDL_free(report.bytes.cast());
+        return;
+    }
+    let device = *link_for(id);
+    if device.is_null() || !(*device).waiting {
+        SDL_free(report.bytes.cast());
+        return;
+    }
+    (*device).reply = report;
+    (*device).status = 0;
+    (*device).waiting = false;
+    wake();
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_read_timeout(
+    *mut Device device, *mut u8 dst, usize capacity, c_int millis,
+) -> c_int {
+    if device.is_null() || dst.is_null() || capacity == 0 {
+        return -1;
+    }
+    let _guard = lock();
+    let _reference = retain(device);
+    let limit = deadline(millis.max(0));
+    while (*device).connected && (*device).opens != 0 && (*device).length == 0 {
+        if millis <= 0 || pthread_cond_timedwait(&raw mut CHANGED, &raw mut LOCK, &raw const limit) != 0 {
+            return 0;
+        }
+    }
+    if !(*device).connected || (*device).opens == 0 {
+        return -1;
+    }
+    let slot = &raw mut (*device).queue[(*device).head];
+    let prefix = usize::from((*device).prefixed);
+    if prefix != 0 {
+        *dst = (*device).prefix;
+    }
+    // Reserve space for the BLE report ID before deciding how much fits.
+    let length = (*slot).length.min(capacity - prefix).min(c_int::MAX as usize - prefix);
+    if length != 0 {
+        core::ptr::copy_nonoverlapping((*slot).bytes, dst.add(prefix), length);
+    }
+    discard(slot);
+    (*device).head = ((*device).head + 1) % QUEUE;
+    (*device).length -= 1;
+    (length + prefix) as c_int
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_read(*mut Device device, *mut u8 dst, usize length) -> c_int {
+    PLATFORM_hid_read_timeout(device, dst, length, 0)
+}
+
+unsafe fn packet(*mut JNIEnv env, *const u8 data, usize length) -> jbyteArray {
+    if data.is_null() || length == 0 || length > c_int::MAX as usize {
+        return null_mut();
+    }
+    let array = jni!(env, NewByteArray, length as c_int);
+    if exception(env) || array.is_null() {
+        return null_mut();
+    }
+    jni!(env, SetByteArrayRegion, array, 0i32, length as c_int, data.cast());
+    if exception(env) {
+        jni!(env, DeleteLocalRef, array);
+        return null_mut();
+    }
+    array
+}
+
+unsafe fn write(*mut Device device, *const u8 data, usize length, bool feature) -> c_int {
+    if device.is_null() {
+        return -1;
+    }
+    let guard = lock();
+    if !(*device).connected || (*device).opens == 0 {
+        return -1;
+    }
+    let _reference = retain(device);
+    drop(guard);
+    let Some(call) = session((*device).generation) else { return -1; };
+    let env = call.env;
+    let array = packet(env, data, length);
+    if array.is_null() {
+        return -1;
+    }
+    let status = jni!(env, CallIntMethod, call.object, call.methods.write,
+                      (*device).id, array, feature as c_int);
+    jni!(env, DeleteLocalRef, array);
+    if exception(env) { -1 } else { status }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_write(*mut Device device, *const u8 data, usize length) -> c_int {
+    write(device, data, length, false)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_send_feature_report(
+    *mut Device device, *const u8 data, usize length,
+) -> c_int {
+    write(device, data, length, true)
+}
+
+// Only one read can be in flight for a given device. A Java callback
+// can deliver its reply during readReport or later on a different thread.
+// Separate the owner of the request from the pending-response flag so
+// another caller cannot take an already delivered reply.
+unsafe fn read_report(*mut Device device, *mut u8 data, usize length, bool feature) -> c_int {
+    if device.is_null() || data.is_null() || length == 0 {
+        return -1;
+    }
+    let guard = lock();
+    if !(*device).connected || (*device).opens == 0 || (*device).reading {
+        return -1;
+    }
+    let _reference = retain(device);
+    (*device).reading = true;
+    (*device).waiting = true;
+    (*device).status = -1;
+    drop(guard);
+
+    let sent = if let Some(call) = session((*device).generation) {
+        let env = call.env;
+        let array = packet(env, data, length);
+        if array.is_null() {
+            false
+        } else {
+            let ok = jni!(env, CallBooleanMethod, call.object, call.methods.read,
+                          (*device).id, array, feature as c_int);
+            jni!(env, DeleteLocalRef, array);
+            !exception(env) && ok != 0
+        }
+    } else {
+        false
+    };
+    let _guard = lock();
+    let limit = deadline(2000);
+    while sent && (*device).waiting {
+        if pthread_cond_timedwait(&raw mut CHANGED, &raw mut LOCK, &raw const limit) != 0 {
+            if (*device).waiting {
+                (*device).status = -110; // ETIMEDOUT
+            }
+            break;
+        }
+    }
+    (*device).waiting = false;
+    (*device).reading = false;
+    let reply = &raw mut (*device).reply;
+    let mut result = if sent { (*device).status } else { -1 };
+    if result == 0 && (*reply).length != 0 {
+        // Android may omit the requested report ID from a feature reply.
+        let prefix = usize::from(feature && *data != *(*reply).bytes);
+        let count = (*reply).length.min(length - prefix);
+        core::ptr::copy_nonoverlapping((*reply).bytes, data.add(prefix), count);
+        result = (count + prefix) as c_int;
+    }
+    discard(reply);
+    result
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_get_feature_report(
+    *mut Device device, *mut u8 data, usize length,
+) -> c_int {
+    read_report(device, data, length, true)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PLATFORM_hid_get_input_report(
+    *mut Device device, *mut u8 data, usize length,
+) -> c_int {
+    read_report(device, data, length, false)
+}

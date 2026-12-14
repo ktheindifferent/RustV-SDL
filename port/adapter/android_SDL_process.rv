@@ -1,0 +1,298 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/process/SDL_process.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateProperties() -> SDL_PropertiesID;
+    fn SDL_SetPointerProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_SetNumberProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 value,
+    ) -> bool;
+    fn SDL_SetBooleanProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool value,
+    ) -> bool;
+    fn SDL_GetPointerProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_GetBooleanProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool default_value,
+    ) -> bool;
+    fn SDL_DestroyProperties(SDL_PropertiesID props);
+    fn SDL_LoadFile_IO(
+        *mut SDL_IOStream src,
+        *mut usize datasize,
+        bool closeio,
+    ) -> *mut c_void;
+    fn SDL_SYS_CreateProcessWithProperties(
+        *mut SDL_Process process,
+        SDL_PropertiesID props,
+    ) -> bool;
+    fn SDL_SYS_KillProcess(*mut SDL_Process process, bool force) -> bool;
+    fn SDL_SYS_WaitProcess(
+        *mut SDL_Process process,
+        bool block,
+        *mut c_int exitcode,
+    ) -> bool;
+    fn SDL_SYS_DestroyProcess(*mut SDL_Process process);
+}
+pub const SDL_PROP_PROCESS_CREATE_STDIN_NUMBER: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"SDL.process.create.stdin_option\0")
+};
+pub const SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"SDL.process.create.background\0")
+};
+pub const SDL_PROP_PROCESS_STDIN_POINTER: [c_char; 18] = unsafe {
+    core::mem::transmute::<[u8; 18], [c_char; 18]>(*b"SDL.process.stdin\0")
+};
+pub const SDL_PROP_PROCESS_STDOUT_POINTER: [c_char; 19] = unsafe {
+    core::mem::transmute::<[u8; 19], [c_char; 19]>(*b"SDL.process.stdout\0")
+};
+pub const SDL_PROP_PROCESS_BACKGROUND_BOOLEAN: [c_char; 23] = unsafe {
+    core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"SDL.process.background\0")
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateProcess(
+    *const *const c_char args,
+    bool pipe_stdio,
+) -> *mut SDL_Process {
+    if args.is_null() || (*args.offset(0i32 as isize)).is_null()
+        || *(*args.offset(0i32 as isize)).offset(0i32 as isize) == 0
+    {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"args".as_ptr());
+        return core::ptr::null_mut::<SDL_Process>();
+    }
+    let mut process: *mut SDL_Process = core::ptr::null_mut::<SDL_Process>();
+    let props: SDL_PropertiesID = SDL_CreateProperties();
+    SDL_SetPointerProperty(
+        props,
+        SDL_PROP_PROCESS_CREATE_ARGS_POINTER.as_ptr(),
+        args as *mut c_void,
+    );
+    if pipe_stdio {
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_STDIN_NUMBER.as_ptr(),
+            SDL_PROCESS_STDIO_APP as c_int as i64,
+        );
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER.as_ptr(),
+            SDL_PROCESS_STDIO_APP as c_int as i64,
+        );
+    }
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    return process;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateProcessWithProperties(
+    mut SDL_PropertiesID props,
+) -> *mut SDL_Process {
+    let args: *const *const c_char = SDL_GetPointerProperty(
+        props,
+        SDL_PROP_PROCESS_CREATE_ARGS_POINTER.as_ptr(),
+        NULL,
+    ) as *const *const c_char;
+    if args.is_null() || (*args.offset(0i32 as isize)).is_null()
+        || *(*args.offset(0i32 as isize)).offset(0i32 as isize) == 0
+    {
+        SDL_SetError(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"SDL_PROP_PROCESS_CREATE_ARGS_POINTER".as_ptr(),
+        );
+        return core::ptr::null_mut::<SDL_Process>();
+    }
+    let mut process: *mut SDL_Process = SDL_calloc(
+        1usize,
+        core::mem::size_of::<SDL_Process>() as usize,
+    ) as *mut SDL_Process;
+    if process.is_null() {
+        return core::ptr::null_mut::<SDL_Process>();
+    }
+    (*process).background = SDL_GetBooleanProperty(
+        props,
+        SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN.as_ptr(),
+        false,
+    );
+    (*process).props = SDL_CreateProperties();
+    if (*process).props == 0 {
+        SDL_DestroyProcess(process);
+        return core::ptr::null_mut::<SDL_Process>();
+    }
+    SDL_SetBooleanProperty(
+        (*process).props,
+        SDL_PROP_PROCESS_BACKGROUND_BOOLEAN.as_ptr(),
+        (*process).background,
+    );
+    if !SDL_SYS_CreateProcessWithProperties(process, props) {
+        SDL_DestroyProcess(process);
+        return core::ptr::null_mut::<SDL_Process>();
+    }
+    (*process).alive = true;
+    return process;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetProcessProperties(
+    *mut SDL_Process process,
+) -> SDL_PropertiesID {
+    if process.is_null() {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"process".as_ptr())
+            as SDL_PropertiesID;
+    }
+    return (*process).props;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ReadProcess(
+    *mut SDL_Process process,
+    mut *mut usize datasize,
+    mut *mut c_int exitcode,
+) -> *mut c_void {
+    let mut result: *mut c_void = core::ptr::null_mut::<c_void>();
+    if !datasize.is_null() {
+        *datasize = 0usize;
+    }
+    if !exitcode.is_null() {
+        *exitcode = -(1i32);
+    }
+    if process.is_null() {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"process".as_ptr());
+        return NULL;
+    }
+    let io: *mut SDL_IOStream = SDL_GetPointerProperty(
+        (*process).props,
+        SDL_PROP_PROCESS_STDOUT_POINTER.as_ptr(),
+        NULL,
+    ) as *mut SDL_IOStream;
+    if io.is_null() {
+        SDL_SetError(c"Process not created with I/O enabled".as_ptr());
+        return NULL;
+    }
+    result = SDL_LoadFile_IO(io, datasize, false);
+    SDL_WaitProcess(process, true, exitcode);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetProcessInput(
+    *mut SDL_Process process,
+) -> *mut SDL_IOStream {
+    if process.is_null() {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"process".as_ptr());
+        return core::ptr::null_mut::<SDL_IOStream>();
+    }
+    let io: *mut SDL_IOStream = SDL_GetPointerProperty(
+        (*process).props,
+        SDL_PROP_PROCESS_STDIN_POINTER.as_ptr(),
+        NULL,
+    ) as *mut SDL_IOStream;
+    if io.is_null() {
+        SDL_SetError(c"Process not created with standard input available".as_ptr());
+        return core::ptr::null_mut::<SDL_IOStream>();
+    }
+    return io;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetProcessOutput(
+    *mut SDL_Process process,
+) -> *mut SDL_IOStream {
+    if process.is_null() {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"process".as_ptr());
+        return core::ptr::null_mut::<SDL_IOStream>();
+    }
+    let io: *mut SDL_IOStream = SDL_GetPointerProperty(
+        (*process).props,
+        SDL_PROP_PROCESS_STDOUT_POINTER.as_ptr(),
+        NULL,
+    ) as *mut SDL_IOStream;
+    if io.is_null() {
+        SDL_SetError(c"Process not created with standard output available".as_ptr());
+        return core::ptr::null_mut::<SDL_IOStream>();
+    }
+    return io;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_KillProcess(
+    *mut SDL_Process process,
+    bool force,
+) -> bool {
+    if process.is_null() {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"process".as_ptr());
+    }
+    if !(*process).alive {
+        return SDL_SetError(c"Process isn't running".as_ptr());
+    }
+    return SDL_SYS_KillProcess(process, force);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitProcess(
+    mut *mut SDL_Process process,
+    bool block,
+    mut *mut c_int exitcode,
+) -> bool {
+    if process.is_null() {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"process".as_ptr());
+    }
+    if !(*process).alive {
+        if !exitcode.is_null() {
+            *exitcode = (*process).exitcode;
+        }
+        return true;
+    }
+    if SDL_SYS_WaitProcess(process, block, &raw mut (*process).exitcode) {
+        (*process).alive = false;
+        if !exitcode.is_null() {
+            if (*process).background {
+                (*process).exitcode = 0i32;
+            }
+            *exitcode = (*process).exitcode;
+        }
+        return true;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroyProcess(*mut SDL_Process process) {
+    if process.is_null() {
+        return;
+    }
+    if (*process).alive {
+        SDL_WaitProcess(process, false, core::ptr::null_mut::<c_int>());
+    }
+    SDL_SYS_DestroyProcess(process);
+    SDL_DestroyProperties((*process).props);
+    SDL_free(process as *mut c_void);
+}

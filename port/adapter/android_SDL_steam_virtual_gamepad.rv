@@ -1,0 +1,302 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/SDL_steam_virtual_gamepad.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void _, *const c_void _, usize _) -> *mut c_void;
+    fn memset(*mut c_void __dst, c_int __ch, usize __n) -> *mut c_void;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_realloc(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_getenv_unsafe(*const c_char name) -> *const c_char;
+    fn SDL_strdup(*const c_char str) -> *mut c_char;
+    fn SDL_strchr(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_strtoul(*const c_char str, *mut *mut c_char endp, c_int base) -> c_ulong;
+    fn SDL_strtoull(
+        *const c_char str,
+        *mut *mut c_char endp,
+        c_int base,
+    ) -> c_ulonglong;
+    fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_sscanf(*const c_char text, *const c_char fmt, ...) -> c_int;
+    fn SDL_LoadFile(*const c_char file, *mut usize datasize) -> *mut c_void;
+    fn SDL_GetGamepadTypeFromString(*const c_char str) -> SDL_GamepadType;
+    fn SDL_GetSandbox() -> SDL_Sandbox;
+    fn SDL_GetTicks() -> int;
+    fn SDL_AssertJoysticksLocked();
+    fn stat(*const c_char __path, *mut stat __buf) -> c_int;
+}
+pub const SDL_SANDBOX_MACOS: SDL_Sandbox = 4;
+static mut SDL_steam_virtual_gamepad_info_file: *mut c_char = core::ptr::null::<c_char>()
+    as *mut c_char;
+static mut SDL_steam_virtual_gamepad_info_file_mtime: int = 0u64;
+static mut SDL_steam_virtual_gamepad_info_check_time: int = 0u64;
+static mut SDL_steam_virtual_gamepad_info: *mut *mut SDL_SteamVirtualGamepadInfo = core::ptr::null::<
+    *mut SDL_SteamVirtualGamepadInfo,
+>() as *mut *mut SDL_SteamVirtualGamepadInfo;
+static mut SDL_steam_virtual_gamepad_info_count: c_int = 0i32;
+unsafe extern "C" fn GetFileModificationTime(*const c_char file) -> int {
+    let mut modification_time: int = 0u64;
+    let mut sb: stat = stat {
+        st_dev: 0,
+        st_ino: 0,
+        st_mode: 0,
+        st_nlink: 0,
+        st_uid: 0,
+        st_gid: 0,
+        st_rdev: 0,
+        __pad1: 0,
+        st_size: 0,
+        st_blksize: 0,
+        __pad2: 0,
+        st_blocks: 0,
+        st_atim: timespec { tv_sec: 0, tv_nsec: 0 },
+        st_mtim: timespec { tv_sec: 0, tv_nsec: 0 },
+        st_ctim: timespec { tv_sec: 0, tv_nsec: 0 },
+        __unused4: 0,
+        __unused5: 0,
+    };
+    if stat(file as *const c_char, &raw mut sb) == 0i32 {
+        modification_time = sb.st_mtim.tv_sec as int;
+    }
+    return modification_time;
+}
+unsafe extern "C" fn SDL_FreeSteamVirtualGamepadInfo() {
+    let mut i: c_int = 0;
+    SDL_AssertJoysticksLocked();
+    i = 0i32;
+    while i < SDL_steam_virtual_gamepad_info_count {
+        let entry: *mut SDL_SteamVirtualGamepadInfo = *SDL_steam_virtual_gamepad_info
+            .offset(i as isize);
+        if !entry.is_null() {
+            SDL_free((*entry).name as *mut c_void);
+            SDL_free(entry as *mut c_void);
+        }
+        i += 1;
+    }
+    SDL_free(SDL_steam_virtual_gamepad_info as *mut c_void);
+    SDL_steam_virtual_gamepad_info = core::ptr::null_mut::<
+        *mut SDL_SteamVirtualGamepadInfo,
+    >();
+    SDL_steam_virtual_gamepad_info_count = 0i32;
+}
+unsafe extern "C" fn AddVirtualGamepadInfo(
+    c_int slot,
+    *mut SDL_SteamVirtualGamepadInfo info,
+) {
+    let mut new_info: *mut SDL_SteamVirtualGamepadInfo = core::ptr::null_mut::<
+        SDL_SteamVirtualGamepadInfo,
+    >();
+    SDL_AssertJoysticksLocked();
+    if slot < 0i32 {
+        return;
+    }
+    if slot >= SDL_steam_virtual_gamepad_info_count {
+        let slots: *mut *mut SDL_SteamVirtualGamepadInfo = SDL_realloc(
+            SDL_steam_virtual_gamepad_info as *mut c_void,
+            ((slot + 1i32) as usize)
+                .wrapping_mul(
+                    core::mem::size_of::<*mut SDL_SteamVirtualGamepadInfo>() as usize,
+                ),
+        ) as *mut *mut SDL_SteamVirtualGamepadInfo;
+        if slots.is_null() {
+            return;
+        }
+        while SDL_steam_virtual_gamepad_info_count <= slot {
+            let fresh1 = SDL_steam_virtual_gamepad_info_count;
+            SDL_steam_virtual_gamepad_info_count = SDL_steam_virtual_gamepad_info_count
+                + 1;
+            let ref mut fresh2 = *slots.offset(fresh1 as isize);
+            *fresh2 = core::ptr::null_mut::<SDL_SteamVirtualGamepadInfo>();
+        }
+        SDL_steam_virtual_gamepad_info = slots;
+    }
+    if !{ (*SDL_steam_virtual_gamepad_info.offset(slot as isize)) }.is_null() {
+        return;
+    }
+    new_info = SDL_malloc(core::mem::size_of::<SDL_SteamVirtualGamepadInfo>() as usize)
+        as *mut SDL_SteamVirtualGamepadInfo;
+    if new_info.is_null() {
+        return;
+    }
+    memcpy(
+        new_info as *mut c_void,
+        info as *const c_void,
+        core::mem::size_of::<SDL_SteamVirtualGamepadInfo>() as usize,
+    );
+    let ref mut fresh3 = *SDL_steam_virtual_gamepad_info.offset(slot as isize);
+    *fresh3 = new_info;
+    memset(
+        info as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_SteamVirtualGamepadInfo>() as usize,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitSteamVirtualGamepadInfo() {
+    let mut file: *const c_char = core::ptr::null::<c_char>();
+    SDL_AssertJoysticksLocked();
+    if SDL_GetSandbox() as c_uint == SDL_SANDBOX_MACOS as c_int as c_uint {
+        return;
+    }
+    file = SDL_getenv_unsafe(c"SteamVirtualGamepadInfo".as_ptr());
+    if !file.is_null() && *file as c_int != 0 {
+        SDL_steam_virtual_gamepad_info_file = SDL_strdup(file);
+    }
+    SDL_UpdateSteamVirtualGamepadInfo();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SteamVirtualGamepadEnabled() -> bool {
+    SDL_AssertJoysticksLocked();
+    return !{ SDL_steam_virtual_gamepad_info }.is_null();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UpdateSteamVirtualGamepadInfo() -> bool {
+    let UPDATE_CHECK_INTERVAL_MS: c_int = 3000i32;
+    let mut now: int = 0;
+    let mut mtime: int = 0;
+    let mut data: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut end: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut next: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut line: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut value: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut size: usize = 0;
+    let mut slot: c_int = 0;
+    let mut new_slot: c_int = 0;
+    let mut info: SDL_SteamVirtualGamepadInfo = SDL_SteamVirtualGamepadInfo {
+        handle: 0,
+        name: core::ptr::null_mut::<c_char>(),
+        vendor_id: 0,
+        product_id: 0,
+        r#type: SDL_GAMEPAD_TYPE_UNKNOWN,
+    };
+    SDL_AssertJoysticksLocked();
+    if { SDL_steam_virtual_gamepad_info_file }.is_null() {
+        return false;
+    }
+    now = SDL_GetTicks();
+    if SDL_steam_virtual_gamepad_info_check_time != 0
+        && now
+            < SDL_steam_virtual_gamepad_info_check_time
+                .wrapping_add(UPDATE_CHECK_INTERVAL_MS as int)
+    {
+        return false;
+    }
+    SDL_steam_virtual_gamepad_info_check_time = now;
+    mtime = GetFileModificationTime(SDL_steam_virtual_gamepad_info_file);
+    if mtime == 0u64 || mtime == SDL_steam_virtual_gamepad_info_file_mtime {
+        return false;
+    }
+    data = SDL_LoadFile(SDL_steam_virtual_gamepad_info_file, &raw mut size)
+        as *mut c_char;
+    if data.is_null() {
+        return false;
+    }
+    SDL_FreeSteamVirtualGamepadInfo();
+    slot = -(1i32);
+    memset(
+        &raw mut info as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_SteamVirtualGamepadInfo>() as usize,
+    );
+    next = data;
+    end = data.offset(size as isize);
+    while next < end {
+        while next < end
+            && (*next as c_int == '\0' as i32 || *next as c_int == '\r' as i32
+                || *next as c_int == '\n' as i32)
+        {
+            next = next.offset(1);
+        }
+        line = next;
+        while next < end
+            && (*next as c_int != '\r' as i32 && *next as c_int != '\n' as i32)
+        {
+            next = next.offset(1);
+        }
+        *next = '\0' as i32 as c_char;
+        if SDL_sscanf(line, c"[slot %d]".as_ptr(), &raw mut new_slot) == 1i32 {
+            if slot >= 0i32 {
+                AddVirtualGamepadInfo(slot, &raw mut info);
+            }
+            slot = new_slot;
+        } else {
+            value = SDL_strchr(line, '=' as i32);
+            if !value.is_null() {
+                let fresh0 = value;
+                value = value.offset(1);
+                *fresh0 = '\0' as i32 as c_char;
+                if SDL_strcmp(line, c"name".as_ptr()) == 0i32 {
+                    SDL_free(info.name as *mut c_void);
+                    info.name = SDL_strdup(value);
+                } else if SDL_strcmp(line, c"VID".as_ptr()) == 0i32 {
+                    info.vendor_id = SDL_strtoul(
+                        value,
+                        core::ptr::null_mut::<*mut c_char>(),
+                        0i32,
+                    ) as u16;
+                } else if SDL_strcmp(line, c"PID".as_ptr()) == 0i32 {
+                    info.product_id = SDL_strtoul(
+                        value,
+                        core::ptr::null_mut::<*mut c_char>(),
+                        0i32,
+                    ) as u16;
+                } else if SDL_strcmp(line, c"type".as_ptr()) == 0i32 {
+                    info.r#type = SDL_GetGamepadTypeFromString(value);
+                } else if SDL_strcmp(line, c"handle".as_ptr()) == 0i32 {
+                    info.handle = SDL_strtoull(
+                        value,
+                        core::ptr::null_mut::<*mut c_char>(),
+                        0i32,
+                    ) as int;
+                }
+            }
+        }
+    }
+    if slot >= 0i32 {
+        AddVirtualGamepadInfo(slot, &raw mut info);
+    }
+    SDL_free(info.name as *mut c_void);
+    SDL_free(data as *mut c_void);
+    SDL_steam_virtual_gamepad_info_file_mtime = mtime;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetSteamVirtualGamepadInfo(
+    c_int slot,
+) -> *const SDL_SteamVirtualGamepadInfo {
+    SDL_AssertJoysticksLocked();
+    if slot < 0i32 || slot >= SDL_steam_virtual_gamepad_info_count {
+        return core::ptr::null::<SDL_SteamVirtualGamepadInfo>();
+    }
+    return *SDL_steam_virtual_gamepad_info.offset(slot as isize);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitSteamVirtualGamepadInfo() {
+    SDL_AssertJoysticksLocked();
+    if !{ SDL_steam_virtual_gamepad_info_file }.is_null() {
+        SDL_FreeSteamVirtualGamepadInfo();
+        SDL_free(SDL_steam_virtual_gamepad_info_file as *mut c_void);
+        SDL_steam_virtual_gamepad_info_file = core::ptr::null_mut::<c_char>();
+    }
+}

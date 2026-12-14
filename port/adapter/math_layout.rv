@@ -20,3 +20,32 @@ pub union ieee_float_shape_type {
     pub value: c_float,
     pub word: u32,
 }
+
+// NDK Clang contracts a multiply and add in a single expression on
+// Android arm64. Keep the original two rounding steps on other targets.
+// The one-lane NEON operation lowers to scalar FMADD and needs no libm.
+#[inline(always)]
+pub fn multiply_add(f64 x, f64 y, f64 z) -> f64 {
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    {
+        use core::arch::aarch64::{vdup_n_f64, vfma_f64, vget_lane_f64};
+        unsafe {
+            vget_lane_f64::<0>(vfma_f64(vdup_n_f64(z), vdup_n_f64(x), vdup_n_f64(y)))
+        }
+    }
+    #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+    {
+        x * y + z
+    }
+}
+
+// Coefficients in descending order. Spelling each Horner step explicitly
+// preserves which products the source math routines round together.
+#[inline(always)]
+pub fn horner(f64 x, f64 leading, &[f64] rest) -> f64 {
+    let mut value = leading;
+    for &coefficient in rest {
+        value = multiply_add(x, value, coefficient);
+    }
+    value
+}

@@ -1,0 +1,126 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/dialog/android/SDL_androiddialog.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_GetPointerProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_GetNumberProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 default_value,
+    ) -> i64;
+    fn SDL_GetBooleanProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool default_value,
+    ) -> bool;
+    fn SDL_GetHint(*const c_char name) -> *const c_char;
+    fn Android_JNI_OpenFileDialog(
+        SDL_DialogFileCallback callback,
+        *mut c_void userdata,
+        *const SDL_DialogFileFilter filters,
+        c_int nfilters,
+        bool forwrite,
+        bool multiple,
+    ) -> bool;
+}
+pub const SDL_HINT_FILE_DIALOG_DRIVER: [c_char; 23] = unsafe {
+    core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"SDL_FILE_DIALOG_DRIVER\0")
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_ShowFileDialogWithProperties(
+    SDL_FileDialogType r#type,
+    SDL_DialogFileCallback callback,
+    *mut c_void userdata,
+    SDL_PropertiesID props,
+) {
+    let filters: *mut SDL_DialogFileFilter = SDL_GetPointerProperty(
+        props,
+        SDL_PROP_FILE_DIALOG_FILTERS_POINTER.as_ptr(),
+        NULL,
+    ) as *mut SDL_DialogFileFilter;
+    let nfilters: c_int = SDL_GetNumberProperty(
+        props,
+        SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER.as_ptr(),
+        0i64,
+    ) as c_int;
+    let allow_many: bool = SDL_GetBooleanProperty(
+        props,
+        SDL_PROP_FILE_DIALOG_MANY_BOOLEAN.as_ptr(),
+        false,
+    );
+    let mut is_save: bool = false;
+    if !SDL_GetHint(SDL_HINT_FILE_DIALOG_DRIVER.as_ptr()).is_null() {
+        SDL_SetError(
+            c"File dialog driver unsupported (don't set SDL_HINT_FILE_DIALOG_DRIVER)"
+                .as_ptr(),
+        );
+        callback
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            core::ptr::null::<*const c_char>(),
+            -(1i32),
+        );
+        return;
+    }
+    match r#type as c_uint {
+        0 => {
+            is_save = false;
+        }
+        1 => {
+            is_save = true;
+        }
+        2 => {
+            SDL_SetError(c"That operation is not supported".as_ptr());
+            callback
+                .unwrap_or_else(|| abort_process())(
+                userdata,
+                core::ptr::null::<*const c_char>(),
+                -(1i32),
+            );
+            return;
+        }
+        _ => {}
+    }
+    if !Android_JNI_OpenFileDialog(
+        callback,
+        userdata,
+        filters,
+        nfilters,
+        is_save,
+        allow_many,
+    ) {
+        callback
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            core::ptr::null::<*const c_char>(),
+            -(1i32),
+        );
+    }
+}

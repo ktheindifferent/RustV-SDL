@@ -17,6 +17,10 @@ INCLUDE = PORT.parent / "upstream/include"
 
 
 def tools(target):
+    if target == "android":
+        from android import ndk_tools
+        binary = ndk_tools()
+        return binary / "llvm-ar", binary / "llvm-nm"
     if target == "wasm":
         # Use the SDK's own LLVM. A host nm may silently skip the wasm members.
         emcc = shutil.which("emcc")
@@ -129,7 +133,7 @@ def cross_check(target, reference, port, bindings):
     ar, nm = tools(target)
     old, before = read(reference, ar, nm)
     new, after = read(port, ar, nm)
-    suffix = ".o" if target == "wasm" else ".obj"
+    suffix = ".obj" if target == "windows" else ".o"
     portable = {"rv_" + export for source in (PORT / "src").glob("*.rv")
                 for export in re.findall(r"^export fn (\w+)\(", source.read_text(), re.M)}
     if not portable or portable != {name for name in after["rustv_sdl.o"] if name.startswith("rv_")}:
@@ -153,7 +157,7 @@ def cross_check(target, reference, port, bindings):
     # The Unix time overlay shares a basename with the Windows driver.
     if target == "windows":
         excluded.discard("SDL_systime.c.obj")
-    else:
+    elif target == "wasm":
         excluded.update(linux_members("WebThreads"))
         excluded.update(linux_members("WebServices"))
     fallbacks = {file.stem + suffix for file in (PORT / "adapter").glob("*.c.in")}
@@ -180,6 +184,10 @@ def cross_check(target, reference, port, bindings):
         excluded.update(old)
         check_group(linux_members("WebThreads"), "rustv_web_threads.o")
         check_group(linux_members("WebServices"), "rustv_web_services.o")
+    elif target == "android":
+        from android import check_android
+        check_android(reference, port, new, before, after)
+        excluded.update(old)
     else:
         check_windows(reference, port, new, before, after)
         excluded.update(old)
@@ -287,19 +295,24 @@ def compare_math(old, new):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("wasm", "windows"))
+    parser.add_argument("target", choices=("wasm", "windows", "android"))
     parser.add_argument("reference", type=Path, help="Unmodified static SDL archive")
     parser.add_argument("port", type=Path, help="Ported static SDL archive")
     parser.add_argument("--binding", type=Path, action="append", default=[],
                         help="Also check the copy of SDL linked by sdl3-sys")
-    parser.add_argument("--no-run", action="store_true", help="Only inspect the static libraries")
-    parser.add_argument("--runner", default="wine", help="Runner for 64-bit Windows probes")
+    parser.add_argument("--no-run", action="store_true", help="Inspect libraries without executing the probes")
+    parser.add_argument("--runner", help="Wine on Windows, qemu-aarch64 for Android")
     args = parser.parse_args()
+    if args.target == "android" and args.binding:
+        parser.error("The Android Cargo binding loads the shared library. Supply the static archives for comparison.")
     cross_check(args.target, args.reference, args.port, args.binding)
     if not args.no_run and args.target == "wasm":
         wasm_probes(args.reference, args.port)
+    elif not args.no_run and args.target == "android":
+        from android import probes
+        probes(args.reference, args.port, args.runner or "qemu-aarch64", compare_math)
     elif not args.no_run:
-        windows_probes(args.reference, args.port, args.runner)
+        windows_probes(args.reference, args.port, args.runner or "wine")
 
 
 if __name__ == "__main__":

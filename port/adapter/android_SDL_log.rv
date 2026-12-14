@@ -1,0 +1,725 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/SDL_log.c (Android arm64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    static mut __sF: [FILE; 0];
+    fn fprintf(*mut FILE __fp, *const c_char __fmt, ...) -> c_int;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_getenv(*const c_char name) -> *const c_char;
+    fn SDL_isdigit(c_int x) -> c_int;
+    fn SDL_strlen(*const c_char str) -> usize;
+    fn SDL_strdup(*const c_char str) -> *mut c_char;
+    fn SDL_strchr(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_atoi(*const c_char str) -> c_int;
+    fn SDL_strncasecmp(*const c_char str1, *const c_char str2, usize maxlen) -> c_int;
+    fn SDL_snprintf(*mut c_char text, usize maxlen, *const c_char fmt, ...) -> c_int;
+    fn SDL_vsnprintf(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        __va_list ap,
+    ) -> c_int;
+    fn SDL_GetAtomicInt(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_GetCurrentThreadID() -> SDL_ThreadID;
+    fn SDL_CreateMutex() -> *mut SDL_Mutex;
+    fn SDL_LockMutex(*mut SDL_Mutex mutex);
+    fn SDL_UnlockMutex(*mut SDL_Mutex mutex);
+    fn SDL_DestroyMutex(*mut SDL_Mutex mutex);
+    fn SDL_ShouldInit(*mut SDL_InitState state) -> bool;
+    fn SDL_ShouldQuit(*mut SDL_InitState state) -> bool;
+    fn SDL_SetInitialized(*mut SDL_InitState state, bool initialized);
+    fn SDL_GetHint(*const c_char name) -> *const c_char;
+    fn SDL_AddHintCallback(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+    fn __android_log_write(
+        c_int prio,
+        *const c_char tag,
+        *const c_char text,
+    ) -> c_int;
+}
+pub const SDL_LOG_CATEGORY_CUSTOM: SDL_LogCategory = 19;
+pub const SDL_LOG_CATEGORY_RESERVED2: SDL_LogCategory = 10;
+pub const SDL_LOG_PRIORITY_COUNT: SDL_LogPriority = 8;
+pub const SDL_LOG_PRIORITY_ERROR: SDL_LogPriority = 6;
+pub const SDL_LOG_PRIORITY_INFO: SDL_LogPriority = 4;
+pub const SDL_LOG_PRIORITY_DEBUG: SDL_LogPriority = 3;
+pub const SDL_LOG_PRIORITY_VERBOSE: SDL_LogPriority = 2;
+pub const SDL_LOG_PRIORITY_INVALID: SDL_LogPriority = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_LogLevel {
+    pub c_int category,
+    pub SDL_LogPriority priority,
+    pub *mut SDL_LogLevel next,
+}
+pub type SDL_LogOutputFunction = option<
+    unsafe extern "C" fn(*mut c_void, c_int, SDL_LogPriority, *const c_char),
+>;
+pub const ANDROID_LOG_FATAL: android_LogPriority = 7;
+pub const ANDROID_LOG_DEBUG: android_LogPriority = 3;
+pub const ANDROID_LOG_UNKNOWN: android_LogPriority = 0;
+#[inline(always)]
+unsafe extern "C" fn SDL_size_add_check_overflow_builtin(
+    usize a,
+    usize b,
+    mut *mut usize ret,
+) -> bool {
+    let (fresh2, fresh3) = a.overflowing_add(b);
+    *ret = fresh2;
+    return fresh3 as c_int == 0i32;
+}
+pub const SDL_HINT_LOGGING: [c_char; 12] = unsafe {
+    core::mem::transmute::<[u8; 12], [c_char; 12]>(*b"SDL_LOGGING\0")
+};
+pub const DEFAULT_CATEGORY: c_int = -(1i32);
+static mut SDL_log_init: SDL_InitState = SDL_InitState {
+    status: SDL_AtomicInt { value: 0 },
+    thread: 0,
+    reserved: core::ptr::null::<c_void>() as *mut c_void,
+};
+static mut SDL_log_lock: *mut SDL_Mutex = core::ptr::null::<SDL_Mutex>()
+    as *mut SDL_Mutex;
+static mut SDL_log_function_lock: *mut SDL_Mutex = core::ptr::null::<SDL_Mutex>()
+    as *mut SDL_Mutex;
+static mut SDL_loglevels: *mut SDL_LogLevel = core::ptr::null::<SDL_LogLevel>()
+    as *mut SDL_LogLevel;
+static mut SDL_log_priorities: [SDL_LogPriority; 19] = [SDL_LOG_PRIORITY_INVALID; 19];
+static mut SDL_log_default_priority: SDL_LogPriority = SDL_LOG_PRIORITY_INVALID;
+static mut SDL_log_function: SDL_LogOutputFunction = unsafe {
+    some(
+        SDL_LogOutput
+            as unsafe extern "C" fn(*mut c_void, c_int, SDL_LogPriority, *const c_char),
+    )
+};
+static mut SDL_log_userdata: *mut c_void = NULL;
+static mut SDL_priority_names: [*const c_char; 8] = [
+    core::ptr::null::<c_char>(),
+    c"TRACE".as_ptr(),
+    c"VERBOSE".as_ptr(),
+    c"DEBUG".as_ptr(),
+    c"INFO".as_ptr(),
+    c"WARN".as_ptr(),
+    c"ERROR".as_ptr(),
+    c"CRITICAL".as_ptr(),
+];
+static mut SDL_priority_prefixes: [*mut c_char; 8] = [core::ptr::null::<c_char>()
+    as *mut c_char; 8];
+static mut SDL_category_names: [*const c_char; 10] = [
+    c"APP".as_ptr(),
+    c"ERROR".as_ptr(),
+    c"ASSERT".as_ptr(),
+    c"SYSTEM".as_ptr(),
+    c"AUDIO".as_ptr(),
+    c"VIDEO".as_ptr(),
+    c"RENDER".as_ptr(),
+    c"INPUT".as_ptr(),
+    c"TEST".as_ptr(),
+    c"GPU".as_ptr(),
+];
+static mut SDL_android_priority: [c_int; 8] = [
+    ANDROID_LOG_UNKNOWN as c_int,
+    ANDROID_LOG_VERBOSE as c_int,
+    ANDROID_LOG_VERBOSE as c_int,
+    ANDROID_LOG_DEBUG as c_int,
+    ANDROID_LOG_INFO as c_int,
+    ANDROID_LOG_WARN as c_int,
+    ANDROID_LOG_ERROR as c_int,
+    ANDROID_LOG_FATAL as c_int,
+];
+unsafe extern "C" fn SDL_LoggingChanged(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char hint,
+) {
+    SDL_ResetLogPriorities();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitLog() {
+    if !SDL_ShouldInit(&raw mut SDL_log_init) {
+        return;
+    }
+    SDL_log_lock = SDL_CreateMutex();
+    SDL_log_function_lock = SDL_CreateMutex();
+    SDL_AddHintCallback(
+        SDL_HINT_LOGGING.as_ptr(),
+        some(
+            SDL_LoggingChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        NULL,
+    );
+    SDL_SetInitialized(&raw mut SDL_log_init, true);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitLog() {
+    if !SDL_ShouldQuit(&raw mut SDL_log_init) {
+        return;
+    }
+    SDL_RemoveHintCallback(
+        SDL_HINT_LOGGING.as_ptr(),
+        some(
+            SDL_LoggingChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        NULL,
+    );
+    CleanupLogPriorities();
+    CleanupLogPrefixes();
+    if !{ SDL_log_lock }.is_null() {
+        SDL_DestroyMutex(SDL_log_lock);
+        SDL_log_lock = core::ptr::null_mut::<SDL_Mutex>();
+    }
+    if !{ SDL_log_function_lock }.is_null() {
+        SDL_DestroyMutex(SDL_log_function_lock);
+        SDL_log_function_lock = core::ptr::null_mut::<SDL_Mutex>();
+    }
+    SDL_SetInitialized(&raw mut SDL_log_init, false);
+}
+unsafe extern "C" fn SDL_CheckInitLog() {
+    let mut status: c_int = SDL_GetAtomicInt(&raw mut SDL_log_init.status);
+    if status == SDL_INIT_STATUS_INITIALIZED as c_int
+        || status == SDL_INIT_STATUS_INITIALIZING as c_int
+            && SDL_log_init.thread == SDL_GetCurrentThreadID()
+    {
+        return;
+    }
+    SDL_InitLog();
+}
+unsafe extern "C" fn CleanupLogPriorities() {
+    while !{ SDL_loglevels }.is_null() {
+        let entry: *mut SDL_LogLevel = SDL_loglevels;
+        SDL_loglevels = (*entry).next as *mut SDL_LogLevel;
+        SDL_free(entry as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetLogPriorities(SDL_LogPriority priority) {
+    SDL_CheckInitLog();
+    SDL_LockMutex(SDL_log_lock);
+    CleanupLogPriorities();
+    SDL_log_default_priority = priority;
+    let mut i: c_int = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_LogPriority; 19]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_LogPriority>() as usize)
+    {
+        SDL_log_priorities[i as usize] = priority;
+        i += 1;
+    }
+    SDL_UnlockMutex(SDL_log_lock);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetLogPriority(
+    mut c_int category,
+    mut SDL_LogPriority priority,
+) {
+    let mut entry: *mut SDL_LogLevel = core::ptr::null_mut::<SDL_LogLevel>();
+    SDL_CheckInitLog();
+    SDL_LockMutex(SDL_log_lock);
+    if category >= 0i32
+        && (category as usize)
+            < (core::mem::size_of::<[SDL_LogPriority; 19]>() as usize)
+                .wrapping_div(core::mem::size_of::<SDL_LogPriority>() as usize)
+    {
+        SDL_log_priorities[category as usize] = priority;
+    } else {
+        entry = SDL_loglevels;
+        while !entry.is_null() {
+            if (*entry).category == category {
+                (*entry).priority = priority;
+                break;
+            } else {
+                entry = (*entry).next as *mut SDL_LogLevel;
+            }
+        }
+        if entry.is_null() {
+            entry = SDL_malloc(core::mem::size_of::<SDL_LogLevel>() as usize)
+                as *mut SDL_LogLevel;
+            if !entry.is_null() {
+                (*entry).category = category;
+                (*entry).priority = priority;
+                (*entry).next = SDL_loglevels as *mut SDL_LogLevel;
+                SDL_loglevels = entry;
+            }
+        }
+    }
+    SDL_UnlockMutex(SDL_log_lock);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetLogPriority(c_int category) -> SDL_LogPriority {
+    let mut entry: *mut SDL_LogLevel = core::ptr::null_mut::<SDL_LogLevel>();
+    let mut priority: SDL_LogPriority = SDL_LOG_PRIORITY_INVALID;
+    SDL_CheckInitLog();
+    if category >= 0i32
+        && (category as usize)
+            < (core::mem::size_of::<[SDL_LogPriority; 19]>() as usize)
+                .wrapping_div(core::mem::size_of::<SDL_LogPriority>() as usize)
+    {
+        return SDL_log_priorities[category as usize];
+    }
+    SDL_LockMutex(SDL_log_lock);
+    if category >= 0i32
+        && (category as usize)
+            < (core::mem::size_of::<[SDL_LogPriority; 19]>() as usize)
+                .wrapping_div(core::mem::size_of::<SDL_LogPriority>() as usize)
+    {
+        priority = SDL_log_priorities[category as usize];
+    } else {
+        entry = SDL_loglevels;
+        while !entry.is_null() {
+            if (*entry).category == category {
+                priority = (*entry).priority;
+                break;
+            } else {
+                entry = (*entry).next as *mut SDL_LogLevel;
+            }
+        }
+        if priority as c_uint == SDL_LOG_PRIORITY_INVALID as c_int as c_uint {
+            priority = SDL_log_default_priority;
+        }
+    }
+    SDL_UnlockMutex(SDL_log_lock);
+    return priority;
+}
+unsafe extern "C" fn ParseLogCategory(
+    *const c_char string,
+    usize length,
+    mut *mut c_int category,
+) -> bool {
+    let mut i: c_int = 0;
+    if SDL_isdigit(*string as c_int) != 0 {
+        *category = SDL_atoi(string);
+        return true;
+    }
+    if *string as c_int == '*' as i32 {
+        *category = DEFAULT_CATEGORY;
+        return true;
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[*const c_char; 10]>() as usize)
+            .wrapping_div(core::mem::size_of::<*const c_char>() as usize)
+    {
+        if SDL_strncasecmp(string, SDL_category_names[i as usize], length) == 0i32 {
+            *category = i;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+unsafe extern "C" fn ParseLogPriority(
+    *const c_char string,
+    usize length,
+    mut *mut SDL_LogPriority priority,
+) -> bool {
+    let mut i: c_int = 0;
+    if SDL_isdigit(*string as c_int) != 0 {
+        i = SDL_atoi(string);
+        if i == 0i32 {
+            *priority = SDL_LOG_PRIORITY_COUNT;
+            return true;
+        }
+        if i > SDL_LOG_PRIORITY_INVALID as c_int && i < SDL_LOG_PRIORITY_COUNT as c_int {
+            *priority = i as SDL_LogPriority;
+            return true;
+        }
+        return false;
+    }
+    if SDL_strncasecmp(string, c"quiet".as_ptr(), length) == 0i32 {
+        *priority = SDL_LOG_PRIORITY_COUNT;
+        return true;
+    }
+    i = SDL_LOG_PRIORITY_INVALID as c_int + 1i32;
+    while i < SDL_LOG_PRIORITY_COUNT as c_int {
+        if SDL_strncasecmp(string, SDL_priority_names[i as usize], length) == 0i32 {
+            *priority = i as SDL_LogPriority;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+unsafe extern "C" fn ParseLogPriorities(*const c_char hint) {
+    let mut name: *const c_char = core::ptr::null::<c_char>();
+    let mut next: *const c_char = core::ptr::null::<c_char>();
+    let mut category: c_int = DEFAULT_CATEGORY;
+    let mut priority: SDL_LogPriority = SDL_LOG_PRIORITY_INVALID;
+    if SDL_strchr(hint, '=' as i32).is_null() {
+        if ParseLogPriority(hint, SDL_strlen(hint), &raw mut priority) {
+            SDL_SetLogPriorities(priority);
+        }
+        return;
+    }
+    name = hint;
+    while !name.is_null() {
+        let sep: *const c_char = SDL_strchr(name, '=' as i32);
+        if sep.is_null() {
+            break;
+        }
+        next = SDL_strchr(sep, ',' as i32);
+        if !next.is_null() {
+            next = next.offset(1);
+        }
+        if ParseLogCategory(
+            name,
+            sep.offset_from(name) as c_long as usize,
+            &raw mut category,
+        ) {
+            let value: *const c_char = sep.offset(1i32 as isize);
+            let mut len: usize = 0;
+            if !next.is_null() {
+                len = (next.offset_from(value) as c_long - 1i64) as usize;
+            } else {
+                len = SDL_strlen(value);
+            }
+            if ParseLogPriority(value, len, &raw mut priority) {
+                if category == DEFAULT_CATEGORY {
+                    let mut i: c_int = 0i32;
+                    while (i as usize)
+                        < (core::mem::size_of::<[SDL_LogPriority; 19]>() as usize)
+                            .wrapping_div(
+                                core::mem::size_of::<SDL_LogPriority>() as usize,
+                            )
+                    {
+                        if SDL_log_priorities[i as usize] as c_uint
+                            == SDL_LOG_PRIORITY_INVALID as c_int as c_uint
+                        {
+                            SDL_log_priorities[i as usize] = priority;
+                        }
+                        i += 1;
+                    }
+                    SDL_log_default_priority = priority;
+                } else {
+                    SDL_SetLogPriority(category, priority);
+                }
+            }
+        }
+        name = next;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ResetLogPriorities() {
+    SDL_CheckInitLog();
+    SDL_LockMutex(SDL_log_lock);
+    let env: *const c_char = SDL_getenv(c"DEBUG_INVOCATION".as_ptr());
+    let debug: bool = !env.is_null() && *env as c_int != 0
+        && *env as c_int != '0' as i32;
+    CleanupLogPriorities();
+    SDL_log_default_priority = SDL_LOG_PRIORITY_INVALID;
+    let mut i: c_int = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[SDL_LogPriority; 19]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_LogPriority>() as usize)
+    {
+        SDL_log_priorities[i as usize] = SDL_LOG_PRIORITY_INVALID;
+        i += 1;
+    }
+    let hint: *const c_char = SDL_GetHint(SDL_HINT_LOGGING.as_ptr());
+    if !hint.is_null() {
+        ParseLogPriorities(hint);
+    }
+    if SDL_log_default_priority as c_uint == SDL_LOG_PRIORITY_INVALID as c_int as c_uint
+    {
+        SDL_log_default_priority = SDL_LOG_PRIORITY_ERROR;
+    }
+    let mut i_0: c_int = 0i32;
+    while (i_0 as usize)
+        < (core::mem::size_of::<[SDL_LogPriority; 19]>() as usize)
+            .wrapping_div(core::mem::size_of::<SDL_LogPriority>() as usize)
+    {
+        if !(SDL_log_priorities[i_0 as usize] as c_uint
+            != SDL_LOG_PRIORITY_INVALID as c_int as c_uint)
+        {
+            match i_0 {
+                0 => {
+                    if debug {
+                        SDL_log_priorities[i_0 as usize] = SDL_LOG_PRIORITY_DEBUG;
+                    } else {
+                        SDL_log_priorities[i_0 as usize] = SDL_LOG_PRIORITY_INFO;
+                    }
+                }
+                2 => {
+                    SDL_log_priorities[i_0 as usize] = SDL_LOG_PRIORITY_WARN;
+                }
+                8 => {
+                    SDL_log_priorities[i_0 as usize] = SDL_LOG_PRIORITY_VERBOSE;
+                }
+                _ => {
+                    if debug {
+                        SDL_log_priorities[i_0 as usize] = SDL_LOG_PRIORITY_DEBUG;
+                    } else {
+                        SDL_log_priorities[i_0 as usize] = SDL_LOG_PRIORITY_ERROR;
+                    }
+                }
+            }
+        }
+        i_0 += 1;
+    }
+    SDL_UnlockMutex(SDL_log_lock);
+}
+unsafe extern "C" fn CleanupLogPrefixes() {
+    let mut i: c_int = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[*mut c_char; 8]>() as usize)
+            .wrapping_div(core::mem::size_of::<*mut c_char>() as usize)
+    {
+        if !{ SDL_priority_prefixes[i as usize] }.is_null() {
+            SDL_free(SDL_priority_prefixes[i as usize] as *mut c_void);
+            SDL_priority_prefixes[i as usize] = core::ptr::null_mut::<c_char>();
+        }
+        i += 1;
+    }
+}
+unsafe extern "C" fn GetLogPriorityPrefix(SDL_LogPriority priority) -> *const c_char {
+    if priority as c_uint <= SDL_LOG_PRIORITY_INVALID as c_int as c_uint
+        || priority as c_uint >= SDL_LOG_PRIORITY_COUNT as c_int as c_uint
+    {
+        return c"".as_ptr();
+    }
+    if !{ SDL_priority_prefixes[priority as usize] }.is_null() {
+        return SDL_priority_prefixes[priority as usize];
+    }
+    match priority as c_uint {
+        5 => return c"WARNING: ".as_ptr(),
+        6 => return c"ERROR: ".as_ptr(),
+        7 => return c"ERROR: ".as_ptr(),
+        _ => return c"".as_ptr(),
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetLogPriorityPrefix(
+    mut SDL_LogPriority priority,
+    *const c_char prefix,
+) -> bool {
+    let mut prefix_copy: *mut c_char = core::ptr::null_mut::<c_char>();
+    if priority as c_uint <= SDL_LOG_PRIORITY_INVALID as c_int as c_uint
+        || priority as c_uint >= SDL_LOG_PRIORITY_COUNT as c_int as c_uint
+    {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"priority".as_ptr());
+    }
+    if prefix.is_null() || *prefix == 0 {
+        prefix_copy = SDL_strdup(c"".as_ptr());
+    } else {
+        prefix_copy = SDL_strdup(prefix);
+    }
+    if prefix_copy.is_null() {
+        return false;
+    }
+    SDL_LockMutex(SDL_log_function_lock);
+    if !{ SDL_priority_prefixes[priority as usize] }.is_null() {
+        SDL_free(SDL_priority_prefixes[priority as usize] as *mut c_void);
+    }
+    SDL_priority_prefixes[priority as usize] = prefix_copy;
+    SDL_UnlockMutex(SDL_log_function_lock);
+    return true;
+}
+unsafe extern "C" {
+    fn SDL_Log(*const c_char fmt, ...);
+}
+unsafe extern "C" {
+    fn SDL_LogTrace(c_int category, *const c_char fmt, ...);
+}
+unsafe extern "C" {
+    fn SDL_LogVerbose(c_int category, *const c_char fmt, ...);
+}
+unsafe extern "C" {
+    fn SDL_LogDebug(c_int category, *const c_char fmt, ...);
+}
+unsafe extern "C" {
+    fn SDL_LogInfo(c_int category, *const c_char fmt, ...);
+}
+unsafe extern "C" {
+    fn SDL_LogWarn(c_int category, *const c_char fmt, ...);
+}
+unsafe extern "C" {
+    fn SDL_LogError(c_int category, *const c_char fmt, ...);
+}
+unsafe extern "C" {
+    fn SDL_LogCritical(c_int category, *const c_char fmt, ...);
+}
+unsafe extern "C" {
+    fn SDL_LogMessage(
+        c_int category,
+        SDL_LogPriority priority,
+        *const c_char fmt,
+        ...
+    );
+}
+unsafe extern "C" fn GetCategoryPrefix(c_int category) -> *const c_char {
+    if category < SDL_LOG_CATEGORY_RESERVED2 as c_int {
+        return SDL_category_names[category as usize];
+    }
+    if category < SDL_LOG_CATEGORY_CUSTOM as c_int {
+        return c"RESERVED".as_ptr();
+    }
+    return c"CUSTOM".as_ptr();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LogMessageV(
+    c_int category,
+    SDL_LogPriority priority,
+    *const c_char fmt,
+    __va_list ap,
+) {
+    let mut message: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut stack_buf: [c_char; 256] = [0; 256];
+    let mut len_plus_term: usize = 0;
+    let mut len: c_int = 0;
+    let mut aq: __va_list;
+    if is_none({ SDL_log_function }) {
+        return;
+    }
+    if (priority as c_uint) < SDL_GetLogPriority(category) as c_uint {
+        return;
+    }
+    aq = ap.clone();
+    len = SDL_vsnprintf(
+        &raw mut stack_buf as *mut c_char,
+        core::mem::size_of::<[c_char; 256]>() as usize,
+        fmt,
+        aq,
+    );
+    if len < 0i32 {
+        return;
+    }
+    if len as usize >= core::mem::size_of::<[c_char; 256]>() as usize {
+        if SDL_size_add_check_overflow_builtin(
+            len as usize,
+            1usize,
+            &raw mut len_plus_term,
+        ) {
+            message = SDL_malloc(len_plus_term) as *mut c_char;
+            if message.is_null() {
+                return;
+            }
+            aq = ap.clone();
+            len = SDL_vsnprintf(message, len_plus_term, fmt, aq);
+        } else {
+            message = &raw mut stack_buf as *mut c_char;
+            len = core::mem::size_of::<[c_char; 256]>() as c_int;
+        }
+    } else {
+        message = &raw mut stack_buf as *mut c_char;
+    }
+    if len > 0i32 && *message.offset((len - 1i32) as isize) as c_int == '\n' as i32 {
+        len -= 1;
+        *message.offset(len as isize) = '\0' as i32 as c_char;
+        if len > 0i32 && *message.offset((len - 1i32) as isize) as c_int == '\r' as i32 {
+            len -= 1;
+            *message.offset(len as isize) = '\0' as i32 as c_char;
+        }
+    }
+    SDL_LockMutex(SDL_log_function_lock);
+    SDL_log_function
+        .unwrap_or_else(|| abort_process())(
+        SDL_log_userdata,
+        category,
+        priority,
+        message,
+    );
+    SDL_UnlockMutex(SDL_log_function_lock);
+    if message != &raw mut stack_buf as *mut c_char {
+        SDL_free(message as *mut c_void);
+    }
+}
+unsafe extern "C" fn SDL_LogOutput(
+    *mut c_void userdata,
+    c_int category,
+    SDL_LogPriority priority,
+    *const c_char message,
+) {
+    let mut tag: [c_char; 32] = [0; 32];
+    SDL_snprintf(
+        &raw mut tag as *mut c_char,
+        (core::mem::size_of::<[c_char; 32]>() as usize)
+            .wrapping_div(core::mem::size_of::<c_char>() as usize),
+        c"SDL/%s".as_ptr(),
+        GetCategoryPrefix(category),
+    );
+    __android_log_write(
+        SDL_android_priority[priority as usize],
+        &raw mut tag as *mut c_char,
+        message,
+    );
+    fprintf(
+        (&raw mut __sF as *mut FILE).offset(2i32 as isize) as *mut FILE,
+        b"%s%s\n\0" as *const u8 as *const c_char,
+        GetLogPriorityPrefix(priority),
+        message,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetDefaultLogOutputFunction() -> SDL_LogOutputFunction {
+    return some(
+        SDL_LogOutput
+            as unsafe extern "C" fn(*mut c_void, c_int, SDL_LogPriority, *const c_char),
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetLogOutputFunction(
+    mut *mut SDL_LogOutputFunction callback,
+    mut *mut *mut c_void userdata,
+) {
+    SDL_LockMutex(SDL_log_function_lock);
+    if !callback.is_null() {
+        *callback = SDL_log_function;
+    }
+    if !userdata.is_null() {
+        *userdata = SDL_log_userdata;
+    }
+    SDL_UnlockMutex(SDL_log_function_lock);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetLogOutputFunction(
+    SDL_LogOutputFunction callback,
+    *mut c_void userdata,
+) {
+    SDL_LockMutex(SDL_log_function_lock);
+    SDL_log_function = callback;
+    SDL_log_userdata = userdata;
+    SDL_UnlockMutex(SDL_log_function_lock);
+}
