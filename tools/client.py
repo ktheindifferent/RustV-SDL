@@ -35,9 +35,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="direct build configured with -DRUSTV_SDL_BINDINGS=ON")
     parser.add_argument("source", type=Path, help="a native .rv file or a directory with main.rv")
-    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("-o", "--output", type=Path, required=True,
+                        help="executable path or a local .apk for Android targets")
     parser.add_argument("-O", action="store_true", help="optimize the application")
     parser.add_argument("--linker", help="override the target linker")
+    parser.add_argument("--app-id", help="Android package name for a local .apk output")
     args = parser.parse_args()
 
     folder = args.build.resolve()
@@ -52,8 +54,24 @@ def main():
     entry = source / "main.rv" if source.is_dir() else source
     if not entry.is_file() or entry.suffix != ".rv":
         parser.error("Choose a native .rv file or a directory containing main.rv")
-    if args.output.resolve() == entry:
-        parser.error("The executable and source must have different paths")
+    output = args.output.resolve()
+    if output == entry.resolve() or (output.is_file() and output.suffix == ".rv"):
+        parser.error("The executable cannot overwrite a RustV source file")
+    if output in (folder / "libSDL3.so", folder / "libsdl3_sys.rlib", folder / "SDL3.dll",
+                  folder / "libSDL3.a", folder / "libSDL3.dll.a", folder / "SDL3.lib",
+                  folder / ".rustv-android/debug.p12", cache):
+        parser.error("Choose an output outside the SDL build inputs")
+
+    apk = args.output.suffix.lower() == ".apk"
+    if apk and not platform.startswith("android"):
+        parser.error("An .apk output requires an android or android-x86_64 SDL build")
+    if args.app_id is not None and not apk:
+        parser.error("--app-id requires an .apk output")
+    if apk:
+        from android_apk import build_apk, find_sdk, validate_id
+        package = "local.rustv.sdl" if args.app_id is None else args.app_id
+        validate_id(package)
+        android_sdk = find_sdk(config.get("CMAKE_PROJECT_VERSION"))
 
     sdk = os.getenv("RUSTV_SDK")
     compiler = (os.getenv("RUSTV_COMPILER") or config.get("RUSTV_COMPILER")
@@ -79,11 +97,16 @@ def main():
         command.append("-O")
     with TemporaryDirectory(prefix="rustv-sdl-") as directory:
         code = lower(compiler, source, Path(directory))
-        subprocess.run([*command, code, "-o", args.output], check=True)
+        if apk:
+            build_apk(compiler, command, code, folder, platform, android_sdk, package, args.output)
+        else:
+            subprocess.run([*command, code, "-o", args.output], check=True)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))
     except subprocess.CalledProcessError as error:
         sys.exit(error.returncode)

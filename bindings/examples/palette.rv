@@ -1,0 +1,92 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! A small desktop and Android SDL client. Click, tap or press a key to
+//! change the palette. Escape and the window close button exit.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, CString};
+use std::ptr::null_mut;
+
+type Color = (u8, u8, u8);
+const CARDS: [(&str, Color); 5] = [
+    ("LAGOON", (48, 208, 191)),
+    ("APRICOT", (255, 168, 91)),
+    ("WISTERIA", (180, 153, 244)),
+    ("GUAVA", (254, 119, 126)),
+    ("LIME", (185, 221, 89)),
+];
+
+fn check(bool ok) {
+    if !ok {
+        let error = unsafe { CStr::from_ptr(SDL_GetError()) };
+        panic!("SDL error: {}", error.to_string_lossy());
+    }
+}
+
+fn draw(*mut SDL_Renderer renderer, usize selected) {
+    let (name, (r, g, b)) = CARDS[selected];
+    let title = CString::new(format!("{name}   #{r:02X}{g:02X}{b:02X}")).unwrap();
+    unsafe {
+        check(SDL_SetRenderDrawColor(renderer, 14, 23, 37, 255));
+        check(SDL_RenderClear(renderer));
+        check(SDL_SetRenderDrawColor(renderer, 229, 238, 244, 255));
+        check(SDL_RenderDebugText(renderer, 20.0, 16.0, c"RUSTV / SDL3".as_ptr()));
+        check(SDL_RenderDebugText(renderer, 20.0, 156.0, c"TAP OR PRESS A KEY TO CHANGE COLOR".as_ptr()));
+        let panel = SDL_FRect { x: 20.0, y: 36.0, w: 280.0, h: 76.0 };
+        check(SDL_SetRenderDrawColor(renderer, r, g, b, 255));
+        check(SDL_RenderFillRect(renderer, &panel));
+        check(SDL_SetRenderDrawColor(renderer, 14, 23, 37, 255));
+        check(SDL_RenderDebugText(renderer, 32.0, 92.0, title.as_ptr()));
+        for (i, &(_, (red, green, blue))) in CARDS.iter().enumerate() {
+            let x = 20.0 + 57.0 * i as f32;
+            let sample = SDL_FRect { x, y: 118.0, w: 52.0, h: 20.0 };
+            check(SDL_SetRenderDrawColor(renderer, red, green, blue, 255));
+            check(SDL_RenderFillRect(renderer, &sample));
+            if i == selected {
+                let marker = SDL_FRect { x, y: 142.0, w: 52.0, h: 2.0 };
+                check(SDL_RenderFillRect(renderer, &marker));
+            }
+        }
+        check(SDL_RenderPresent(renderer));
+    }
+}
+
+fn main() {
+    let mut window = null_mut();
+    let mut renderer = null_mut();
+    unsafe {
+        check(SDL_Init(SDL_INIT_VIDEO));
+        check(SDL_CreateWindowAndRenderer(
+            c"RustV / SDL3".as_ptr(), 960, 540, SDL_WINDOW_RESIZABLE,
+            &mut window, &mut renderer,
+        ));
+        check(SDL_SetRenderLogicalPresentation(
+            renderer, 320, 180, SDL_LOGICAL_PRESENTATION_LETTERBOX,
+        ));
+        let mut selected = 0;
+        draw(renderer, selected);
+        let mut event = SDL_Event::default();
+        loop {
+            check(SDL_WaitEvent(&mut event));
+            let kind = event.r#type;
+            if kind == SDL_EVENT_QUIT.value() || kind == SDL_EVENT_WINDOW_CLOSE_REQUESTED.value()
+                || (kind == SDL_EVENT_KEY_DOWN.value() && event.key.key == SDLK_ESCAPE) {
+                break;
+            }
+            // A finger can also generate a mouse event. Count it only once.
+            if kind == SDL_EVENT_FINGER_DOWN.value()
+                || (kind == SDL_EVENT_MOUSE_BUTTON_DOWN.value() && event.button.which != SDL_TOUCH_MOUSEID)
+                || (kind == SDL_EVENT_KEY_DOWN.value() && !event.key.repeat) {
+                selected = (selected + 1) % CARDS.len();
+            } else if kind != SDL_EVENT_WINDOW_EXPOSED.value()
+                && kind != SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED.value()
+                && kind != SDL_EVENT_DID_ENTER_FOREGROUND.value()
+                && kind != SDL_EVENT_RENDER_DEVICE_RESET.value() {
+                continue;
+            }
+            draw(renderer, selected);
+        }
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
+}

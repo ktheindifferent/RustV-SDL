@@ -147,6 +147,58 @@ checked-in RustV modules.
 python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
 ```
 
+## Build a local Android app
+
+The [palette example](../bindings/examples/palette.rv) runs on desktop and
+Android from the same source. A tap, click or key press advances one card.
+Escape closes the app. With the Linux build from the previous section,
+try it in a graphical session.
+
+```sh
+python3 tools/client.py build/client bindings/examples/palette.rv -O -o build/client/palette
+build/client/palette
+```
+
+For Android, install the target from the [table](#select-a-target), a JDK
+with `javac` and `keytool`, GNU `readelf`, Android SDK Platform 35, SDK Build
+Tools 35 or newer and NDK r27. Set `ANDROID_SDK_ROOT` or `ANDROID_HOME` to
+the SDK and `ANDROID_NDK_HOME` to the NDK directory. Keep the same
+`RUSTV_COMPILER` and `RUSTV_NATIVE_RUSTC` as above.
+
+```sh
+cmake -S port/cmake -B build/phone-client -G Ninja \
+  -DRUSTV_SDL_TARGET=android -DRUSTV_SDL_PROFILE=engine -DRUSTV_SDL_BINDINGS=ON
+python3 tools/client.py build/phone-client bindings/examples/palette.rv -O \
+  --app-id local.rustv.colors -o build/phone-client/palette.apk
+python3 tests/android_client.py build/phone-client
+```
+
+This produces a local debug APK for ARM64. For an x86-64 emulator, choose
+`android-x86_64` and a separate build directory. With a test device or
+emulator connected, replace `SERIAL` with its entry in `adb devices`.
+
+```sh
+adb -s SERIAL install -r build/phone-client/palette.apk
+adb -s SERIAL shell am start -n local.rustv.colors/org.libsdl.app.SDLActivity
+```
+
+An `.apk` output selects packaging. The optional dotted `--app-id` defaults
+to `local.rustv.sdl`. Write an ordinary native `fn main()` in a single file or
+in a directory with `main.rv`. The helper adds the [SDL_main entry](../bindings/android/entry.rv)
+to a temporary copy of the lowered application and links `libmain.so`
+against the configured `libSDL3.so`. The [Android activity](../upstream/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java)
+and its Java helpers come from the bundled SDL snapshot. Packaging checks
+the activity version, ABI, exported entry points, 16 KiB alignment and
+signature. It needs no Gradle, Cargo or network access once the tools are
+installed.
+
+The [manifest](../bindings/android/AndroidManifest.xml) targets API 35,
+supports API 21 and above, and requests no permissions. The debug key
+at `BUILD/.rustv-android/debug.p12` is local to the build directory.
+Reuse that directory for in-place updates. Keep the key and APK out of
+version control. Use a separate application ID when testing independent
+builds side by side.
+
 ## Use the library in Cargo
 
 From a client directory, the [Cargo helper](../tools/cargo.sh) can build the

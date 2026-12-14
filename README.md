@@ -21,6 +21,9 @@ The [client helper](tools/client.py) builds a single `.rv` file or a native modu
 The [surface example](bindings/examples/surface.rv) sends a user event and
 round-trips an RGBA pixel. Both the library and the application can build
 offline without Cargo, an SDL checkout or C headers.
+The [palette example](bindings/examples/palette.rv) runs on desktop and Android.
+To [build a local APK](docs/direct.md#build-a-local-android-app), keep the
+Java activity sources from the bundled SDL snapshot.
 
 Choose [`linux-arm64`](docs/linux-arm64.md), `windows`, `android`, `android-x86_64` or `wasm` with a matching cross toolchain.
 The [guide](docs/direct.md) also shows how to select the smaller engine
