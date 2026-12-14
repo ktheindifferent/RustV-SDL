@@ -22,8 +22,9 @@ Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers.
 For a native-only SDL implementation, configure with `-DRUSTV_SDL_VARIADIC=ON` and add `--require-rustv` to the [native ABI test](tests/native_abi.py) or [Cargo binding check](tests/binding.py). CMake tries a small program with the selected compiler by default. `OFF` selects C variadic entry points for compatibility testing. The strict check rejects both leftover SDL implementations and code in the header-check objects. This check covers SDL itself. The application still calls platform libraries such as glibc.
 
 For Emscripten and MinGW-w64, use the [cross-build guide](docs/cross.md).
-It covers building both libraries, checking the linked Cargo binding, and
-comparing target binaries with upstream SDL.
+The single-threaded browser configurations use eight RustV objects for the
+entire SDL3 library. The guide covers both targets, checking the linked
+Cargo binding, and comparing target binaries with upstream SDL.
 
 ## Link a local Cargo application
 

@@ -35,8 +35,10 @@ python3 "$port/tests/cross.py" wasm "$port/build/web-original/libSDL3.a" \
 ```
 
 Use the archive and binding from the same build. If several profiles or
-feature sets share a cache, supply exact paths. The test checks the binding
-member bytes and runs the C ABI and renderer probes in Node. A browser
+feature sets share a cache, supply exact paths. The test checks that the binding
+contains the eight RustV objects byte for byte, with no residual C objects.
+It compares symbols, JavaScript entry points, embedded scripts and library
+dependencies before running the ABI, renderer and math probes in Node. A browser
 application still needs a real browser test for its canvas, input and audio.
 
 ### Running the SDL browser suites
@@ -47,6 +49,8 @@ available on the host.
 
 ```sh
 tools/cross.sh wasm build/web-devices --all-devices
+tools/cross.sh wasm build/web-devices-original --all-devices --reference
+python3 tests/cross.py wasm build/web-devices-original/libSDL3.a build/web-devices/libSDL3.a --no-run
 python3 tests/browser.py build/web-devices --browser chromium
 ```
 
@@ -99,18 +103,48 @@ match SDL's direct browser calls and the Windows dynamic dispatch table.
 Pointer limits follow the target address space. On Win64 a pointer is 64 bits
 and a C `long` is 32 bits.
 
-In the single-threaded Emscripten build, [thread storage](../port/adapter/SDL_thread.rv)
+### Browser library
+
+For either device set above, the single-threaded Emscripten build uses
+eight RustV objects for the entire SDL3 static library. Run `emar t libSDL3.a`
+in the build directory to see its contents. SDL's tests, application code,
+the Emscripten runtime and browser APIs are separate from the library.
+
+The four additional objects are `rustv_web_threads.o`, `rustv_web_services.o`,
+`rustv_web_runtime.o` and `rustv_web_args.o`. [Thread storage](../port/adapter/SDL_thread.rv)
 owns expandable error buffers and runs registered destructors. The
 [shared services](../port/adapter/web_services.rv) include property bags,
 hints, storage, audio and the dummy video driver. The browser schedules
 dummy playback and recording through Emscripten intervals. It cancels
-each interval before releasing the device. The
-[linking helper](../port/cmake/wasm_exports.py) preserves JavaScript entry
-points when wasm-ld discards unused native functions.
+each interval before releasing the device.
 
-These ports still use C and platform sources for the remaining SDL code,
-including windowing, events, audio backends, GPU drivers and the browser
-JavaScript interface. The [Linux driver groups](linux.md) have their own
+The [runtime](../port/adapter/web_runtime.rv) implements windows, browser
+events, audio, gamepads, offscreen rendering, GLES, images, timers and the
+remaining SDL interfaces. The `rv_web_devices` configuration adds camera,
+sensor, power and virtual input support. [Variadic calls](../port/adapter/web_args.rv)
+use the packed argument pointer defined by the wasm32 Emscripten ABI. Their
+entry points compile separately so that the caller's backend packs arguments
+before resolving the calls.
+
+The [linking helper](../port/cmake/wasm_exports.py) preserves JavaScript
+entry points and marks the segments for embedded scripts and library
+dependencies. The browser backend still uses these scripts to call web APIs.
+The [comparison](../tests/wasm_segments.py) checks every snippet against the
+same SDL build apart from three timer snippets replaced by typed Emscripten
+calls in the dummy audio driver.
+
+The native source files are maintained in RustV. They were initially
+translated from SDL 3.4.14 using Clang and C2Rust, then adapted for this
+target. Building them requires no translation from C. [Web.cmake](../port/cmake/Web.cmake)
+checks the driver set, pointer size, thread model and assertion level.
+Pthreads and other unrecognized configurations retain the matching subset of
+the port alongside upstream drivers. Use separate build directories for the
+two device sets and run the checks above after changing the toolchain.
+
+### Desktop library
+
+The Win64 build still uses upstream drivers for Windows input, windows,
+audio and GPU support. The [Linux driver groups](linux.md) have their own
 ABI checks and selection rules. The tests compare against SDL 3.4.14 built
 with the same configuration for the same target.
 

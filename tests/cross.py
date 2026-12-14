@@ -40,6 +40,42 @@ def read(archive, ar, nm):
     return objects, symbols
 
 
+def wasm_exports(archive, ar):
+    tool = Path(ar).with_name("llvm-readobj")
+    symbols = subprocess.check_output([tool, "--symbols", archive], text=True)
+    return {match[1] for match in re.finditer(
+        r"Name: (\w+)\s+Type: FUNCTION \(0x0\)\s+Flags \[ \(\w+\)\s+EXPORTED ", symbols)}
+
+
+def check_wasm(reference, port, ar, members, before, after):
+    expected = Counter("rustv_" + name + ".o" for name in (
+        "sdl", "native", "math", "software", "web_threads", "web_services",
+        "web_args", "web_runtime",
+    ))
+    if members != expected:
+        raise AssertionError(f"Unexpected Wasm archive. Missing {expected - members}, "
+                             f"extra {members - expected}")
+
+    # Include driver tables and internal symbols, even those without an SDL_
+    # prefix. The dispatchers replace the generated blit table and YUV routines.
+    # The math library uses an infinity constant in place of a global union.
+    replaced = {"SDL_GeneratedBlitFuncTable", "inf_union"} | before["yuv_rgb_std.c.o"]
+    original = set().union(*before.values())
+    current = set().union(*after.values())
+    missing = original - current - replaced
+    if missing:
+        raise AssertionError(f"Missing platform symbols {sorted(missing)}")
+    from wasm_segments import check_scripts
+    check_scripts(reference, port)
+    keep = wasm_exports(reference, ar)
+    exported = wasm_exports(port, ar)
+    if len(keep) < 17 or exported != keep:
+        raise AssertionError(f"Check JavaScript entry points. Missing {keep - exported}, "
+                             f"extra {exported - keep}")
+    print(f"Verified {len(expected)} RustV objects, {len(original & current)} matching "
+          f"global symbols and {len(keep)} JavaScript entry points")
+
+
 def cross_check(target, reference, port, bindings):
     ar, nm = tools(target)
     old, before = read(reference, ar, nm)
@@ -91,6 +127,8 @@ def cross_check(target, reference, port, bindings):
         return len(names)
 
     if target == "wasm":
+        check_wasm(reference, port, ar, new, before, after)
+        excluded.update(old)
         check_group(linux_members("WebThreads"), "rustv_web_threads.o")
         check_group(linux_members("WebServices"), "rustv_web_services.o")
     native_count = check_group(native, "rustv_native.o")
@@ -116,6 +154,8 @@ def cross_check(target, reference, port, bindings):
         for member in objects:
             if members[member] != 1 or digest(port, member) != digest(binding, member):
                 raise AssertionError(f"Missing or stale {member} in {binding}")
+        if target == "wasm" and any(name.endswith((".c.o", ".cpp.o")) for name in members):
+            raise AssertionError(f"Unexpected C or C++ member in {binding}")
         if excluded.intersection(members):
             raise AssertionError(f"Unexpected original C members in {binding}")
         print(f"Matched {len(objects)} RustV objects in {binding.name}")

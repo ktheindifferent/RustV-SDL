@@ -1,0 +1,379 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/audio/emscripten/SDL_emscriptenaudio.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memset(*mut c_void _, c_int _, usize _) -> *mut c_void;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_UpdatedAudioDeviceFormat(*mut SDL_AudioDevice device);
+    fn SDL_GetDefaultSampleFramesFromFreq(c_int freq) -> c_int;
+    fn SDL_PlaybackAudioThreadIterate(*mut SDL_AudioDevice device) -> bool;
+    fn SDL_RecordingAudioThreadIterate(*mut SDL_AudioDevice device) -> bool;
+    fn SDL_AudioThreadFinalize(*mut SDL_AudioDevice device);
+    fn emscripten_asm_const_int_sync_on_main_thread(
+        *const c_char code,
+        *const c_char arg_sigs,
+        ...
+    ) -> c_int;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_AudioDriverImpl {
+    pub option<
+        unsafe extern "C" fn(*mut *mut SDL_AudioDevice, *mut *mut SDL_AudioDevice),
+    > DetectDevices,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> OpenDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadInit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> ThreadDeinit,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    > PlayDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    > GetDeviceBuf,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool> WaitRecordingDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    > RecordDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FlushRecording,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> CloseDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDevice)> FreeDeviceHandle,
+    pub option<unsafe extern "C" fn()> DeinitializeStart,
+    pub option<unsafe extern "C" fn()> Deinitialize,
+    pub bool ProvidesOwnCallbackThread,
+    pub bool HasRecordingSupport,
+    pub bool OnlyHasDefaultPlaybackDevice,
+    pub bool OnlyHasDefaultRecordingDevice,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct AudioBootStrap {
+    pub *const c_char name,
+    pub *const c_char desc,
+    pub option<unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool> init,
+    pub bool demand_only,
+    pub bool is_preferred,
+}
+unsafe extern "C" fn EMSCRIPTENAUDIO_GetDeviceBuf(
+    *mut SDL_AudioDevice device,
+    *mut c_int buffer_size,
+) -> *mut u8 {
+    return (*(*device).hidden).mixbuf;
+}
+unsafe extern "C" fn EMSCRIPTENAUDIO_PlayDevice(
+    *mut SDL_AudioDevice device,
+    *const u8 buffer,
+    c_int buffer_size,
+) -> bool {
+    let framelen: c_int = ((*device).spec.format as c_uint & SDL_AUDIO_MASK_BITSIZE)
+        .wrapping_div(8u32)
+        .wrapping_mul((*device).spec.channels as c_uint) as c_int;
+    let mut fresh5: [c_char; 3] = [
+        'p' as i32 as c_char,
+        'i' as i32 as c_char,
+        '\0' as i32 as c_char,
+    ];
+    emscripten_asm_const_int_sync_on_main_thread(
+        ({
+            static mut __rustv_em_asm_1: [c_char; 533] = unsafe {
+                core::mem::transmute::<
+                    [u8; 533],
+                    [c_char; 533],
+                >(
+                    *b"{ var SDL3 = Module['SDL3']; var buf = SDL3.CPtrToHeap32Index($0); var numChannels = SDL3.audio_playback.currentPlaybackBuffer['numberOfChannels']; for (var c = 0; c < numChannels; ++c) { var channelData = SDL3.audio_playback.currentPlaybackBuffer['getChannelData'](c); if (channelData.length != $1) { throw 'Web Audio playback buffer length mismatch! Destination size: ' + channelData.length + ' samples vs expected ' + $1 + ' samples!'; } for (var j = 0; j < $1; ++j) { channelData[j] = HEAPF32[buf + (j * numChannels + c)]; } } }\0",
+                )
+            };
+            &raw const __rustv_em_asm_1 as *const c_char
+        }),
+        &raw mut fresh5 as *mut c_char,
+        buffer,
+        buffer_size / framelen,
+    );
+    return 1i32 != 0;
+}
+unsafe extern "C" fn EMSCRIPTENAUDIO_FlushRecording(*mut SDL_AudioDevice device) {}
+unsafe extern "C" fn EMSCRIPTENAUDIO_RecordDevice(
+    *mut SDL_AudioDevice device,
+    *mut c_void buffer,
+    c_int buflen,
+) -> c_int {
+    let mut fresh4: [c_char; 3] = [
+        'p' as i32 as c_char,
+        'i' as i32 as c_char,
+        '\0' as i32 as c_char,
+    ];
+    emscripten_asm_const_int_sync_on_main_thread(
+        ({
+            static mut __rustv_em_asm_2: [c_char; 627] = unsafe {
+                core::mem::transmute::<
+                    [u8; 627],
+                    [c_char; 627],
+                >(
+                    *b"{ var SDL3 = Module['SDL3']; var numChannels = SDL3.audio_recording.currentRecordingBuffer.numberOfChannels; for (var c = 0; c < numChannels; ++c) { var channelData = SDL3.audio_recording.currentRecordingBuffer.getChannelData(c); if (channelData.length != $1) { throw 'Web Audio recording buffer length mismatch! Destination size: ' + channelData.length + ' samples vs expected ' + $1 + ' samples!'; } if (numChannels == 1) { for (var j = 0; j < $1; ++j) { setValue($0 + (j * 4), channelData[j], 'float'); } } else { for (var j = 0; j < $1; ++j) { setValue($0 + (((j * numChannels) + c) * 4), channelData[j], 'float'); } } } }\0",
+                )
+            };
+            &raw const __rustv_em_asm_2 as *const c_char
+        }),
+        &raw mut fresh4 as *mut c_char,
+        buffer,
+        (buflen as usize)
+            .wrapping_div(core::mem::size_of::<c_float>() as usize)
+            .wrapping_div((*device).spec.channels as usize),
+    );
+    return buflen;
+}
+unsafe extern "C" fn EMSCRIPTENAUDIO_CloseDevice(mut *mut SDL_AudioDevice device) {
+    if (*device).hidden.is_null() {
+        return;
+    }
+    let mut fresh6: [c_char; 2] = ['p' as i32 as c_char, '\0' as i32 as c_char];
+    emscripten_asm_const_int_sync_on_main_thread(
+        ({
+            static mut __rustv_em_asm_3: [c_char; 1156] = unsafe {
+                core::mem::transmute::<
+                    [u8; 1156],
+                    [c_char; 1156],
+                >(
+                    *b"{ var SDL3 = Module['SDL3']; if ($0) { if (SDL3.audio_recording.silenceTimer !== undefined) { clearInterval(SDL3.audio_recording.silenceTimer); } if (SDL3.audio_recording.stream !== undefined) { var tracks = SDL3.audio_recording.stream.getAudioTracks(); for (var i = 0; i < tracks.length; i++) { SDL3.audio_recording.stream.removeTrack(tracks[i]); } } if (SDL3.audio_recording.scriptProcessorNode !== undefined) { SDL3.audio_recording.scriptProcessorNode.onaudioprocess = function(audioProcessingEvent) {}; SDL3.audio_recording.scriptProcessorNode.disconnect(); } if (SDL3.audio_recording.mediaStreamNode !== undefined) { SDL3.audio_recording.mediaStreamNode.disconnect(); } SDL3.audio_recording = undefined; } else { if (SDL3.audio_playback.scriptProcessorNode != undefined) { SDL3.audio_playback.scriptProcessorNode.disconnect(); } if (SDL3.audio_playback.silenceTimer !== undefined) { clearInterval(SDL3.audio_playback.silenceTimer); } SDL3.audio_playback = undefined; } if ((SDL3.audioContext !== undefined) && (SDL3.audio_playback === undefined) && (SDL3.audio_recording === undefined)) { SDL3.audioContext.close(); SDL3.audioContext = undefined; } }\0",
+                )
+            };
+            &raw const __rustv_em_asm_3 as *const c_char
+        }),
+        &raw mut fresh6 as *mut c_char,
+        (*device).recording as c_int,
+    );
+    SDL_free((*(*device).hidden).mixbuf as *mut c_void);
+    SDL_free((*device).hidden as *mut c_void);
+    (*device).hidden = core::ptr::null_mut::<SDL_PrivateAudioData>();
+    SDL_AudioThreadFinalize(device);
+}
+#[unsafe(no_mangle)]
+#[used]
+pub static mut __em_lib_deps_sdlaudio: [c_char; 33] = unsafe {
+    core::mem::transmute::<
+        [u8; 33],
+        [c_char; 33],
+    >(*b"$autoResumeAudioContext,$dynCall\0")
+};
+unsafe extern "C" fn EMSCRIPTENAUDIO_OpenDevice(
+    mut *mut SDL_AudioDevice device,
+) -> bool {
+    let mut fresh8: [c_char; 1] = ['\0' as i32 as c_char];
+    let result: bool = emscripten_asm_const_int_sync_on_main_thread(
+        ({
+            static mut __rustv_em_asm_4: [c_char; 579] = unsafe {
+                core::mem::transmute::<
+                    [u8; 579],
+                    [c_char; 579],
+                >(
+                    *b"{ var SDL3 = Module['SDL3']; if (typeof(SDL3.audio_playback) === 'undefined') { SDL3.audio_playback = {}; } if (typeof(SDL3.audio_recording) === 'undefined') { SDL3.audio_recording = {}; } if (!SDL3.audioContext) { if (typeof(AudioContext) !== 'undefined') { SDL3.audioContext = new AudioContext(); } else if (typeof(webkitAudioContext) !== 'undefined') { SDL3.audioContext = new webkitAudioContext(); } if (SDL3.audioContext) { if ((typeof navigator.userActivation) === 'undefined') { autoResumeAudioContext(SDL3.audioContext); } } } return (SDL3.audioContext !== undefined); }\0",
+                )
+            };
+            &raw const __rustv_em_asm_4 as *const c_char
+        }),
+        &raw mut fresh8 as *mut c_char,
+    ) != 0;
+    if !result {
+        return SDL_SetError(c"Web Audio API is not available!".as_ptr());
+    }
+    (*device).spec.format = SDL_AUDIO_F32;
+    (*device).hidden = SDL_calloc(
+        1usize,
+        core::mem::size_of::<SDL_PrivateAudioData>() as usize,
+    ) as *mut SDL_PrivateAudioData;
+    if (*device).hidden.is_null() {
+        return 0i32 != 0;
+    }
+    let mut fresh9: [c_char; 1] = ['\0' as i32 as c_char];
+    (*device).spec.freq = emscripten_asm_const_int_sync_on_main_thread(
+        ({
+            static mut __rustv_em_asm_5: [c_char; 51] = unsafe {
+                core::mem::transmute::<
+                    [u8; 51],
+                    [c_char; 51],
+                >(*b"{ return Module['SDL3'].audioContext.sampleRate; }\0")
+            };
+            &raw const __rustv_em_asm_5 as *const c_char
+        }),
+        &raw mut fresh9 as *mut c_char,
+    );
+    (*device).sample_frames = SDL_GetDefaultSampleFramesFromFreq((*device).spec.freq)
+        * 2i32;
+    SDL_UpdatedAudioDeviceFormat(device);
+    if !(*device).recording {
+        (*(*device).hidden).mixbuf = SDL_malloc((*device).buffer_size as usize)
+            as *mut u8;
+        if (*(*device).hidden).mixbuf.is_null() {
+            return 0i32 != 0;
+        }
+        memset(
+            (*(*device).hidden).mixbuf as *mut c_void,
+            (*device).silence_value,
+            (*device).buffer_size as usize,
+        );
+    }
+    if (*device).recording {
+        let mut fresh10: [c_char; 5] = [
+            'i' as i32 as c_char,
+            'i' as i32 as c_char,
+            'p' as i32 as c_char,
+            'p' as i32 as c_char,
+            '\0' as i32 as c_char,
+        ];
+        emscripten_asm_const_int_sync_on_main_thread(
+            ({
+                static mut __rustv_em_asm_6: [c_char; 1691] = unsafe {
+                    core::mem::transmute::<
+                        [u8; 1691],
+                        [c_char; 1691],
+                    >(
+                        *b"{ var SDL3 = Module['SDL3']; var have_microphone = function(stream) { if (SDL3.audio_recording.silenceTimer !== undefined) { clearInterval(SDL3.audio_recording.silenceTimer); SDL3.audio_recording.silenceTimer = undefined; SDL3.audio_recording.silenceBuffer = undefined } SDL3.audio_recording.mediaStreamNode = SDL3.audioContext.createMediaStreamSource(stream); SDL3.audio_recording.scriptProcessorNode = SDL3.audioContext.createScriptProcessor($1, $0, 1); SDL3.audio_recording.scriptProcessorNode.onaudioprocess = function(audioProcessingEvent) { if ((SDL3 === undefined) || (SDL3.audio_recording === undefined)) { return; } audioProcessingEvent.outputBuffer.getChannelData(0).fill(0.0); SDL3.audio_recording.currentRecordingBuffer = audioProcessingEvent.inputBuffer; dynCall('ip', $2, [$3]); }; SDL3.audio_recording.mediaStreamNode.connect(SDL3.audio_recording.scriptProcessorNode); SDL3.audio_recording.scriptProcessorNode.connect(SDL3.audioContext.destination); SDL3.audio_recording.stream = stream; }; var no_microphone = function(error) { }; SDL3.audio_recording.silenceBuffer = SDL3.audioContext.createBuffer($0, $1, SDL3.audioContext.sampleRate); SDL3.audio_recording.silenceBuffer.getChannelData(0).fill(0.0); var silence_callback = function() { SDL3.audio_recording.currentRecordingBuffer = SDL3.audio_recording.silenceBuffer; dynCall('ip', $2, [$3]); }; SDL3.audio_recording.silenceTimer = setInterval(silence_callback, ($1 / SDL3.audioContext.sampleRate) * 1000); if ((navigator.mediaDevices !== undefined) && (navigator.mediaDevices.getUserMedia !== undefined)) { navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then(have_microphone).catch(no_microphone); } }\0",
+                    )
+                };
+                &raw const __rustv_em_asm_6 as *const c_char
+            }),
+            &raw mut fresh10 as *mut c_char,
+            (*device).spec.channels,
+            (*device).sample_frames,
+            some(
+                SDL_RecordingAudioThreadIterate
+                    as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+            ),
+            device,
+        );
+    } else {
+        let mut fresh11: [c_char; 5] = [
+            'i' as i32 as c_char,
+            'i' as i32 as c_char,
+            'p' as i32 as c_char,
+            'p' as i32 as c_char,
+            '\0' as i32 as c_char,
+        ];
+        emscripten_asm_const_int_sync_on_main_thread(
+            ({
+                static mut __rustv_em_asm_7: [c_char; 1316] = unsafe {
+                    core::mem::transmute::<
+                        [u8; 1316],
+                        [c_char; 1316],
+                    >(
+                        *b"{ var SDL3 = Module['SDL3']; SDL3.audio_playback.scriptProcessorNode = SDL3.audioContext['createScriptProcessor']($1, 0, $0); SDL3.audio_playback.scriptProcessorNode['onaudioprocess'] = function (e) { if ((SDL3 === undefined) || (SDL3.audio_playback === undefined)) { return; } if (SDL3.audio_playback.silenceTimer !== undefined) { clearInterval(SDL3.audio_playback.silenceTimer); SDL3.audio_playback.silenceTimer = undefined; SDL3.audio_playback.silenceBuffer = undefined; } SDL3.audio_playback.currentPlaybackBuffer = e['outputBuffer']; dynCall('ip', $2, [$3]); }; SDL3.audio_playback.scriptProcessorNode['connect'](SDL3.audioContext['destination']); if (SDL3.audioContext.state === 'suspended') { SDL3.audio_playback.silenceBuffer = SDL3.audioContext.createBuffer($0, $1, SDL3.audioContext.sampleRate); SDL3.audio_playback.silenceBuffer.getChannelData(0).fill(0.0); var silence_callback = function() { if ((typeof navigator.userActivation) !== 'undefined') { if (navigator.userActivation.hasBeenActive) { SDL3.audioContext.resume(); } } SDL3.audio_playback.currentPlaybackBuffer = SDL3.audio_playback.silenceBuffer; dynCall('ip', $2, [$3]); SDL3.audio_playback.currentPlaybackBuffer = undefined; }; SDL3.audio_playback.silenceTimer = setInterval(silence_callback, ($1 / SDL3.audioContext.sampleRate) * 1000); } }\0",
+                    )
+                };
+                &raw const __rustv_em_asm_7 as *const c_char
+            }),
+            &raw mut fresh11 as *mut c_char,
+            (*device).spec.channels,
+            (*device).sample_frames,
+            some(
+                SDL_PlaybackAudioThreadIterate
+                    as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+            ),
+            device,
+        );
+    }
+    return 1i32 != 0;
+}
+unsafe extern "C" fn EMSCRIPTENAUDIO_Init(mut *mut SDL_AudioDriverImpl r#impl) -> bool {
+    let mut available: bool = false;
+    let mut recording_available: bool = false;
+    (*r#impl).OpenDevice = some(
+        EMSCRIPTENAUDIO_OpenDevice as unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice) -> bool>;
+    (*r#impl).CloseDevice = some(
+        EMSCRIPTENAUDIO_CloseDevice as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).GetDeviceBuf = some(
+        EMSCRIPTENAUDIO_GetDeviceBuf
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_int) -> *mut u8>;
+    (*r#impl).PlayDevice = some(
+        EMSCRIPTENAUDIO_PlayDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *const u8, c_int) -> bool>;
+    (*r#impl).FlushRecording = some(
+        EMSCRIPTENAUDIO_FlushRecording as unsafe extern "C" fn(*mut SDL_AudioDevice),
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice)>;
+    (*r#impl).RecordDevice = some(
+        EMSCRIPTENAUDIO_RecordDevice
+            as unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int,
+    ) as option<unsafe extern "C" fn(*mut SDL_AudioDevice, *mut c_void, c_int) -> c_int>;
+    (*r#impl).OnlyHasDefaultPlaybackDevice = 1i32 != 0;
+    (*r#impl).ProvidesOwnCallbackThread = 1i32 != 0;
+    let mut fresh1: [c_char; 1] = ['\0' as i32 as c_char];
+    available = emscripten_asm_const_int_sync_on_main_thread(
+        ({
+            static mut __rustv_em_asm_8: [c_char; 147] = unsafe {
+                core::mem::transmute::<
+                    [u8; 147],
+                    [c_char; 147],
+                >(
+                    *b"{ if (typeof(AudioContext) !== 'undefined') { return true; } else if (typeof(webkitAudioContext) !== 'undefined') { return true; } return false; }\0",
+                )
+            };
+            &raw const __rustv_em_asm_8 as *const c_char
+        }),
+        &raw mut fresh1 as *mut c_char,
+    ) != 0;
+    if !available {
+        SDL_SetError(c"No audio context available".as_ptr());
+    }
+    recording_available = available as c_int != 0
+        && {
+            let mut fresh3: [c_char; 1] = ['\0' as i32 as c_char];
+            emscripten_asm_const_int_sync_on_main_thread(
+                ({
+                    static mut __rustv_em_asm_9: [c_char; 154] = unsafe {
+                        core::mem::transmute::<
+                            [u8; 154],
+                            [c_char; 154],
+                        >(
+                            *b"{ if ((typeof(navigator.mediaDevices) !== 'undefined') && (typeof(navigator.mediaDevices.getUserMedia) !== 'undefined')) { return true; } return false; }\0",
+                        )
+                    };
+                    &raw const __rustv_em_asm_9 as *const c_char
+                }),
+                &raw mut fresh3 as *mut c_char,
+            ) != 0
+        };
+    (*r#impl).HasRecordingSupport = recording_available;
+    (*r#impl).OnlyHasDefaultRecordingDevice = recording_available;
+    return available;
+}
+#[used]
+#[unsafe(no_mangle)]
+pub static mut EMSCRIPTENAUDIO_bootstrap: AudioBootStrap = unsafe {
+    AudioBootStrap {
+        name: c"emscripten".as_ptr(),
+        desc: c"SDL emscripten audio driver".as_ptr(),
+        init: some(
+            EMSCRIPTENAUDIO_Init
+                as unsafe extern "C" fn(*mut SDL_AudioDriverImpl) -> bool,
+        ),
+        demand_only: 0i32 != 0,
+        is_preferred: 0i32 != 0,
+    }
+};

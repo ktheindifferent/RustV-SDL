@@ -1,0 +1,264 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/sensor/emscripten/SDL_emscriptensensor.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_fabs(c_double x) -> c_double;
+    fn SDL_GetTicksNS() -> int;
+    fn SDL_GetNextObjectID() -> u32;
+    fn SDL_SendSensorUpdate(
+        int timestamp,
+        *mut SDL_Sensor sensor,
+        int sensor_timestamp,
+        *mut c_float data,
+        c_int num_values,
+    );
+    fn emscripten_set_devicemotion_callback_on_thread(
+        *mut c_void userData,
+        bool useCapture,
+        em_devicemotion_callback_func callback,
+        pthread_t targetThread,
+    ) -> c_int;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_EmscriptenSensor {
+    pub SDL_SensorType r#type,
+    pub SDL_SensorID instance_id,
+    pub [c_float; 3] data,
+    pub bool new_data,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct EmscriptenDeviceMotionEvent {
+    pub c_double accelerationX,
+    pub c_double accelerationY,
+    pub c_double accelerationZ,
+    pub c_double accelerationIncludingGravityX,
+    pub c_double accelerationIncludingGravityY,
+    pub c_double accelerationIncludingGravityZ,
+    pub c_double rotationRateAlpha,
+    pub c_double rotationRateBeta,
+    pub c_double rotationRateGamma,
+    pub c_int supportedFields,
+}
+pub type em_devicemotion_callback_func = option<
+    unsafe extern "C" fn(c_int, *const EmscriptenDeviceMotionEvent, *mut c_void) -> bool,
+>;
+pub const SDL_PI_F: c_float = 3.141592653589793238462643383279502884f32;
+pub const SDL_STANDARD_GRAVITY: c_float = 9.80665f32;
+pub const EMSCRIPTEN_SENSOR_COUNT: c_int = 2i32;
+static mut SDL_sensors: [SDL_EmscriptenSensor; 2] = [SDL_EmscriptenSensor {
+    r#type: SDL_SENSOR_UNKNOWN,
+    instance_id: 0,
+    data: [0.; 3],
+    new_data: false,
+}; 2];
+unsafe extern "C" fn SDL_EMSCRIPTEN_AccelerometerCallback(
+    *const EmscriptenDeviceMotionEvent event,
+) {
+    let mut total_gravity: c_double = 0.;
+    let mut gravity: [c_double; 3] = [0.; 3];
+    total_gravity = 0.0f64;
+    total_gravity
+        += SDL_fabs((*event).accelerationIncludingGravityX - (*event).accelerationX);
+    total_gravity
+        += SDL_fabs((*event).accelerationIncludingGravityY - (*event).accelerationY);
+    total_gravity
+        += SDL_fabs((*event).accelerationIncludingGravityZ - (*event).accelerationZ);
+    gravity[0i32 as usize] = ((*event).accelerationIncludingGravityX
+        - (*event).accelerationX) / total_gravity;
+    gravity[1i32 as usize] = ((*event).accelerationIncludingGravityY
+        - (*event).accelerationY) / total_gravity;
+    gravity[2i32 as usize] = ((*event).accelerationIncludingGravityZ
+        - (*event).accelerationZ) / total_gravity;
+    SDL_sensors[0i32 as usize].data[0i32 as usize] = ((*event).accelerationX
+        + gravity[0i32 as usize] * SDL_STANDARD_GRAVITY as c_double) as c_float;
+    SDL_sensors[0i32 as usize].data[1i32 as usize] = ((*event).accelerationY
+        + gravity[1i32 as usize] * SDL_STANDARD_GRAVITY as c_double) as c_float;
+    SDL_sensors[0i32 as usize].data[2i32 as usize] = ((*event).accelerationZ
+        + gravity[2i32 as usize] * SDL_STANDARD_GRAVITY as c_double) as c_float;
+    SDL_sensors[0i32 as usize].new_data = 1i32 != 0;
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_GyroscopeCallback(
+    *const EmscriptenDeviceMotionEvent event,
+) {
+    SDL_sensors[1i32 as usize].data[0i32 as usize] = (*event).rotationRateAlpha
+        as c_float * SDL_PI_F / 180.0f32;
+    SDL_sensors[1i32 as usize].data[1i32 as usize] = (*event).rotationRateBeta as c_float
+        * SDL_PI_F / 180.0f32;
+    SDL_sensors[1i32 as usize].data[2i32 as usize] = (*event).rotationRateGamma
+        as c_float * SDL_PI_F / 180.0f32;
+    SDL_sensors[1i32 as usize].new_data = 1i32 != 0;
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorCallback(
+    c_int event_type,
+    *const EmscriptenDeviceMotionEvent event,
+    *mut c_void user_data,
+) -> bool {
+    SDL_EMSCRIPTEN_AccelerometerCallback(event);
+    SDL_EMSCRIPTEN_GyroscopeCallback(event);
+    return 1i32 != 0;
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorInit() -> bool {
+    emscripten_set_devicemotion_callback_on_thread(
+        core::ptr::null_mut::<c_void>(),
+        0i32 != 0,
+        some(
+            SDL_EMSCRIPTEN_SensorCallback
+                as unsafe extern "C" fn(
+                    c_int,
+                    *const EmscriptenDeviceMotionEvent,
+                    *mut c_void,
+                ) -> bool,
+        ),
+        EM_CALLBACK_THREAD_CONTEXT_CALLING_THREAD,
+    );
+    SDL_sensors[0i32 as usize].r#type = SDL_SENSOR_ACCEL;
+    SDL_sensors[0i32 as usize].instance_id = SDL_GetNextObjectID() as SDL_SensorID;
+    SDL_sensors[0i32 as usize].new_data = 0i32 != 0;
+    SDL_sensors[1i32 as usize].r#type = SDL_SENSOR_GYRO;
+    SDL_sensors[1i32 as usize].instance_id = SDL_GetNextObjectID() as SDL_SensorID;
+    SDL_sensors[1i32 as usize].new_data = 0i32 != 0;
+    return 1i32 != 0;
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorGetCount() -> c_int {
+    return EMSCRIPTEN_SENSOR_COUNT;
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorDetect() {}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorGetDeviceName(
+    c_int device_index,
+) -> *const c_char {
+    if device_index < EMSCRIPTEN_SENSOR_COUNT {
+        match SDL_sensors[device_index as usize].r#type as c_int {
+            1 => return c"Accelerometer".as_ptr(),
+            2 => return c"Gyroscope".as_ptr(),
+            _ => return c"Unknown".as_ptr(),
+        }
+    }
+    return core::ptr::null::<c_char>();
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorGetDeviceType(
+    c_int device_index,
+) -> SDL_SensorType {
+    if device_index < EMSCRIPTEN_SENSOR_COUNT {
+        return SDL_sensors[device_index as usize].r#type;
+    }
+    return SDL_SENSOR_INVALID;
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorGetDeviceNonPortableType(
+    c_int device_index,
+) -> c_int {
+    if device_index < EMSCRIPTEN_SENSOR_COUNT {
+        return SDL_sensors[device_index as usize].r#type as c_int;
+    }
+    return -(1i32);
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorGetDeviceInstanceID(
+    c_int device_index,
+) -> SDL_SensorID {
+    if device_index < EMSCRIPTEN_SENSOR_COUNT {
+        return SDL_sensors[device_index as usize].instance_id;
+    }
+    return -(1i32) as SDL_SensorID;
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorOpen(
+    *mut SDL_Sensor sensor,
+    c_int device_index,
+) -> bool {
+    return 1i32 != 0;
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorUpdate(*mut SDL_Sensor sensor) {
+    let mut timestamp: int = 0;
+    match (*sensor).r#type as c_int {
+        1 => {
+            if SDL_sensors[0i32 as usize].new_data {
+                SDL_sensors[0i32 as usize].new_data = 0i32 != 0;
+                timestamp = SDL_GetTicksNS();
+                SDL_SendSensorUpdate(
+                    timestamp,
+                    sensor,
+                    timestamp,
+                    &raw mut (*(&raw mut SDL_sensors as *mut SDL_EmscriptenSensor)
+                        .offset(0i32 as isize))
+                        .data as *mut c_float,
+                    (core::mem::size_of::<[c_float; 3]>() as usize)
+                        .wrapping_div(core::mem::size_of::<c_float>() as usize) as c_int,
+                );
+            }
+        }
+        2 => {
+            if SDL_sensors[1i32 as usize].new_data {
+                SDL_sensors[1i32 as usize].new_data = 0i32 != 0;
+                timestamp = SDL_GetTicksNS();
+                SDL_SendSensorUpdate(
+                    timestamp,
+                    sensor,
+                    timestamp,
+                    &raw mut (*(&raw mut SDL_sensors as *mut SDL_EmscriptenSensor)
+                        .offset(1i32 as isize))
+                        .data as *mut c_float,
+                    (core::mem::size_of::<[c_float; 3]>() as usize)
+                        .wrapping_div(core::mem::size_of::<c_float>() as usize) as c_int,
+                );
+            }
+        }
+        _ => {}
+    };
+}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorClose(*mut SDL_Sensor sensor) {}
+unsafe extern "C" fn SDL_EMSCRIPTEN_SensorQuit() {}
+#[used]
+#[unsafe(no_mangle)]
+pub static mut SDL_EMSCRIPTEN_SensorDriver: SDL_SensorDriver = unsafe {
+    SDL_SensorDriver {
+        Init: some(SDL_EMSCRIPTEN_SensorInit as unsafe extern "C" fn() -> bool),
+        GetCount: some(SDL_EMSCRIPTEN_SensorGetCount as unsafe extern "C" fn() -> c_int),
+        Detect: some(SDL_EMSCRIPTEN_SensorDetect as unsafe extern "C" fn()),
+        GetDeviceName: some(
+            SDL_EMSCRIPTEN_SensorGetDeviceName
+                as unsafe extern "C" fn(c_int) -> *const c_char,
+        ),
+        GetDeviceType: some(
+            SDL_EMSCRIPTEN_SensorGetDeviceType
+                as unsafe extern "C" fn(c_int) -> SDL_SensorType,
+        ),
+        GetDeviceNonPortableType: some(
+            SDL_EMSCRIPTEN_SensorGetDeviceNonPortableType
+                as unsafe extern "C" fn(c_int) -> c_int,
+        ),
+        GetDeviceInstanceID: some(
+            SDL_EMSCRIPTEN_SensorGetDeviceInstanceID
+                as unsafe extern "C" fn(c_int) -> SDL_SensorID,
+        ),
+        Open: some(
+            SDL_EMSCRIPTEN_SensorOpen
+                as unsafe extern "C" fn(*mut SDL_Sensor, c_int) -> bool,
+        ),
+        Update: some(
+            SDL_EMSCRIPTEN_SensorUpdate as unsafe extern "C" fn(*mut SDL_Sensor),
+        ),
+        Close: some(SDL_EMSCRIPTEN_SensorClose as unsafe extern "C" fn(*mut SDL_Sensor)),
+        Quit: some(SDL_EMSCRIPTEN_SensorQuit as unsafe extern "C" fn()),
+    }
+};

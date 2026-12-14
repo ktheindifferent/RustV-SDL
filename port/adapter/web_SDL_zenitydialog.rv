@@ -1,0 +1,721 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/dialog/unix/SDL_zenitydialog.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+#[repr(C)]
+pub struct SDL_Environment {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct SDL_Window {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_realloc(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_CreateEnvironment(bool populated) -> *mut SDL_Environment;
+    fn SDL_SetEnvironmentVariable(
+        *mut SDL_Environment env,
+        *const c_char name,
+        *const c_char value,
+        bool overwrite,
+    ) -> bool;
+    fn SDL_DestroyEnvironment(*mut SDL_Environment env);
+    fn SDL_strdup(*const c_char str) -> *mut c_char;
+    fn SDL_snprintf(*mut c_char text, usize maxlen, *const c_char fmt, ...) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateProperties() -> SDL_PropertiesID;
+    fn SDL_SetPointerProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_SetNumberProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 value,
+    ) -> bool;
+    fn SDL_GetPointerProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_GetStringProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *const c_char default_value,
+    ) -> *const c_char;
+    fn SDL_GetNumberProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 default_value,
+    ) -> i64;
+    fn SDL_GetBooleanProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool default_value,
+    ) -> bool;
+    fn SDL_DestroyProperties(SDL_PropertiesID props);
+    fn SDL_CreateThreadRuntime(
+        SDL_ThreadFunction r#fn,
+        *const c_char name,
+        *mut c_void data,
+        SDL_FunctionPointer pfnBeginThread,
+        SDL_FunctionPointer pfnEndThread,
+    ) -> *mut SDL_Thread;
+    fn SDL_DetachThread(*mut SDL_Thread thread);
+    fn SDL_GetWindowProperties(*mut SDL_Window window) -> SDL_PropertiesID;
+    fn SDL_CreateProcessWithProperties(SDL_PropertiesID props) -> *mut SDL_Process;
+    fn SDL_ReadProcess(
+        *mut SDL_Process process,
+        *mut usize datasize,
+        *mut c_int exitcode,
+    ) -> *mut c_void;
+    fn SDL_WaitProcess(
+        *mut SDL_Process process,
+        bool block,
+        *mut c_int exitcode,
+    ) -> bool;
+    fn SDL_DestroyProcess(*mut SDL_Process process);
+    fn convert_filter(
+        SDL_DialogFileFilter filter,
+        NameTransform ntf,
+        *const c_char prefix,
+        *const c_char separator,
+        *const c_char suffix,
+        *const c_char ext_prefix,
+        *const c_char ext_separator,
+        *const c_char ext_suffix,
+        bool anycase,
+    ) -> *mut c_char;
+    fn SDL_get_zenity_version(*mut c_int major, *mut c_int minor) -> bool;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct zenityArgs {
+    pub SDL_DialogFileCallback callback,
+    pub *mut c_void userdata,
+    pub *mut c_void argv,
+    pub [c_char; 28] x11_window_handle,
+    pub c_int nfilters,
+    pub *mut *mut c_char filters_slice,
+    pub *mut c_char filename,
+    pub *mut c_char title,
+    pub *mut c_char accept,
+    pub *mut c_char cancel,
+}
+pub const SDL_PROP_WINDOW_X11_WINDOW_NUMBER: [c_char; 22] = unsafe {
+    core::mem::transmute::<[u8; 22], [c_char; 22]>(*b"SDL.window.x11.window\0")
+};
+pub const SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER: [c_char; 31] = unsafe {
+    core::mem::transmute::<[u8; 31], [c_char; 31]>(*b"SDL.process.create.environment\0")
+};
+pub const SDL_PROP_PROCESS_CREATE_STDIN_NUMBER: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"SDL.process.create.stdin_option\0")
+};
+pub const SDL_PROP_PROCESS_CREATE_STDERR_NUMBER: [c_char; 33] = unsafe {
+    core::mem::transmute::<
+        [u8; 33],
+        [c_char; 33],
+    >(*b"SDL.process.create.stderr_option\0")
+};
+pub const X11_HANDLE_MAX_WIDTH: c_int = 28i32;
+unsafe extern "C" fn zenity_clean_name(*const c_char name) -> *mut c_char {
+    let newname: *mut c_char = SDL_strdup(name);
+    let mut c: *mut c_char = newname;
+    while *c != 0 {
+        if *c as c_int == '|' as i32 {
+            *c = '/' as i32 as c_char;
+        }
+        c = c.offset(1);
+    }
+    return newname;
+}
+unsafe extern "C" fn get_x11_window_handle(
+    SDL_PropertiesID props,
+    *mut c_char out,
+) -> bool {
+    let window: *mut SDL_Window = SDL_GetPointerProperty(
+        props,
+        SDL_PROP_FILE_DIALOG_WINDOW_POINTER.as_ptr(),
+        NULL,
+    ) as *mut SDL_Window;
+    if window.is_null() {
+        return false;
+    }
+    let window_props: SDL_PropertiesID = SDL_GetWindowProperties(window);
+    if window_props == 0 {
+        return false;
+    }
+    let handle: int = SDL_GetNumberProperty(
+        window_props,
+        SDL_PROP_WINDOW_X11_WINDOW_NUMBER.as_ptr(),
+        0i64,
+    ) as int;
+    if handle == 0 {
+        return false;
+    }
+    if SDL_snprintf(out, X11_HANDLE_MAX_WIDTH as usize, c"0x%llx".as_ptr(), handle)
+        >= X11_HANDLE_MAX_WIDTH
+    {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn create_zenity_args(
+    SDL_FileDialogType r#type,
+    mut SDL_DialogFileCallback callback,
+    mut *mut c_void userdata,
+    SDL_PropertiesID props,
+) -> *mut zenityArgs {
+    let mut argc: c_int = 0;
+    let mut filters: *const SDL_DialogFileFilter = core::ptr::null::<
+        SDL_DialogFileFilter,
+    >();
+    let mut current_block: int;
+    let mut args: *mut zenityArgs = SDL_calloc(
+        1usize,
+        core::mem::size_of::<zenityArgs>() as usize,
+    ) as *mut zenityArgs;
+    let mut zenity_major: c_int = 0i32;
+    let mut zenity_minor: c_int = 0i32;
+    if args.is_null() {
+        return core::ptr::null_mut::<zenityArgs>();
+    }
+    (*args).callback = callback;
+    (*args).userdata = userdata;
+    (*args).nfilters = SDL_GetNumberProperty(
+        props,
+        SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER.as_ptr(),
+        0i64,
+    ) as c_int;
+    let mut argv: *mut *const c_char = SDL_malloc(
+        (core::mem::size_of::<*const c_char>() as usize)
+            .wrapping_mul(
+                (3i32 + 1i32 + 2i32 + 2i32 + 3i32 + 2i32 + 2i32 + 2i32 + (*args).nfilters
+                    + 1i32) as usize,
+            ),
+    ) as *mut *const c_char;
+    if !argv.is_null() {
+        (*args).argv = argv as *mut c_void;
+        SDL_get_zenity_version(&raw mut zenity_major, &raw mut zenity_minor);
+        let str: *const c_char = SDL_GetStringProperty(
+            props,
+            c"SDL.filedialog.location".as_ptr(),
+            core::ptr::null::<c_char>(),
+        );
+        if !str.is_null() {
+            (*args).filename = SDL_strdup(str);
+            if (*args).filename.is_null() {
+                current_block = 1;
+            } else {
+                current_block = 2;
+            }
+        } else {
+            current_block = 2;
+        }
+        match current_block {
+            1 => {}
+            _ => {
+                let str_0: *const c_char = SDL_GetStringProperty(
+                    props,
+                    c"SDL.filedialog.title".as_ptr(),
+                    core::ptr::null::<c_char>(),
+                );
+                if !str_0.is_null() {
+                    (*args).title = SDL_strdup(str_0);
+                    if (*args).title.is_null() {
+                        current_block = 1;
+                    } else {
+                        current_block = 3;
+                    }
+                } else {
+                    current_block = 3;
+                }
+                match current_block {
+                    1 => {}
+                    _ => {
+                        let str_1: *const c_char = SDL_GetStringProperty(
+                            props,
+                            c"SDL.filedialog.accept".as_ptr(),
+                            core::ptr::null::<c_char>(),
+                        );
+                        if !str_1.is_null() {
+                            (*args).accept = SDL_strdup(str_1);
+                            if (*args).accept.is_null() {
+                                current_block = 1;
+                            } else {
+                                current_block = 4;
+                            }
+                        } else {
+                            current_block = 4;
+                        }
+                        match current_block {
+                            1 => {}
+                            _ => {
+                                let str_2: *const c_char = SDL_GetStringProperty(
+                                    props,
+                                    c"SDL.filedialog.cancel".as_ptr(),
+                                    core::ptr::null::<c_char>(),
+                                );
+                                if !str_2.is_null() {
+                                    (*args).cancel = SDL_strdup(str_2);
+                                    if (*args).cancel.is_null() {
+                                        current_block = 1;
+                                    } else {
+                                        current_block = 5;
+                                    }
+                                } else {
+                                    current_block = 5;
+                                }
+                                match current_block {
+                                    1 => {}
+                                    _ => {
+                                        argc = 0i32;
+                                        let fresh0 = argc;
+                                        argc = argc + 1;
+                                        let ref mut fresh1 = *argv.offset(fresh0 as isize);
+                                        *fresh1 = c"zenity".as_ptr();
+                                        let fresh2 = argc;
+                                        argc = argc + 1;
+                                        let ref mut fresh3 = *argv.offset(fresh2 as isize);
+                                        *fresh3 = c"--file-selection".as_ptr();
+                                        let fresh4 = argc;
+                                        argc = argc + 1;
+                                        let ref mut fresh5 = *argv.offset(fresh4 as isize);
+                                        *fresh5 = b"--separator=\n\0" as *const u8 as *const c_char;
+                                        if SDL_GetBooleanProperty(
+                                            props,
+                                            SDL_PROP_FILE_DIALOG_MANY_BOOLEAN.as_ptr(),
+                                            false,
+                                        ) {
+                                            let fresh6 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh7 = *argv.offset(fresh6 as isize);
+                                            *fresh7 = c"--multiple".as_ptr();
+                                        }
+                                        match r#type as c_uint {
+                                            1 => {
+                                                let fresh8 = argc;
+                                                argc = argc + 1;
+                                                let ref mut fresh9 = *argv.offset(fresh8 as isize);
+                                                *fresh9 = c"--save".as_ptr();
+                                                let fresh10 = argc;
+                                                argc = argc + 1;
+                                                let ref mut fresh11 = *argv.offset(fresh10 as isize);
+                                                *fresh11 = c"--confirm-overwrite".as_ptr();
+                                            }
+                                            2 => {
+                                                let fresh12 = argc;
+                                                argc = argc + 1;
+                                                let ref mut fresh13 = *argv.offset(fresh12 as isize);
+                                                *fresh13 = c"--directory".as_ptr();
+                                            }
+                                            0 | _ => {}
+                                        }
+                                        if !(*args).filename.is_null() {
+                                            let fresh14 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh15 = *argv.offset(fresh14 as isize);
+                                            *fresh15 = c"--filename".as_ptr();
+                                            let fresh16 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh17 = *argv.offset(fresh16 as isize);
+                                            *fresh17 = (*args).filename;
+                                        }
+                                        if get_x11_window_handle(
+                                            props,
+                                            &raw mut (*args).x11_window_handle as *mut c_char,
+                                        ) as c_int != 0
+                                            && (zenity_major > 3i32
+                                                || zenity_major == 3i32 && zenity_minor >= 6i32)
+                                        {
+                                            let fresh18 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh19 = *argv.offset(fresh18 as isize);
+                                            *fresh19 = c"--modal".as_ptr();
+                                            let fresh20 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh21 = *argv.offset(fresh20 as isize);
+                                            *fresh21 = c"--attach".as_ptr();
+                                            let fresh22 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh23 = *argv.offset(fresh22 as isize);
+                                            *fresh23 = &raw mut (*args).x11_window_handle
+                                                as *mut c_char;
+                                        }
+                                        if !(*args).title.is_null() {
+                                            let fresh24 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh25 = *argv.offset(fresh24 as isize);
+                                            *fresh25 = c"--title".as_ptr();
+                                            let fresh26 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh27 = *argv.offset(fresh26 as isize);
+                                            *fresh27 = (*args).title;
+                                        }
+                                        if !(*args).accept.is_null() {
+                                            let fresh28 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh29 = *argv.offset(fresh28 as isize);
+                                            *fresh29 = c"--ok-label".as_ptr();
+                                            let fresh30 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh31 = *argv.offset(fresh30 as isize);
+                                            *fresh31 = (*args).accept;
+                                        }
+                                        if !(*args).cancel.is_null() {
+                                            let fresh32 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh33 = *argv.offset(fresh32 as isize);
+                                            *fresh33 = c"--cancel-label".as_ptr();
+                                            let fresh34 = argc;
+                                            argc = argc + 1;
+                                            let ref mut fresh35 = *argv.offset(fresh34 as isize);
+                                            *fresh35 = (*args).cancel;
+                                        }
+                                        filters = SDL_GetPointerProperty(
+                                            props,
+                                            SDL_PROP_FILE_DIALOG_FILTERS_POINTER.as_ptr(),
+                                            NULL,
+                                        ) as *const SDL_DialogFileFilter;
+                                        if !filters.is_null() {
+                                            (*args).filters_slice = argv.offset(argc as isize)
+                                                as *mut *const c_char as *mut *mut c_char;
+                                            let mut i: c_int = 0i32;
+                                            loop {
+                                                if !(i < (*args).nfilters) {
+                                                    current_block = 6;
+                                                    break;
+                                                }
+                                                let filter_str: *mut c_char = convert_filter(
+                                                    *filters.offset(i as isize),
+                                                    some(
+                                                        zenity_clean_name
+                                                            as unsafe extern "C" fn(*const c_char) -> *mut c_char,
+                                                    ),
+                                                    c"--file-filter=".as_ptr(),
+                                                    c" | ".as_ptr(),
+                                                    c"".as_ptr(),
+                                                    c"*.".as_ptr(),
+                                                    c" *.".as_ptr(),
+                                                    c"".as_ptr(),
+                                                    true,
+                                                );
+                                                if filter_str.is_null() {
+                                                    loop {
+                                                        let fresh36 = i;
+                                                        i = i - 1;
+                                                        if !(fresh36 != 0) {
+                                                            break;
+                                                        }
+                                                        SDL_free(
+                                                            *(*args).filters_slice.offset(i as isize) as *mut c_void,
+                                                        );
+                                                    }
+                                                    current_block = 1;
+                                                    break;
+                                                } else {
+                                                    let ref mut fresh37 = *(*args)
+                                                        .filters_slice
+                                                        .offset(i as isize);
+                                                    *fresh37 = filter_str;
+                                                    i += 1;
+                                                }
+                                            }
+                                            match current_block {
+                                                1 => {}
+                                                _ => {
+                                                    argc += (*args).nfilters;
+                                                    current_block = 7;
+                                                }
+                                            }
+                                        } else {
+                                            current_block = 7;
+                                        }
+                                        match current_block {
+                                            1 => {}
+                                            _ => {
+                                                let ref mut fresh38 = *argv.offset(argc as isize);
+                                                *fresh38 = core::ptr::null::<c_char>();
+                                                return args;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SDL_free((*args).filename as *mut c_void);
+    SDL_free((*args).title as *mut c_void);
+    SDL_free((*args).accept as *mut c_void);
+    SDL_free((*args).cancel as *mut c_void);
+    SDL_free(argv as *mut c_void);
+    SDL_free(args as *mut c_void);
+    return core::ptr::null_mut::<zenityArgs>();
+}
+unsafe extern "C" fn run_zenity(
+    SDL_DialogFileCallback callback,
+    *mut c_void userdata,
+    *mut c_void argv,
+) {
+    let mut props: SDL_PropertiesID = 0;
+    let mut current_block: int;
+    let mut process: *mut SDL_Process = core::ptr::null_mut::<SDL_Process>();
+    let mut env: *mut SDL_Environment = core::ptr::null_mut::<SDL_Environment>();
+    let mut status: c_int = -(1i32);
+    let mut bytes_read: usize = 0usize;
+    let mut container: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut narray: usize = 1usize;
+    let mut array: *mut *mut c_char = core::ptr::null_mut::<*mut c_char>();
+    let mut result: bool = false;
+    env = SDL_CreateEnvironment(true);
+    if !env.is_null() {
+        SDL_SetEnvironmentVariable(env, c"ZENITY_OK".as_ptr(), c"0".as_ptr(), true);
+        SDL_SetEnvironmentVariable(env, c"ZENITY_CANCEL".as_ptr(), c"1".as_ptr(), true);
+        SDL_SetEnvironmentVariable(env, c"ZENITY_ESC".as_ptr(), c"1".as_ptr(), true);
+        SDL_SetEnvironmentVariable(env, c"ZENITY_EXTRA".as_ptr(), c"2".as_ptr(), true);
+        SDL_SetEnvironmentVariable(env, c"ZENITY_ERROR".as_ptr(), c"2".as_ptr(), true);
+        SDL_SetEnvironmentVariable(env, c"ZENITY_TIMEOUT".as_ptr(), c"2".as_ptr(), true);
+        props = SDL_CreateProperties();
+        SDL_SetPointerProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_ARGS_POINTER.as_ptr(),
+            argv,
+        );
+        SDL_SetPointerProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER.as_ptr(),
+            env as *mut c_void,
+        );
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_STDIN_NUMBER.as_ptr(),
+            SDL_PROCESS_STDIO_NULL as c_int as i64,
+        );
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER.as_ptr(),
+            SDL_PROCESS_STDIO_APP as c_int as i64,
+        );
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_STDERR_NUMBER.as_ptr(),
+            SDL_PROCESS_STDIO_NULL as c_int as i64,
+        );
+        process = SDL_CreateProcessWithProperties(props);
+        SDL_DestroyProperties(props);
+        if !process.is_null() {
+            container = SDL_ReadProcess(process, &raw mut bytes_read, &raw mut status)
+                as *mut c_char;
+            if !container.is_null() {
+                array = SDL_malloc(
+                    narray
+                        .wrapping_add(1usize)
+                        .wrapping_mul(core::mem::size_of::<*mut c_char>() as usize),
+                ) as *mut *mut c_char;
+                if !array.is_null() {
+                    let ref mut fresh39 = *array.offset(0i32 as isize);
+                    *fresh39 = container;
+                    let ref mut fresh40 = *array.offset(1i32 as isize);
+                    *fresh40 = core::ptr::null_mut::<c_char>();
+                    let mut i: c_int = 0i32;
+                    loop {
+                        if !((i as usize) < bytes_read) {
+                            current_block = 1;
+                            break;
+                        }
+                        if *container.offset(i as isize) as c_int == '\n' as i32 {
+                            *container.offset(i as isize) = '\0' as i32 as c_char;
+                            if (i as usize) < bytes_read.wrapping_sub(1usize) {
+                                let ref mut fresh41 = *array.offset(narray as isize);
+                                *fresh41 = container
+                                    .offset(i as isize)
+                                    .offset(1i32 as isize);
+                                narray = narray.wrapping_add(1);
+                                let new_array: *mut *mut c_char = SDL_realloc(
+                                    array as *mut c_void,
+                                    narray
+                                        .wrapping_add(1usize)
+                                        .wrapping_mul(core::mem::size_of::<*mut c_char>() as usize),
+                                ) as *mut *mut c_char;
+                                if new_array.is_null() {
+                                    current_block = 2;
+                                    break;
+                                }
+                                array = new_array;
+                                let ref mut fresh42 = *array.offset(narray as isize);
+                                *fresh42 = core::ptr::null_mut::<c_char>();
+                            }
+                        }
+                        i += 1;
+                    }
+                    match current_block {
+                        2 => {}
+                        _ => {
+                            if status == 0i32 || status == 1i32 {
+                                callback
+                                    .unwrap_or_else(|| abort_process())(
+                                    userdata,
+                                    array as *const *const c_char,
+                                    -(1i32),
+                                );
+                            } else {
+                                SDL_SetError(
+                                    c"Could not run zenity: exit code %d".as_ptr(),
+                                    status,
+                                );
+                                callback
+                                    .unwrap_or_else(|| abort_process())(
+                                    userdata,
+                                    core::ptr::null::<*const c_char>(),
+                                    -(1i32),
+                                );
+                            }
+                            result = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SDL_free(array as *mut c_void);
+    SDL_free(container as *mut c_void);
+    SDL_DestroyEnvironment(env);
+    SDL_DestroyProcess(process);
+    if !result {
+        callback
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            core::ptr::null::<*const c_char>(),
+            -(1i32),
+        );
+    }
+}
+unsafe extern "C" fn free_zenity_args(*mut zenityArgs args) {
+    if !(*args).filters_slice.is_null() {
+        let mut i: c_int = 0i32;
+        while i < (*args).nfilters {
+            SDL_free(*(*args).filters_slice.offset(i as isize) as *mut c_void);
+            i += 1;
+        }
+    }
+    SDL_free((*args).filename as *mut c_void);
+    SDL_free((*args).title as *mut c_void);
+    SDL_free((*args).accept as *mut c_void);
+    SDL_free((*args).cancel as *mut c_void);
+    SDL_free((*args).argv);
+    SDL_free(args as *mut c_void);
+}
+unsafe extern "C" fn run_zenity_thread(*mut c_void ptr) -> c_int {
+    let args: *mut zenityArgs = ptr as *mut zenityArgs;
+    run_zenity((*args).callback, (*args).userdata, (*args).argv);
+    free_zenity_args(args);
+    return 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Zenity_ShowFileDialogWithProperties(
+    SDL_FileDialogType r#type,
+    SDL_DialogFileCallback callback,
+    *mut c_void userdata,
+    SDL_PropertiesID props,
+) {
+    let args: *mut zenityArgs = create_zenity_args(r#type, callback, userdata, props);
+    if args.is_null() {
+        callback
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            core::ptr::null::<*const c_char>(),
+            -(1i32),
+        );
+        return;
+    }
+    let thread: *mut SDL_Thread = SDL_CreateThreadRuntime(
+        some(run_zenity_thread as unsafe extern "C" fn(*mut c_void) -> c_int),
+        c"SDL_ZenityFileDialog".as_ptr(),
+        args as *mut c_void,
+        core::mem::transmute::<
+            *mut c_void,
+            SDL_FunctionPointer,
+        >(core::ptr::null_mut::<c_void>()),
+        core::mem::transmute::<
+            *mut c_void,
+            SDL_FunctionPointer,
+        >(core::ptr::null_mut::<c_void>()),
+    );
+    if thread.is_null() {
+        free_zenity_args(args);
+        callback
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            core::ptr::null::<*const c_char>(),
+            -(1i32),
+        );
+        return;
+    }
+    SDL_DetachThread(thread);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Zenity_detect() -> bool {
+    let mut args: [*const c_char; 3] = [
+        c"zenity".as_ptr(),
+        c"--version".as_ptr(),
+        core::ptr::null::<c_char>(),
+    ];
+    let mut status: c_int = -(1i32);
+    let props: SDL_PropertiesID = SDL_CreateProperties();
+    SDL_SetPointerProperty(
+        props,
+        SDL_PROP_PROCESS_CREATE_ARGS_POINTER.as_ptr(),
+        &raw mut args as *mut *const c_char as *mut c_void,
+    );
+    SDL_SetNumberProperty(
+        props,
+        SDL_PROP_PROCESS_CREATE_STDIN_NUMBER.as_ptr(),
+        SDL_PROCESS_STDIO_NULL as c_int as i64,
+    );
+    SDL_SetNumberProperty(
+        props,
+        SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER.as_ptr(),
+        SDL_PROCESS_STDIO_NULL as c_int as i64,
+    );
+    SDL_SetNumberProperty(
+        props,
+        SDL_PROP_PROCESS_CREATE_STDERR_NUMBER.as_ptr(),
+        SDL_PROCESS_STDIO_NULL as c_int as i64,
+    );
+    let process: *mut SDL_Process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    if !process.is_null() {
+        SDL_WaitProcess(process, true, &raw mut status);
+        SDL_DestroyProcess(process);
+    }
+    return status == 0i32;
+}

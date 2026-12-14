@@ -1,0 +1,245 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/time/unix/SDL_systime.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn localtime_r(*const time_t _, *mut tm _) -> *mut tm;
+    fn clock_gettime(clockid_t _, *mut timespec _) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn __errno_location() -> *mut c_int;
+    fn nl_langinfo(nl_item _) -> *mut c_char;
+    fn rv_sdl_civil_day(i64 p_year, i64 p_month, i64 p_day) -> rv_SdlDay;
+    fn rv_sdl_split_second(i64 p_nanos) -> rv_SdlSecond;
+    fn rv_sdl_utc(i64 p_nanos) -> rv_SdlDateTime;
+    fn SDL_CivilToDays(
+        c_int year,
+        c_int month,
+        c_int day,
+        *mut c_int day_of_week,
+        *mut c_int day_of_year,
+    ) -> i64;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct tm {
+    pub c_int tm_sec,
+    pub c_int tm_min,
+    pub c_int tm_hour,
+    pub c_int tm_mday,
+    pub c_int tm_mon,
+    pub c_int tm_year,
+    pub c_int tm_wday,
+    pub c_int tm_yday,
+    pub c_int tm_isdst,
+    pub c_long tm_gmtoff,
+    pub *const c_char tm_zone,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_DateTime {
+    pub c_int year,
+    pub c_int month,
+    pub c_int day,
+    pub c_int hour,
+    pub c_int minute,
+    pub c_int second,
+    pub c_int nanosecond,
+    pub c_int day_of_week,
+    pub c_int utc_offset,
+}
+pub type SDL_DateFormat = c_uint;
+pub const SDL_DATE_FORMAT_MMDDYYYY: SDL_DateFormat = 2;
+pub const SDL_DATE_FORMAT_DDMMYYYY: SDL_DateFormat = 1;
+pub const SDL_DATE_FORMAT_YYYYMMDD: SDL_DateFormat = 0;
+pub type SDL_TimeFormat = c_uint;
+pub const SDL_TIME_FORMAT_12HR: SDL_TimeFormat = 1;
+pub const SDL_TIME_FORMAT_24HR: SDL_TimeFormat = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlSecond {
+    pub i64 p_seconds,
+    pub i64 p_fraction,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlDay {
+    pub i64 p_days,
+    pub i64 p_weekday,
+    pub i64 p_ordinal,
+    pub i64 p_length,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlDateTime {
+    pub i64 p_year,
+    pub i64 p_month,
+    pub i64 p_day,
+    pub i64 p_hour,
+    pub i64 p_minute,
+    pub i64 p_second,
+    pub i64 p_nanosecond,
+    pub i64 p_offset,
+}
+pub type nl_item = c_int;
+pub const CLOCK_REALTIME: c_int = 0i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetSystemTimeLocalePreferences(
+    mut *mut SDL_DateFormat df,
+    mut *mut SDL_TimeFormat tf,
+) {
+    if !df.is_null() {
+        let mut s: *const c_char = nl_langinfo(D_FMT);
+        if !s.is_null() {
+            while *s != 0 {
+                let fresh0 = s;
+                s = s.offset(1);
+                match *fresh0 as c_int {
+                    89 | 121 | 70 | 67 => {
+                        *df = SDL_DATE_FORMAT_YYYYMMDD;
+                        break;
+                    }
+                    100 | 101 => {
+                        *df = SDL_DATE_FORMAT_DDMMYYYY;
+                        break;
+                    }
+                    98 | 68 | 104 | 109 => {
+                        *df = SDL_DATE_FORMAT_MMDDYYYY;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if !tf.is_null() {
+        let mut s_0: *const c_char = nl_langinfo(T_FMT);
+        if !s_0.is_null() {
+            while *s_0 != 0 {
+                let fresh1 = s_0;
+                s_0 = s_0.offset(1);
+                match *fresh1 as c_int {
+                    72 | 107 | 84 => {
+                        *tf = SDL_TIME_FORMAT_24HR;
+                        return;
+                    }
+                    73 | 108 | 114 => {
+                        *tf = SDL_TIME_FORMAT_12HR;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetCurrentTime(mut *mut SDL_Time ticks) -> bool {
+    if ticks.is_null() {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"ticks".as_ptr());
+    }
+    let mut tp: timespec = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+        c2rust_unnamed_0: [0; 4],
+    };
+    if clock_gettime(CLOCK_REALTIME, &raw mut tp) == 0i32 {
+        *ticks = (tp.tv_sec as int)
+            .wrapping_mul(SDL_NS_PER_SECOND as int)
+            .wrapping_add(tp.tv_nsec as int) as SDL_Time;
+        return true;
+    }
+    SDL_SetError(c"Failed to retrieve system time (%i)".as_ptr(), *__errno_location());
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_TimeToDateTime(
+    SDL_Time ticks,
+    mut *mut SDL_DateTime dt,
+    bool localTime,
+) -> bool {
+    if dt.is_null() {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"dt".as_ptr());
+    }
+    if !localTime {
+        let date: rv_SdlDateTime = rv_sdl_utc(ticks as i64) as rv_SdlDateTime;
+        let day: rv_SdlDay = rv_sdl_civil_day(date.p_year, date.p_month, date.p_day)
+            as rv_SdlDay;
+        (*dt).year = date.p_year as c_int;
+        (*dt).month = date.p_month as c_int;
+        (*dt).day = date.p_day as c_int;
+        (*dt).hour = date.p_hour as c_int;
+        (*dt).minute = date.p_minute as c_int;
+        (*dt).second = date.p_second as c_int;
+        (*dt).nanosecond = date.p_nanosecond as c_int;
+        (*dt).day_of_week = day.p_weekday as c_int;
+        (*dt).utc_offset = 0i32;
+        return true;
+    }
+    let split: rv_SdlSecond = rv_sdl_split_second(ticks as i64) as rv_SdlSecond;
+    let seconds: time_t = split.p_seconds;
+    if seconds != split.p_seconds || split.p_seconds < 0i64 && seconds > 0 as time_t {
+        return SDL_SetError(c"Date out of range for time_t".as_ptr());
+    }
+    let mut storage: tm = tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: core::ptr::null::<c_char>(),
+    };
+    let local: *const tm = localtime_r(&raw const seconds, &raw mut storage);
+    if local.is_null() {
+        return SDL_SetError(
+            c"SDL_DateTime conversion failed (%i)".as_ptr(),
+            *__errno_location(),
+        );
+    }
+    (*dt).year = (*local).tm_year + 1900i32;
+    (*dt).month = (*local).tm_mon + 1i32;
+    (*dt).day = (*local).tm_mday;
+    (*dt).hour = (*local).tm_hour;
+    (*dt).minute = (*local).tm_min;
+    (*dt).second = (*local).tm_sec;
+    (*dt).nanosecond = split.p_fraction as c_int;
+    (*dt).day_of_week = (*local).tm_wday;
+    let days: i64 = SDL_CivilToDays(
+        (*dt).year,
+        (*dt).month,
+        (*dt).day,
+        core::ptr::null_mut::<c_int>(),
+        core::ptr::null_mut::<c_int>(),
+    ) as i64;
+    (*dt).utc_offset = (days as i64 * SDL_SECONDS_PER_DAY as i64
+        + ((*dt).hour * 3600i32) as i64 + ((*dt).minute * 60i32) as i64
+        + (*dt).second as i64 - split.p_seconds) as c_int;
+    return true;
+}
+pub const D_FMT: c_int = 0x20029i32;
+pub const T_FMT: c_int = 0x2002ai32;
+pub const SDL_SECONDS_PER_DAY: c_int = 86400i32;

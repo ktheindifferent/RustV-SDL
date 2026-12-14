@@ -1,0 +1,350 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/dialog/unix/SDL_zenitymessagebox.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+#[repr(C)]
+pub struct SDL_Window {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn SDL_free(*mut c_void mem);
+    fn SDL_strlen(*const c_char str) -> usize;
+    fn SDL_strrchr(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_strtol(*const c_char str, *mut *mut c_char endp, c_int base) -> c_long;
+    fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateProperties() -> SDL_PropertiesID;
+    fn SDL_SetPointerProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_SetNumberProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 value,
+    ) -> bool;
+    fn SDL_DestroyProperties(SDL_PropertiesID props);
+    fn SDL_CreateProcess(
+        *const *const c_char args,
+        bool pipe_stdio,
+    ) -> *mut SDL_Process;
+    fn SDL_CreateProcessWithProperties(SDL_PropertiesID props) -> *mut SDL_Process;
+    fn SDL_ReadProcess(
+        *mut SDL_Process process,
+        *mut usize datasize,
+        *mut c_int exitcode,
+    ) -> *mut c_void;
+    fn SDL_WaitProcess(
+        *mut SDL_Process process,
+        bool block,
+        *mut c_int exitcode,
+    ) -> bool;
+    fn SDL_DestroyProcess(*mut SDL_Process process);
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_MessageBoxData {
+    pub SDL_MessageBoxFlags flags,
+    pub *mut SDL_Window window,
+    pub *const c_char title,
+    pub *const c_char message,
+    pub c_int numbuttons,
+    pub *const SDL_MessageBoxButtonData buttons,
+    pub *const SDL_MessageBoxColorScheme colorScheme,
+}
+#[cfg(not(rv_web_devices))]
+pub type SDL_ProcessIO = c_uint;
+#[cfg(not(rv_web_devices))]
+pub const SDL_PROCESS_STDIO_APP: SDL_ProcessIO = 2;
+#[cfg(not(rv_web_devices))]
+pub const SDL_PROCESS_STDIO_NULL: SDL_ProcessIO = 1;
+pub const SDL_MESSAGEBOX_ERROR: c_uint = 16;
+pub const SDL_MESSAGEBOX_WARNING: c_uint = 32;
+pub const SDL_MESSAGEBOX_INFORMATION: c_uint = 64;
+#[cfg(not(rv_web_devices))]
+pub const SDL_PROP_PROCESS_CREATE_ARGS_POINTER: [c_char; 24] = unsafe {
+    core::mem::transmute::<[u8; 24], [c_char; 24]>(*b"SDL.process.create.args\0")
+};
+#[cfg(not(rv_web_devices))]
+pub const SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER: [c_char; 33] = unsafe {
+    core::mem::transmute::<
+        [u8; 33],
+        [c_char; 33],
+    >(*b"SDL.process.create.stdout_option\0")
+};
+pub const MAX_BUTTONS: c_int = 8i32;
+unsafe extern "C" fn parse_zenity_version(
+    *const c_char version,
+    mut *mut c_int major,
+    mut *mut c_int minor,
+) -> bool {
+    let mut version_ptr: *const c_char = version;
+    let mut end_ptr: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut tmp: c_int = SDL_strtol(version_ptr, &raw mut end_ptr, 10i32) as c_int;
+    if tmp == 0i32 && end_ptr == version_ptr as *mut c_char {
+        return SDL_SetError(c"failed to get zenity major version number".as_ptr());
+    }
+    *major = tmp;
+    if *end_ptr as c_int == '.' as i32 {
+        version_ptr = end_ptr.offset(1i32 as isize);
+        tmp = SDL_strtol(version_ptr, &raw mut end_ptr, 10i32) as c_int;
+        if tmp == 0i32 && end_ptr == version_ptr as *mut c_char {
+            return SDL_SetError(c"failed to get zenity minor version number".as_ptr());
+        }
+        *minor = tmp;
+    } else {
+        *minor = 0i32;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_get_zenity_version(
+    *mut c_int major,
+    *mut c_int minor,
+) -> bool {
+    let mut argv: [*const c_char; 3] = [
+        c"zenity".as_ptr(),
+        c"--version".as_ptr(),
+        core::ptr::null::<c_char>(),
+    ];
+    let mut result: bool = false;
+    let process: *mut SDL_Process = SDL_CreateProcess(
+        &raw mut argv as *mut *const c_char,
+        true,
+    );
+    if process.is_null() {
+        return false;
+    }
+    let output: *mut c_char = SDL_ReadProcess(
+        process,
+        core::ptr::null_mut::<usize>(),
+        core::ptr::null_mut::<c_int>(),
+    ) as *mut c_char;
+    if !output.is_null() {
+        result = parse_zenity_version(output, major, minor);
+        SDL_free(output as *mut c_void);
+    }
+    SDL_DestroyProcess(process);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Zenity_ShowMessageBox(
+    *const SDL_MessageBoxData messageboxdata,
+    mut *mut c_int buttonID,
+) -> bool {
+    let mut exit_code: c_int = -(1i32);
+    let mut zenity_major: c_int = 0i32;
+    let mut zenity_minor: c_int = 0i32;
+    let mut output_len: c_int = 0i32;
+    let mut argc: c_int = 5i32;
+    let mut i: c_int = 0;
+    let mut argv: [*const c_char; 28] = [
+        c"zenity".as_ptr(),
+        c"--question".as_ptr(),
+        c"--switch".as_ptr(),
+        c"--no-wrap".as_ptr(),
+        c"--no-markup".as_ptr(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+        core::ptr::null::<c_char>(),
+    ];
+    let mut process: *mut SDL_Process = core::ptr::null_mut::<SDL_Process>();
+    if (*messageboxdata).numbuttons > MAX_BUTTONS {
+        return SDL_SetError(c"Too many buttons (%d max allowed)".as_ptr(), MAX_BUTTONS);
+    }
+    if !SDL_get_zenity_version(&raw mut zenity_major, &raw mut zenity_minor) {
+        return false;
+    }
+    let fresh0 = argc;
+    argc = argc + 1;
+    argv[fresh0 as usize] = if zenity_major > 3i32
+        || zenity_major == 3i32 && zenity_minor >= 90i32
+    {
+        c"--icon".as_ptr()
+    } else {
+        c"--icon-name".as_ptr()
+    };
+    match (*messageboxdata).flags as c_uint
+        & (SDL_MESSAGEBOX_ERROR | SDL_MESSAGEBOX_WARNING | SDL_MESSAGEBOX_INFORMATION)
+    {
+        SDL_MESSAGEBOX_ERROR => {
+            let fresh1 = argc;
+            argc = argc + 1;
+            argv[fresh1 as usize] = c"dialog-error".as_ptr();
+        }
+        SDL_MESSAGEBOX_WARNING => {
+            let fresh2 = argc;
+            argc = argc + 1;
+            argv[fresh2 as usize] = c"dialog-warning".as_ptr();
+        }
+        SDL_MESSAGEBOX_INFORMATION | _ => {
+            let fresh3 = argc;
+            argc = argc + 1;
+            argv[fresh3 as usize] = c"dialog-information".as_ptr();
+        }
+    }
+    if !(*messageboxdata).title.is_null()
+        && *(*messageboxdata).title.offset(0i32 as isize) as c_int != 0
+    {
+        let fresh4 = argc;
+        argc = argc + 1;
+        argv[fresh4 as usize] = c"--title".as_ptr();
+        let fresh5 = argc;
+        argc = argc + 1;
+        argv[fresh5 as usize] = (*messageboxdata).title;
+    } else {
+        let fresh6 = argc;
+        argc = argc + 1;
+        argv[fresh6 as usize] = c"--title=".as_ptr();
+    }
+    if !(*messageboxdata).message.is_null()
+        && *(*messageboxdata).message.offset(0i32 as isize) as c_int != 0
+    {
+        let fresh7 = argc;
+        argc = argc + 1;
+        argv[fresh7 as usize] = c"--text".as_ptr();
+        let fresh8 = argc;
+        argc = argc + 1;
+        argv[fresh8 as usize] = (*messageboxdata).message;
+    } else {
+        let fresh9 = argc;
+        argc = argc + 1;
+        argv[fresh9 as usize] = c"--text=".as_ptr();
+    }
+    i = 0i32;
+    while i < (*messageboxdata).numbuttons {
+        if !(*(*messageboxdata).buttons.offset(i as isize)).text.is_null()
+            && *(*(*messageboxdata).buttons.offset(i as isize))
+                .text
+                .offset(0i32 as isize) as c_int != 0
+        {
+            let len: c_int = SDL_strlen(
+                (*(*messageboxdata).buttons.offset(i as isize)).text,
+            ) as c_int;
+            if len > output_len {
+                output_len = len;
+            }
+            let fresh10 = argc;
+            argc = argc + 1;
+            argv[fresh10 as usize] = c"--extra-button".as_ptr();
+            let fresh11 = argc;
+            argc = argc + 1;
+            argv[fresh11 as usize] = (*(*messageboxdata).buttons.offset(i as isize))
+                .text;
+        } else {
+            let fresh12 = argc;
+            argc = argc + 1;
+            argv[fresh12 as usize] = c"--extra-button=".as_ptr();
+        }
+        i += 1;
+    }
+    if (*messageboxdata).numbuttons == 0i32 {
+        let fresh13 = argc;
+        argc = argc + 1;
+        argv[fresh13 as usize] = c"--extra-button=OK".as_ptr();
+    }
+    argv[argc as usize] = core::ptr::null::<c_char>();
+    let props: SDL_PropertiesID = SDL_CreateProperties();
+    if props == 0 {
+        return false;
+    }
+    SDL_SetPointerProperty(
+        props,
+        SDL_PROP_PROCESS_CREATE_ARGS_POINTER.as_ptr(),
+        &raw mut argv as *mut *const c_char as *mut c_void,
+    );
+    if !buttonID.is_null() {
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER.as_ptr(),
+            SDL_PROCESS_STDIO_APP as c_int as i64,
+        );
+    } else {
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER.as_ptr(),
+            SDL_PROCESS_STDIO_NULL as c_int as i64,
+        );
+    }
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    if process.is_null() {
+        return false;
+    }
+    if !buttonID.is_null() {
+        let output: *mut c_char = SDL_ReadProcess(
+            process,
+            core::ptr::null_mut::<usize>(),
+            &raw mut exit_code,
+        ) as *mut c_char;
+        if exit_code < 0i32 || exit_code == 255i32 {
+            SDL_free(output as *mut c_void);
+        } else if !output.is_null() {
+            let mut tmp: *mut c_char = SDL_strrchr(output, '\n' as i32);
+            if !tmp.is_null() {
+                *tmp = '\0' as i32 as c_char;
+            }
+            i = 0i32;
+            while i < (*messageboxdata).numbuttons {
+                if !(*(*messageboxdata).buttons.offset(i as isize)).text.is_null() {
+                    if SDL_strcmp(
+                        output,
+                        (*(*messageboxdata).buttons.offset(i as isize)).text,
+                    ) == 0i32
+                    {
+                        *buttonID = (*(*messageboxdata).buttons.offset(i as isize))
+                            .buttonID;
+                        break;
+                    }
+                }
+                i += 1i32;
+            }
+            SDL_free(output as *mut c_void);
+        }
+    } else {
+        SDL_WaitProcess(process, true, &raw mut exit_code);
+    }
+    SDL_DestroyProcess(process);
+    return !(exit_code < 0i32 || exit_code == 255i32);
+}

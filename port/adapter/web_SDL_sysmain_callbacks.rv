@@ -1,0 +1,189 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/main/emscripten/SDL_sysmain_callbacks.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn exit(c_int _) -> !;
+    fn SDL_atof(*const c_char str) -> c_double;
+    fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_PumpEvents();
+    fn SDL_AddEventWatch(SDL_EventFilter filter, *mut c_void userdata) -> bool;
+    fn SDL_AddHintCallback(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_InitMainCallbacks(
+        c_int argc,
+        *mut *mut c_char argv,
+        SDL_AppInit_func appinit,
+        SDL_AppIterate_func _appiter,
+        SDL_AppEvent_func _appevent,
+        SDL_AppQuit_func _appquit,
+    ) -> SDL_AppResult;
+    fn SDL_IterateMainCallbacks(bool pump_events) -> SDL_AppResult;
+    fn SDL_QuitMainCallbacks(SDL_AppResult result);
+    fn emscripten_set_main_loop(
+        em_callback_func func,
+        c_int fps,
+        bool simulate_infinite_loop,
+    );
+    fn emscripten_set_main_loop_timing(c_int mode, c_int value) -> c_int;
+    fn emscripten_cancel_main_loop();
+}
+pub const SDL_APP_FAILURE: SDL_AppResult = 2;
+pub const SDL_APP_CONTINUE: SDL_AppResult = 0;
+pub type SDL_AppInit_func = option<
+    unsafe extern "C" fn(*mut *mut c_void, c_int, *mut *mut c_char) -> SDL_AppResult,
+>;
+pub type SDL_AppIterate_func = option<
+    unsafe extern "C" fn(*mut c_void) -> SDL_AppResult,
+>;
+pub type SDL_AppEvent_func = option<
+    unsafe extern "C" fn(*mut c_void, *mut SDL_Event) -> SDL_AppResult,
+>;
+pub type SDL_AppQuit_func = option<unsafe extern "C" fn(*mut c_void, SDL_AppResult)>;
+pub type em_callback_func = option<unsafe extern "C" fn()>;
+static mut callback_rate_increment: u32 = 0u32;
+static mut iterate_after_waitevent: bool = 0i32 != 0;
+static mut callback_rate_changed: bool = 0i32 != 0;
+unsafe extern "C" fn MainCallbackRateHintChanged(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char newValue,
+) {
+    callback_rate_changed = 1i32 != 0;
+    iterate_after_waitevent = !newValue.is_null()
+        && SDL_strcmp(newValue, c"waitevent".as_ptr()) == 0i32;
+    if iterate_after_waitevent {
+        callback_rate_increment = 0u32;
+    } else {
+        let callback_rate: c_double = if !newValue.is_null() {
+            SDL_atof(newValue) as c_double
+        } else {
+            0.0f64
+        };
+        if callback_rate > 0.0f64 {
+            callback_rate_increment = (1000000000 as c_longlong as c_double
+                / callback_rate / SDL_NS_PER_MS as c_double) as u32;
+        } else {
+            callback_rate_increment = 0u32;
+        }
+    };
+}
+static mut saw_new_event: bool = 0i32 != 0;
+unsafe extern "C" fn EmscriptenMainCallbackEventWatcher(
+    *mut c_void userdata,
+    *mut SDL_Event event,
+) -> bool {
+    saw_new_event = 1i32 != 0;
+    return 1i32 != 0;
+}
+unsafe extern "C" fn EmscriptenInternalMainloop() {
+    if callback_rate_changed {
+        callback_rate_changed = 0i32 != 0;
+        if callback_rate_increment == 0u32 {
+            emscripten_set_main_loop_timing(EM_TIMING_RAF, 1i32);
+        } else {
+            emscripten_set_main_loop_timing(
+                EM_TIMING_SETTIMEOUT,
+                callback_rate_increment as c_int,
+            );
+        }
+    }
+    if iterate_after_waitevent {
+        SDL_PumpEvents();
+        if !saw_new_event {
+            return;
+        }
+        saw_new_event = 0i32 != 0;
+    }
+    let rc: SDL_AppResult = SDL_IterateMainCallbacks(!iterate_after_waitevent)
+        as SDL_AppResult;
+    if rc as c_uint != SDL_APP_CONTINUE as c_int as c_uint {
+        SDL_QuitMainCallbacks(rc);
+        emscripten_cancel_main_loop();
+        exit(
+            if rc as c_uint == SDL_APP_FAILURE as c_int as c_uint { 1i32 } else { 0i32 },
+        );
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EnterAppMainCallbacks(
+    c_int argc,
+    *mut *mut c_char argv,
+    SDL_AppInit_func appinit,
+    SDL_AppIterate_func appiter,
+    SDL_AppEvent_func appevent,
+    SDL_AppQuit_func appquit,
+) -> c_int {
+    let mut rc: SDL_AppResult = SDL_InitMainCallbacks(
+        argc,
+        argv,
+        appinit,
+        appiter,
+        appevent,
+        appquit,
+    );
+    if rc as c_uint == SDL_APP_CONTINUE as c_int as c_uint {
+        if !SDL_AddEventWatch(
+            some(
+                EmscriptenMainCallbackEventWatcher
+                    as unsafe extern "C" fn(*mut c_void, *mut SDL_Event) -> bool,
+            ),
+            NULL,
+        ) {
+            rc = SDL_APP_FAILURE;
+        } else {
+            SDL_AddHintCallback(
+                SDL_HINT_MAIN_CALLBACK_RATE.as_ptr(),
+                some(
+                    MainCallbackRateHintChanged
+                        as unsafe extern "C" fn(
+                            *mut c_void,
+                            *const c_char,
+                            *const c_char,
+                            *const c_char,
+                        ),
+                ),
+                NULL,
+            );
+            callback_rate_changed = 0i32 != 0;
+            emscripten_set_main_loop(
+                some(EmscriptenInternalMainloop as unsafe extern "C" fn()),
+                0i32,
+                0i32 != 0,
+            );
+            if callback_rate_increment as c_double > 0.0f64 {
+                emscripten_set_main_loop_timing(
+                    EM_TIMING_SETTIMEOUT,
+                    callback_rate_increment as c_int,
+                );
+            }
+        }
+    } else {
+        SDL_QuitMainCallbacks(rc);
+    }
+    return if rc as c_uint == SDL_APP_FAILURE as c_int as c_uint { 1i32 } else { 0i32 };
+}

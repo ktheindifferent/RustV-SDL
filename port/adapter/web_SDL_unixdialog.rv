@@ -1,0 +1,167 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/dialog/unix/SDL_unixdialog.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_GetHint(*const c_char name) -> *const c_char;
+    fn SDL_AddHintCallback(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_Portal_ShowFileDialogWithProperties(
+        SDL_FileDialogType r#type,
+        SDL_DialogFileCallback callback,
+        *mut c_void userdata,
+        SDL_PropertiesID props,
+    );
+    fn SDL_Portal_detect() -> bool;
+    fn SDL_Zenity_ShowFileDialogWithProperties(
+        SDL_FileDialogType r#type,
+        SDL_DialogFileCallback callback,
+        *mut c_void userdata,
+        SDL_PropertiesID props,
+    );
+    fn SDL_Zenity_detect() -> bool;
+}
+pub const SDL_HINT_FILE_DIALOG_DRIVER: [c_char; 23] = unsafe {
+    core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"SDL_FILE_DIALOG_DRIVER\0")
+};
+static mut detected_function: option<
+    unsafe extern "C" fn(
+        SDL_FileDialogType,
+        SDL_DialogFileCallback,
+        *mut c_void,
+        SDL_PropertiesID,
+    ),
+> = none();
+unsafe extern "C" fn set_callback() {
+    static mut is_set: bool = false;
+    if is_set as c_int == false_0 {
+        is_set = true;
+        SDL_AddHintCallback(
+            SDL_HINT_FILE_DIALOG_DRIVER.as_ptr(),
+            some(
+                hint_callback
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_char,
+                        *const c_char,
+                        *const c_char,
+                    ),
+            ),
+            NULL,
+        );
+    }
+}
+unsafe extern "C" fn detect_available_methods(*const c_char value) -> c_int {
+    let driver: *const c_char = if !value.is_null() {
+        value
+    } else {
+        SDL_GetHint(SDL_HINT_FILE_DIALOG_DRIVER.as_ptr())
+    };
+    set_callback();
+    if driver.is_null() || SDL_strcmp(driver, c"portal".as_ptr()) == 0i32 {
+        if SDL_Portal_detect() {
+            detected_function = some(
+                SDL_Portal_ShowFileDialogWithProperties
+                    as unsafe extern "C" fn(
+                        SDL_FileDialogType,
+                        SDL_DialogFileCallback,
+                        *mut c_void,
+                        SDL_PropertiesID,
+                    ),
+            )
+                as option<
+                    unsafe extern "C" fn(
+                        SDL_FileDialogType,
+                        SDL_DialogFileCallback,
+                        *mut c_void,
+                        SDL_PropertiesID,
+                    ),
+                >;
+            return 1i32;
+        }
+    }
+    if driver.is_null() || SDL_strcmp(driver, c"zenity".as_ptr()) == 0i32 {
+        if SDL_Zenity_detect() {
+            detected_function = some(
+                SDL_Zenity_ShowFileDialogWithProperties
+                    as unsafe extern "C" fn(
+                        SDL_FileDialogType,
+                        SDL_DialogFileCallback,
+                        *mut c_void,
+                        SDL_PropertiesID,
+                    ),
+            )
+                as option<
+                    unsafe extern "C" fn(
+                        SDL_FileDialogType,
+                        SDL_DialogFileCallback,
+                        *mut c_void,
+                        SDL_PropertiesID,
+                    ),
+                >;
+            return 2i32;
+        }
+    }
+    SDL_SetError(
+        c"File dialog driver unsupported (supported values for SDL_HINT_FILE_DIALOG_DRIVER are 'zenity' and 'portal')"
+            .as_ptr(),
+    );
+    return 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hint_callback(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char newValue,
+) {
+    detect_available_methods(newValue);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_ShowFileDialogWithProperties(
+    SDL_FileDialogType r#type,
+    SDL_DialogFileCallback callback,
+    *mut c_void userdata,
+    SDL_PropertiesID props,
+) {
+    if is_none({ detected_function })
+        && detect_available_methods(core::ptr::null::<c_char>()) == 0
+    {
+        callback
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            core::ptr::null::<*const c_char>(),
+            -(1i32),
+        );
+        return;
+    }
+    detected_function
+        .unwrap_or_else(|| abort_process())(r#type, callback, userdata, props);
+}
+pub const false_0: c_int = 0i32;

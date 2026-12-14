@@ -2,8 +2,9 @@
 
 The browser calls these functions from JavaScript, outside the native call
 graph. A plain exported name is insufficient for wasm-ld to retain them.
-Only change symbol flags in the linking section. Code, data and relocations
-must remain byte-identical, even if the flags need another LEB128 byte.
+Also restore the Emscripten names of data segments containing inline JS
+and library dependencies. Only linking metadata changes. Code, data and
+relocations stay byte-identical.
 """
 
 from io import BytesIO
@@ -87,6 +88,26 @@ def table(payload, requested, found):
     return out
 
 
+def segments(payload):
+    """Tag the RustV statics consumed by the Emscripten post-link step."""
+    stream = BytesIO(payload)
+    count = uint(stream)
+    out = bytearray(encode(count))
+    for _ in range(count):
+        label = string(stream)
+        alignment, flags = uint(stream), uint(stream)
+        if b"__rustv_em_asm_" in label:
+            label = b"em_asm"
+        elif label.startswith(b".data.__em_lib_deps_"):
+            label = b"em_lib_deps"
+        out.extend(record(b"", label))
+        out.extend(encode(alignment))
+        out.extend(encode(flags))
+    if stream.read(1):
+        raise ValueError("Invalid Wasm segment table")
+    return out
+
+
 def keepalive(data, names):
     stream = BytesIO(data)
     if read(stream, 8) != b"\0asm\1\0\0\0":
@@ -108,7 +129,9 @@ def keepalive(data, names):
         while stream.tell() < end:
             kind = read(stream, 1)
             payload = string(stream)
-            if kind == b"\x08":
+            if kind == b"\x05":
+                payload = segments(payload)
+            elif kind == b"\x08":
                 payload = table(payload, requested, found)
             updated.extend(record(kind, payload))
         if stream.tell() != end or found != requested:

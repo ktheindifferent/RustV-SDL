@@ -1,0 +1,105 @@
+use rust native;
+// RustV-SDL based on SDL 3.4.14. SPDX-License-Identifier: Zlib
+// The wasm32 Emscripten ABI passes an address for the packed arguments.
+// Build these definitions separately. In the caller's module the same names
+// have C variadic types, so the backend must finish packing the arguments
+// before it can resolve a call to one of these entry points.
+#![no_std]
+#![allow(non_snake_case, unsafe_op_in_unsafe_fn)]
+
+use core::ffi::{c_char, c_int, c_uint, c_void};
+
+type Arguments = *mut c_void;
+type Format = *const c_char;
+
+unsafe extern "C" {
+    fn abort() -> !;
+    fn SDL_vsscanf(Format input, Format format, Arguments args) -> c_int;
+    fn SDL_vsnprintf(*mut c_char dst, usize len, Format format, Arguments args) -> c_int;
+    fn SDL_vswprintf(*mut i32 dst, usize len, *const i32 format, Arguments args) -> c_int;
+    fn SDL_vasprintf(*mut *mut c_char dst, Format format, Arguments args) -> c_int;
+    fn SDL_IOvprintf(*mut c_void io, Format format, Arguments args) -> usize;
+    fn SDL_SetErrorV(Format format, Arguments args) -> bool;
+    fn SDL_LogMessageV(c_int category, c_uint priority, Format format, Arguments args);
+    fn SDL_RenderDebugText(*mut c_void renderer, f32 x, f32 y, Format string) -> bool;
+    fn SDL_strcmp(Format a, Format b) -> c_int;
+    fn SDL_free(*mut c_void address);
+}
+
+#[panic_handler]
+fn sdl_panic(&core::panic::PanicInfo<'_> _) -> ! {
+    unsafe { abort() }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetError(Format format, Arguments args) -> bool {
+    SDL_SetErrorV(format, args)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_sscanf(Format input, Format format, Arguments args) -> c_int {
+    SDL_vsscanf(input, format, args)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_snprintf(*mut c_char dst, usize len, Format format, Arguments args) -> c_int {
+    SDL_vsnprintf(dst, len, format, args)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_swprintf(*mut i32 dst, usize len, *const i32 format, Arguments args) -> c_int {
+    SDL_vswprintf(dst, len, format, args)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_asprintf(*mut *mut c_char dst, Format format, Arguments args) -> c_int {
+    SDL_vasprintf(dst, format, args)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IOprintf(*mut c_void io, Format format, Arguments args) -> usize {
+    SDL_IOvprintf(io, format, args)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_Log(Format format, Arguments args) {
+    SDL_LogMessageV(0, 4, format, args)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_LogMessage(c_int category, c_uint priority, Format format, Arguments args) {
+    SDL_LogMessageV(category, priority, format, args)
+}
+
+macro_rules! log_handler {
+    ($name:ident, $priority:literal) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(category: c_int, format: Format, args: Arguments) {
+            SDL_LogMessageV(category, $priority, format, args)
+        }
+    };
+}
+
+log_handler!(SDL_LogTrace, 1);
+log_handler!(SDL_LogVerbose, 2);
+log_handler!(SDL_LogDebug, 3);
+log_handler!(SDL_LogInfo, 4);
+log_handler!(SDL_LogWarn, 5);
+log_handler!(SDL_LogError, 6);
+log_handler!(SDL_LogCritical, 7);
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RenderDebugTextFormat(
+    *mut c_void renderer, f32 x, f32 y, Format format, Arguments args,
+) -> bool {
+    if SDL_strcmp(format, c"%s".as_ptr()) == 0 {
+        return SDL_RenderDebugText(renderer, x, y, *args.cast::<Format>());
+    }
+    let mut string = core::ptr::null_mut::<c_char>();
+    if SDL_vasprintf(&raw mut string, format, args) < 0 {
+        return false;
+    }
+    let drawn = SDL_RenderDebugText(renderer, x, y, string);
+    SDL_free(string.cast());
+    drawn
+}

@@ -1,0 +1,155 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/filesystem/emscripten/SDL_sysfilesystem.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+/*
+  The two functions below (prefixed with `xdg_`) have been copied from:
+  https://gitlab.freedesktop.org/xdg/xdg-user-dirs/-/blob/master/xdg-user-dir-lookup.c
+  and have been adapted to work with SDL. They are licensed under the following
+  terms:
+
+  Copyright (c) 2007 Red Hat, Inc.
+
+  Permission is hereby granted, free of charge, to any person
+  obtaining a copy of this software and associated documentation files
+  (the "Software"), to deal in the Software without restriction,
+  including without limitation the rights to use, copy, modify, merge,
+  publish, distribute, sublicense, and/or sell copies of the Software,
+  and to permit persons to whom the Software is furnished to do so,
+  subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be
+  included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+  BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+  ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+  CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn strerror(c_int _) -> *mut c_char;
+    fn SDL_malloc(usize size) -> *mut c_void;
+    fn SDL_free(*mut c_void mem);
+    fn SDL_getenv(*const c_char name) -> *const c_char;
+    fn SDL_strlen(*const c_char str) -> usize;
+    fn SDL_strdup(*const c_char str) -> *mut c_char;
+    fn SDL_snprintf(*mut c_char text, usize maxlen, *const c_char fmt, ...) -> c_int;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn __errno_location() -> *mut c_int;
+    fn mkdir(*const c_char _, mode_t _) -> c_int;
+}
+pub type SDL_Folder = c_uint;
+pub const SDL_FOLDER_HOME: SDL_Folder = 0;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetBasePath() -> *mut c_char {
+    return SDL_strdup(c"/".as_ptr());
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetExeName() -> *mut c_char {
+    return core::ptr::null_mut::<c_char>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetPrefPath(
+    *const c_char org,
+    *const c_char app,
+) -> *mut c_char {
+    let mut current_block: int;
+    let append: *const c_char = c"/libsdl".as_ptr();
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut ptr: *mut c_char = core::ptr::null_mut::<c_char>();
+    let len: usize = (SDL_strlen(append) as usize)
+        .wrapping_add(SDL_strlen(org) as usize)
+        .wrapping_add(SDL_strlen(app) as usize)
+        .wrapping_add(4usize);
+    result = SDL_malloc(len) as *mut c_char;
+    if result.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    if *org != 0 {
+        SDL_snprintf(result, len, c"%s/%s/%s/".as_ptr(), append, org, app);
+    } else {
+        SDL_snprintf(result, len, c"%s/%s/".as_ptr(), append, app);
+    }
+    ptr = result.offset(1i32 as isize);
+    loop {
+        if !(*ptr != 0) {
+            current_block = 1;
+            break;
+        }
+        if *ptr as c_int == '/' as i32 {
+            *ptr = '\0' as i32 as c_char;
+            if mkdir(result, 0o700 as mode_t) != 0i32 && *__errno_location() != EEXIST {
+                current_block = 2;
+                break;
+            }
+            *ptr = '/' as i32 as c_char;
+        }
+        ptr = ptr.offset(1);
+    }
+    match current_block {
+        1 => {
+            if !(mkdir(result, 0o700 as mode_t) != 0i32 && *__errno_location() != EEXIST)
+            {
+                return result;
+            }
+        }
+        _ => {}
+    }
+    SDL_SetError(
+        c"Couldn't create directory '%s': '%s'".as_ptr(),
+        result,
+        strerror(*__errno_location()),
+    );
+    SDL_free(result as *mut c_void);
+    return core::ptr::null_mut::<c_char>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetUserFolder(SDL_Folder folder) -> *mut c_char {
+    let mut home: *const c_char = core::ptr::null::<c_char>();
+    if folder as c_uint != SDL_FOLDER_HOME as c_int as c_uint {
+        SDL_SetError(c"Emscripten only supports the home folder".as_ptr());
+        return core::ptr::null_mut::<c_char>();
+    }
+    home = SDL_getenv(c"HOME".as_ptr());
+    if home.is_null() {
+        SDL_SetError(c"No $HOME environment variable available".as_ptr());
+        return core::ptr::null_mut::<c_char>();
+    }
+    let result: *mut c_char = SDL_malloc(SDL_strlen(home).wrapping_add(2usize))
+        as *mut c_char;
+    if result.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    if SDL_snprintf(result, SDL_strlen(home).wrapping_add(2usize), c"%s/".as_ptr(), home)
+        < 0i32
+    {
+        SDL_SetError(c"Couldn't snprintf home path for Emscripten: %s".as_ptr(), home);
+        SDL_free(result as *mut c_void);
+        return core::ptr::null_mut::<c_char>();
+    }
+    return result;
+}

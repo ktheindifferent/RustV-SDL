@@ -1,0 +1,123 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/timer/unix/SDL_systimer.c (wasm32 Emscripten).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn nanosleep(*const timespec _, *mut timespec _) -> c_int;
+    fn clock_gettime(clockid_t _, *mut timespec _) -> c_int;
+    fn SDL_GetHintBoolean(*const c_char name, bool default_value) -> bool;
+    fn gettimeofday(*mut timeval _, *mut c_void _) -> c_int;
+    fn __errno_location() -> *mut c_int;
+    fn emscripten_has_asyncify() -> c_int;
+    fn emscripten_sleep(c_uint ms);
+}
+pub type suseconds_t = c_int;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct timeval {
+    pub time_t tv_sec,
+    pub suseconds_t tv_usec,
+}
+pub const CLOCK_MONOTONIC_RAW: c_int = 4i32;
+pub const SDL_US_PER_SECOND: c_int = 1000000i32;
+pub const SDL_MONOTONIC_CLOCK: c_int = CLOCK_MONOTONIC_RAW;
+static mut checked_monotonic_time: bool = 0i32 != 0;
+static mut has_monotonic_time: bool = 0i32 != 0;
+unsafe extern "C" fn CheckMonotonicTime() {
+    let mut value: timespec = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+        c2rust_unnamed_0: [0; 4],
+    };
+    if clock_gettime(SDL_MONOTONIC_CLOCK, &raw mut value) == 0i32 {
+        has_monotonic_time = 1i32 != 0;
+    }
+    checked_monotonic_time = 1i32 != 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPerformanceCounter() -> int {
+    let mut ticks: int = 0;
+    if !checked_monotonic_time {
+        CheckMonotonicTime();
+    }
+    if has_monotonic_time {
+        let mut now: timespec = timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+            c2rust_unnamed_0: [0; 4],
+        };
+        clock_gettime(SDL_MONOTONIC_CLOCK, &raw mut now);
+        ticks = now.tv_sec as int;
+        ticks = ticks.wrapping_mul(SDL_NS_PER_SECOND as int);
+        ticks = ticks.wrapping_add(now.tv_nsec as int);
+    } else {
+        let mut now_0: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+        gettimeofday(&raw mut now_0, NULL);
+        ticks = now_0.tv_sec as int;
+        ticks = ticks.wrapping_mul(SDL_US_PER_SECOND as int);
+        ticks = ticks.wrapping_add(now_0.tv_usec as int);
+    }
+    return ticks;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPerformanceFrequency() -> int {
+    if !checked_monotonic_time {
+        CheckMonotonicTime();
+    }
+    if has_monotonic_time {
+        return SDL_NS_PER_SECOND as int;
+    }
+    return SDL_US_PER_SECOND as int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_DelayNS(int ns) {
+    let mut was_error: c_int = 0;
+    let mut tv: timespec = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+        c2rust_unnamed_0: [0; 4],
+    };
+    let mut remaining: timespec = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+        c2rust_unnamed_0: [0; 4],
+    };
+    if emscripten_has_asyncify() != 0
+        && SDL_GetHintBoolean(SDL_HINT_EMSCRIPTEN_ASYNCIFY.as_ptr(), 1i32 != 0) as c_int
+            != 0
+    {
+        emscripten_sleep(ns.wrapping_div(SDL_NS_PER_MS as int) as c_uint);
+        return;
+    }
+    remaining.tv_sec = ns.wrapping_div(SDL_NS_PER_SECOND as int) as time_t;
+    remaining.tv_nsec = ns.wrapping_rem(SDL_NS_PER_SECOND as int) as c_long;
+    loop {
+        *__errno_location() = 0i32;
+        tv.tv_sec = remaining.tv_sec;
+        tv.tv_nsec = remaining.tv_nsec;
+        was_error = nanosleep(&raw mut tv, &raw mut remaining);
+        if !(was_error != 0 && *__errno_location() == EINTR) {
+            break;
+        }
+    };
+}
