@@ -171,6 +171,40 @@ checked-in RustV modules.
 python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
 ```
 
+## Check the Vulkan driver from RustV
+
+The [GPU test](../tests/gpu.rv) uses the standalone RustV binding.
+It needs a Vulkan driver for the target, including when using a CPU
+renderer such as Lavapipe. With the Linux build above, run
+
+```sh
+python3 tools/client.py build/client tests/gpu.rv -O -o build/client/gpu
+SDL_VIDEO_DRIVER=offscreen build/client/gpu --headless
+```
+
+It prints SDL's device name and verifies 19,573 RGBA pixels from 23
+submissions to a 37 × 23 texture. Each row in the transfer buffer has
+space for 48 pixels. Only the 37 written pixels are read. The first four
+fences are released immediately. Both the wait-for-any and wait-for-all
+paths must work for the remaining submissions. On Linux, the offscreen
+video driver can load Vulkan without a display server. The dummy video
+driver lacks Vulkan support.
+
+In a desktop session, omit `SDL_VIDEO_DRIVER=offscreen`. The same binary
+accepts the window tests from the [C probe](../tests/gpu.c).
+
+| Argument | Extra check |
+| --- | --- |
+| No arguments | Present eight frames without a resize. |
+| `--recreate` | Alternate polling and waiting, resize to 512 × 288, release and reclaim the window. |
+| `--multi-window` | Switch between windows, release repeated claims and reuse a window after replacing the device. |
+| `--paired` | Submit both windows on one command buffer. Present eight pairs for each limit of one, two and three frames in flight. |
+
+Use a compositor that permits resizing for `--recreate` and
+`--multi-window`. Both windows must be visible for `--paired`. For
+Win64, pass the Windows build directory and a `.exe` output to
+`tools/client.py`. Run beside the matching `SDL3.dll`.
+
 ## Run the same app in a browser
 
 With the Emscripten SDK active and the `wasm32-unknown-emscripten` backend

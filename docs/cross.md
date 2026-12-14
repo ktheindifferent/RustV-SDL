@@ -335,8 +335,10 @@ The [submission tests](../tests/vulkan_submit.rv) reject any attempt to
 reset or destroy a busy fence. They exercise early release, pool allocation
 failures, errors during fence creation and reset, failure to finish or
 submit a command, and failed presentation on either window. The live
-[GPU probe](../tests/gpu.c) releases its first four fences immediately,
-waits for completion and checks all 19,573 pixels across 23 submissions.
+[GPU probe](../tests/gpu.c) and its
+[direct RustV version](direct.md#check-the-vulkan-driver-from-rustv)
+release their first four fences immediately,
+wait for completion and check all 19,573 pixels across 23 submissions.
 
 Use `--multi-window` for a live two-window run. This checks table growth,
 window switching, release out of order, several claims on the same window
