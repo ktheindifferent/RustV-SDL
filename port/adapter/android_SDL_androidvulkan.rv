@@ -738,6 +738,29 @@ pub unsafe extern "C" fn Android_Vulkan_GetInstanceExtensions(
     }
     return &raw const extensionsForAndroid as *const *const c_char;
 }
+// The Java UI thread replaces native_window as the SurfaceView changes.
+// Hold the activity mutex until Vulkan owns its own ANativeWindow reference.
+struct ActivityLock;
+
+impl ActivityLock {
+    unsafe fn acquire() -> Self {
+        super::android_SDL_android::Android_LockActivityMutex();
+        Self
+    }
+}
+
+impl Drop for ActivityLock {
+    fn drop(&mut self) {
+        unsafe { super::android_SDL_android::Android_UnlockActivityMutex() };
+    }
+}
+
+pub(super) unsafe fn has_native_window(*mut SDL_Window window) -> bool {
+    let _lock = ActivityLock::acquire();
+    !window.is_null() && !(*window).internal.is_null()
+        && !(*(*window).internal).native_window.is_null()
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Android_Vulkan_CreateSurface(
     *mut SDL_VideoDevice _this,
@@ -746,6 +769,7 @@ pub unsafe extern "C" fn Android_Vulkan_CreateSurface(
     *const VkAllocationCallbacks allocator,
     *mut VkSurfaceKHR surface,
 ) -> bool {
+    let _lock = ActivityLock::acquire();
     let windowData: *mut SDL_WindowData = (*window).internal;
     let vkGetInstanceProcAddr: PFN_vkGetInstanceProcAddr = core::mem::transmute::<
         SDL_FunctionPointer,

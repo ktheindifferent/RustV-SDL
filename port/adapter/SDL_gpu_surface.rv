@@ -1,0 +1,70 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Shared SDL GPU window lifetime for Vulkan on Android, Linux and Windows.
+//! Imported inside each platform's driver to use its native handle types.
+use super::*;
+
+unsafe fn release_fences(*mut VulkanRenderer renderer, *mut WindowData data) {
+    for fence in &mut (*data).inFlightFences {
+        if !fence.is_null() {
+            VULKAN_ReleaseFence(renderer.cast(), *fence);
+            *fence = core::ptr::null_mut();
+        }
+    }
+}
+
+// The caller must wait for the GPU before retiring presentation resources.
+// A swapchain must be destroyed before its parent VkSurfaceKHR. Retire the
+// handle even if the next creation fails or the window closes immediately.
+pub(super) unsafe fn destroy(*mut VulkanRenderer renderer, *mut WindowData data) {
+    VULKAN_INTERNAL_DestroySwapchain(renderer, data);
+    let old = (*data).surface;
+    (*data).surface = core::ptr::null_mut();
+    if !old.is_null() {
+        (*renderer).vkDestroySurfaceKHR.unwrap_or_else(|| abort_process())(
+            (*renderer).instance, old, core::ptr::null(),
+        );
+    }
+}
+
+pub(super) unsafe fn release(*mut VulkanRenderer renderer, *mut WindowData data) {
+    VULKAN_Wait(renderer.cast());
+    release_fences(renderer, data);
+    destroy(renderer, data);
+}
+
+pub(super) unsafe fn recreate(*mut VulkanRenderer renderer, *mut WindowData data) -> u32 {
+    if !VULKAN_Wait(renderer.cast()) {
+        return 0;
+    }
+    release_fences(renderer, data);
+    if (*data).needsSurfaceRecreate {
+        destroy(renderer, data);
+        let video = SDL_GetVideoDevice();
+        if video.is_null() {
+            return 0;
+        }
+        let some(create) = (*video).Vulkan_CreateSurface else { return 0 };
+        // On failure Vulkan does not guarantee the output value. Publish
+        // the new handle only once the platform created a usable surface.
+        let mut surface = core::ptr::null_mut();
+        if !create(video, (*data).window, (*renderer).instance, core::ptr::null(), &mut surface)
+            || surface.is_null()
+        {
+            #[cfg(target_os = "android")]
+            if !super::super::android_SDL_androidvulkan::has_native_window((*data).window.cast()) {
+                // A SurfaceView can be absent for an entire pause. Let
+                // the next frame retry after the lifecycle pump runs.
+                return VULKAN_INTERNAL_TRY_AGAIN as u32;
+            }
+            return 0;
+        }
+        (*data).surface = surface;
+        // A zero-sized drawable may still defer swapchain creation. Keep
+        // the new surface across such retries.
+        (*data).needsSurfaceRecreate = false;
+    } else {
+        VULKAN_INTERNAL_DestroySwapchainImage(renderer, data);
+    }
+    VULKAN_INTERNAL_CreateSwapchain(renderer, data)
+}

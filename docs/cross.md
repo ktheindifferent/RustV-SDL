@@ -251,6 +251,38 @@ Use the `sdl3-sys` output directory from the current Cargo build. Its
 `lib/libSDL3.so` must match `build/libSDL3.so`. The archive is available
 alongside the shared library for the checks above.
 
+## Checking Vulkan window lifetime
+
+Linux, Windows and Android share the RustV code for
+[surface replacement](../port/adapter/SDL_gpu_surface.rv) and
+[swapchain images](../port/adapter/SDL_gpu_images.rv).
+When the window loses its surface, the driver waits for pending work,
+releases fences, destroys the old swapchain, then retires its surface.
+If the window is minimized or Android is between native windows, the app
+can receive a successful acquisition with a null texture. Submit the
+command buffer, keep pumping events and try the next frame. On a hard
+failure, the SDL error describes the operation that failed.
+
+Run the ordering checks on the host with the RustV 0.0.2 compiler. The
+optional Linux archive also runs the image tests against the driver
+and SDL's real allocation, mutex and hash table functions.
+
+```sh
+python3 tests/vulkan_surface.py
+python3 tests/vulkan_surface.py --library build/linux/libSDL3.a
+```
+
+The host tests simulate surface loss, a failed wait, a failed replacement
+and a deferred redraw. The image tests inject errors into every allocation,
+image query, view and semaphore creation in two swapchains. They cover
+inline and heap storage, changed image counts and repeat cleanup, without
+opening a display.
+
+Run the [GPU probe](../tests/gpu.c) with `--recreate` on a window system
+that permits a 512 by 288 drawable. It requests a resize mid-frame sequence,
+checks the new swapchain extent, releases the window, claims it again and
+presents a second set of frames. The ordinary run requires no resize.
+
 ## Port coverage
 
 All four presets use the [portable kernels](../port/src), [native ABI](../port/adapter/abi.rv),

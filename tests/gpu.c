@@ -89,13 +89,18 @@ static void readback(SDL_GPUDevice *device)
     printf("Verified %d RGBA pixels across %d GPU submissions\n", WIDTH * HEIGHT * FRAMES, FRAMES);
 }
 
-static void present(SDL_GPUDevice *device)
+static void present(SDL_GPUDevice *device, SDL_Window *window, bool resize)
 {
-    SDL_Window *window = SDL_CreateWindow("RustV-SDL GPU test", 384, 216, SDL_WINDOW_RESIZABLE);
-    CHECK(window);
     CHECK(SDL_ClaimWindowForGPUDevice(device, window));
     int presented = 0;
+    bool changed = false;
+    bool resized = false;
     for (int n = 0; n < 48 && presented < 8; ++n) {
+        if (resize && !changed && presented == 3) {
+            CHECK(SDL_SetWindowSize(window, 512, 288));
+            CHECK(SDL_SyncWindow(window));
+            changed = true;
+        }
         SDL_PumpEvents();
         SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
         CHECK(commands);
@@ -104,6 +109,9 @@ static void present(SDL_GPUDevice *device)
         CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &frame, &width, &height));
         if (frame) {
             CHECK(width && height);
+            if (changed && width == 512 && height == 288) {
+                resized = true;
+            }
             clear(commands, frame, presented++);
         }
         CHECK(SDL_SubmitGPUCommandBuffer(commands));
@@ -112,22 +120,29 @@ static void present(SDL_GPUDevice *device)
         }
     }
     CHECK(presented == 8);
+    CHECK(!resize || resized);
     CHECK(SDL_WaitForGPUIdle(device));
     SDL_ReleaseWindowFromGPUDevice(device, window);
-    SDL_DestroyWindow(window);
     printf("Presented %d frames on %s\n", presented, SDL_GetCurrentVideoDriver());
 }
 
 int main(int argc, char **argv)
 {
     bool headless = argc == 2 && SDL_strcmp(argv[1], "--headless") == 0;
-    CHECK(argc == 1 || headless);
+    bool recreate = argc == 2 && SDL_strcmp(argv[1], "--recreate") == 0;
+    CHECK(argc == 1 || headless || recreate);
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
     CHECK(device);
     readback(device);
     if (!headless) {
-        present(device);
+        SDL_Window *window = SDL_CreateWindow("RustV-SDL GPU test", 384, 216, SDL_WINDOW_RESIZABLE);
+        CHECK(window);
+        present(device, window, recreate);
+        if (recreate) {
+            present(device, window, false);
+        }
+        SDL_DestroyWindow(window);
     }
     SDL_DestroyGPUDevice(device);
     SDL_Quit();

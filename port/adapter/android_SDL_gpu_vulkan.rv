@@ -5395,90 +5395,9 @@ unsafe extern "C" fn VULKAN_INTERNAL_DestroySampler(
     );
     SDL_free(vulkanSampler as *mut c_void);
 }
-unsafe extern "C" fn VULKAN_INTERNAL_DestroySwapchainImage(
-    *mut VulkanRenderer renderer,
-    mut *mut WindowData windowData,
-) {
-    let mut i: u32 = 0;
-    if windowData.is_null() {
-        return;
-    }
-    i = 0u32;
-    while i < (*windowData).imageCount {
-        VULKAN_INTERNAL_RemoveFramebuffersContainingView(
-            renderer,
-            *(*(*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-                .subresources
-                .offset(0i32 as isize))
-                .renderTargetViews
-                .offset(0i32 as isize),
-        );
-        (*renderer)
-            .vkDestroyImageView
-            .unwrap_or_else(|| abort_process())(
-            (*renderer).logicalDevice,
-            *(*(*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-                .subresources
-                .offset(0i32 as isize))
-                .renderTargetViews
-                .offset(0i32 as isize),
-            core::ptr::null::<VkAllocationCallbacks>(),
-        );
-        SDL_free(
-            (*(*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-                .subresources
-                .offset(0i32 as isize))
-                .renderTargetViews as *mut c_void,
-        );
-        SDL_free(
-            (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-                .subresources as *mut c_void,
-        );
-        SDL_free(
-            (*(*windowData).textureContainers.offset(i as isize)).activeTexture
-                as *mut c_void,
-        );
-        i = i.wrapping_add(1u32);
-    }
-    SDL_free((*windowData).textureContainers as *mut c_void);
-    (*windowData).textureContainers = core::ptr::null_mut::<VulkanTextureContainer>();
-    i = 0u32;
-    while i < MAX_FRAMES_IN_FLIGHT as u32 {
-        if !(*windowData).imageAvailableSemaphore[i as usize].is_null() {
-            (*renderer)
-                .vkDestroySemaphore
-                .unwrap_or_else(|| abort_process())(
-                (*renderer).logicalDevice,
-                (*windowData).imageAvailableSemaphore[i as usize],
-                core::ptr::null::<VkAllocationCallbacks>(),
-            );
-            (*windowData).imageAvailableSemaphore[i as usize] = core::ptr::null_mut::<
-                VkSemaphore_T,
-            >();
-        }
-        i = i.wrapping_add(1u32);
-    }
-    i = 0u32;
-    while i < (*windowData).imageCount {
-        if !(*(*windowData).renderFinishedSemaphore.offset(i as isize)).is_null() {
-            (*renderer)
-                .vkDestroySemaphore
-                .unwrap_or_else(|| abort_process())(
-                (*renderer).logicalDevice,
-                *(*windowData).renderFinishedSemaphore.offset(i as isize),
-                core::ptr::null::<VkAllocationCallbacks>(),
-            );
-            let ref mut fresh47 = *(*windowData)
-                .renderFinishedSemaphore
-                .offset(i as isize);
-            *fresh47 = core::ptr::null_mut::<VkSemaphore_T>();
-        }
-        i = i.wrapping_add(1u32);
-    }
-    SDL_free((*windowData).renderFinishedSemaphore as *mut c_void);
-    (*windowData).renderFinishedSemaphore = core::ptr::null_mut::<VkSemaphore>();
-    (*windowData).imageCount = 0u32;
-}
+#[path = "SDL_gpu_images.rs"]
+mod swapchain_images;
+use swapchain_images::destroy as VULKAN_INTERNAL_DestroySwapchainImage;
 unsafe extern "C" fn VULKAN_INTERNAL_DestroySwapchain(
     *mut VulkanRenderer renderer,
     mut *mut WindowData windowData,
@@ -7337,12 +7256,6 @@ unsafe extern "C" fn VULKAN_INTERNAL_CreateSwapchain(
         clipped: 0,
         oldSwapchain: core::ptr::null_mut::<VkSwapchainKHR_T>(),
     };
-    let mut swapchainImages: *mut VkImage = core::ptr::null_mut::<VkImage>();
-    let mut semaphoreCreateInfo: VkSemaphoreCreateInfo = VkSemaphoreCreateInfo {
-        sType: VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        pNext: core::ptr::null::<c_void>(),
-        flags: 0,
-    };
     let mut swapchainSupportDetails: SwapchainSupportDetails = SwapchainSupportDetails {
         capabilities: VkSurfaceCapabilitiesKHR {
             minImageCount: 0,
@@ -7601,275 +7514,9 @@ unsafe extern "C" fn VULKAN_INTERNAL_CreateSwapchain(
             return 0u32;
         }
     }
-    vulkanResult = (*renderer)
-        .vkGetSwapchainImagesKHR
-        .unwrap_or_else(|| abort_process())(
-        (*renderer).logicalDevice,
-        (*windowData).swapchain,
-        &raw mut (*windowData).imageCount,
-        core::ptr::null_mut::<VkImage>(),
-    );
-    if vulkanResult as c_int != VK_SUCCESS as c_int {
-        if (*renderer).debugMode {
-            SDL_LogError(
-                SDL_LOG_CATEGORY_GPU as c_int,
-                c"%s %s".as_ptr(),
-                c"vkGetSwapchainImagesKHR".as_ptr(),
-                VkErrorMessages(vulkanResult),
-            );
-        }
-        SDL_SetError(
-            c"%s %s".as_ptr(),
-            c"vkGetSwapchainImagesKHR".as_ptr(),
-            VkErrorMessages(vulkanResult),
-        );
-        return 0u32;
-    }
-    (*windowData).textureContainers = SDL_malloc(
-        (core::mem::size_of::<VulkanTextureContainer>() as usize)
-            .wrapping_mul((*windowData).imageCount as usize),
-    ) as *mut VulkanTextureContainer;
-    if (*windowData).textureContainers.is_null() {
-        (*renderer)
-            .vkDestroySwapchainKHR
-            .unwrap_or_else(|| abort_process())(
-            (*renderer).logicalDevice,
-            (*windowData).swapchain,
-            core::ptr::null::<VkAllocationCallbacks>(),
-        );
-        (*windowData).swapchain = core::ptr::null_mut::<VkSwapchainKHR_T>();
-        return false_0 as u32;
-    }
-    let mut swapchainImages_storage = TemporaryArray::<
-        VkImage,
-    >::new((*windowData).imageCount as usize);
-    if swapchainImages_storage.failed() {
-        SDL_SetError(c"Out of memory".as_ptr());
+    if !swapchain_images::create(renderer, windowData) {
+        VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
         return 0;
-    }
-    swapchainImages = swapchainImages_storage.as_mut_ptr();
-    vulkanResult = (*renderer)
-        .vkGetSwapchainImagesKHR
-        .unwrap_or_else(|| abort_process())(
-        (*renderer).logicalDevice,
-        (*windowData).swapchain,
-        &raw mut (*windowData).imageCount,
-        swapchainImages,
-    );
-    if vulkanResult as c_int != VK_SUCCESS as c_int {
-        if (*renderer).debugMode {
-            SDL_LogError(
-                SDL_LOG_CATEGORY_GPU as c_int,
-                c"%s %s".as_ptr(),
-                c"vkGetSwapchainImagesKHR".as_ptr(),
-                VkErrorMessages(vulkanResult),
-            );
-        }
-        SDL_SetError(
-            c"%s %s".as_ptr(),
-            c"vkGetSwapchainImagesKHR".as_ptr(),
-            VkErrorMessages(vulkanResult),
-        );
-        return 0u32;
-    }
-    i = 0u32;
-    while i < (*windowData).imageCount {
-        memset(
-            (*windowData).textureContainers.offset(i as isize)
-                as *mut VulkanTextureContainer as *mut c_void,
-            0i32,
-            core::mem::size_of::<VulkanTextureContainer>() as usize,
-        );
-        (*(*windowData).textureContainers.offset(i as isize)).canBeCycled = false;
-        (*(*windowData).textureContainers.offset(i as isize)).header.info.width = (*windowData)
-            .width;
-        (*(*windowData).textureContainers.offset(i as isize)).header.info.height = (*windowData)
-            .height;
-        (*(*windowData).textureContainers.offset(i as isize))
-            .header
-            .info
-            .layer_count_or_depth = 1u32;
-        (*(*windowData).textureContainers.offset(i as isize)).header.info.format = SwapchainCompositionToSDLFormat(
-            (*windowData).swapchainComposition,
-            (*windowData).usingFallbackFormat,
-        );
-        (*(*windowData).textureContainers.offset(i as isize)).header.info.r#type = SDL_GPU_TEXTURETYPE_2D;
-        (*(*windowData).textureContainers.offset(i as isize)).header.info.num_levels = 1u32;
-        (*(*windowData).textureContainers.offset(i as isize)).header.info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-        (*(*windowData).textureContainers.offset(i as isize)).header.info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET
-            as SDL_GPUTextureUsageFlags;
-        let ref mut fresh40 = (*(*windowData).textureContainers.offset(i as isize))
-            .activeTexture;
-        *fresh40 = SDL_malloc(core::mem::size_of::<VulkanTexture>() as usize)
-            as *mut VulkanTexture;
-        let ref mut fresh41 = (*(*(*windowData).textureContainers.offset(i as isize))
-            .activeTexture)
-            .image;
-        *fresh41 = *swapchainImages.offset(i as isize);
-        let ref mut fresh42 = (*(*(*windowData).textureContainers.offset(i as isize))
-            .activeTexture)
-            .usedRegion;
-        *fresh42 = core::ptr::null_mut::<VulkanMemoryUsedRegion>();
-        (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture).swizzle = (*windowData)
-            .swapchainSwizzle;
-        (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-            .aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT as c_int as VkImageAspectFlags;
-        (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture).depth = 1u32;
-        (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture).usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET
-            as SDL_GPUTextureUsageFlags;
-        (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-            .levelCount = 1u32;
-        (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-            .layerCount = 1u32;
-        (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture).r#type = SDL_GPU_TEXTURETYPE_2D;
-        let ref mut fresh43 = (*(*(*windowData).textureContainers.offset(i as isize))
-            .activeTexture)
-            .container;
-        *fresh43 = (*windowData).textureContainers.offset(i as isize)
-            as *mut VulkanTextureContainer;
-        SDL_SetAtomicInt(
-            &raw mut (*(*(*windowData).textureContainers.offset(i as isize))
-                .activeTexture)
-                .referenceCount,
-            0i32,
-        );
-        (*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-            .subresourceCount = 1u32;
-        let ref mut fresh44 = (*(*(*windowData).textureContainers.offset(i as isize))
-            .activeTexture)
-            .subresources;
-        *fresh44 = SDL_malloc(core::mem::size_of::<VulkanTextureSubresource>() as usize)
-            as *mut VulkanTextureSubresource;
-        let ref mut fresh45 = (*(*(*(*windowData).textureContainers.offset(i as isize))
-            .activeTexture)
-            .subresources
-            .offset(0i32 as isize))
-            .parent;
-        *fresh45 = (*(*windowData).textureContainers.offset(i as isize)).activeTexture;
-        (*(*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-            .subresources
-            .offset(0i32 as isize))
-            .layer = 0u32;
-        (*(*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-            .subresources
-            .offset(0i32 as isize))
-            .level = 0u32;
-        let ref mut fresh46 = (*(*(*(*windowData).textureContainers.offset(i as isize))
-            .activeTexture)
-            .subresources
-            .offset(0i32 as isize))
-            .renderTargetViews;
-        *fresh46 = SDL_malloc(core::mem::size_of::<VkImageView>() as usize)
-            as *mut VkImageView;
-        if !VULKAN_INTERNAL_CreateRenderTargetView(
-            renderer,
-            (*(*windowData).textureContainers.offset(i as isize)).activeTexture,
-            0u32,
-            0u32,
-            (*windowData).format,
-            (*windowData).swapchainSwizzle,
-            (*(*(*(*windowData).textureContainers.offset(i as isize)).activeTexture)
-                .subresources
-                .offset(0i32 as isize))
-                .renderTargetViews
-                .offset(0i32 as isize) as *mut VkImageView,
-        ) {
-            (*renderer)
-                .vkDestroySwapchainKHR
-                .unwrap_or_else(|| abort_process())(
-                (*renderer).logicalDevice,
-                (*windowData).swapchain,
-                core::ptr::null::<VkAllocationCallbacks>(),
-            );
-            (*windowData).swapchain = core::ptr::null_mut::<VkSwapchainKHR_T>();
-            return false_0 as u32;
-        }
-        i = i.wrapping_add(1u32);
-    }
-    semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    semaphoreCreateInfo.pNext = core::ptr::null::<c_void>();
-    semaphoreCreateInfo.flags = 0 as VkSemaphoreCreateFlags;
-    i = 0u32;
-    while i < MAX_FRAMES_IN_FLIGHT as u32 {
-        vulkanResult = (*renderer)
-            .vkCreateSemaphore
-            .unwrap_or_else(|| abort_process())(
-            (*renderer).logicalDevice,
-            &raw mut semaphoreCreateInfo,
-            core::ptr::null::<VkAllocationCallbacks>(),
-            (&raw mut (*windowData).imageAvailableSemaphore as *mut VkSemaphore)
-                .offset(i as isize) as *mut VkSemaphore,
-        );
-        if vulkanResult as c_int != VK_SUCCESS as c_int {
-            (*renderer)
-                .vkDestroySwapchainKHR
-                .unwrap_or_else(|| abort_process())(
-                (*renderer).logicalDevice,
-                (*windowData).swapchain,
-                core::ptr::null::<VkAllocationCallbacks>(),
-            );
-            (*windowData).swapchain = core::ptr::null_mut::<VkSwapchainKHR_T>();
-            if vulkanResult as c_int != VK_SUCCESS as c_int {
-                if (*renderer).debugMode {
-                    SDL_LogError(
-                        SDL_LOG_CATEGORY_GPU as c_int,
-                        c"%s %s".as_ptr(),
-                        c"vkCreateSemaphore".as_ptr(),
-                        VkErrorMessages(vulkanResult),
-                    );
-                }
-                SDL_SetError(
-                    c"%s %s".as_ptr(),
-                    c"vkCreateSemaphore".as_ptr(),
-                    VkErrorMessages(vulkanResult),
-                );
-                return 0u32;
-            }
-        }
-        (*windowData).inFlightFences[i as usize] = core::ptr::null_mut::<SDL_GPUFence>();
-        i = i.wrapping_add(1u32);
-    }
-    (*windowData).renderFinishedSemaphore = SDL_malloc(
-        (core::mem::size_of::<VkSemaphore>() as usize)
-            .wrapping_mul((*windowData).imageCount as usize),
-    ) as *mut VkSemaphore;
-    i = 0u32;
-    while i < (*windowData).imageCount {
-        vulkanResult = (*renderer)
-            .vkCreateSemaphore
-            .unwrap_or_else(|| abort_process())(
-            (*renderer).logicalDevice,
-            &raw mut semaphoreCreateInfo,
-            core::ptr::null::<VkAllocationCallbacks>(),
-            (*windowData).renderFinishedSemaphore.offset(i as isize) as *mut VkSemaphore,
-        );
-        if vulkanResult as c_int != VK_SUCCESS as c_int {
-            (*renderer)
-                .vkDestroySwapchainKHR
-                .unwrap_or_else(|| abort_process())(
-                (*renderer).logicalDevice,
-                (*windowData).swapchain,
-                core::ptr::null::<VkAllocationCallbacks>(),
-            );
-            (*windowData).swapchain = core::ptr::null_mut::<VkSwapchainKHR_T>();
-            if vulkanResult as c_int != VK_SUCCESS as c_int {
-                if (*renderer).debugMode {
-                    SDL_LogError(
-                        SDL_LOG_CATEGORY_GPU as c_int,
-                        c"%s %s".as_ptr(),
-                        c"vkCreateSemaphore".as_ptr(),
-                        VkErrorMessages(vulkanResult),
-                    );
-                }
-                SDL_SetError(
-                    c"%s %s".as_ptr(),
-                    c"vkCreateSemaphore".as_ptr(),
-                    VkErrorMessages(vulkanResult),
-                );
-                return 0u32;
-            }
-        }
-        i = i.wrapping_add(1u32);
     }
     (*windowData).needsSwapchainRecreate = false;
     return true_0 as u32;
@@ -14919,7 +14566,9 @@ unsafe extern "C" fn VULKAN_ClaimWindow(
             renderer,
             windowData,
         );
-        if createSwapchainResult == 1u32 {
+        if createSwapchainResult == 1 || createSwapchainResult == VULKAN_INTERNAL_TRY_AGAIN as u32 {
+            // Keep the claim even if a minimized window has no drawable size.
+            (*windowData).needsSwapchainRecreate = createSwapchainResult != 1;
             SDL_SetPointerProperty(
                 SDL_GetWindowProperties(window),
                 WINDOW_PROPERTY_DATA.as_ptr(),
@@ -14953,17 +14602,8 @@ unsafe extern "C" fn VULKAN_ClaimWindow(
                 window as *mut c_void,
             );
             return true;
-        } else if createSwapchainResult == VULKAN_INTERNAL_TRY_AGAIN as u32 {
-            (*windowData).needsSwapchainRecreate = true;
-            return true;
         } else {
-            (*renderer)
-                .vkDestroySurfaceKHR
-                .unwrap_or_else(|| abort_process())(
-                (*renderer).instance,
-                (*windowData).surface,
-                core::ptr::null::<VkAllocationCallbacks>(),
-            );
+            surface::destroy(renderer, windowData);
             SDL_free(windowData as *mut c_void);
             return false;
         }
@@ -15000,23 +14640,7 @@ unsafe extern "C" fn VULKAN_ReleaseWindow(
         (*windowData).refcount -= 1;
         return;
     }
-    VULKAN_Wait(driverData);
-    i = 0u32;
-    while i < MAX_FRAMES_IN_FLIGHT as u32 {
-        if !(*windowData).inFlightFences[i as usize].is_null() {
-            VULKAN_ReleaseFence(driverData, (*windowData).inFlightFences[i as usize]);
-        }
-        i = i.wrapping_add(1u32);
-    }
-    VULKAN_INTERNAL_DestroySwapchain(driverData as *mut VulkanRenderer, windowData);
-    (*renderer)
-        .vkDestroySurfaceKHR
-        .unwrap_or_else(|| abort_process())(
-        (*renderer).instance,
-        (*windowData).surface,
-        core::ptr::null::<VkAllocationCallbacks>(),
-    );
-    (*windowData).surface = core::ptr::null_mut::<VkSurfaceKHR_T>();
+    surface::release(renderer, windowData);
     SDL_LockMutex((*renderer).windowLock);
     i = 0u32;
     while i < (*renderer).claimedWindowCount {
@@ -15045,30 +14669,8 @@ unsafe extern "C" fn VULKAN_ReleaseWindow(
         window as *mut c_void,
     );
 }
-unsafe extern "C" fn VULKAN_INTERNAL_RecreateSwapchain(
-    *mut VulkanRenderer renderer,
-    mut *mut WindowData windowData,
-) -> u32 {
-    let mut i: u32 = 0;
-    if !VULKAN_Wait(renderer as *mut SDL_GPURenderer) {
-        return false_0 as u32;
-    }
-    i = 0u32;
-    while i < MAX_FRAMES_IN_FLIGHT as u32 {
-        if !(*windowData).inFlightFences[i as usize].is_null() {
-            VULKAN_ReleaseFence(
-                renderer as *mut SDL_GPURenderer,
-                (*windowData).inFlightFences[i as usize],
-            );
-            (*windowData).inFlightFences[i as usize] = core::ptr::null_mut::<
-                SDL_GPUFence,
-            >();
-        }
-        i = i.wrapping_add(1u32);
-    }
-    VULKAN_INTERNAL_DestroySwapchainImage(renderer, windowData);
-    return VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
-}
+#[path = "SDL_gpu_surface.rs"]
+mod surface;
 unsafe extern "C" fn VULKAN_WaitForSwapchain(
     *mut SDL_GPURenderer driverData,
     *mut SDL_Window window,
@@ -15148,38 +14750,8 @@ unsafe extern "C" fn VULKAN_INTERNAL_AcquireSwapchainTexture(
     if (*window).flags & 0x8 as SDL_WindowFlags != 0 {
         return true;
     }
-    if (*windowData).needsSurfaceRecreate {
-        let videoDevice: *mut SDL_VideoDevice = SDL_GetVideoDevice();
-        (*renderer)
-            .vkDestroySurfaceKHR
-            .unwrap_or_else(|| abort_process())(
-            (*renderer).instance,
-            (*windowData).surface,
-            core::ptr::null::<VkAllocationCallbacks>(),
-        );
-        if !(*videoDevice)
-            .Vulkan_CreateSurface
-            .unwrap_or_else(|| abort_process())(
-            videoDevice,
-            (*windowData).window,
-            (*renderer).instance,
-            core::ptr::null::<VkAllocationCallbacks>(),
-            &raw mut (*windowData).surface,
-        )
-        {
-            if (*renderer).debugMode {
-                SDL_LogError(
-                    SDL_LOG_CATEGORY_GPU as c_int,
-                    c"%s".as_ptr(),
-                    c"Failed to recreate Vulkan surface!".as_ptr(),
-                );
-            }
-            SDL_SetError(c"%s".as_ptr(), c"Failed to recreate Vulkan surface!".as_ptr());
-            return 0i32 != 0;
-        }
-    }
     if (*windowData).needsSwapchainRecreate {
-        let recreateSwapchainResult: u32 = VULKAN_INTERNAL_RecreateSwapchain(
+        let recreateSwapchainResult: u32 = surface::recreate(
             renderer,
             windowData,
         );
@@ -15200,7 +14772,6 @@ unsafe extern "C" fn VULKAN_INTERNAL_AcquireSwapchainTexture(
             }
             return true;
         }
-        (*windowData).needsSurfaceRecreate = false;
     }
     if !(*windowData).inFlightFences[(*windowData).frameCounter as usize].is_null() {
         if block {
@@ -15249,7 +14820,7 @@ unsafe extern "C" fn VULKAN_INTERNAL_AcquireSwapchainTexture(
             (*windowData).needsSwapchainRecreate = true;
             return true;
         }
-        let recreateSwapchainResult_0: u32 = VULKAN_INTERNAL_RecreateSwapchain(
+        let recreateSwapchainResult_0: u32 = surface::recreate(
             renderer,
             windowData,
         );
@@ -15484,7 +15055,7 @@ unsafe extern "C" fn VULKAN_SetSwapchainParameters(
     }
     (*windowData).presentMode = presentMode;
     (*windowData).swapchainComposition = swapchainComposition;
-    let recreateSwapchainResult: u32 = VULKAN_INTERNAL_RecreateSwapchain(
+    let recreateSwapchainResult: u32 = surface::recreate(
         renderer,
         windowData,
     );
@@ -15507,7 +15078,7 @@ unsafe extern "C" fn VULKAN_SetAllowedFramesInFlight(
         let mut windowData: *mut WindowData = *(*renderer)
             .claimedWindows
             .offset(i as isize);
-        let recreateResult: u32 = VULKAN_INTERNAL_RecreateSwapchain(
+        let recreateResult: u32 = surface::recreate(
             renderer,
             windowData,
         );

@@ -1,0 +1,184 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Vulkan swapchain images, views and synchronization objects. Initialize
+//! every slot to null so a partial acquisition has the same cleanup as a
+//! complete one, even if a failed driver call modifies its output argument.
+use super::*;
+use core::ptr::{null, null_mut};
+#[cfg(target_os = "android")]
+use super::{SDL_calloc as allocate, SDL_free as release, SDL_SetAtomicInt as set_count,
+            SDL_SetError as error, SDL_LogError as log_error};
+#[cfg(not(target_os = "android"))]
+use super::{SDL_calloc_REAL as allocate, SDL_free_REAL as release, SDL_SetAtomicInt_REAL as set_count,
+            SDL_SetError_REAL as error, SDL_LogError_REAL as log_error};
+
+unsafe fn checked(*mut VulkanRenderer renderer, VkResult status, *const c_char operation) -> bool {
+    if status == VK_SUCCESS {
+        return true;
+    }
+    let message = VkErrorMessages(status);
+    if (*renderer).debugMode {
+        log_error(SDL_LOG_CATEGORY_GPU as c_int, c"%s %s".as_ptr(), operation, message);
+    }
+    error(c"%s %s".as_ptr(), operation, message)
+}
+
+unsafe fn image(
+    *mut VulkanRenderer renderer, *mut WindowData data, usize slot, VkImage handle,
+) -> bool {
+    let container = (*data).textureContainers.add(slot);
+    let info = &mut (*container).header.info;
+    info.width = (*data).width;
+    info.height = (*data).height;
+    info.layer_count_or_depth = 1;
+    info.format = SwapchainCompositionToSDLFormat(
+        (*data).swapchainComposition, (*data).usingFallbackFormat,
+    );
+    info.r#type = SDL_GPU_TEXTURETYPE_2D;
+    info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET as SDL_GPUTextureUsageFlags;
+
+    let texture = allocate(1, core::mem::size_of::<VulkanTexture>()).cast::<VulkanTexture>();
+    if texture.is_null() {
+        return error(c"Out of memory".as_ptr());
+    }
+    (*container).activeTexture = texture;
+    (*texture).image = handle;
+    (*texture).swizzle = (*data).swapchainSwizzle;
+    (*texture).aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT as VkImageAspectFlags;
+    (*texture).depth = 1;
+    (*texture).usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET as SDL_GPUTextureUsageFlags;
+    (*texture).levelCount = 1;
+    (*texture).layerCount = 1;
+    (*texture).r#type = SDL_GPU_TEXTURETYPE_2D;
+    (*texture).container = container;
+    set_count(&raw mut (*texture).referenceCount, 0);
+    let sub = allocate(1, core::mem::size_of::<VulkanTextureSubresource>())
+        .cast::<VulkanTextureSubresource>();
+    if sub.is_null() {
+        return error(c"Out of memory".as_ptr());
+    }
+    (*texture).subresourceCount = 1;
+    (*texture).subresources = sub;
+    (*sub).parent = texture;
+    (*sub).renderTargetViews = allocate(1, core::mem::size_of::<VkImageView>()).cast();
+    if (*sub).renderTargetViews.is_null() {
+        return error(c"Out of memory".as_ptr());
+    }
+    let mut view = null_mut();
+    if !VULKAN_INTERNAL_CreateRenderTargetView(
+        renderer, texture, 0, 0, (*data).format, (*data).swapchainSwizzle, &mut view,
+    ) {
+        return false;
+    }
+    *(*sub).renderTargetViews = view;
+    true
+}
+
+unsafe fn semaphore(*mut VulkanRenderer renderer, *mut VkSemaphore slot) -> bool {
+    let info = VkSemaphoreCreateInfo {
+        sType: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+        pNext: null(),
+        flags: 0,
+    };
+    let mut handle = null_mut();
+    let status = (*renderer).vkCreateSemaphore.unwrap_or_else(|| abort_process())(
+        (*renderer).logicalDevice, &info, null(), &mut handle,
+    );
+    if !checked(renderer, status, c"vkCreateSemaphore".as_ptr()) {
+        return false;
+    }
+    *slot = handle;
+    true
+}
+
+pub(super) unsafe fn create(*mut VulkanRenderer renderer, *mut WindowData data) -> bool {
+    let get = (*renderer).vkGetSwapchainImagesKHR.unwrap_or_else(|| abort_process());
+    let mut count = 0;
+    let status = get((*renderer).logicalDevice, (*data).swapchain, &mut count, null_mut());
+    if !checked(renderer, status, c"vkGetSwapchainImagesKHR".as_ptr()) {
+        return false;
+    }
+    if count == 0 {
+        return error(c"Swapchain has no images".as_ptr());
+    }
+    let capacity = count;
+    let mut images = TemporaryArray::<VkImage>::new(capacity as usize);
+    if images.failed() {
+        return error(c"Out of memory".as_ptr());
+    }
+    let handles = images.as_mut_ptr();
+    let status = get((*renderer).logicalDevice, (*data).swapchain, &mut count, handles);
+    if !checked(renderer, status, c"vkGetSwapchainImagesKHR".as_ptr()) {
+        return false;
+    }
+    if count == 0 || count > capacity {
+        return error(c"Invalid swapchain image count".as_ptr());
+    }
+    (*data).textureContainers = allocate(
+        count as usize, core::mem::size_of::<VulkanTextureContainer>(),
+    ).cast();
+    (*data).renderFinishedSemaphore = allocate(
+        count as usize, core::mem::size_of::<VkSemaphore>(),
+    ).cast();
+    if (*data).textureContainers.is_null() || (*data).renderFinishedSemaphore.is_null() {
+        return error(c"Out of memory".as_ptr());
+    }
+    (*data).imageCount = count;
+    for i in 0..count as usize {
+        if !image(renderer, data, i, *handles.add(i)) {
+            return false;
+        }
+    }
+    for slot in &mut (*data).imageAvailableSemaphore {
+        if !semaphore(renderer, slot) {
+            return false;
+        }
+    }
+    for i in 0..count as usize {
+        if !semaphore(renderer, (*data).renderFinishedSemaphore.add(i)) {
+            return false;
+        }
+    }
+    true
+}
+
+unsafe fn destroy_semaphore(*mut VulkanRenderer renderer, *mut VkSemaphore slot) {
+    if !(*slot).is_null() {
+        (*renderer).vkDestroySemaphore.unwrap_or_else(|| abort_process())(
+            (*renderer).logicalDevice, *slot, null(),
+        );
+        *slot = null_mut();
+    }
+}
+
+pub(super) unsafe fn destroy(*mut VulkanRenderer renderer, *mut WindowData data) {
+    for i in 0..(*data).imageCount as usize {
+        let texture = (*(*data).textureContainers.add(i)).activeTexture;
+        if !texture.is_null() {
+            let sub = (*texture).subresources;
+            if !sub.is_null() {
+                let views = (*sub).renderTargetViews;
+                if !views.is_null() && !(*views).is_null() {
+                    VULKAN_INTERNAL_RemoveFramebuffersContainingView(renderer, *views);
+                    (*renderer).vkDestroyImageView.unwrap_or_else(|| abort_process())(
+                        (*renderer).logicalDevice, *views, null(),
+                    );
+                }
+                release(views.cast());
+                release(sub.cast());
+            }
+            release(texture.cast());
+        }
+        destroy_semaphore(renderer, (*data).renderFinishedSemaphore.add(i));
+    }
+    for slot in &mut (*data).imageAvailableSemaphore {
+        destroy_semaphore(renderer, slot);
+    }
+    release((*data).textureContainers.cast());
+    release((*data).renderFinishedSemaphore.cast());
+    (*data).textureContainers = null_mut();
+    (*data).renderFinishedSemaphore = null_mut();
+    (*data).imageCount = 0;
+}

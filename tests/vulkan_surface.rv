@@ -1,0 +1,170 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Host driver for the exact Vulkan lifetime code used by the three GPU ports.
+//! Handles are opaque tokens. No GPU or driver library participates.
+#![allow(non_snake_case, non_camel_case_types, unsafe_op_in_unsafe_fn)]
+
+use std::ptr::{null_mut, without_provenance_mut};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(vk_driver_tests)]
+#[path = "vulkan_layout.rs"]
+mod layout;
+#[cfg(vk_driver_tests)]
+mod linux_assert;
+#[cfg(vk_driver_tests)]
+#[allow(unused, non_upper_case_globals)]
+mod SDL_gpu_vulkan;
+
+#[path = "SDL_gpu_surface.rs"]
+mod surface;
+
+const VULKAN_INTERNAL_TRY_AGAIN: u32 = 2;
+static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+static WAIT: AtomicBool = AtomicBool::new(true);
+static FAIL_BIND: AtomicBool = AtomicBool::new(false);
+static MINIMIZED: AtomicBool = AtomicBool::new(false);
+
+fn event(&'static str name) {
+    EVENTS.lock().unwrap().push(name);
+}
+
+fn expect(&[&str] events) {
+    let mut actual = EVENTS.lock().unwrap();
+    assert_eq!(actual.as_slice(), events);
+    actual.clear();
+}
+
+type Handle = *mut u8;
+struct WindowData {
+    Handle window,
+    Handle surface,
+    bool needsSurfaceRecreate,
+    [Handle; 3] inFlightFences,
+    bool swapchain,
+}
+
+struct VulkanRenderer {
+    usize instance,
+    option<fn(usize, Handle, *const u8)> vkDestroySurfaceKHR,
+}
+
+type Create = unsafe fn(*mut Device, Handle, usize, *const u8, *mut Handle) -> bool;
+struct Device {
+    option<Create> Vulkan_CreateSurface,
+}
+
+fn abort_process() -> ! {
+    panic!("unexpected missing driver method")
+}
+
+fn SDL_GetVideoDevice() -> *mut Device {
+    static mut DEVICE: Device = Device { Vulkan_CreateSurface: Some(create) };
+    &raw mut DEVICE
+}
+
+unsafe fn create(*mut Device _device, Handle _window, usize _instance, *const u8 _allocator,
+                 *mut Handle output) -> bool {
+    event("create surface");
+    assert!((*output).is_null());
+    if FAIL_BIND.load(Ordering::Relaxed) {
+        // Even a failed call can modify the output. This value must never
+        // become the property's current surface or reach the destructor.
+        *output = without_provenance_mut(99);
+        return false;
+    }
+    *output = without_provenance_mut(2);
+    true
+}
+
+fn destroy(usize _instance, Handle surface, *const u8 _allocator) {
+    match surface.addr() {
+        1 => event("destroy original"),
+        2 => event("destroy replacement"),
+        _ => panic!("destroyed an invalid handle"),
+    }
+}
+
+fn VULKAN_Wait(*mut u8 _renderer) -> bool {
+    event("wait");
+    WAIT.load(Ordering::Relaxed)
+}
+
+fn VULKAN_ReleaseFence(*mut u8 _renderer, Handle fence) {
+    assert!(!fence.is_null());
+    event("release fence");
+}
+
+unsafe fn VULKAN_INTERNAL_DestroySwapchain(*mut VulkanRenderer _renderer, *mut WindowData data) {
+    if (*data).swapchain {
+        event("destroy swapchain");
+        (*data).swapchain = false;
+    }
+}
+
+fn VULKAN_INTERNAL_DestroySwapchainImage(*mut VulkanRenderer _renderer, *mut WindowData _data) {
+    event("clear images");
+}
+
+unsafe fn VULKAN_INTERNAL_CreateSwapchain(*mut VulkanRenderer _renderer, *mut WindowData data) -> u32 {
+    assert!(!(*data).surface.is_null());
+    assert!(!(*data).needsSurfaceRecreate);
+    event("create swapchain");
+    if MINIMIZED.load(Ordering::Relaxed) {
+        return VULKAN_INTERNAL_TRY_AGAIN;
+    }
+    (*data).swapchain = true;
+    1
+}
+
+fn claimed() -> WindowData {
+    WindowData {
+        window: without_provenance_mut(8),
+        surface: without_provenance_mut(1),
+        needsSurfaceRecreate: true,
+        inFlightFences: [without_provenance_mut(9), null_mut(), without_provenance_mut(10)],
+        swapchain: true,
+    }
+}
+
+fn main() {
+    let mut renderer = VulkanRenderer { instance: 1, vkDestroySurfaceKHR: some(destroy) };
+    let mut data = claimed();
+    let retire = ["wait", "release fence", "release fence", "destroy swapchain",
+                  "destroy original", "create surface"];
+    unsafe {
+        WAIT.store(false, Ordering::Relaxed);
+        assert_eq!(surface::recreate(&mut renderer, &mut data), 0);
+        expect(&["wait"]);
+        assert_eq!(data.surface.addr(), 1);
+        WAIT.store(true, Ordering::Relaxed);
+
+        FAIL_BIND.store(true, Ordering::Relaxed);
+        assert_eq!(surface::recreate(&mut renderer, &mut data), 0);
+        expect(&retire);
+        assert!(data.surface.is_null() && data.needsSurfaceRecreate);
+        assert!(data.inFlightFences.iter().all(|f| f.is_null()));
+        assert_eq!(surface::recreate(&mut renderer, &mut data), 0);
+        expect(&["wait", "create surface"]);
+        surface::release(&mut renderer, &mut data);
+        expect(&["wait"]);
+
+        data = claimed();
+        FAIL_BIND.store(false, Ordering::Relaxed);
+        MINIMIZED.store(true, Ordering::Relaxed);
+        assert_eq!(surface::recreate(&mut renderer, &mut data), VULKAN_INTERNAL_TRY_AGAIN);
+        let mut minimized = retire.to_vec();
+        minimized.push("create swapchain");
+        expect(&minimized);
+        assert_eq!(data.surface.addr(), 2);
+        MINIMIZED.store(false, Ordering::Relaxed);
+        assert_eq!(surface::recreate(&mut renderer, &mut data), 1);
+        expect(&["wait", "clear images", "create swapchain"]);
+        surface::release(&mut renderer, &mut data);
+        expect(&["wait", "destroy swapchain", "destroy replacement"]);
+    }
+    #[cfg(vk_driver_tests)]
+    SDL_gpu_vulkan::fault::run();
+    println!("Vulkan surface loss, failed acquisition, deferred redraw and release passed");
+}

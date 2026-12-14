@@ -1,0 +1,193 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise real Linux Vulkan objects, SDL memory functions, framebuffer
+//! hash table and views. Replace the five driver callbacks with a recorder.
+use super::*;
+use std::collections::BTreeSet;
+use std::ptr::{null_mut, without_provenance_mut};
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Probe {
+    u32 capacity,
+    u32 count,
+    usize fail,
+    usize calls,
+    BTreeSet<usize> allocations,
+    BTreeSet<usize> views,
+    BTreeSet<usize> semaphores,
+}
+
+impl Probe {
+    fn failure(&mut self) -> bool {
+        self.calls += 1;
+        self.calls == self.fail
+    }
+}
+
+static STATE: Mutex<option<Probe>> = Mutex::new(None);
+
+unsafe extern "C" {
+    fn __real_SDL_calloc_REAL(usize count, usize size) -> *mut c_void;
+    fn __real_SDL_free_REAL(*mut c_void pointer);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_calloc_REAL(usize count, usize size) -> *mut c_void {
+    let mut guard = STATE.lock().unwrap();
+    if let Some(probe) = guard.as_mut() {
+        if probe.failure() {
+            return null_mut();
+        }
+        let pointer = __real_SDL_calloc_REAL(count, size);
+        assert!(!pointer.is_null() && probe.allocations.insert(pointer.addr()));
+        return pointer;
+    }
+    __real_SDL_calloc_REAL(count, size)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_free_REAL(*mut c_void pointer) {
+    if let Some(probe) = STATE.lock().unwrap().as_mut() {
+        probe.allocations.remove(&pointer.addr());
+    }
+    __real_SDL_free_REAL(pointer);
+}
+
+unsafe extern "C" fn get_images(
+    VkDevice _device, VkSwapchainKHR _chain, *mut u32 count, *mut VkImage out,
+) -> VkResult {
+    let mut guard = STATE.lock().unwrap();
+    let probe = guard.as_mut().unwrap();
+    if probe.failure() {
+        *count = u32::MAX;
+        return -3;
+    }
+    if out.is_null() {
+        *count = probe.capacity;
+    } else {
+        assert_eq!(*count, probe.capacity);
+        for i in 0..probe.count.min(probe.capacity) as usize {
+            *out.add(i) = without_provenance_mut(i + 1);
+        }
+        *count = probe.count;
+    }
+    VK_SUCCESS
+}
+
+unsafe extern "C" fn new_view(
+    VkDevice _device, *const VkImageViewCreateInfo info,
+    *const VkAllocationCallbacks _allocator, *mut VkImageView out,
+) -> VkResult {
+    let mut guard = STATE.lock().unwrap();
+    let probe = guard.as_mut().unwrap();
+    *out = without_provenance_mut(usize::MAX);
+    if probe.failure() {
+        return -3;
+    }
+    assert_eq!((*info).image.addr(), probe.views.len() + 1);
+    assert_eq!((*info).format, VK_FORMAT_B8G8R8A8_UNORM);
+    *out = without_provenance_mut(probe.calls);
+    assert!(probe.views.insert((*out).addr()));
+    VK_SUCCESS
+}
+
+unsafe extern "C" fn drop_view(
+    VkDevice _device, VkImageView view, *const VkAllocationCallbacks _allocator,
+) {
+    assert!(STATE.lock().unwrap().as_mut().unwrap().views.remove(&view.addr()));
+}
+
+unsafe extern "C" fn new_semaphore(
+    VkDevice _device, *const VkSemaphoreCreateInfo info,
+    *const VkAllocationCallbacks _allocator, *mut VkSemaphore out,
+) -> VkResult {
+    let mut guard = STATE.lock().unwrap();
+    let probe = guard.as_mut().unwrap();
+    *out = without_provenance_mut(usize::MAX);
+    if probe.failure() {
+        return -3;
+    }
+    assert_eq!((*info).sType, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+    *out = without_provenance_mut(probe.calls);
+    assert!(probe.semaphores.insert((*out).addr()));
+    VK_SUCCESS
+}
+
+unsafe extern "C" fn drop_semaphore(
+    VkDevice _device, VkSemaphore handle, *const VkAllocationCallbacks _allocator,
+) {
+    assert!(STATE.lock().unwrap().as_mut().unwrap().semaphores.remove(&handle.addr()));
+}
+
+unsafe fn cycle(
+    &mut VulkanRenderer renderer, &mut WindowData data, u32 capacity, u32 count, usize fail,
+) -> usize {
+    *STATE.lock().unwrap() = Some(Probe { capacity, count, fail, ..Probe::default() });
+    let success = swapchain_images::create(renderer, data);
+    assert_eq!(success, fail == 0 && count > 0 && count <= capacity,
+               "capacity={capacity} count={count} fail={fail}");
+    if success {
+        let guard = STATE.lock().unwrap();
+        let probe = guard.as_ref().unwrap();
+        assert_eq!(data.imageCount, count);
+        assert_eq!(probe.views.len(), count as usize);
+        assert_eq!(probe.semaphores.len(), data.imageAvailableSemaphore.len() + count as usize);
+        for i in 0..count as usize {
+            let container = data.textureContainers.add(i);
+            let texture = (*container).activeTexture;
+            assert_eq!((*container).header.info.width, data.width);
+            assert_eq!((*container).header.info.height, data.height);
+            assert_eq!((*texture).container, container);
+            assert_eq!((*(*texture).subresources).parent, texture);
+        }
+    }
+    swapchain_images::destroy(renderer, data);
+    swapchain_images::destroy(renderer, data);
+    let probe = STATE.lock().unwrap().take().unwrap();
+    assert!(probe.allocations.is_empty(), "leaked allocation at step {fail}");
+    assert!(probe.views.is_empty() && probe.semaphores.is_empty());
+    assert!(data.textureContainers.is_null() && data.renderFinishedSemaphore.is_null());
+    assert!(data.imageAvailableSemaphore.iter().all(|handle| handle.is_null()));
+    assert_eq!(data.imageCount, 0);
+    probe.calls
+}
+
+pub fn run() {
+    unsafe {
+        let mut renderer: VulkanRenderer = core::mem::zeroed();
+        let mut data: WindowData = core::mem::zeroed();
+        data.format = VK_FORMAT_B8G8R8A8_UNORM;
+        data.width = 640;
+        data.height = 480;
+        renderer.vkGetSwapchainImagesKHR = Some(get_images);
+        renderer.vkCreateImageView = Some(new_view);
+        renderer.vkDestroyImageView = Some(drop_view);
+        renderer.vkCreateSemaphore = Some(new_semaphore);
+        renderer.vkDestroySemaphore = Some(drop_semaphore);
+        renderer.framebufferFetchLock = SDL_CreateMutex_REAL();
+        renderer.framebufferHashTable = SDL_CreateHashTable(
+            0, false, Some(VULKAN_INTERNAL_FramebufferHashFunction),
+            Some(VULKAN_INTERNAL_FramebufferHashKeyMatch), None, null_mut(),
+        );
+        assert!(!renderer.framebufferFetchLock.is_null() && !renderer.framebufferHashTable.is_null());
+        SDL_SetError_REAL(c"warm up thread-local storage".as_ptr());
+        let mut faults = 0;
+        for (capacity, count) in [(3, 3), (17, 2)] {
+            let steps = cycle(&mut renderer, &mut data, capacity, count, 0);
+            // Two queries, two arrays, three allocations and one view per
+            // image, a semaphore per frame and image, plus large temporary storage.
+            assert_eq!(steps, 7 + 5 * count as usize + usize::from(capacity > 16));
+            for fail in 1..=steps {
+                cycle(&mut renderer, &mut data, capacity, count, fail);
+                faults += 1;
+            }
+        }
+        for (capacity, count) in [(0, 0), (2, 0), (2, 3)] {
+            cycle(&mut renderer, &mut data, capacity, count, 0);
+        }
+        SDL_DestroyHashTable(renderer.framebufferHashTable);
+        SDL_DestroyMutex_REAL(renderer.framebufferFetchLock);
+        println!("Vulkan images passed {faults} faults, 3 invalid counts and repeat cleanup");
+    }
+}
