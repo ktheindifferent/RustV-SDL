@@ -26,7 +26,8 @@ The [palette example](bindings/examples/palette.rv) runs on desktop, in a
 To [build a local APK](docs/direct.md#build-a-local-android-app), keep the
 Java activity sources from the bundled SDL snapshot.
 
-Choose [`linux-arm64`](docs/linux-arm64.md), `windows`, `android`, `android-x86_64` or `wasm` with a matching cross toolchain.
+Choose [`linux-arm64`](docs/linux-arm64.md), [`linux-riscv64`](docs/linux-riscv64.md),
+`windows`, `android`, `android-x86_64` or `wasm` with a matching cross toolchain.
 The [guide](docs/direct.md) also shows how to select the smaller engine
 profile and link the static build directly into an existing Cargo application.
 
@@ -75,8 +76,8 @@ from RustV too. Omit both variables for the workflow above.
 By default the helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invocation. Cargo keeps the application’s lockfile, features and ordinary source dependencies. The toolchain disables XTest, uses static SDL and registers the port and compilers as build inputs. Set `RUSTV_SDL_TARGET_DIR` to choose another dedicated Cargo cache. The Cargo helper accepts `RUSTV_SDL_VARIADIC=ON` or `OFF` in the environment. The [binding check](tests/binding.py) reads the actual static archives and Rust bindings. It rejects missing or duplicate members, linked originals and mismatched RustV objects.
 
 The [direct Cargo guide](docs/direct.md#use-the-library-in-cargo) also
-covers Linux ARM64, Win64 GNU and MSVC clients, Android ARM64 and x86-64,
-and Emscripten. Use `RUSTV_SDL_DIRECT=1` for those builds.
+covers Linux ARM64 and RISC-V, Win64 GNU and MSVC clients, Android ARM64
+and x86-64, and Emscripten. Use `RUSTV_SDL_DIRECT=1` for those builds.
 
 ## What runs in RustV
 

@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 TARGETS = {
     "linux": ("x86_64-unknown-linux-gnu", None),
+    "linux-riscv64": ("riscv64gc-unknown-linux-gnu", "riscv64-linux-gnu-gcc"),
     "linux-arm64": ("aarch64-unknown-linux-gnu", "aarch64-linux-gnu-gcc"),
     "windows": ("x86_64-pc-windows-gnu", "x86_64-w64-mingw32-gcc"),
     "android": ("aarch64-linux-android", None),

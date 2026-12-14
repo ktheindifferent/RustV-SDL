@@ -63,6 +63,7 @@ case ${RUSTV_SDL_DIRECT:-0} in
         case "$triple" in
             x86_64-unknown-linux-gnu) target=linux ;;
             aarch64-unknown-linux-gnu) target=linux-arm64 ;;
+            riscv64gc-unknown-linux-gnu) target=linux-riscv64 ;;
             aarch64-linux-android) target=android ;;
             x86_64-linux-android) target=android-x86_64 ;;
             x86_64-pc-windows-gnu|x86_64-pc-windows-msvc) target=windows ;;

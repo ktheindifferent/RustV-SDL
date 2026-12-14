@@ -3,6 +3,7 @@
 #undef NDEBUG
 #include <SDL3/SDL.h>
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -14,6 +15,51 @@
     0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5
 static const char expected[] =
     "-71:text:8589934595:0000cafe:9:1:22:end:0.5/1.5/2.5/3.5/4.5/5.5/6.5/7.5/8.5/9.5";
+#if defined(__GLIBC__)
+/* Feed native C lists directly to the V entries, bypassing SDL's assembly
+   entries. A va_copy of an empty list must never inspect the first slot. */
+static void check_v_list(const char *expected_text, const char *format, ...)
+{
+    va_list args, copy;
+    char formatted[1024];
+    char *allocated = NULL;
+    const int size = (int)strlen(expected_text);
+    va_start(args, format);
+    va_copy(copy, args);
+    assert(SDL_vsnprintf(formatted, sizeof(formatted), format, copy) == size);
+    va_end(copy);
+    assert(!strcmp(formatted, expected_text));
+    va_copy(copy, args);
+    assert(SDL_vasprintf(&allocated, format, copy) == size);
+    va_end(copy);
+    assert(allocated && !strcmp(allocated, expected_text));
+    SDL_free(allocated);
+    assert(!SDL_SetErrorV(format, args));
+    va_end(args);
+    assert(!strcmp(SDL_GetError(), expected_text));
+    assert(SDL_ClearError());
+}
+
+static void linux_lists(void)
+{
+    char buffer[128];
+    char long_text[513];
+    memset(long_text, 'p', sizeof(long_text) - 1);
+    long_text[sizeof(long_text) - 1] = 0;
+    check_v_list("literal%", "literal%%");
+    check_v_list(long_text, "%s", long_text);
+    check_v_list(expected, FORMAT, VALUES);
+    /* On LP64D the first long double skips a3 and uses a4/a5.
+       The following integer occupies a6, forcing the next aligned pair
+       and all subsequent arguments onto the stack. */
+    const char *aligned = "1.25:27:-3.50:41:after";
+    assert(SDL_snprintf(buffer, sizeof(buffer), "%.2Lf:%d:%.2Lf:%d:%s",
+                        1.25L, 27, -3.5L, 41, "after") == (int)strlen(aligned));
+    assert(!strcmp(buffer, aligned));
+    check_v_list(aligned, "%.2Lf:%d:%.2Lf:%d:%s", 1.25L, 27, -3.5L, 41, "after");
+}
+#endif
+
 static int logs;
 static SDL_LogPriority level;
 
@@ -132,6 +178,9 @@ int main(void)
     assert(SDL_ReadIO(stream, output, sizeof(output)) == (size_t)length);
     assert(!strcmp(output, expected));
     assert(SDL_CloseIO(stream));
+#if defined(__GLIBC__)
+    linux_lists();
+#endif
     log_messages();
     debug_text();
     printf("%d log routes, %d formatted bytes\n", logs, length);

@@ -1,7 +1,7 @@
-# Fixed x86-64 and ARM64 glibc ABIs. Optional graphics, input and audio libraries
+# Fixed x86-64, ARM64 and RV64GC glibc ABIs. Optional graphics, input and audio libraries
 # are loaded by the drivers at run time, without host development headers.
-if(RUSTV_SDL_TARGET STREQUAL "linux-arm64")
-    # The C va_list type and the stable entry trampolines are shared with Android.
+if(RUSTV_SDL_TARGET MATCHES "^linux-(arm64|riscv64)$")
+    # Cross builds use the target's assembly entries and va_list representation.
     set(rv_variadic ON)
     set(rv_sysv ON)
 else()

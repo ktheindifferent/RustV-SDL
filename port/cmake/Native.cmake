@@ -11,7 +11,7 @@ if(EXISTS "${rv_compiler_dir}/rustv-import")
 endif()
 set(native_source "${rustv_gen}/target-modules")
 set(native_modules)
-if(rustv_library_target AND NOT rustv_library_target STREQUAL "aarch64-unknown-linux-gnu")
+if(rustv_library_target AND NOT rustv_library_target MATCHES "^(aarch64|riscv64gc)-unknown-linux-gnu$")
     set(entries abi api_names atomic hashtable identifiers lists memory sort standard
         math math_layout software software_layout)
     if(rustv_library_target STREQUAL "wasm32-unknown-emscripten")

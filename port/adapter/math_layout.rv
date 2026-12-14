@@ -21,8 +21,8 @@ pub union ieee_float_shape_type {
     pub word: u32,
 }
 
-// ARM64 Clang contracts a multiply and add within one expression on
-// Linux and Android. Keep two rounding steps on other targets.
+// Clang uses one rounding step for these products on AArch64 and RV64GC.
+// Keep the two independent operations on targets without that contraction.
 // The one-lane NEON operation lowers to scalar FMADD and needs no libm.
 #[inline(always)]
 pub fn multiply_add(f64 x, f64 y, f64 z) -> f64 {
@@ -33,7 +33,22 @@ pub fn multiply_add(f64 x, f64 y, f64 z) -> f64 {
             vget_lane_f64::<0>(vfma_f64(vdup_n_f64(z), vdup_n_f64(x), vdup_n_f64(y)))
         }
     }
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(target_arch = "riscv64")]
+    {
+        let value: f64;
+        // The GC target includes D. Keep the current rounding mode, as
+        // the C implementation does, and leave exception flags observable.
+        unsafe {
+            core::arch::asm!(
+                "fmadd.d {value}, {x}, {y}, {z}",
+                value = lateout(freg) value,
+                x = in(freg) x, y = in(freg) y, z = in(freg) z,
+                options(nomem, nostack),
+            );
+        }
+        value
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
     {
         x * y + z
     }

@@ -17,7 +17,7 @@ def libraries(triple):
     if triple in ("aarch64-linux-android", "x86_64-linux-android"):
         return "dylib", "libSDL3.so", None
     if triple in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
-                  "wasm32-unknown-emscripten"):
+                  "riscv64gc-unknown-linux-gnu", "wasm32-unknown-emscripten"):
         return "static", "libSDL3.a", None
     raise ValueError(f"Unexpected Cargo target {triple}")
 

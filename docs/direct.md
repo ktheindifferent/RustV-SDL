@@ -35,6 +35,7 @@ selects its own target packs.
 | --- | --- | --- | --- |
 | `linux` | `x86_64-unknown-linux-gnu` | glibc, `ar` and `cc` | `libSDL3.so.0.4.14` and symlinks |
 | [`linux-arm64`](linux-arm64.md) | `aarch64-unknown-linux-gnu` | ARM64 glibc, cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
+| [`linux-riscv64`](linux-riscv64.md) | `riscv64gc-unknown-linux-gnu` | LP64D glibc, cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
 | `windows` | `x86_64-pc-windows-gnu` | MinGW-w64 GCC and binutils | `SDL3.dll`, `libSDL3.dll.a` and optional `SDL3.lib` |
 | `android` | `aarch64-linux-android` | NDK r27, `ANDROID_NDK_HOME` | `libSDL3.so` for arm64-v8a, API 21 |
 | `android-x86_64` | `x86_64-linux-android` | NDK r27, `ANDROID_NDK_HOME` | `libSDL3.so` for x86_64, API 21 |
@@ -60,7 +61,8 @@ The direct profiles fix the SDL version, driver configuration and platform
 ABI. Linux x86-64 can use the stable System V entry points or native
 variadic functions. Linux ARM64 shares its AAPCS64 variadic entry points
 with Android arm64. Linux and Android x86-64 share the System V register
-save area and stack cursor. Both architectures build the full API in RustV. For custom SDL
+save area and stack cursor. Linux RV64GC saves unnamed integer registers
+immediately below the incoming stack pointer. For custom SDL
 options and compile-time header comparisons see the [Linux](linux.md)
 and [cross-build](cross.md) guides.
 
@@ -127,8 +129,9 @@ and WebAssembly binary or `.html` for a complete browser page.
 The example prints SDL 3.4.14, event 42 and the RGBA values 31, 159, 220, 255.
 The [client test](../tests/client.py) additionally takes the address of
 every SDL entry point available to the target. It links the example
-for cross builds and runs it on Linux x86-64. Use `--output PATH` to keep
-the test binary for a target runner.
+for cross builds and runs it on Linux x86-64. For Linux cross builds use
+`--runner qemu-aarch64` or `--runner qemu-riscv64` with the matching
+`QEMU_LD_PREFIX`. Use `--output PATH` to keep the executable.
 
 Linux and Emscripten include the SDL objects in the rlib. For Android and
 Win64 GNU, the helper supplies the import directory. Distribute the
@@ -303,6 +306,7 @@ the variable unset, the helper uses the upstream CMake integration.
 Use `RUSTV_SDL_VARIADIC=SYSV` if you need to select the stable System V
 entry points on Linux x86-64. With `--target aarch64-unknown-linux-gnu` the
 helper selects [Linux ARM64](linux-arm64.md) and its AAPCS64 entry points.
+Use `--target riscv64gc-unknown-linux-gnu` for [Linux RISC-V](linux-riscv64.md).
 
 For a project locked to `sdl3-sys 0.6.8+SDL-3.4.14`, add
 `RUSTV_SDL_BINDINGS=1` to the direct invocation. The helper lowers

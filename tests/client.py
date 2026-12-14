@@ -4,6 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 import re
+import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -46,10 +47,13 @@ def main():
     parser.add_argument("build", type=Path, help="direct build with RUSTV_SDL_BINDINGS=ON")
     parser.add_argument("--output", type=Path, help="keep the executable for a target runner")
     parser.add_argument("--linker", help="override the target linker")
+    parser.add_argument("--runner", help="execute a Linux cross build with a target interpreter")
     args = parser.parse_args()
     folder = args.build.resolve()
     cache = (folder / "CMakeCache.txt").read_text()
     platform = re.search(r"^RUSTV_SDL_TARGET:\w+=(\S+)$", cache, re.M)[1]
+    if args.runner is not None and not platform.startswith("linux"):
+        parser.error("--runner requires a Linux target")
     with TemporaryDirectory(prefix="rustv-sdl-client-") as directory:
         work = Path(directory)
         source = work / "client.rv"
@@ -65,8 +69,9 @@ def main():
             command += ["--linker", args.linker]
         subprocess.run(command, check=True)
         print(f"Linked {len(names)} SDL entry points for {platform}")
-        if platform == "linux":
-            subprocess.run([output.resolve()], check=True, timeout=30)
+        if platform == "linux" or args.runner is not None:
+            subprocess.run([*shlex.split(args.runner or ""), output.resolve()],
+                           check=True, timeout=90)
 
 
 if __name__ == "__main__":
