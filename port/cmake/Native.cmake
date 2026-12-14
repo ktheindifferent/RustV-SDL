@@ -79,6 +79,10 @@ set_source_files_properties("${rustv_native_object}" PROPERTIES EXTERNAL_OBJECT 
 add_custom_target(rustv_sdl_native DEPENDS "${rustv_native_object}")
 add_dependencies(rustv_sdl_kernels rustv_sdl_native)
 
+if(rustv_direct)
+    return()
+endif()
+
 # Exclude the entire original translation units. Their symbols come from
 # the native RustV object in both the static and shared builds.
 set_source_files_properties(

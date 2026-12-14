@@ -56,21 +56,7 @@ if(NOT rv_web_common OR NOT (rv_web_minimal OR rv_web_devices)
 endif()
 
 include("${rustv_port}/cmake/WebInactive.cmake")
-set(rv_web_flags)
-set(rustv_web_runtime_keepalive
-    CallSDLEmscriptenMainFunction Emscripten_HandleLockKeysCheck
-    Emscripten_HandleMouseButtonUpGlobal Emscripten_HandlePointerEnter
-    Emscripten_HandlePointerGeneric Emscripten_HandlePointerLeave
-    Emscripten_SendDragCompleteEvent Emscripten_SendDragEvent
-    Emscripten_SendDragFileEvent Emscripten_SendDragTextEvent
-    Emscripten_SendSystemThemeChangedEvent SDL_calloc SDL_free SDL_malloc
-    SDL_realloc requestFullscreenThroughSDL)
-if(rv_web_devices)
-    list(APPEND rv_web_flags --cfg rv_web_devices)
-    list(APPEND rustv_web_runtime_keepalive SDLEmscriptenCameraPermissionOutcome
-        SDLEmscriptenThreadIterate)
-endif()
-list(JOIN rustv_web_runtime_keepalive "," rustv_web_runtime_keepalive)
+include("${rustv_port}/cmake/WebExports.cmake")
 
 # Keep the packed-arguments entry points in a separate object. See web_args.rv.
 rustv_target_object(web_args web_args)

@@ -30,11 +30,11 @@ def run(runner, binary, *arguments):
     return log
 
 
-def check_reports(work, runner, upstream, build):
+def check_reports(work, runner, upstream, build, test_build):
     binary = work / "reports.exe"
     subprocess.run([COMPILER, "-std=c11", "-O1", "-DSDL_STATIC_LIB",
                     "-I", upstream / "include", "-I", upstream / "src",
-                    "-I", build / "include-config-release/build_config",
+                    "-I", test_build / "include-config-release/build_config",
                     TEST / "windows_hid.c", build / "libSDL3.a", *windows_libraries(),
                     "-o", binary], check=True)
     data = upstream / "src/hidapi/windows/test/data"
@@ -52,12 +52,12 @@ def check_reports(work, runner, upstream, build):
     print(f"Matched all {len(reports)} reconstructed HID report descriptors")
 
 
-def check_dll(work, runner, upstream, build):
+def check_dll(work, runner, upstream, build, test_build):
     binary = work / "testautomation.exe"
     shutil.copy2(build / "SDL3.dll", work)
     sources = sorted((upstream / "test").glob("testautomation*.c"))
     subprocess.run([COMPILER, "-O1", "-I", upstream / "include", "-I", upstream / "test",
-                    *sources, build / "libSDL3_test.a", build / "libSDL3.dll.a", "-lm",
+                    *sources, test_build / "libSDL3_test.a", build / "libSDL3.dll.a", "-lm",
                     "-o", binary], check=True)
     log = run(runner, binary, "--seed", "RVSDL3414")
     totals = re.findall(r"Run Summary:\s*Total=(\d+) Passed=(\d+) Failed=(\d+) Skipped=(\d+)", log)
@@ -74,20 +74,23 @@ def main():
     parser.add_argument("build", type=Path, help="tools/cross.sh windows BUILD --all-devices")
     parser.add_argument("--runner", default="wine", help="Wine binary or wrapper")
     parser.add_argument("--only", choices=("dll", "reports"), help="Run just one suite")
+    parser.add_argument("--test-build", type=Path,
+                        help="separate SDL 3.4.14 build providing libSDL3_test.a and test headers")
     args = parser.parse_args()
     runner = shutil.which(args.runner)
     if not runner:
         parser.error("Specify a Wine executable with --runner")
     build = args.build.resolve()
-    if not (build / "libSDL3_test.a").is_file():
+    test_build = args.test_build.resolve() if args.test_build else build
+    if not (test_build / "libSDL3_test.a").is_file():
         parser.error("Build with --all-devices first")
     upstream = Path(os.environ.get("SDL3_SOURCE_DIR", TEST.parent / "upstream")).resolve()
     with TemporaryDirectory() as directory:
         work = Path(directory)
         if args.only != "dll":
-            check_reports(work, Path(runner).absolute(), upstream, build)
+            check_reports(work, Path(runner).absolute(), upstream, build, test_build)
         if args.only != "reports":
-            check_dll(work, Path(runner).absolute(), upstream, build)
+            check_dll(work, Path(runner).absolute(), upstream, build, test_build)
 
 
 if __name__ == "__main__":

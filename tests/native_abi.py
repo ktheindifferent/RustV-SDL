@@ -13,7 +13,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from audio import compile_probe
-from binding import DESKTOP, PORT, RUSTV_OBJECTS, bridge_members, check, linux_members, overlay_members
+from binding import (DESKTOP, PORT, RUSTV_OBJECTS, bridge_members, check, check_direct,
+                     linux_members, overlay_members)
 
 
 def symbols(library, *options):
@@ -28,7 +29,7 @@ def members(archive):
     return result
 
 
-def check_link(reference, port, require_rustv=False):
+def check_link(reference, port, require_rustv=False, direct=False):
     # Include the ELF symbol version and binding in the comparison.
     def exports(directory):
         return {tuple(line.split()[-2:]) for line in
@@ -37,7 +38,10 @@ def check_link(reference, port, require_rustv=False):
     want, got = exports(reference), exports(port)
     if want != got:
         raise AssertionError(f"missing {want - got}, added {got - want}")
-    check(port / "libSDL3.a", require_rustv)
+    if direct:
+        check_direct(port / "libSDL3.a", DESKTOP)
+    else:
+        check(port / "libSDL3.a", require_rustv)
     old, new = members(reference / "libSDL3.a"), members(port / "libSDL3.a")
     required = set()
     for name in ("atomic", "spinlock", "guid", "hashtable", "list", "memcpy", "memmove",
@@ -183,10 +187,13 @@ def compare_fallback_math(reference, port):
     print("Matched all 728,024 fallback math values bit for bit")
 
 
-def compare_dynamic(reference, port):
+def compare_dynamic(reference, port, direct=False):
     with TemporaryDirectory() as temp:
         def capture(directory):
-            config, = directory.glob("include-config-*/build_config/SDL_build_config.h")
+            # The direct build has no C headers. The probe is a client,
+            # so compile it against the original release configuration.
+            headers = reference if direct else directory
+            config, = headers.glob("include-config-*/build_config/SDL_build_config.h")
             test = Path(__file__).with_name("dynamic.c").resolve()
             src = test.parents[1] / "upstream"
             binary = Path(temp) / "dynamic"
@@ -307,13 +314,15 @@ def main():
     parser.add_argument("port", type=Path, help="RustV-SDL build directory containing libSDL3.so")
     parser.add_argument("--require-rustv", action="store_true",
                         help="require the native variadic implementations")
+    parser.add_argument("--direct", action="store_true",
+                        help="require exactly the 36 RustV objects and no header probes")
     args = parser.parse_args()
     os.environ.pop("SDL3_DYNAMIC_API", None)
-    check_link(args.reference, args.port, args.require_rustv)
+    check_link(args.reference, args.port, args.require_rustv, args.direct)
     compare_protocols(args.reference, args.port)
     compare_wayland_loader(args.reference, args.port)
     compare_variadic(args.reference, args.port)
-    compare_dynamic(args.reference, args.port)
+    compare_dynamic(args.reference, args.port, args.direct)
     compare_desktop(args.reference, args.port)
     compare_hash_tables(args.reference, args.port)
     compare_fallback_math(args.reference, args.port)

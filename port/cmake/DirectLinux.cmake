@@ -1,0 +1,36 @@
+# Fixed glibc x86-64 ABI. Optional graphics, input and audio libraries
+# are loaded by the drivers at run time, without host development headers.
+include(Variadic.cmake)
+if(NOT rv_variadic)
+    message(FATAL_ERROR "The direct build needs native variadic functions. Use AUTO or SYSV.")
+endif()
+set(va_flags --cfg rv_variadic)
+if(rv_sysv)
+    list(APPEND va_flags --cfg rv_sysv)
+endif()
+rv_unit(platform drivers
+    --cfg rv_wayland --cfg rv_dbus --cfg rv_fsops --cfg rv_ppoll --cfg rv_linuxinput
+    --cfg rv_dummy_video --cfg rv_dummy_audio --cfg rv_disk_audio --cfg rv_desktop_audio
+    --cfg rv_dummy_sensor --cfg rv_fribidi --cfg rv_libthai --cfg rv_process --cfg rv_timed_sem)
+foreach(group x11 wayland protocols kms cpu input alsa pulse sndio pipewire images surface gpu vulkan)
+    rv_unit(${group} ${group})
+endforeach()
+foreach(group video dbus logging io dynamic)
+    rv_unit(${group} ${group} ${va_flags})
+endforeach()
+
+set(device_flags)
+if(engine)
+    list(APPEND device_flags --cfg rv_minimal)
+    rv_unit(streams streams --cfg rv_no_sensor --cfg rv_no_camera)
+    rv_unit(minimal minimal)
+else()
+    rv_unit(streams streams)
+    rv_unit(hid hid ${va_flags})
+    foreach(group boot power cameras webcam pipevideo controllers virtual)
+        rv_unit(${group} ${group})
+    endforeach()
+endif()
+foreach(group dialogs joystick linuxjoystick)
+    rv_unit(${group} ${group} ${device_flags})
+endforeach()

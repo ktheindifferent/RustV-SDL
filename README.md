@@ -4,6 +4,24 @@ A private downstream port of SDL3 for RustV and LanternEngine. This is an indepe
 
 ## Build RustV-SDL
 
+The [direct build](docs/direct.md) creates SDL 3.4.14 from RustV source alone.
+It needs no upstream checkout, SDL development headers or Cargo dependencies.
+Run these commands on a Linux x86-64 host with the regular RustV 0.0.2 SDK,
+CMake 3.20 or later, Ninja, an edition 2024 Rust backend and a system linker.
+
+```sh
+export RUSTV_COMPILER=/absolute/path/to/rustv1
+cmake -S port/cmake -B build/direct -G Ninja -DRUSTV_SDL_TARGET=linux
+cmake --build build/direct
+cmake --install build/direct --prefix "$PWD/build/local"
+```
+
+Choose `windows`, `android` or `wasm` with a matching cross toolchain.
+The [guide](docs/direct.md) also shows how to select the smaller engine
+profile and link the static build directly into an existing Cargo application.
+
+## Build with the upstream headers and tests
+
 Use [RustV 0.0.2](https://github.com/ktheindifferent/RustV/releases/tag/v0.0.2) with `rustv1` and `rustv-import` from the same SDK. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain, an edition 2024 `rustc` and SDL3's Linux build dependencies. The build uses no Cargo project or external Rust crates.
 
 ```sh

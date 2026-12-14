@@ -89,6 +89,21 @@ def check_code(archive):
         raise SystemExit(f"{archive} contains C implementations {functions}")
 
 
+def check_direct(archive, groups):
+    expected = Counter(rustv_objects(groups))
+    actual = Counter(subprocess.check_output(["ar", "t", archive], text=True).splitlines())
+    if archive.suffix == ".rlib":
+        # Only sdl3-sys itself and Cargo's Rust metadata accompany the archive.
+        for name in list(actual):
+            if name in ("lib.rmeta", "lib.rmeta-link") or re.fullmatch(
+                    r"sdl3_sys[-.][A-Za-z0-9_.-]+\.rcgu\.o", name):
+                del actual[name]
+    if actual != expected:
+        raise SystemExit(f"{archive} missing {expected - actual}, extra {actual - expected}")
+    print(f"Verified exactly {len(expected)} RustV objects in {archive}")
+    return object_digests(archive, groups)
+
+
 def check(archive, require_rustv=False):
     objects = Counter(subprocess.check_output(["ar", "t", archive], text=True).splitlines())
     groups = MINIMAL if objects["rustv_minimal.o"] else DESKTOP
@@ -108,6 +123,10 @@ def check(archive, require_rustv=False):
             if extra:
                 raise SystemExit(f"{archive} contains unrecognized objects {sorted(extra)}")
         check_code(archive)
+    return object_digests(archive, groups)
+
+
+def object_digests(archive, groups):
     # Also catch a stale rlib left over from a different revision.
     return tuple(sha256(subprocess.check_output(["ar", "p", archive, member])).digest()
                  for member in rustv_objects(groups))
@@ -115,11 +134,30 @@ def check(archive, require_rustv=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", type=Path, help="Cargo target profile directory, e.g. target/rustv-sdl/debug")
+    parser.add_argument("target", type=Path, help="Cargo profile directory, or the selected sdl3-sys rlib with --direct")
     parser.add_argument("--require-rustv", action="store_true",
                         help="fail if a variadic function or other code is still provided by C")
+    parser.add_argument("--direct", type=Path, metavar="ARCHIVE",
+                        help="compare against a standalone RustV libSDL3.a")
     args = parser.parse_args()
-    libraries = list(args.target.rglob("libsdl3_sys-*.rlib"))
+    if args.target.is_file():
+        if not args.direct or not args.target.match("libsdl3_sys-*.rlib"):
+            parser.error("Only --direct accepts a single libsdl3_sys-*.rlib file")
+        libraries = [args.target]
+    else:
+        libraries = list(args.target.rglob("libsdl3_sys-*.rlib"))
+    if args.direct:
+        if not libraries:
+            raise SystemExit(f"No sdl3-sys rlib in {args.target}")
+        names = subprocess.check_output(["ar", "t", args.direct], text=True).splitlines()
+        groups = MINIMAL if "rustv_minimal.o" in names else DESKTOP
+        expected = check_direct(args.direct, groups)
+        for library in libraries:
+            if check_direct(library, groups) != expected:
+                raise SystemExit(f"RustV objects in {library} differ from {args.direct}")
+        print(f"Matched all {len(expected)} RustV objects in {len(libraries)} "
+              f"{'binding' if len(libraries) == 1 else 'bindings'}")
+        return
     archives = [path for path in args.target.rglob("libSDL3.a") if path.parent.name == "lib"]
     if not libraries or not archives:
         raise SystemExit(f"Expected both an sdl3-sys rlib and installed libSDL3.a under {args.target}")

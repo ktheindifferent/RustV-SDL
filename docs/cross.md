@@ -6,6 +6,11 @@ built from source works too. The portable SDK manages its own backend and
 target packs. The cross-build needs a development driver and a target-enabled
 Rust backend instead.
 
+Use the [direct build](direct.md) to compile only the RustV library. The
+commands below also configure upstream's headers, test libraries and build
+options. Use `--reference` to build the unmodified SDL implementation for
+comparison.
+
 ## WebAssembly
 
 Activate the Emscripten SDK and install the `wasm32-unknown-emscripten`

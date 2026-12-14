@@ -53,12 +53,15 @@ def main():
     parser.add_argument("build", type=Path, help="tools/cross.sh wasm BUILD --all-devices")
     parser.add_argument("--browser", default=os.environ.get("RUSTV_BROWSER", "chromium"),
                         help="Chromium executable or wrapper")
+    parser.add_argument("--test-build", type=Path,
+                        help="separate SDL 3.4.14 build providing libSDL3_test.a and test headers")
     args = parser.parse_args()
     browser = shutil.which(args.browser)
     if not browser:
         parser.error("Specify a Chromium executable with --browser")
     build = args.build.resolve()
-    libs = [build / name for name in ("libSDL3_test.a", "libSDL3.a")]
+    test_build = args.test_build.resolve() if args.test_build else build
+    libs = [test_build / "libSDL3_test.a", build / "libSDL3.a"]
     if not all(lib.is_file() for lib in libs):
         parser.error("Build the static and test libraries with --all-devices first")
     upstream = Path(os.environ.get("SDL3_SOURCE_DIR", ROOT / "upstream")).resolve()

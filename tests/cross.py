@@ -262,7 +262,8 @@ def windows_probes(reference, port, runner):
             binary = work / (name + ".exe")
             subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-I", INCLUDE, "-DSDL_STATIC_LIB",
                             "-I", INCLUDE.parent / "src",
-                            "-I", port.parent / "include-config-release/build_config",
+                            # The probe is a client built against the reference ABI.
+                            "-I", reference.parent / "include-config-release/build_config",
                             TEST / (source + ".c"), archive, *libraries, "-o", binary],
                            check=True)
             env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")

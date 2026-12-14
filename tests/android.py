@@ -160,7 +160,7 @@ def probes(reference, port, runner, compare_math):
         print("Matched 67 native methods and 41 callback lookups on Android arm64")
         compare_math(work / "original.bin", work / "ported.bin")
 
-def automation(build, runner, reference):
+def automation(build, runner, reference, test_build):
     """Exercise the same 376 cases as the desktop builds without an Android display."""
     cc = ndk_tools() / "aarch64-linux-android21-clang"
     with TemporaryDirectory() as directory:
@@ -175,7 +175,7 @@ def automation(build, runner, reference):
         runtime = ["-lc++_static", "-lc++abi"] if reference else []
         subprocess.run([cc, "-O1", "-static", "-DSDL_STATIC_LIB", "-DSDL_MAIN_HANDLED",
                         "-I", SOURCE / "include", "-I", SOURCE / "test", *sources, *objects,
-                        build / "libSDL3_test.a", *first, build / "libSDL3.a", *runtime,
+                        test_build / "libSDL3_test.a", *first, build / "libSDL3.a", *runtime,
                         "-ldl", "-lm", "-o", binary], cwd=work, check=True)
         output = run(work, runner, binary, "--seed", "RVSDL3414", timeout=1800)
         clean = re.sub(r"\x1b\[[\d;]*m", "", output)
@@ -194,18 +194,21 @@ def main():
     parser.add_argument("build", type=Path, help="tools/cross.sh android BUILD --all-devices")
     parser.add_argument("--runner", default="qemu-aarch64", help="ARM64 runner or wrapper")
     parser.add_argument("--reference", action="store_true", help="Test the unmodified SDL build")
+    parser.add_argument("--test-build", type=Path,
+                        help="separate SDL 3.4.14 build providing libSDL3_test.a and test headers")
     args = parser.parse_args()
     runner = shutil.which(args.runner)
     if not runner:
         parser.error("Specify a QEMU executable with --runner")
     build = args.build.resolve()
-    if not (build / "libSDL3_test.a").is_file():
+    test_build = args.test_build.resolve() if args.test_build else build
+    if not (test_build / "libSDL3_test.a").is_file():
         parser.error("Build with --all-devices first")
     members = subprocess.check_output([ndk_tools() / "llvm-ar", "t", build / "libSDL3.a"],
                                       text=True).splitlines()
     if ("rustv_android_runtime.o" in members) == args.reference:
         parser.error("Use --reference only with an unmodified SDL archive")
-    automation(build, Path(runner).absolute(), args.reference)
+    automation(build, Path(runner).absolute(), args.reference, test_build)
 
 
 if __name__ == "__main__":

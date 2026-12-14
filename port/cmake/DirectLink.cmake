@@ -1,0 +1,93 @@
+# Always create a new archive. Reusing it after a device-profile change
+# would leave disabled bindings and drivers in the output.
+set(archive "${CMAKE_CURRENT_BINARY_DIR}/libSDL3.a")
+list(LENGTH objects count)
+add_custom_command(OUTPUT "${archive}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${archive}.tmp"
+    COMMAND "${CMAKE_AR}" rcs "${archive}.tmp" ${objects}
+    COMMAND "${CMAKE_COMMAND}" -E rename "${archive}.tmp" "${archive}"
+    DEPENDS ${objects} "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Archiving ${count} RustV objects" VERBATIM)
+add_custom_target(SDL3-static ALL DEPENDS "${archive}")
+install(FILES "${archive}" DESTINATION lib)
+install(FILES "${rustv_port}/LICENSE.txt" "${rustv_port}/LICENSE.rotate.txt"
+              "${rustv_port}/LICENSE.yuv2rgb.txt" DESTINATION share/licenses/RustV-SDL)
+
+# The sdl3-sys consumer uses a static archive on Linux and Emscripten.
+# Emit an opt-in Cargo configuration without modifying the user's project.
+if(RUSTV_SDL_TARGET STREQUAL "linux" OR RUSTV_SDL_TARGET STREQUAL "wasm")
+    if(rustv_direct_target)
+        set(triple "${rustv_direct_target}")
+    else()
+        set(triple x86_64-unknown-linux-gnu)
+    endif()
+    set(config "${CMAKE_CURRENT_BINARY_DIR}/rustv-sdl.toml")
+    set(generator "${CMAKE_CURRENT_LIST_DIR}/DirectCargo.cmake")
+    add_custom_command(OUTPUT "${config}"
+        COMMAND "${CMAKE_COMMAND}" "-DARCHIVE=${archive}" "-DCONFIG=${config}" "-DTRIPLE=${triple}"
+                -P "${generator}"
+        DEPENDS "${archive}" "${generator}" VERBATIM)
+    add_custom_target(SDL3-cargo ALL DEPENDS "${config}")
+endif()
+if(RUSTV_SDL_TARGET STREQUAL "wasm")
+    return()
+endif()
+
+# The maintained dispatch table names every public function. Include
+# only its public names in the DLL definition and ELF version script.
+set(dispatch "${rustv_port}/adapter/SDL_dynapi.rv")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dispatch}")
+file(STRINGS "${dispatch}" rows REGEX "^    (direct|variadic) [A-Za-z0-9_]+ =>")
+set(exports SDL_DYNAPI_entry)
+foreach(row IN LISTS rows)
+    string(REGEX MATCH "^    (direct|variadic) ([A-Za-z0-9_]+) =>" entry "${row}")
+    list(APPEND exports "${CMAKE_MATCH_2}")
+endforeach()
+list(REMOVE_DUPLICATES exports)
+list(LENGTH exports export_count)
+if(NOT export_count EQUAL 1271)
+    message(FATAL_ERROR "Expected 1,271 SDL 3.4.14 public names, found ${export_count}")
+endif()
+list(SORT exports)
+
+set(folder "${CMAKE_CURRENT_BINARY_DIR}")
+if(RUSTV_SDL_TARGET STREQUAL "windows")
+    list(JOIN exports "\n  " names)
+    set(def "${rustv_gen}/SDL3.def")
+    file(GENERATE OUTPUT "${def}" CONTENT "EXPORTS\n  ${names}\n")
+    set(outputs "${folder}/SDL3.dll" "${folder}/libSDL3.dll.a")
+    add_custom_command(OUTPUT ${outputs}
+        COMMAND "${rv_link}" -shared -static-libgcc -Wl,--no-undefined
+            -o SDL3.dll -Wl,--out-implib,libSDL3.dll.a "${def}" ${objects}
+            -lm -lkernel32 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32
+            -lversion -luuid -ladvapi32 -lsetupapi -lshell32 -ldinput8
+        DEPENDS ${objects} "${def}" "${CMAKE_CURRENT_LIST_FILE}" VERBATIM)
+    install(FILES "${folder}/SDL3.dll" DESTINATION bin)
+    install(FILES "${folder}/libSDL3.dll.a" DESTINATION lib)
+else()
+    list(JOIN exports ";\n    " names)
+    set(map "${rustv_gen}/SDL3.sym")
+    file(GENERATE OUTPUT "${map}" CONTENT
+        "SDL3_0.0.0 {\n  global:\n    ${names};\n  local: *;\n};\n")
+    set(link -shared -Wl,--no-undefined "-Wl,--version-script=${map}")
+    if(RUSTV_SDL_TARGET STREQUAL "linux")
+        set(soname libSDL3.so.0)
+        set(version "${soname}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}")
+        set(outputs "${folder}/${version}" "${folder}/${soname}" "${folder}/libSDL3.so")
+        add_custom_command(OUTPUT ${outputs}
+            COMMAND "${rv_link}" ${link} "-Wl,-soname,${soname}" -o "${version}"
+                ${objects} -pthread -ldl -lm
+            COMMAND "${CMAKE_COMMAND}" -E create_symlink "${version}" "${soname}"
+            COMMAND "${CMAKE_COMMAND}" -E create_symlink "${soname}" libSDL3.so
+            DEPENDS ${objects} "${map}" "${CMAKE_CURRENT_LIST_FILE}" VERBATIM)
+    else()
+        set(outputs "${folder}/libSDL3.so")
+        add_custom_command(OUTPUT ${outputs}
+            COMMAND "${rv_link}" ${link} -Wl,-soname,libSDL3.so -Wl,--gc-sections
+                -Wl,-z,max-page-size=16384,-z,common-page-size=16384 -o libSDL3.so
+                ${objects} -lOpenSLES -ldl -llog -landroid -lGLESv1_CM -lGLESv2 -latomic -lm
+            DEPENDS ${objects} "${map}" "${CMAKE_CURRENT_LIST_FILE}" VERBATIM)
+    endif()
+    install(FILES ${outputs} DESTINATION lib)
+endif()
+add_custom_target(SDL3-shared ALL DEPENDS ${outputs})
