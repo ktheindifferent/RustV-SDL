@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/storage/SDL_storage.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/storage/SDL_storage.c.
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -26,23 +26,32 @@ use super::abort_process;
 unsafe extern "C" {
     fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
-    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
-    fn SDL_free_REAL(*mut c_void mem);
-    fn SDL_strlen_REAL(*const c_char str) -> usize;
-    fn SDL_strchr_REAL(*const c_char str, c_int c) -> *mut c_char;
-    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
-    fn SDL_strncmp_REAL(
+    #[link_name = api_name!(SDL_calloc)]
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_free)]
+    fn SDL_free(*mut c_void mem);
+    #[link_name = api_name!(SDL_strlen)]
+    fn SDL_strlen(*const c_char str) -> usize;
+    #[link_name = api_name!(SDL_strchr)]
+    fn SDL_strchr(*const c_char str, c_int c) -> *mut c_char;
+    #[link_name = api_name!(SDL_strcmp)]
+    fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
+    #[link_name = api_name!(SDL_strncmp)]
+    fn SDL_strncmp(
         *const c_char str1,
         *const c_char str2,
         usize maxlen,
     ) -> c_int;
-    fn SDL_strncasecmp_REAL(
+    #[link_name = api_name!(SDL_strncasecmp)]
+    fn SDL_strncasecmp(
         *const c_char str1,
         *const c_char str2,
         usize maxlen,
     ) -> c_int;
-    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
-    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    #[link_name = api_name!(SDL_SetError)]
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    #[link_name = api_name!(SDL_GetHint)]
+    fn SDL_GetHint(*const c_char name) -> *const c_char;
     fn SDL_DebugLogBackend(*const c_char subsystem, *const c_char backend);
     static mut GENERIC_titlebootstrap: TitleStorageBootStrap;
     static mut GENERIC_userbootstrap: UserStorageBootStrap;
@@ -70,6 +79,10 @@ static mut titlebootstrap: [*mut TitleStorageBootStrap; 2] = unsafe {
         core::ptr::null::<TitleStorageBootStrap>() as *mut TitleStorageBootStrap,
     ]
 };
+#[cfg(target_os = "emscripten")]
+static mut userbootstrap: [*mut UserStorageBootStrap; 2] =
+    [&raw mut GENERIC_userbootstrap, core::ptr::null_mut()];
+#[cfg(not(target_os = "emscripten"))]
 static mut userbootstrap: [*mut UserStorageBootStrap; 3] = unsafe {
     [
         &raw const STEAM_userbootstrap as *mut UserStorageBootStrap,
@@ -78,8 +91,8 @@ static mut userbootstrap: [*mut UserStorageBootStrap; 3] = unsafe {
     ]
 };
 unsafe extern "C" fn ValidateStoragePath(*const c_char path) -> bool {
-    if !SDL_strchr_REAL(path, '\\' as i32).is_null() {
-        return SDL_SetError_REAL(
+    if !SDL_strchr(path, '\\' as i32).is_null() {
+        return SDL_SetError(
             b"Windows-style path separators ('\\') not permitted, use '/' instead.\0"
                 as *const u8 as *const c_char,
         );
@@ -87,32 +100,32 @@ unsafe extern "C" fn ValidateStoragePath(*const c_char path) -> bool {
     let mut ptr: *const c_char = core::ptr::null::<c_char>();
     let mut prev: *const c_char = path;
     loop {
-        ptr = SDL_strchr_REAL(prev, '/' as i32);
+        ptr = SDL_strchr(prev, '/' as i32);
         if ptr.is_null() {
             break;
         }
-        if SDL_strncmp_REAL(prev, c"./".as_ptr(), 2usize) == 0i32
-            || SDL_strncmp_REAL(prev, c"../".as_ptr(), 3usize) == 0i32
+        if SDL_strncmp(prev, c"./".as_ptr(), 2usize) == 0i32
+            || SDL_strncmp(prev, c"../".as_ptr(), 3usize) == 0i32
         {
-            return SDL_SetError_REAL(c"Relative paths not permitted".as_ptr());
+            return SDL_SetError(c"Relative paths not permitted".as_ptr());
         }
         prev = ptr.offset(1i32 as isize);
     }
-    if SDL_strcmp_REAL(prev, c".".as_ptr()) == 0i32
-        || SDL_strcmp_REAL(prev, c"..".as_ptr()) == 0i32
+    if SDL_strcmp(prev, c".".as_ptr()) == 0i32
+        || SDL_strcmp(prev, c"..".as_ptr()) == 0i32
     {
-        return SDL_SetError_REAL(c"Relative paths not permitted".as_ptr());
+        return SDL_SetError(c"Relative paths not permitted".as_ptr());
     }
     return true;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_OpenTitleStorage_REAL(
+#[unsafe(export_name = api_name!(SDL_OpenTitleStorage))]
+pub unsafe extern "C" fn SDL_OpenTitleStorage(
     *const c_char r#override,
     SDL_PropertiesID props,
 ) -> *mut SDL_Storage {
     let mut storage: *mut SDL_Storage = core::ptr::null_mut::<SDL_Storage>();
     let mut i: c_int = 0i32;
-    let driver_name: *const c_char = SDL_GetHint_REAL(
+    let driver_name: *const c_char = SDL_GetHint(
         SDL_HINT_STORAGE_TITLE_DRIVER.as_ptr(),
     );
     if !driver_name.is_null() && *driver_name as c_int != 0i32 {
@@ -120,20 +133,20 @@ pub unsafe extern "C" fn SDL_OpenTitleStorage_REAL(
         while !driver_attempt.is_null() && *driver_attempt as c_int != 0i32
             && storage.is_null()
         {
-            let driver_attempt_end: *const c_char = SDL_strchr_REAL(
+            let driver_attempt_end: *const c_char = SDL_strchr(
                 driver_attempt,
                 ',' as i32,
             );
             let driver_attempt_len: usize = if !driver_attempt_end.is_null() {
                 driver_attempt_end.offset_from(driver_attempt) as c_long as usize
             } else {
-                SDL_strlen_REAL(driver_attempt)
+                SDL_strlen(driver_attempt)
             };
             i = 0i32;
             while !{ titlebootstrap[i as usize] }.is_null() {
                 if driver_attempt_len
-                    == SDL_strlen_REAL((*titlebootstrap[i as usize]).name)
-                    && SDL_strncasecmp_REAL(
+                    == SDL_strlen((*titlebootstrap[i as usize]).name)
+                    && SDL_strncasecmp(
                         (*titlebootstrap[i as usize]).name,
                         driver_attempt,
                         driver_attempt_len,
@@ -171,21 +184,21 @@ pub unsafe extern "C" fn SDL_OpenTitleStorage_REAL(
             (*titlebootstrap[i as usize]).name,
         );
     } else if !driver_name.is_null() {
-        SDL_SetError_REAL(c"%s not available".as_ptr(), driver_name);
+        SDL_SetError(c"%s not available".as_ptr(), driver_name);
     } else {
-        SDL_SetError_REAL(c"No available title storage driver".as_ptr());
+        SDL_SetError(c"No available title storage driver".as_ptr());
     }
     return storage;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_OpenUserStorage_REAL(
+#[unsafe(export_name = api_name!(SDL_OpenUserStorage))]
+pub unsafe extern "C" fn SDL_OpenUserStorage(
     *const c_char org,
     *const c_char app,
     SDL_PropertiesID props,
 ) -> *mut SDL_Storage {
     let mut storage: *mut SDL_Storage = core::ptr::null_mut::<SDL_Storage>();
     let mut i: c_int = 0i32;
-    let driver_name: *const c_char = SDL_GetHint_REAL(
+    let driver_name: *const c_char = SDL_GetHint(
         SDL_HINT_STORAGE_USER_DRIVER.as_ptr(),
     );
     if !driver_name.is_null() && *driver_name as c_int != 0i32 {
@@ -193,20 +206,20 @@ pub unsafe extern "C" fn SDL_OpenUserStorage_REAL(
         while !driver_attempt.is_null() && *driver_attempt as c_int != 0i32
             && storage.is_null()
         {
-            let driver_attempt_end: *const c_char = SDL_strchr_REAL(
+            let driver_attempt_end: *const c_char = SDL_strchr(
                 driver_attempt,
                 ',' as i32,
             );
             let driver_attempt_len: usize = if !driver_attempt_end.is_null() {
                 driver_attempt_end.offset_from(driver_attempt) as c_long as usize
             } else {
-                SDL_strlen_REAL(driver_attempt)
+                SDL_strlen(driver_attempt)
             };
             i = 0i32;
             while !{ userbootstrap[i as usize] }.is_null() {
                 if driver_attempt_len
-                    == SDL_strlen_REAL((*userbootstrap[i as usize]).name)
-                    && SDL_strncasecmp_REAL(
+                    == SDL_strlen((*userbootstrap[i as usize]).name)
+                    && SDL_strncasecmp(
                         (*userbootstrap[i as usize]).name,
                         driver_attempt,
                         driver_attempt_len,
@@ -241,38 +254,38 @@ pub unsafe extern "C" fn SDL_OpenUserStorage_REAL(
     if !storage.is_null() {
         SDL_DebugLogBackend(c"user_storage".as_ptr(), (*userbootstrap[i as usize]).name);
     } else if !driver_name.is_null() {
-        SDL_SetError_REAL(c"%s not available".as_ptr(), driver_name);
+        SDL_SetError(c"%s not available".as_ptr(), driver_name);
     } else {
-        SDL_SetError_REAL(c"No available user storage driver".as_ptr());
+        SDL_SetError(c"No available user storage driver".as_ptr());
     }
     return storage;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_OpenFileStorage_REAL(
+#[unsafe(export_name = api_name!(SDL_OpenFileStorage))]
+pub unsafe extern "C" fn SDL_OpenFileStorage(
     *const c_char path,
 ) -> *mut SDL_Storage {
     return GENERIC_OpenFileStorage(path);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_OpenStorage_REAL(
+#[unsafe(export_name = api_name!(SDL_OpenStorage))]
+pub unsafe extern "C" fn SDL_OpenStorage(
     mut *const SDL_StorageInterface iface,
     mut *mut c_void userdata,
 ) -> *mut SDL_Storage {
     let mut storage: *mut SDL_Storage = core::ptr::null_mut::<SDL_Storage>();
     if iface.is_null() {
-        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"iface".as_ptr());
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"iface".as_ptr());
         return core::ptr::null_mut::<SDL_Storage>();
     }
     if ((*iface).version as usize)
         < core::mem::size_of::<SDL_StorageInterface>() as usize
     {
-        SDL_SetError_REAL(
+        SDL_SetError(
             c"Invalid interface, should be initialized with SDL_INIT_INTERFACE()"
                 .as_ptr(),
         );
         return core::ptr::null_mut::<SDL_Storage>();
     }
-    storage = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_Storage>() as usize)
+    storage = SDL_calloc(1usize, core::mem::size_of::<SDL_Storage>() as usize)
         as *mut SDL_Storage;
     if !storage.is_null() {
         memcpy(
@@ -284,11 +297,11 @@ pub unsafe extern "C" fn SDL_OpenStorage_REAL(
     }
     return storage;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_CloseStorage_REAL(*mut SDL_Storage storage) -> bool {
+#[unsafe(export_name = api_name!(SDL_CloseStorage))]
+pub unsafe extern "C" fn SDL_CloseStorage(*mut SDL_Storage storage) -> bool {
     let mut result: bool = true;
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if is_some((*storage).iface.close) {
         result = (*storage)
@@ -296,13 +309,13 @@ pub unsafe extern "C" fn SDL_CloseStorage_REAL(*mut SDL_Storage storage) -> bool
             .close
             .unwrap_or_else(|| abort_process())((*storage).userdata);
     }
-    SDL_free_REAL(storage as *mut c_void);
+    SDL_free(storage as *mut c_void);
     return result;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_StorageReady_REAL(*mut SDL_Storage storage) -> bool {
+#[unsafe(export_name = api_name!(SDL_StorageReady))]
+pub unsafe extern "C" fn SDL_StorageReady(*mut SDL_Storage storage) -> bool {
     if storage.is_null() {
-        SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        SDL_SetError(c"Invalid storage container".as_ptr());
         return 0i32 != 0;
     }
     if is_some((*storage).iface.ready) {
@@ -313,8 +326,8 @@ pub unsafe extern "C" fn SDL_StorageReady_REAL(*mut SDL_Storage storage) -> bool
     }
     return true;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetStorageFileSize_REAL(
+#[unsafe(export_name = api_name!(SDL_GetStorageFileSize))]
+pub unsafe extern "C" fn SDL_GetStorageFileSize(
     *mut SDL_Storage storage,
     *const c_char path,
     mut *mut int length,
@@ -326,7 +339,7 @@ pub unsafe extern "C" fn SDL_GetStorageFileSize_REAL(
         modify_time: 0,
         access_time: 0,
     };
-    if SDL_GetStoragePathInfo_REAL(storage, path, &raw mut info) {
+    if SDL_GetStoragePathInfo(storage, path, &raw mut info) {
         if !length.is_null() {
             *length = info.size;
         }
@@ -338,18 +351,18 @@ pub unsafe extern "C" fn SDL_GetStorageFileSize_REAL(
         return false;
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_ReadStorageFile_REAL(
+#[unsafe(export_name = api_name!(SDL_ReadStorageFile))]
+pub unsafe extern "C" fn SDL_ReadStorageFile(
     *mut SDL_Storage storage,
     *const c_char path,
     *mut c_void destination,
     int length,
 ) -> bool {
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if path.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"path".as_ptr(),
         );
@@ -358,13 +371,13 @@ pub unsafe extern "C" fn SDL_ReadStorageFile_REAL(
         return false;
     }
     if length > 0u64 && destination.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"destination".as_ptr(),
         );
     }
     if is_none((*storage).iface.read_file) {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        return SDL_SetError(c"That operation is not supported".as_ptr());
     }
     return (*storage)
         .iface
@@ -376,18 +389,18 @@ pub unsafe extern "C" fn SDL_ReadStorageFile_REAL(
         length,
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_WriteStorageFile_REAL(
+#[unsafe(export_name = api_name!(SDL_WriteStorageFile))]
+pub unsafe extern "C" fn SDL_WriteStorageFile(
     *mut SDL_Storage storage,
     *const c_char path,
     *const c_void source,
     int length,
 ) -> bool {
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if path.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"path".as_ptr(),
         );
@@ -396,13 +409,13 @@ pub unsafe extern "C" fn SDL_WriteStorageFile_REAL(
         return false;
     }
     if length > 0u64 && source.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"source".as_ptr(),
         );
     }
     if is_none((*storage).iface.write_file) {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        return SDL_SetError(c"That operation is not supported".as_ptr());
     }
     return (*storage)
         .iface
@@ -414,16 +427,16 @@ pub unsafe extern "C" fn SDL_WriteStorageFile_REAL(
         length,
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_CreateStorageDirectory_REAL(
+#[unsafe(export_name = api_name!(SDL_CreateStorageDirectory))]
+pub unsafe extern "C" fn SDL_CreateStorageDirectory(
     *mut SDL_Storage storage,
     *const c_char path,
 ) -> bool {
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if path.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"path".as_ptr(),
         );
@@ -432,22 +445,22 @@ pub unsafe extern "C" fn SDL_CreateStorageDirectory_REAL(
         return false;
     }
     if is_none((*storage).iface.mkdir) {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        return SDL_SetError(c"That operation is not supported".as_ptr());
     }
     return (*storage)
         .iface
         .mkdir
         .unwrap_or_else(|| abort_process())((*storage).userdata, path);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_EnumerateStorageDirectory_REAL(
+#[unsafe(export_name = api_name!(SDL_EnumerateStorageDirectory))]
+pub unsafe extern "C" fn SDL_EnumerateStorageDirectory(
     *mut SDL_Storage storage,
     mut *const c_char path,
     SDL_EnumerateDirectoryCallback callback,
     *mut c_void userdata,
 ) -> bool {
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if path.is_null() {
         path = c"".as_ptr();
@@ -455,7 +468,7 @@ pub unsafe extern "C" fn SDL_EnumerateStorageDirectory_REAL(
     if !ValidateStoragePath(path) {
         return false
     } else if is_none((*storage).iface.enumerate) {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr())
+        return SDL_SetError(c"That operation is not supported".as_ptr())
     }
     return (*storage)
         .iface
@@ -467,16 +480,16 @@ pub unsafe extern "C" fn SDL_EnumerateStorageDirectory_REAL(
         userdata,
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_RemoveStoragePath_REAL(
+#[unsafe(export_name = api_name!(SDL_RemoveStoragePath))]
+pub unsafe extern "C" fn SDL_RemoveStoragePath(
     *mut SDL_Storage storage,
     *const c_char path,
 ) -> bool {
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if path.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"path".as_ptr(),
         );
@@ -485,30 +498,30 @@ pub unsafe extern "C" fn SDL_RemoveStoragePath_REAL(
         return false;
     }
     if is_none((*storage).iface.remove) {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        return SDL_SetError(c"That operation is not supported".as_ptr());
     }
     return (*storage)
         .iface
         .remove
         .unwrap_or_else(|| abort_process())((*storage).userdata, path);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_RenameStoragePath_REAL(
+#[unsafe(export_name = api_name!(SDL_RenameStoragePath))]
+pub unsafe extern "C" fn SDL_RenameStoragePath(
     *mut SDL_Storage storage,
     *const c_char oldpath,
     *const c_char newpath,
 ) -> bool {
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if oldpath.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"oldpath".as_ptr(),
         );
     }
     if newpath.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"newpath".as_ptr(),
         );
@@ -520,30 +533,30 @@ pub unsafe extern "C" fn SDL_RenameStoragePath_REAL(
         return false;
     }
     if is_none((*storage).iface.rename) {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        return SDL_SetError(c"That operation is not supported".as_ptr());
     }
     return (*storage)
         .iface
         .rename
         .unwrap_or_else(|| abort_process())((*storage).userdata, oldpath, newpath);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_CopyStorageFile_REAL(
+#[unsafe(export_name = api_name!(SDL_CopyStorageFile))]
+pub unsafe extern "C" fn SDL_CopyStorageFile(
     *mut SDL_Storage storage,
     *const c_char oldpath,
     *const c_char newpath,
 ) -> bool {
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if oldpath.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"oldpath".as_ptr(),
         );
     }
     if newpath.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"newpath".as_ptr(),
         );
@@ -555,15 +568,15 @@ pub unsafe extern "C" fn SDL_CopyStorageFile_REAL(
         return false;
     }
     if is_none((*storage).iface.copy) {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        return SDL_SetError(c"That operation is not supported".as_ptr());
     }
     return (*storage)
         .iface
         .copy
         .unwrap_or_else(|| abort_process())((*storage).userdata, oldpath, newpath);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetStoragePathInfo_REAL(
+#[unsafe(export_name = api_name!(SDL_GetStoragePathInfo))]
+pub unsafe extern "C" fn SDL_GetStoragePathInfo(
     *mut SDL_Storage storage,
     *const c_char path,
     mut *mut SDL_PathInfo info,
@@ -580,10 +593,10 @@ pub unsafe extern "C" fn SDL_GetStoragePathInfo_REAL(
     }
     memset(info as *mut c_void, 0i32, core::mem::size_of::<SDL_PathInfo>() as usize);
     if storage.is_null() {
-        return SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        return SDL_SetError(c"Invalid storage container".as_ptr());
     }
     if path.is_null() {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Parameter '%s' is invalid".as_ptr(),
             c"path".as_ptr(),
         );
@@ -592,23 +605,23 @@ pub unsafe extern "C" fn SDL_GetStoragePathInfo_REAL(
         return false;
     }
     if is_none((*storage).iface.info) {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        return SDL_SetError(c"That operation is not supported".as_ptr());
     }
     return (*storage)
         .iface
         .info
         .unwrap_or_else(|| abort_process())((*storage).userdata, path, info);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetStorageSpaceRemaining_REAL(
+#[unsafe(export_name = api_name!(SDL_GetStorageSpaceRemaining))]
+pub unsafe extern "C" fn SDL_GetStorageSpaceRemaining(
     *mut SDL_Storage storage,
 ) -> int {
     if storage.is_null() {
-        SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        SDL_SetError(c"Invalid storage container".as_ptr());
         return 0u64;
     }
     if is_none((*storage).iface.space_remaining) {
-        SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        SDL_SetError(c"That operation is not supported".as_ptr());
         return 0u64;
     }
     return (*storage)
@@ -621,7 +634,7 @@ unsafe extern "C" fn GlobStorageDirectoryGetPathInfo(
     *mut SDL_PathInfo info,
     *mut c_void userdata,
 ) -> bool {
-    return SDL_GetStoragePathInfo_REAL(userdata as *mut SDL_Storage, path, info);
+    return SDL_GetStoragePathInfo(userdata as *mut SDL_Storage, path, info);
 }
 unsafe extern "C" fn GlobStorageDirectoryEnumerator(
     *const c_char path,
@@ -629,15 +642,15 @@ unsafe extern "C" fn GlobStorageDirectoryEnumerator(
     *mut c_void cbuserdata,
     *mut c_void userdata,
 ) -> bool {
-    return SDL_EnumerateStorageDirectory_REAL(
+    return SDL_EnumerateStorageDirectory(
         userdata as *mut SDL_Storage,
         path,
         cb,
         cbuserdata,
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GlobStorageDirectory_REAL(
+#[unsafe(export_name = api_name!(SDL_GlobStorageDirectory))]
+pub unsafe extern "C" fn SDL_GlobStorageDirectory(
     *mut SDL_Storage storage,
     mut *const c_char path,
     *const c_char pattern,
@@ -645,7 +658,7 @@ pub unsafe extern "C" fn SDL_GlobStorageDirectory_REAL(
     *mut c_int count,
 ) -> *mut *mut c_char {
     if storage.is_null() {
-        SDL_SetError_REAL(c"Invalid storage container".as_ptr());
+        SDL_SetError(c"Invalid storage container".as_ptr());
         return core::ptr::null_mut::<*mut c_char>();
     }
     if path.is_null() {

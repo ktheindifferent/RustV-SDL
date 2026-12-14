@@ -20,6 +20,14 @@ function(rustv_target_object unit entry)
     set(crate "rustv_sdl_${unit}")
     set(object "${rustv_gen}/rustv_${unit}.o")
     set(archive "${rustv_gen}/${unit}.a")
+    set(export_flags)
+    if(rustv_${unit}_keepalive)
+        find_program(RUSTV_WASM_PYTHON NAMES python3 REQUIRED)
+        set(exporter "${rustv_port}/cmake/wasm_exports.py")
+        list(APPEND native_deps "${exporter}")
+        set(export_flags "-DKEEPALIVE=${rustv_${unit}_keepalive}"
+            "-DPYTHON=${RUSTV_WASM_PYTHON}" "-DEXPORTER=${exporter}")
+    endif()
     add_custom_command(OUTPUT "${object}"
         BYPRODUCTS "${archive}" "${archive}.inputs"
         DEPFILE "${object}.d"
@@ -31,7 +39,7 @@ function(rustv_target_object unit entry)
                 "-DOBJECT=${object}" "-DDEPFILE=${object}.d"
                 -P "${rustv_port}/cmake/Inputs.cmake"
         COMMAND "${CMAKE_COMMAND}" "-DAR=${CMAKE_AR}" "-DUNIT=${crate}"
-                "-DARCHIVE=${archive}" "-DOBJECT=${object}"
+                "-DARCHIVE=${archive}" "-DOBJECT=${object}" ${export_flags}
                 -P "${rustv_port}/cmake/Extract.cmake"
         DEPENDS rustv_sdl_native ${native_deps} "${rustv_port}/adapter/${entry}.rv"
                 "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" "${rustv_port}/cmake/Inputs.cmake"

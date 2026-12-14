@@ -68,6 +68,9 @@ def cross_check(target, reference, port, bindings):
     # The Unix time overlay shares a basename with the Windows driver.
     if target == "windows":
         excluded.discard("SDL_systime.c.obj")
+    else:
+        excluded.update(linux_members("WebThreads"))
+        excluded.update(linux_members("WebServices"))
     fallbacks = {file.stem + suffix for file in (PORT / "adapter").glob("*.c.in")}
     if fallbacks.intersection(new):
         raise AssertionError(f"Software fallbacks still linked {fallbacks.intersection(new)}")
@@ -87,6 +90,9 @@ def cross_check(target, reference, port, bindings):
             raise AssertionError(f"Check {expected}, missing {missing}")
         return len(names)
 
+    if target == "wasm":
+        check_group(linux_members("WebThreads"), "rustv_web_threads.o")
+        check_group(linux_members("WebServices"), "rustv_web_services.o")
     native_count = check_group(native, "rustv_native.o")
     math_count = check_group(math, "rustv_math.o")
     software_count = check_group(software, "rustv_software.o")

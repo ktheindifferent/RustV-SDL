@@ -198,6 +198,68 @@ static int strings(void)
     return 0;
 }
 
+// A C long has a different width on the desktop and the browser. Exercise
+// formatting at the signed 64-bit limits and parsing beyond the 32-bit range.
+static int property_numbers(void)
+{
+    const SDL_PropertiesID properties = SDL_CreateProperties();
+    const char *text;
+    CHECK(properties != 0);
+    CHECK(SDL_SetNumberProperty(properties, "n", SDL_MAX_SINT64));
+    text = SDL_GetStringProperty(properties, "n", NULL);
+    CHECK(text && !strcmp(text, "9223372036854775807"));
+    CHECK(SDL_SetNumberProperty(properties, "n", SDL_MIN_SINT64));
+    text = SDL_GetStringProperty(properties, "n", NULL);
+    CHECK(text && !strcmp(text, "-9223372036854775808"));
+    CHECK(SDL_SetStringProperty(properties, "n", "-8589934593"));
+    CHECK(SDL_GetNumberProperty(properties, "n", 0) == -8589934593LL);
+    SDL_DestroyProperties(properties);
+    return 0;
+}
+
+typedef struct ThreadValue
+{
+    int calls;
+} ThreadValue;
+
+static void SDLCALL count_cleanup(void *data)
+{
+    ++((ThreadValue *)data)->calls;
+}
+
+static int thread_storage(void)
+{
+    SDL_TLSID ids[17] = { 0 };
+    char message[16385];
+    memset(message, 'x', sizeof(message) - 1);
+    message[sizeof(message) - 1] = '\0';
+    for (int cycle = 0; cycle < 5; ++cycle) {
+        ThreadValue values[SDL_arraysize(ids)] = { 0 };
+        CHECK(SDL_Init(0));
+        for (size_t i = 0; i < SDL_arraysize(ids); ++i) {
+            CHECK(SDL_GetTLS(&ids[i]) == NULL);
+            CHECK(SDL_SetTLS(&ids[i], &values[i], count_cleanup));
+        }
+        // Growing the array must leave earlier slots intact.
+        for (size_t i = 0; i < SDL_arraysize(ids); ++i) {
+            CHECK(SDL_GetTLS(&ids[i]) == &values[i]);
+        }
+        CHECK(!SDL_SetError("%s", message));
+        CHECK(!strcmp(SDL_GetError(), message));
+        // The previous error can be an argument to the next formatting call.
+        CHECK(!SDL_SetError("%s-%d", SDL_GetError(), cycle));
+        CHECK(strlen(SDL_GetError()) == sizeof(message) + 1);
+        CHECK(!memcmp(SDL_GetError(), message, sizeof(message) - 1));
+        CHECK(SDL_GetError()[sizeof(message)] == '0' + cycle);
+        CHECK(SDL_ClearError() && !*SDL_GetError());
+        SDL_Quit();
+        for (size_t i = 0; i < SDL_arraysize(ids); ++i) {
+            CHECK(values[i].calls == 1);
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!atomic_operations());
@@ -205,6 +267,8 @@ int main(void)
     CHECK(!memory());
     CHECK(!lists());
     CHECK(!strings());
-    puts("Native RustV callback, memory, list and string ABI checks passed");
+    CHECK(!property_numbers());
+    CHECK(!thread_storage());
+    puts("Native RustV callback, memory, list, string and thread storage ABI checks passed");
     return 0;
 }

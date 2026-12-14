@@ -39,6 +39,26 @@ feature sets share a cache, supply exact paths. The test checks the binding
 member bytes and runs the C ABI and renderer probes in Node. A browser
 application still needs a real browser test for its canvas, input and audio.
 
+### Running the SDL browser suites
+
+The upstream controller tests need the virtual joystick and haptic devices.
+Build a second configuration in its own directory, with Python 3 and Chromium
+available on the host.
+
+```sh
+tools/cross.sh wasm build/web-devices --all-devices
+python3 tests/browser.py build/web-devices --browser chromium
+```
+
+The [browser runner](../tests/browser.py) links SDL 3.4.14's automation
+tests with the static library and runs them in a clean headless profile.
+It selects dummy video and audio and the fixed seed `RVSDL3414`. It checks
+all 376 outcomes, accepts at most 15 skips, and requires a successful exit.
+An incomplete run or a browser crash fails the check. `RUSTV_BROWSER` can
+select a local browser wrapper. The dummy device exercises the single-threaded
+audio path without requesting microphone access. Live audio devices and WebGL
+need separate application tests.
+
 ## Windows x86-64
 
 Install the `x86_64-pc-windows-gnu` Rust target, the MinGW-w64 C, C++ and
@@ -78,6 +98,15 @@ same typed kernels as the Linux build. [API names](../port/adapter/api_names.rv)
 match SDL's direct browser calls and the Windows dynamic dispatch table.
 Pointer limits follow the target address space. On Win64 a pointer is 64 bits
 and a C `long` is 32 bits.
+
+In the single-threaded Emscripten build, [thread storage](../port/adapter/SDL_thread.rv)
+owns expandable error buffers and runs registered destructors. The
+[shared services](../port/adapter/web_services.rv) include property bags,
+hints, storage, audio and the dummy video driver. The browser schedules
+dummy playback and recording through Emscripten intervals. It cancels
+each interval before releasing the device. The
+[linking helper](../port/cmake/wasm_exports.py) preserves JavaScript entry
+points when wasm-ld discards unused native functions.
 
 These ports still use C and platform sources for the remaining SDL code,
 including windowing, events, audio backends, GPU drivers and the browser
