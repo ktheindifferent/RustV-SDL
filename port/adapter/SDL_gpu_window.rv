@@ -10,7 +10,7 @@ use super::{
     SDL_SetError as error, SDL_SyncWindow as sync, SDL_GetWindowSizeInPixels as size,
     SDL_GetWindowID as window_id, SDL_GetWindowProperties as properties,
     SDL_GetPointerProperty as get, SDL_SetPointerProperty as set,
-    SDL_ClearProperty as clear, SDL_LockMutex as lock, SDL_UnlockMutex as unlock,
+    SDL_ClearProperty as clear,
 };
 #[cfg(not(target_os = "android"))]
 use super::{
@@ -18,24 +18,8 @@ use super::{
     SDL_SetError_REAL as error, SDL_SyncWindow_REAL as sync, SDL_GetWindowSizeInPixels_REAL as size,
     SDL_GetWindowID_REAL as window_id, SDL_GetWindowProperties_REAL as properties,
     SDL_GetPointerProperty_REAL as get, SDL_SetPointerProperty_REAL as set,
-    SDL_ClearProperty_REAL as clear, SDL_LockMutex_REAL as lock, SDL_UnlockMutex_REAL as unlock,
+    SDL_ClearProperty_REAL as clear,
 };
-
-struct WindowLock(*mut SDL_Mutex);
-
-impl WindowLock {
-    unsafe fn new(*mut VulkanRenderer renderer) -> Self {
-        let mutex = (*renderer).windowLock;
-        lock(mutex);
-        Self(mutex)
-    }
-}
-
-impl Drop for WindowLock {
-    fn drop(&mut self) {
-        unsafe { unlock(self.0) }
-    }
-}
 
 struct Pending(*mut WindowData);
 
@@ -82,8 +66,8 @@ unsafe extern "C" fn resized(*mut c_void userdata, *mut SDL_Event event) -> bool
 }
 
 unsafe fn publish(*mut VulkanRenderer renderer, SDL_PropertiesID id, *mut WindowData data) -> bool {
-    let _guard = WindowLock::new(renderer);
-    if !presentation::reserve(
+    let _guard = storage::Guard::new((*renderer).windowLock);
+    if !storage::reserve(
         &mut (*renderer).claimedWindows,
         &mut (*renderer).claimedWindowCapacity,
         (*renderer).claimedWindowCount,
@@ -96,7 +80,7 @@ unsafe fn publish(*mut VulkanRenderer renderer, SDL_PropertiesID id, *mut Window
 }
 
 unsafe fn detach(*mut VulkanRenderer renderer, *mut WindowData data) {
-    let _guard = WindowLock::new(renderer);
+    let _guard = storage::Guard::new((*renderer).windowLock);
     let table = (*renderer).claimedWindows;
     for index in 0..(*renderer).claimedWindowCount as usize {
         if *table.add(index) == data {

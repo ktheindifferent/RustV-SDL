@@ -5520,7 +5520,6 @@ pub struct VulkanCommandBuffer {
     pub i32 usedUniformBufferCount,
     pub i32 usedUniformBufferCapacity,
     pub *mut VulkanFenceHandle inFlightFence,
-    pub bool autoReleaseFence,
     pub bool swapchainRequested,
     pub bool isDefrag,
 }
@@ -10193,21 +10192,7 @@ unsafe extern "C" fn VULKAN_DestroyDevice(*mut SDL_GPUDevice device) {
         i_1 = i_1.wrapping_add(1u32);
     }
     SDL_free_REAL((*renderer).descriptorSetCachePool as *mut c_void);
-    let mut i_2: u32 = 0u32;
-    while i_2 < (*renderer).fencePool.availableFenceCount {
-        (*renderer)
-            .vkDestroyFence
-            .unwrap_or_else(|| abort_process())(
-            (*renderer).logicalDevice,
-            (**(*renderer).fencePool.availableFences.offset(i_2 as isize)).fence,
-            core::ptr::null::<VkAllocationCallbacks>(),
-        );
-        SDL_free_REAL(
-            *(*renderer).fencePool.availableFences.offset(i_2 as isize) as *mut c_void,
-        );
-        i_2 = i_2.wrapping_add(1u32);
-    }
-    SDL_free_REAL((*renderer).fencePool.availableFences as *mut c_void);
+    submission::shutdown(renderer);
     SDL_DestroyMutex_REAL((*renderer).fencePool.lock);
     SDL_DestroyHashTable((*renderer).commandPoolHashTable);
     SDL_DestroyHashTable((*renderer).renderPassHashTable);
@@ -16825,7 +16810,6 @@ unsafe extern "C" fn VULKAN_AcquireCommandBuffer(
         0i32,
         core::mem::size_of::<[*mut VulkanBuffer; 8]>() as usize,
     );
-    (*commandBuffer).autoReleaseFence = true;
     (*commandBuffer).swapchainRequested = false;
     (*commandBuffer).isDefrag = 0i32 != 0;
     result = (*renderer)
@@ -16884,44 +16868,13 @@ unsafe extern "C" fn VULKAN_QueryFence(
         return 0i32 != 0;
     };
 }
-unsafe extern "C" fn VULKAN_INTERNAL_ReturnFenceToPool(
-    mut *mut VulkanRenderer renderer,
-    *mut VulkanFenceHandle fenceHandle,
-) {
-    SDL_LockMutex_REAL((*renderer).fencePool.lock);
-    if (*renderer).fencePool.availableFenceCount.wrapping_add(1u32)
-        >= (*renderer).fencePool.availableFenceCapacity
-    {
-        (*renderer).fencePool.availableFenceCapacity = (*renderer)
-            .fencePool
-            .availableFenceCapacity
-            .wrapping_mul(2u32);
-        (*renderer).fencePool.availableFences = SDL_realloc_REAL(
-            (*renderer).fencePool.availableFences as *mut c_void,
-            (core::mem::size_of::<*mut VulkanFenceHandle>() as usize)
-                .wrapping_mul((*renderer).fencePool.availableFenceCapacity as usize),
-        ) as *mut *mut VulkanFenceHandle;
-    }
-    let ref mut fresh12 = *(*renderer)
-        .fencePool
-        .availableFences
-        .offset((*renderer).fencePool.availableFenceCount as isize);
-    *fresh12 = fenceHandle;
-    (*renderer).fencePool.availableFenceCount = (*renderer)
-        .fencePool
-        .availableFenceCount
-        .wrapping_add(1u32);
-    SDL_UnlockMutex_REAL((*renderer).fencePool.lock);
-}
-unsafe extern "C" fn VULKAN_ReleaseFence(
-    *mut SDL_GPURenderer driverData,
-    *mut SDL_GPUFence fence,
-) {
-    let mut handle: *mut VulkanFenceHandle = fence as *mut VulkanFenceHandle;
-    if SDL_AddAtomicInt_REAL(&raw mut (*handle).referenceCount, -(1i32)) == 1i32 {
-        VULKAN_INTERNAL_ReturnFenceToPool(driverData as *mut VulkanRenderer, handle);
-    }
-}
+#[path = "SDL_gpu_storage.rs"]
+mod storage;
+#[path = "SDL_gpu_submit.rs"]
+mod submission;
+use submission::release_fence as VULKAN_ReleaseFence;
+use submission::submit as VULKAN_Submit;
+use submission::with_fence as VULKAN_SubmitAndAcquireFence;
 #[path = "SDL_gpu_surface.rs"]
 mod surface;
 #[path = "SDL_gpu_window.rs"]
@@ -16936,86 +16889,6 @@ use presentation::wait as VULKAN_WaitAndAcquireSwapchainTexture;
 use presentation::format as VULKAN_GetSwapchainTextureFormat;
 use presentation::configure as VULKAN_SetSwapchainParameters;
 use presentation::set_frames as VULKAN_SetAllowedFramesInFlight;
-unsafe extern "C" fn VULKAN_INTERNAL_AcquireFenceFromPool(
-    mut *mut VulkanRenderer renderer,
-) -> *mut VulkanFenceHandle {
-    let mut handle: *mut VulkanFenceHandle = core::ptr::null_mut::<VulkanFenceHandle>();
-    let mut fenceCreateInfo: VkFenceCreateInfo = VkFenceCreateInfo {
-        sType: VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        pNext: core::ptr::null::<c_void>(),
-        flags: 0,
-    };
-    let mut fence: VkFence = core::ptr::null_mut::<VkFence_T>();
-    let mut vulkanResult: VkResult = VK_SUCCESS;
-    if (*renderer).fencePool.availableFenceCount == 0u32 {
-        fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceCreateInfo.pNext = core::ptr::null::<c_void>();
-        fenceCreateInfo.flags = 0 as VkFenceCreateFlags;
-        vulkanResult = (*renderer)
-            .vkCreateFence
-            .unwrap_or_else(|| abort_process())(
-            (*renderer).logicalDevice,
-            &raw mut fenceCreateInfo,
-            core::ptr::null::<VkAllocationCallbacks>(),
-            &raw mut fence,
-        );
-        if vulkanResult as c_int != VK_SUCCESS as c_int {
-            if (*renderer).debugMode {
-                SDL_LogError_REAL(
-                    SDL_LOG_CATEGORY_GPU as c_int,
-                    c"%s %s".as_ptr(),
-                    c"vkCreateFence".as_ptr(),
-                    VkErrorMessages(vulkanResult),
-                );
-            }
-            SDL_SetError_REAL(
-                c"%s %s".as_ptr(),
-                c"vkCreateFence".as_ptr(),
-                VkErrorMessages(vulkanResult),
-            );
-            return core::ptr::null_mut::<VulkanFenceHandle>();
-        }
-        handle = SDL_malloc_REAL(core::mem::size_of::<VulkanFenceHandle>() as usize)
-            as *mut VulkanFenceHandle;
-        (*handle).fence = fence;
-        SDL_SetAtomicInt_REAL(&raw mut (*handle).referenceCount, 0i32);
-        return handle;
-    }
-    SDL_LockMutex_REAL((*renderer).fencePool.lock);
-    handle = *(*renderer)
-        .fencePool
-        .availableFences
-        .offset((*renderer).fencePool.availableFenceCount.wrapping_sub(1u32) as isize);
-    (*renderer).fencePool.availableFenceCount = (*renderer)
-        .fencePool
-        .availableFenceCount
-        .wrapping_sub(1u32);
-    vulkanResult = (*renderer)
-        .vkResetFences
-        .unwrap_or_else(|| abort_process())(
-        (*renderer).logicalDevice,
-        1u32,
-        &raw mut (*handle).fence,
-    );
-    SDL_UnlockMutex_REAL((*renderer).fencePool.lock);
-    if vulkanResult as c_int != VK_SUCCESS as c_int {
-        if (*renderer).debugMode {
-            SDL_LogError_REAL(
-                SDL_LOG_CATEGORY_GPU as c_int,
-                c"%s %s".as_ptr(),
-                c"vkResetFences".as_ptr(),
-                VkErrorMessages(vulkanResult),
-            );
-        }
-        SDL_SetError_REAL(
-            c"%s %s".as_ptr(),
-            c"vkResetFences".as_ptr(),
-            VkErrorMessages(vulkanResult),
-        );
-        return core::ptr::null_mut::<VulkanFenceHandle>();
-    }
-    return handle;
-}
 unsafe extern "C" fn VULKAN_INTERNAL_PerformPendingDestroys(
     mut *mut VulkanRenderer renderer,
 ) {
@@ -17187,7 +17060,7 @@ unsafe extern "C" fn VULKAN_INTERNAL_CleanCommandBuffer(
     mut *mut VulkanCommandBuffer commandBuffer,
     bool cancel,
 ) {
-    if (*commandBuffer).autoReleaseFence {
+    if !(*commandBuffer).inFlightFence.is_null() {
         VULKAN_ReleaseFence(
             renderer as *mut SDL_GPURenderer,
             (*commandBuffer).inFlightFence as *mut SDL_GPUFence,
@@ -17456,293 +17329,6 @@ unsafe extern "C" fn VULKAN_Wait(*mut SDL_GPURenderer driverData) -> bool {
     SDL_UnlockMutex_REAL((*renderer).submitLock);
     return true;
 }
-unsafe extern "C" fn VULKAN_SubmitAndAcquireFence(
-    *mut SDL_GPUCommandBuffer commandBuffer,
-) -> *mut SDL_GPUFence {
-    let mut vulkanCommandBuffer: *mut VulkanCommandBuffer = commandBuffer
-        as *mut VulkanCommandBuffer;
-    (*vulkanCommandBuffer).autoReleaseFence = false;
-    if !VULKAN_Submit(commandBuffer) {
-        return core::ptr::null_mut::<SDL_GPUFence>();
-    }
-    return (*vulkanCommandBuffer).inFlightFence as *mut SDL_GPUFence;
-}
-unsafe extern "C" fn VULKAN_INTERNAL_ReleaseCommandBuffer(
-    *mut VulkanCommandBuffer vulkanCommandBuffer,
-) {
-    let mut renderer: *mut VulkanRenderer = (*vulkanCommandBuffer).renderer;
-    if (*renderer).submittedCommandBufferCount.wrapping_add(1u32)
-        >= (*renderer).submittedCommandBufferCapacity
-    {
-        (*renderer).submittedCommandBufferCapacity = (*renderer)
-            .submittedCommandBufferCount
-            .wrapping_add(1u32);
-        (*renderer).submittedCommandBuffers = SDL_realloc_REAL(
-            (*renderer).submittedCommandBuffers as *mut c_void,
-            (core::mem::size_of::<*mut VulkanCommandBuffer>() as usize)
-                .wrapping_mul((*renderer).submittedCommandBufferCapacity as usize),
-        ) as *mut *mut VulkanCommandBuffer;
-    }
-    let ref mut fresh26 = *(*renderer)
-        .submittedCommandBuffers
-        .offset((*renderer).submittedCommandBufferCount as isize);
-    *fresh26 = vulkanCommandBuffer;
-    (*renderer).submittedCommandBufferCount = (*renderer)
-        .submittedCommandBufferCount
-        .wrapping_add(1u32);
-}
-unsafe extern "C" fn VULKAN_Submit(
-    mut *mut SDL_GPUCommandBuffer commandBuffer,
-) -> bool {
-    let mut vulkanCommandBuffer: *mut VulkanCommandBuffer = commandBuffer
-        as *mut VulkanCommandBuffer;
-    let mut renderer: *mut VulkanRenderer = (*vulkanCommandBuffer).renderer;
-    let mut submitInfo: VkSubmitInfo = VkSubmitInfo {
-        sType: VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        pNext: core::ptr::null::<c_void>(),
-        waitSemaphoreCount: 0,
-        pWaitSemaphores: core::ptr::null::<VkSemaphore>(),
-        pWaitDstStageMask: core::ptr::null::<VkPipelineStageFlags>(),
-        commandBufferCount: 0,
-        pCommandBuffers: core::ptr::null::<VkCommandBuffer>(),
-        signalSemaphoreCount: 0,
-        pSignalSemaphores: core::ptr::null::<VkSemaphore>(),
-    };
-    let mut presentInfo: VkPresentInfoKHR = VkPresentInfoKHR {
-        sType: VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        pNext: core::ptr::null::<c_void>(),
-        waitSemaphoreCount: 0,
-        pWaitSemaphores: core::ptr::null::<VkSemaphore>(),
-        swapchainCount: 0,
-        pSwapchains: core::ptr::null::<VkSwapchainKHR>(),
-        pImageIndices: core::ptr::null::<u32>(),
-        pResults: core::ptr::null_mut::<VkResult>(),
-    };
-    let mut presentData: *mut VulkanPresentData = core::ptr::null_mut::<
-        VulkanPresentData,
-    >();
-    let mut vulkanResult: VkResult = VK_SUCCESS;
-    let mut presentResult: VkResult = VK_SUCCESS;
-    let mut waitStages: [VkPipelineStageFlags; 16] = [0; 16];
-    let mut swapchainImageIndex: u32 = 0;
-    let mut swapchainTextureSubresource: *mut VulkanTextureSubresource = core::ptr::null_mut::<
-        VulkanTextureSubresource,
-    >();
-    let mut allocator: *mut VulkanMemorySubAllocator = core::ptr::null_mut::<
-        VulkanMemorySubAllocator,
-    >();
-    let performCleanups: bool = (*renderer).claimedWindowCount > 0u32
-        && (*vulkanCommandBuffer).swapchainRequested as c_int != 0
-        || (*renderer).claimedWindowCount == 0u32;
-    SDL_LockMutex_REAL((*renderer).submitLock);
-    let mut i: u32 = 0u32;
-    while i < MAX_PRESENT_COUNT as u32 {
-        waitStages[i as usize] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT as c_int
-            as VkPipelineStageFlags;
-        i = i.wrapping_add(1u32);
-    }
-    let mut j: u32 = 0u32;
-    while j < (*vulkanCommandBuffer).presentDataCount {
-        swapchainImageIndex = (*(*vulkanCommandBuffer).presentDatas.offset(j as isize))
-            .swapchainImageIndex;
-        swapchainTextureSubresource = VULKAN_INTERNAL_FetchTextureSubresource(
-            (*(*(*vulkanCommandBuffer).presentDatas.offset(j as isize)).windowData)
-                .textureContainers
-                .offset(swapchainImageIndex as isize) as *mut VulkanTextureContainer,
-            0u32,
-            0u32,
-        );
-        VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
-            renderer,
-            vulkanCommandBuffer,
-            VULKAN_TEXTURE_USAGE_MODE_PRESENT,
-            swapchainTextureSubresource,
-        );
-        j = j.wrapping_add(1u32);
-    }
-    if performCleanups as c_int != 0 && (*renderer).allocationsToDefragCount > 0u32
-        && (*renderer).defragInProgress == 0
-    {
-        if !VULKAN_INTERNAL_DefragmentMemory(renderer, vulkanCommandBuffer) {
-            SDL_LogError_REAL(
-                SDL_LOG_CATEGORY_GPU as c_int,
-                c"%s".as_ptr(),
-                c"Failed to defragment memory, likely OOM!".as_ptr(),
-            );
-        }
-    }
-    if !VULKAN_INTERNAL_EndCommandBuffer(renderer, vulkanCommandBuffer) {
-        SDL_UnlockMutex_REAL((*renderer).submitLock);
-        return false;
-    }
-    (*vulkanCommandBuffer).inFlightFence = VULKAN_INTERNAL_AcquireFenceFromPool(
-        renderer,
-    );
-    if (*vulkanCommandBuffer).inFlightFence.is_null() {
-        SDL_UnlockMutex_REAL((*renderer).submitLock);
-        return false;
-    }
-    SDL_AddAtomicInt_REAL(
-        &raw mut (*(*vulkanCommandBuffer).inFlightFence).referenceCount,
-        1i32,
-    );
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.pNext = core::ptr::null::<c_void>();
-    submitInfo.commandBufferCount = 1u32;
-    submitInfo.pCommandBuffers = &raw mut (*vulkanCommandBuffer).commandBuffer;
-    submitInfo.pWaitDstStageMask = &raw mut waitStages as *mut VkPipelineStageFlags;
-    submitInfo.pWaitSemaphores = (*vulkanCommandBuffer).waitSemaphores;
-    submitInfo.waitSemaphoreCount = (*vulkanCommandBuffer).waitSemaphoreCount as u32;
-    submitInfo.pSignalSemaphores = (*vulkanCommandBuffer).signalSemaphores;
-    submitInfo.signalSemaphoreCount = (*vulkanCommandBuffer).signalSemaphoreCount as u32;
-    vulkanResult = (*renderer)
-        .vkQueueSubmit
-        .unwrap_or_else(|| abort_process())(
-        (*renderer).unifiedQueue,
-        1u32,
-        &raw mut submitInfo,
-        (*(*vulkanCommandBuffer).inFlightFence).fence,
-    );
-    if vulkanResult as c_int != VK_SUCCESS as c_int {
-        SDL_UnlockMutex_REAL((*renderer).submitLock);
-        if vulkanResult as c_int != VK_SUCCESS as c_int {
-            if (*renderer).debugMode {
-                SDL_LogError_REAL(
-                    SDL_LOG_CATEGORY_GPU as c_int,
-                    c"%s %s".as_ptr(),
-                    c"vkQueueSubmit".as_ptr(),
-                    VkErrorMessages(vulkanResult),
-                );
-            }
-            SDL_SetError_REAL(
-                c"%s %s".as_ptr(),
-                c"vkQueueSubmit".as_ptr(),
-                VkErrorMessages(vulkanResult),
-            );
-            return 0i32 != 0;
-        }
-    }
-    let mut j_0: u32 = 0u32;
-    while j_0 < (*vulkanCommandBuffer).presentDataCount {
-        presentData = (*vulkanCommandBuffer).presentDatas.offset(j_0 as isize)
-            as *mut VulkanPresentData;
-        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        presentInfo.pNext = core::ptr::null::<c_void>();
-        presentInfo.pWaitSemaphores = (*(*presentData).windowData)
-            .renderFinishedSemaphore
-            .offset((*presentData).swapchainImageIndex as isize) as *mut VkSemaphore;
-        presentInfo.waitSemaphoreCount = 1u32;
-        presentInfo.pSwapchains = &raw mut (*(*presentData).windowData).swapchain;
-        presentInfo.swapchainCount = 1u32;
-        presentInfo.pImageIndices = &raw mut (*presentData).swapchainImageIndex;
-        presentInfo.pResults = core::ptr::null_mut::<VkResult>();
-        presentResult = (*renderer)
-            .vkQueuePresentKHR
-            .unwrap_or_else(|| abort_process())(
-            (*renderer).unifiedQueue,
-            &raw mut presentInfo,
-        );
-        if presentResult as c_int == VK_SUCCESS as c_int
-            || presentResult as c_int == VK_SUBOPTIMAL_KHR as c_int
-            || presentResult as c_int == VK_ERROR_OUT_OF_DATE_KHR as c_int
-        {
-            (*(*presentData).windowData)
-                .inFlightFences[(*(*presentData).windowData).frameCounter as usize] = (*vulkanCommandBuffer)
-                .inFlightFence as *mut SDL_GPUFence;
-            SDL_AddAtomicInt_REAL(
-                &raw mut (*(*vulkanCommandBuffer).inFlightFence).referenceCount,
-                1i32,
-            );
-            if presentResult as c_int == VK_SUBOPTIMAL_KHR as c_int {
-                (*(*presentData).windowData).needsSwapchainRecreate = true;
-            }
-            if presentResult as c_int == VK_ERROR_OUT_OF_DATE_KHR as c_int {
-                (*(*presentData).windowData).needsSwapchainRecreate = true;
-            }
-        } else if presentResult as c_int == VK_ERROR_SURFACE_LOST_KHR as c_int {
-            (*(*presentData).windowData).needsSwapchainRecreate = true;
-            (*(*presentData).windowData).needsSurfaceRecreate = true;
-        } else {
-            if presentResult as c_int != VK_SUCCESS as c_int {
-                VULKAN_INTERNAL_ReleaseCommandBuffer(vulkanCommandBuffer);
-                SDL_UnlockMutex_REAL((*renderer).submitLock);
-            }
-            if presentResult as c_int != VK_SUCCESS as c_int {
-                if (*renderer).debugMode {
-                    SDL_LogError_REAL(
-                        SDL_LOG_CATEGORY_GPU as c_int,
-                        c"%s %s".as_ptr(),
-                        c"vkQueuePresentKHR".as_ptr(),
-                        VkErrorMessages(presentResult),
-                    );
-                }
-                SDL_SetError_REAL(
-                    c"%s %s".as_ptr(),
-                    c"vkQueuePresentKHR".as_ptr(),
-                    VkErrorMessages(presentResult),
-                );
-                return 0i32 != 0;
-            }
-        }
-        (*(*presentData).windowData).frameCounter = (*(*presentData).windowData)
-            .frameCounter
-            .wrapping_add(1u32)
-            .wrapping_rem((*renderer).allowedFramesInFlight);
-        j_0 = j_0.wrapping_add(1u32);
-    }
-    if performCleanups {
-        let mut i_0: i32 = (*renderer).submittedCommandBufferCount.wrapping_sub(1u32)
-            as i32;
-        while i_0 >= 0i32 {
-            vulkanResult = (*renderer)
-                .vkGetFenceStatus
-                .unwrap_or_else(|| abort_process())(
-                (*renderer).logicalDevice,
-                (*(**(*renderer).submittedCommandBuffers.offset(i_0 as isize))
-                    .inFlightFence)
-                    .fence,
-            );
-            if vulkanResult as c_int == VK_SUCCESS as c_int {
-                VULKAN_INTERNAL_CleanCommandBuffer(
-                    renderer,
-                    *(*renderer).submittedCommandBuffers.offset(i_0 as isize),
-                    false,
-                );
-            }
-            i_0 = (i_0 as c_int - 1i32) as i32;
-        }
-        if (*renderer).checkEmptyAllocations {
-            SDL_LockMutex_REAL((*renderer).allocatorLock);
-            let mut i_1: u32 = 0u32;
-            while i_1 < VK_MAX_MEMORY_TYPES as u32 {
-                allocator = (&raw mut (*(*renderer).memoryAllocator).subAllocators
-                    as *mut VulkanMemorySubAllocator)
-                    .offset(i_1 as isize) as *mut VulkanMemorySubAllocator;
-                let mut j_1: i32 = (*allocator).allocationCount.wrapping_sub(1u32)
-                    as i32;
-                while j_1 >= 0i32 {
-                    if (**(*allocator).allocations.offset(j_1 as isize)).usedRegionCount
-                        == 0u32
-                    {
-                        VULKAN_INTERNAL_DeallocateMemory(
-                            renderer,
-                            allocator,
-                            j_1 as u32,
-                        );
-                    }
-                    j_1 = (j_1 as c_int - 1i32) as i32;
-                }
-                i_1 = i_1.wrapping_add(1u32);
-            }
-            (*renderer).checkEmptyAllocations = false;
-            SDL_UnlockMutex_REAL((*renderer).allocatorLock);
-        }
-        VULKAN_INTERNAL_PerformPendingDestroys(renderer);
-    }
-    VULKAN_INTERNAL_ReleaseCommandBuffer(vulkanCommandBuffer);
-    SDL_UnlockMutex_REAL((*renderer).submitLock);
-    return true;
-}
 unsafe extern "C" fn VULKAN_Cancel(*mut SDL_GPUCommandBuffer commandBuffer) -> bool {
     let mut renderer: *mut VulkanRenderer = core::ptr::null_mut::<VulkanRenderer>();
     let mut vulkanCommandBuffer: *mut VulkanCommandBuffer = core::ptr::null_mut::<
@@ -17774,7 +17360,6 @@ unsafe extern "C" fn VULKAN_Cancel(*mut SDL_GPUCommandBuffer commandBuffer) -> b
         );
         return 0i32 != 0;
     }
-    (*vulkanCommandBuffer).autoReleaseFence = false;
     SDL_LockMutex_REAL((*renderer).submitLock);
     VULKAN_INTERNAL_CleanCommandBuffer(renderer, vulkanCommandBuffer, true);
     SDL_UnlockMutex_REAL((*renderer).submitLock);
@@ -24332,12 +23917,9 @@ unsafe extern "C" fn VULKAN_CreateDevice(
     (*renderer).computePipelineLayoutFetchLock = SDL_CreateMutex_REAL();
     (*renderer).descriptorSetLayoutFetchLock = SDL_CreateMutex_REAL();
     (*renderer).windowLock = SDL_CreateMutex_REAL();
-    (*renderer).submittedCommandBufferCapacity = 16u32;
-    (*renderer).submittedCommandBufferCount = 0u32;
-    (*renderer).submittedCommandBuffers = SDL_malloc_REAL(
-        (core::mem::size_of::<*mut VulkanCommandBuffer>() as usize)
-            .wrapping_mul((*renderer).submittedCommandBufferCapacity as usize),
-    ) as *mut *mut VulkanCommandBuffer;
+    (*renderer).submittedCommandBufferCapacity = 0;
+    (*renderer).submittedCommandBufferCount = 0;
+    (*renderer).submittedCommandBuffers = core::ptr::null_mut();
     (*renderer).memoryAllocator = SDL_malloc_REAL(
         core::mem::size_of::<VulkanMemoryAllocator>() as usize,
     ) as *mut VulkanMemoryAllocator;
@@ -24512,12 +24094,9 @@ unsafe extern "C" fn VULKAN_CreateDevice(
         renderer as *mut c_void,
     );
     (*renderer).fencePool.lock = SDL_CreateMutex_REAL();
-    (*renderer).fencePool.availableFenceCapacity = 4u32;
-    (*renderer).fencePool.availableFenceCount = 0u32;
-    (*renderer).fencePool.availableFences = SDL_malloc_REAL(
-        ((*renderer).fencePool.availableFenceCapacity as usize)
-            .wrapping_mul(core::mem::size_of::<*mut VulkanFenceHandle>() as usize),
-    ) as *mut *mut VulkanFenceHandle;
+    (*renderer).fencePool.availableFenceCapacity = 0;
+    (*renderer).fencePool.availableFenceCount = 0;
+    (*renderer).fencePool.availableFences = core::ptr::null_mut();
     (*renderer).texturesToDestroyCapacity = 16u32;
     (*renderer).texturesToDestroyCount = 0u32;
     (*renderer).texturesToDestroy = SDL_malloc_REAL(

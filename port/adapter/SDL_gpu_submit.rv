@@ -1,0 +1,265 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Submission and fence ownership for SDL's three Vulkan drivers. The command
+//! buffer, the caller and each presented window hold independent references.
+//! A fence returns to the pool only when the last owner is finished with it.
+use super::*;
+use core::ptr::{null, null_mut};
+use swapchain_images::checked;
+use storage::{Guard, reserve};
+#[cfg(target_os = "android")]
+use super::{
+    SDL_calloc as allocate, SDL_free as free_data, SDL_SetError as error,
+    SDL_AddAtomicInt as add, SDL_LogError as log_error,
+};
+#[cfg(not(target_os = "android"))]
+use super::{
+    SDL_calloc_REAL as allocate, SDL_free_REAL as free_data, SDL_SetError_REAL as error,
+    SDL_AddAtomicInt_REAL as add, SDL_LogError_REAL as log_error,
+};
+
+unsafe fn destroy(*mut VulkanRenderer renderer, *mut VulkanFenceHandle handle) {
+    (*renderer).vkDestroyFence.unwrap_or_else(|| abort_process())(
+        (*renderer).logicalDevice, (*handle).fence, null(),
+    );
+    free_data(handle.cast());
+}
+
+unsafe fn take(*mut VulkanRenderer renderer) -> *mut VulkanFenceHandle {
+    let _guard = Guard::new((*renderer).fencePool.lock);
+    let pool = &mut (*renderer).fencePool;
+    if pool.availableFenceCount == 0 {
+        return null_mut();
+    }
+    pool.availableFenceCount -= 1;
+    *pool.availableFences.add(pool.availableFenceCount as usize)
+}
+
+unsafe fn acquire(*mut VulkanRenderer renderer) -> *mut VulkanFenceHandle {
+    let handle = take(renderer);
+    if !handle.is_null() {
+        let status = (*renderer).vkResetFences.unwrap_or_else(|| abort_process())(
+            (*renderer).logicalDevice, 1, &raw const (*handle).fence,
+        );
+        if !checked(renderer, status, c"vkResetFences".as_ptr()) {
+            destroy(renderer, handle);
+            return null_mut();
+        }
+        return handle;
+    }
+
+    let handle = allocate(1, core::mem::size_of::<VulkanFenceHandle>()).cast::<VulkanFenceHandle>();
+    if handle.is_null() {
+        error(c"Out of memory".as_ptr());
+        return null_mut();
+    }
+    let info = VkFenceCreateInfo {
+        sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        pNext: null(),
+        flags: 0,
+    };
+    let status = (*renderer).vkCreateFence.unwrap_or_else(|| abort_process())(
+        (*renderer).logicalDevice, &info, null(), &raw mut (*handle).fence,
+    );
+    if !checked(renderer, status, c"vkCreateFence".as_ptr()) {
+        free_data(handle.cast());
+        return null_mut();
+    }
+    handle
+}
+
+unsafe fn retain(*mut VulkanFenceHandle handle) -> *mut SDL_GPUFence {
+    add(&raw mut (*handle).referenceCount, 1);
+    handle.cast()
+}
+
+pub(super) unsafe extern "C" fn release_fence(*mut SDL_GPURenderer driver, *mut SDL_GPUFence fence) {
+    let renderer = driver.cast::<VulkanRenderer>();
+    let handle = fence.cast::<VulkanFenceHandle>();
+    if add(&raw mut (*handle).referenceCount, -1) != 1 { return; }
+    {
+        let _guard = Guard::new((*renderer).fencePool.lock);
+        let pool = &mut (*renderer).fencePool;
+        if reserve(&mut pool.availableFences, &mut pool.availableFenceCapacity, pool.availableFenceCount) {
+            pool.availableFences.add(pool.availableFenceCount as usize).write(handle);
+            pool.availableFenceCount += 1;
+            return;
+        }
+    }
+    // Reuse is optional. A full pool must not leak a completed fence.
+    destroy(renderer, handle);
+}
+
+pub(super) unsafe fn shutdown(*mut VulkanRenderer renderer) {
+    let pool = &mut (*renderer).fencePool;
+    for i in 0..pool.availableFenceCount as usize {
+        destroy(renderer, *pool.availableFences.add(i));
+    }
+    free_data(pool.availableFences.cast());
+    pool.availableFences = null_mut();
+    pool.availableFenceCapacity = 0;
+    pool.availableFenceCount = 0;
+}
+
+// Command submission owns a fence even if the app releases its copy before
+// the GPU finishes. Capture the caller's reference while submitLock is held.
+// The buffer may already be recycled by the time the public call returns.
+pub(super) unsafe extern "C" fn submit(*mut SDL_GPUCommandBuffer command) -> bool {
+    execute(command.cast(), false).is_some()
+}
+
+pub(super) unsafe extern "C" fn with_fence(*mut SDL_GPUCommandBuffer command) -> *mut SDL_GPUFence {
+    execute(command.cast(), true).unwrap_or(null_mut())
+}
+
+unsafe fn execute(*mut VulkanCommandBuffer cmd, bool request) -> option<*mut SDL_GPUFence> {
+    let renderer = (*cmd).renderer;
+    let guard = Guard::new((*renderer).submitLock);
+    let cleanup = (*renderer).claimedWindowCount == 0 || (*cmd).swapchainRequested;
+    if !queue(renderer, cmd, cleanup) {
+        // None of these acquired images were presented. Rebuild their
+        // synchronization objects before the next acquisition.
+        invalidate(cmd, 0);
+        drop(guard);
+        VULKAN_Cancel(cmd.cast());
+        return none();
+    }
+    let success = present(renderer, cmd);
+    if cleanup { collect(renderer); }
+
+    // A failed present does not undo a successful vkQueueSubmit. Track the
+    // buffer until completion even though the caller receives an error.
+    let slot = (*renderer).submittedCommandBufferCount as usize;
+    (*renderer).submittedCommandBuffers.add(slot).write(cmd);
+    (*renderer).submittedCommandBufferCount += 1;
+    if !success {
+        none()
+    } else if request {
+        some(retain((*cmd).inFlightFence))
+    } else {
+        some(null_mut())
+    }
+}
+
+unsafe fn queue(*mut VulkanRenderer renderer, *mut VulkanCommandBuffer cmd, bool cleanup) -> bool {
+    // Reserve the tracking slot before passing ownership to the GPU.
+    if !reserve(
+        &mut (*renderer).submittedCommandBuffers,
+        &mut (*renderer).submittedCommandBufferCapacity,
+        (*renderer).submittedCommandBufferCount,
+    ) {
+        return false;
+    }
+    let handle = acquire(renderer);
+    if handle.is_null() { return false; }
+    retain(handle);
+    for i in 0..(*cmd).presentDataCount as usize {
+        let item = (*cmd).presentDatas.add(i);
+        let container = (*(*item).windowData).textureContainers.add((*item).swapchainImageIndex as usize);
+        let image = VULKAN_INTERNAL_FetchTextureSubresource(container, 0, 0);
+        VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+            renderer, cmd, VULKAN_TEXTURE_USAGE_MODE_PRESENT, image,
+        );
+    }
+    if cleanup && (*renderer).allocationsToDefragCount != 0 && (*renderer).defragInProgress == 0
+        && !VULKAN_INTERNAL_DefragmentMemory(renderer, cmd)
+    {
+        log_error(SDL_LOG_CATEGORY_GPU as c_int, c"Failed to defragment Vulkan memory".as_ptr());
+    }
+    if !VULKAN_INTERNAL_EndCommandBuffer(renderer, cmd) {
+        release_fence(renderer.cast(), handle.cast());
+        return false;
+    }
+
+    let stages = [VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; MAX_PRESENT_COUNT as usize];
+    let info = VkSubmitInfo {
+        sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        pNext: null(),
+        waitSemaphoreCount: (*cmd).waitSemaphoreCount,
+        pWaitSemaphores: (*cmd).waitSemaphores,
+        pWaitDstStageMask: stages.as_ptr(),
+        commandBufferCount: 1,
+        pCommandBuffers: &raw const (*cmd).commandBuffer,
+        signalSemaphoreCount: (*cmd).signalSemaphoreCount,
+        pSignalSemaphores: (*cmd).signalSemaphores,
+    };
+    let status = (*renderer).vkQueueSubmit.unwrap_or_else(|| abort_process())(
+        (*renderer).unifiedQueue, 1, &info, (*handle).fence,
+    );
+    if !checked(renderer, status, c"vkQueueSubmit".as_ptr()) {
+        release_fence(renderer.cast(), handle.cast());
+        return false;
+    }
+    (*cmd).inFlightFence = handle;
+    true
+}
+
+unsafe fn invalidate(*mut VulkanCommandBuffer cmd, usize start) {
+    for i in start..(*cmd).presentDataCount as usize {
+        (*(*(*cmd).presentDatas.add(i)).windowData).needsSwapchainRecreate = true;
+    }
+}
+
+unsafe fn present(*mut VulkanRenderer renderer, *mut VulkanCommandBuffer cmd) -> bool {
+    for i in 0..(*cmd).presentDataCount as usize {
+        let item = (*cmd).presentDatas.add(i);
+        let data = (*item).windowData;
+        let index = (*item).swapchainImageIndex as usize;
+        let info = VkPresentInfoKHR {
+            sType: VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+            pNext: null(),
+            waitSemaphoreCount: 1,
+            pWaitSemaphores: (*data).renderFinishedSemaphore.add(index),
+            swapchainCount: 1,
+            pSwapchains: &raw const (*data).swapchain,
+            pImageIndices: &raw const (*item).swapchainImageIndex,
+            pResults: null_mut(),
+        };
+        let status = (*renderer).vkQueuePresentKHR.unwrap_or_else(|| abort_process())(
+            (*renderer).unifiedQueue, &info,
+        );
+        match status {
+            VK_SUCCESS | VK_SUBOPTIMAL_KHR | VK_ERROR_OUT_OF_DATE_KHR => {
+                let slot = (*data).frameCounter as usize;
+                (*data).inFlightFences[slot] = retain((*cmd).inFlightFence);
+                if status != VK_SUCCESS { (*data).needsSwapchainRecreate = true; }
+            }
+            VK_ERROR_SURFACE_LOST_KHR => {
+                (*data).needsSwapchainRecreate = true;
+                (*data).needsSurfaceRecreate = true;
+            }
+            _ => {
+                // This and all remaining windows have unconsumed signals.
+                invalidate(cmd, i);
+                return checked(renderer, status, c"vkQueuePresentKHR".as_ptr());
+            }
+        }
+        (*data).frameCounter = ((*data).frameCounter + 1) % (*renderer).allowedFramesInFlight;
+    }
+    true
+}
+
+unsafe fn collect(*mut VulkanRenderer renderer) {
+    for i in (0..(*renderer).submittedCommandBufferCount as usize).rev() {
+        let cmd = *(*renderer).submittedCommandBuffers.add(i);
+        let status = (*renderer).vkGetFenceStatus.unwrap_or_else(|| abort_process())(
+            (*renderer).logicalDevice, (*(*cmd).inFlightFence).fence,
+        );
+        if status == VK_SUCCESS {
+            VULKAN_INTERNAL_CleanCommandBuffer(renderer, cmd, false);
+        }
+    }
+    if (*renderer).checkEmptyAllocations {
+        let _guard = Guard::new((*renderer).allocatorLock);
+        for i in 0..VK_MAX_MEMORY_TYPES as usize {
+            let allocator = &raw mut (*(*renderer).memoryAllocator).subAllocators[i];
+            for j in (0..(*allocator).allocationCount).rev() {
+                if (**(*allocator).allocations.add(j as usize)).usedRegionCount == 0 {
+                    VULKAN_INTERNAL_DeallocateMemory(renderer, allocator, j);
+                }
+            }
+        }
+        (*renderer).checkEmptyAllocations = false;
+    }
+    VULKAN_INTERNAL_PerformPendingDestroys(renderer);
+}

@@ -256,6 +256,7 @@ alongside the shared library for the checks above.
 Linux, Windows and Android share the RustV code for
 [window ownership](../port/adapter/SDL_gpu_window.rv),
 [command buffer acquisition](../port/adapter/SDL_gpu_present.rv),
+[submission and fences](../port/adapter/SDL_gpu_submit.rv),
 [surface replacement](../port/adapter/SDL_gpu_surface.rv),
 [swapchain negotiation](../port/adapter/SDL_gpu_swapchain.rv) and
 [image ownership](../port/adapter/SDL_gpu_images.rv).
@@ -276,6 +277,24 @@ pump events even when presentation stalls. Waiting for an earlier GPU
 submission is separate. If the surface changes during enumeration or
 acquisition, the next call refreshes the swapchain. See the
 [Vulkan acquisition rules](https://docs.vulkan.org/refpages/latest/refpages/source/vkAcquireNextImageKHR.html).
+
+### Command buffer completion
+
+A submitted command buffer holds a fence until the GPU finishes. Each
+presented window keeps a reference until its frame slot can be reused.
+If the app calls `SDL_SubmitGPUCommandBufferAndAcquireFence`, it gets an
+independent reference. Release it with `SDL_ReleaseGPUFence` as soon as
+the app no longer needs to query or wait on it. A release alone does
+not guarantee that a download is ready to read.
+
+A failed submission invalidates the images reserved by that buffer.
+A failed presentation can occur after the GPU accepted the submission.
+The driver tracks that work to completion and recreates any window whose
+image could not be presented. See the Vulkan rules for
+[fence reset](https://docs.vulkan.org/refpages/latest/refpages/source/vkResetFences.html)
+and [submission](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueueSubmit.html).
+
+### Verification
 
 Run the ordering checks on the host with the RustV 0.0.2 compiler. The
 optional Linux archive also runs the image tests against the driver
@@ -304,6 +323,13 @@ command buffer allocations for a second window. The first window stays
 queued, so the program can still submit it or retry the second acquisition.
 A command buffer accepts at most 16 distinct swapchains and rejects a
 second image request for a window it already holds.
+
+The [submission tests](../tests/vulkan_submit.rv) reject any attempt to
+reset or destroy a busy fence. They exercise early release, pool allocation
+failures, errors during fence creation and reset, failure to finish or
+submit a command, and failed presentation on either window. The live
+[GPU probe](../tests/gpu.c) releases its first four fences immediately,
+waits for completion and checks all 19,573 pixels across 23 submissions.
 
 Use `--multi-window` for a live two-window run. This checks table growth,
 window switching, release out of order, several claims on the same window

@@ -1,0 +1,309 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Send a real SDL command buffer through the shared submission path with
+//! a deterministic queue. Reject any reset or destruction of a busy fence.
+use super::*;
+
+const OUT_OF_MEMORY: VkResult = -1;
+
+#[derive(PartialEq, Copy, Clone)]
+enum Fault {
+    None,
+    Create,
+    Reset,
+    End,
+    Submit,
+}
+
+struct Queue {
+    Fault fault,
+    usize serial,
+    usize submits,
+    usize canceled,
+    [VkResult; 2] results,
+    usize presents,
+    BTreeSet<usize> live,
+    BTreeSet<usize> busy,
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue {
+    fault: Fault::None, serial: 0, submits: 0, canceled: 0,
+    results: [VK_SUCCESS; 2], presents: 0,
+    live: BTreeSet::new(), busy: BTreeSet::new(),
+});
+
+unsafe extern "C" fn new_fence(
+    VkDevice _device, *const VkFenceCreateInfo info,
+    *const VkAllocationCallbacks _allocator, *mut VkFence out,
+) -> VkResult {
+    assert_eq!((*info).sType, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+    assert_eq!((*info).flags, 0);
+    let mut queue = QUEUE.lock().unwrap();
+    if queue.fault == Fault::Create {
+        *out = without_provenance_mut(0xffff);
+        return OUT_OF_MEMORY;
+    }
+    queue.serial += 1;
+    let id = queue.serial;
+    assert!(queue.live.insert(id));
+    *out = without_provenance_mut(id);
+    VK_SUCCESS
+}
+
+unsafe extern "C" fn drop_fence(
+    VkDevice _device, VkFence handle, *const VkAllocationCallbacks _allocator,
+) {
+    let mut queue = QUEUE.lock().unwrap();
+    assert!(!queue.busy.contains(&handle.addr()));
+    assert!(queue.live.remove(&handle.addr()));
+}
+
+unsafe extern "C" fn reset(
+    VkDevice _device, u32 count, *const VkFence fences,
+) -> VkResult {
+    let queue = QUEUE.lock().unwrap();
+    assert_eq!(count, 1);
+    assert!(queue.live.contains(&(*fences).addr()));
+    assert!(!queue.busy.contains(&(*fences).addr()));
+    if queue.fault == Fault::Reset { OUT_OF_MEMORY } else { VK_SUCCESS }
+}
+
+unsafe extern "C" fn end(VkCommandBuffer _cmd) -> VkResult {
+    if QUEUE.lock().unwrap().fault == Fault::End { OUT_OF_MEMORY } else { VK_SUCCESS }
+}
+
+unsafe extern "C" fn cancel(VkCommandBuffer _cmd, VkCommandBufferResetFlags _flags) -> VkResult {
+    QUEUE.lock().unwrap().canceled += 1;
+    VK_SUCCESS
+}
+
+unsafe extern "C" fn submit(
+    VkQueue _queue, u32 count, *const VkSubmitInfo info, VkFence fence,
+) -> VkResult {
+    let mut queue = QUEUE.lock().unwrap();
+    assert_eq!(count, 1);
+    assert_eq!((*info).sType, VK_STRUCTURE_TYPE_SUBMIT_INFO);
+    assert_eq!((*info).commandBufferCount, 1);
+    assert_eq!((*info).waitSemaphoreCount, (*info).signalSemaphoreCount);
+    for i in 0..(*info).waitSemaphoreCount as usize {
+        assert_eq!(*(*info).pWaitDstStageMask.add(i), VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        assert_eq!((*(*info).pWaitSemaphores.add(i)).addr(), i + 21);
+        assert_eq!((*(*info).pSignalSemaphores.add(i)).addr(), i + 41);
+    }
+    if queue.fault == Fault::Submit { return OUT_OF_MEMORY; }
+    assert!(queue.live.contains(&fence.addr()));
+    assert!(queue.busy.insert(fence.addr()));
+    queue.submits += 1;
+    VK_SUCCESS
+}
+
+unsafe extern "C" fn present(VkQueue _queue, *const VkPresentInfoKHR info) -> VkResult {
+    let mut queue = QUEUE.lock().unwrap();
+    let i = queue.presents;
+    assert_eq!((*info).sType, VK_STRUCTURE_TYPE_PRESENT_INFO_KHR);
+    assert_eq!(((*info).waitSemaphoreCount, (*info).swapchainCount), (1, 1));
+    assert_eq!((*(*info).pWaitSemaphores).addr(), i + 41);
+    assert_eq!((*(*info).pSwapchains).addr(), i + 3);
+    assert_eq!(*(*info).pImageIndices, 0);
+    queue.presents += 1;
+    queue.results[i]
+}
+
+unsafe extern "C" fn status(VkDevice _device, VkFence fence) -> VkResult {
+    assert!(QUEUE.lock().unwrap().busy.contains(&fence.addr()));
+    VK_NOT_READY
+}
+
+unsafe extern "C" fn wait_idle(VkDevice _device) -> VkResult {
+    QUEUE.lock().unwrap().busy.clear();
+    VK_SUCCESS
+}
+
+unsafe fn references(*mut VulkanFenceHandle handle) -> c_int {
+    SDL_GetAtomicInt_REAL(&raw mut (*handle).referenceCount)
+}
+
+// Keep the real command and descriptor recycling functions in the test.
+// Reattach the same stack-backed command and image tables after each wait.
+unsafe fn arm(
+    *mut VulkanCommandBuffer cmd, *mut VulkanCommandPool pool,
+    *mut DescriptorSetCache cache, u32 windows,
+) {
+    let renderer = (*cmd).renderer;
+    (*pool).inactiveCommandBufferCount = 0;
+    (*renderer).descriptorSetCachePoolCount = 0;
+    (*cmd).commandPool = pool;
+    (*cmd).descriptorSetCache = cache;
+    (*cmd).presentDataCount = windows;
+    (*cmd).waitSemaphoreCount = windows;
+    (*cmd).signalSemaphoreCount = windows;
+    (*cmd).swapchainRequested = windows != 0;
+    for i in 0..windows as usize {
+        let data = (*(*cmd).presentDatas.add(i)).windowData;
+        (*data).frameCounter = 0;
+        (*data).needsSurfaceRecreate = false;
+        (*data).needsSwapchainRecreate = false;
+        assert!((*data).inFlightFences.iter().all(|f| f.is_null()));
+    }
+    assert!((*cmd).inFlightFence.is_null());
+    QUEUE.lock().unwrap().presents = 0;
+}
+
+pub(super) unsafe fn run(
+    *mut VulkanCommandBuffer cmd, *mut WindowData a, *mut WindowData b,
+) {
+    let renderer = (*cmd).renderer;
+    let driver = renderer.cast::<SDL_GPURenderer>();
+    (*renderer).acquireCommandBufferLock = SDL_CreateMutex_REAL();
+    (*renderer).acquireUniformBufferLock = SDL_CreateMutex_REAL();
+    (*renderer).fencePool.lock = SDL_CreateMutex_REAL();
+    (*renderer).vkCreateFence = Some(new_fence);
+    (*renderer).vkResetFences = Some(reset);
+    (*renderer).vkDestroyFence = Some(drop_fence);
+    (*renderer).vkEndCommandBuffer = Some(end);
+    (*renderer).vkResetCommandBuffer = Some(cancel);
+    (*renderer).vkQueueSubmit = Some(submit);
+    (*renderer).vkQueuePresentKHR = Some(present);
+    (*renderer).vkGetFenceStatus = Some(status);
+    let previous = (*renderer).vkDeviceWaitIdle.replace(wait_idle);
+    let mut pool: VulkanCommandPool = core::mem::zeroed();
+    let mut buffers = [null_mut(); 4];
+    pool.inactiveCommandBuffers = buffers.as_mut_ptr();
+    pool.inactiveCommandBufferCapacity = 4;
+    let mut caches = [null_mut(); 5];
+    (*renderer).descriptorSetCachePool = caches.as_mut_ptr();
+    (*renderer).descriptorSetCachePoolCapacity = 5;
+    let mut cache: DescriptorSetCache = core::mem::zeroed();
+    let mut other_cache: DescriptorSetCache = core::mem::zeroed();
+    let mut other: VulkanCommandBuffer = core::mem::zeroed();
+    other.renderer = renderer;
+    let other = core::ptr::from_mut(&mut other);
+    let mut image: VulkanTextureSubresource = core::mem::zeroed();
+    image.parent = (*(*a).textureContainers).activeTexture;
+    (*image.parent).usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    (*image.parent).subresources = &mut image;
+    (*b).swapchain = without_provenance_mut(4);
+
+    // A caller drops its reference before the first submission finishes.
+    // Storage growth for the second submission fails, then succeeds. The
+    // original command remains tracked and a different fence must be used.
+    *STATE.lock().unwrap() = Some(Probe::default());
+    arm(other, &mut pool, &mut other_cache, 0);
+    let early = VULKAN_SubmitAndAcquireFence(other.cast());
+    assert!(!early.is_null());
+    assert_eq!(references((*other).inFlightFence), 2);
+    VULKAN_ReleaseFence(driver, early);
+    assert_eq!(references((*other).inFlightFence), 1);
+    assert_eq!((*renderer).fencePool.availableFenceCount, 0);
+    let table = (*renderer).submittedCommandBuffers;
+    FAIL_TABLE.store(table.addr(), SeqCst);
+    arm(cmd, &mut pool, &mut cache, 2);
+    assert!(VULKAN_SubmitAndAcquireFence(cmd.cast()).is_null());
+    assert_eq!(FAIL_TABLE.load(SeqCst), 0);
+    assert_eq!((*renderer).submittedCommandBufferCount, 1);
+    assert_eq!((*renderer).submittedCommandBuffers, table);
+    assert_eq!(*table, other);
+    assert!((*a).needsSwapchainRecreate && (*b).needsSwapchainRecreate);
+    assert_eq!(QUEUE.lock().unwrap().canceled, 1);
+    arm(cmd, &mut pool, &mut cache, 0);
+    assert!(VULKAN_Submit(cmd.cast()));
+    assert_ne!((*cmd).inFlightFence, (*other).inFlightFence);
+    assert_eq!((*renderer).submittedCommandBufferCount, 2);
+    assert!(VULKAN_Wait(driver));
+    assert_eq!((pool.inactiveCommandBufferCount, (*renderer).fencePool.availableFenceCount), (2, 2));
+
+    // Retire both pooled handles on failed resets. Then fail the host
+    // allocation, driver creation, command end and actual queue operation.
+    for fault in [Fault::Reset, Fault::Reset, Fault::None, Fault::Create, Fault::End, Fault::Submit] {
+        arm(cmd, &mut pool, &mut cache, 2);
+        QUEUE.lock().unwrap().fault = fault;
+        if fault == Fault::None {
+            let mut state = STATE.lock().unwrap();
+            let probe = state.as_mut().unwrap();
+            probe.fail = probe.calls + 1;
+        }
+        let canceled = QUEUE.lock().unwrap().canceled;
+        assert!(VULKAN_SubmitAndAcquireFence(cmd.cast()).is_null());
+        assert!((*cmd).inFlightFence.is_null());
+        assert_eq!(QUEUE.lock().unwrap().canceled, canceled + 1);
+        assert_eq!(QUEUE.lock().unwrap().submits, 2);
+        assert_eq!((*renderer).submittedCommandBufferCount, 0);
+        assert_eq!(pool.inactiveCommandBufferCount, 1);
+        assert_eq!(buffers[0], cmd);
+        assert!((*a).needsSwapchainRecreate && (*b).needsSwapchainRecreate);
+    }
+    QUEUE.lock().unwrap().fault = Fault::None;
+
+    // For a hard error the returned fence is null. Submission still owns
+    // one reference and each previously accepted window owns another.
+    for (results, calls, owners, recover) in [
+        ([OUT_OF_MEMORY, VK_SUCCESS], 1, 0, false),
+        ([VK_SUCCESS, OUT_OF_MEMORY], 2, 1, false),
+        ([VK_SUBOPTIMAL_KHR, VK_ERROR_OUT_OF_DATE_KHR], 2, 2, true),
+        ([VK_ERROR_SURFACE_LOST_KHR, VK_SUCCESS], 2, 1, true),
+        ([VK_SUCCESS, VK_SUCCESS], 2, 2, true),
+    ] {
+        arm(cmd, &mut pool, &mut cache, 2);
+        QUEUE.lock().unwrap().results = results;
+        let fence = VULKAN_SubmitAndAcquireFence(cmd.cast());
+        assert_eq!(!fence.is_null(), recover);
+        let active = (*cmd).inFlightFence;
+        assert!(!active.is_null());
+        assert_eq!(references(active), 1 + owners + i32::from(recover));
+        assert_eq!((*renderer).submittedCommandBufferCount, 1);
+        assert_eq!(QUEUE.lock().unwrap().presents, calls);
+        if recover { VULKAN_ReleaseFence(driver, fence); }
+        assert_eq!(references(active), 1 + owners);
+        for (i, window) in [a, b].into_iter().enumerate() {
+            let lost = results[i] == VK_ERROR_SURFACE_LOST_KHR;
+            let submitted = i < calls && results[i] != OUT_OF_MEMORY;
+            assert_eq!((*window).needsSurfaceRecreate, lost);
+            assert_eq!((*window).needsSwapchainRecreate, !submitted || results[i] != VK_SUCCESS);
+            assert_eq!((*window).frameCounter, u32::from(submitted));
+            let reference = (*window).inFlightFences[0];
+            assert_eq!(!reference.is_null(), submitted && !lost);
+            if !reference.is_null() {
+                assert_eq!(reference, active.cast());
+                VULKAN_ReleaseFence(driver, reference);
+                (*window).inFlightFences[0] = null_mut();
+            }
+        }
+        assert_eq!(references(active), 1);
+        assert!(VULKAN_Wait(driver));
+        assert_eq!((*renderer).submittedCommandBufferCount, 0);
+        assert_eq!((*renderer).fencePool.availableFenceCount, 1);
+    }
+
+    // Retain one application fence after the device is idle. Fail to grow
+    // the pool when the last public owner finally drops it.
+    submission::shutdown(renderer);
+    arm(cmd, &mut pool, &mut cache, 0);
+    let held = VULKAN_SubmitAndAcquireFence(cmd.cast());
+    assert!(!held.is_null() && VULKAN_Wait(driver));
+    assert_eq!(references(held.cast()), 1);
+    arm(cmd, &mut pool, &mut cache, 0);
+    assert!(VULKAN_Submit(cmd.cast()) && VULKAN_Wait(driver));
+    let table = (*renderer).fencePool.availableFences;
+    FAIL_TABLE.store(table.addr(), SeqCst);
+    VULKAN_ReleaseFence(driver, held);
+    assert_eq!(FAIL_TABLE.load(SeqCst), 0);
+    assert_eq!((*renderer).fencePool.availableFences, table);
+    assert_eq!((*renderer).fencePool.availableFenceCount, 1);
+    assert_eq!(QUEUE.lock().unwrap().live.len(), 1);
+    submission::shutdown(renderer);
+    assert!(QUEUE.lock().unwrap().live.is_empty());
+    assert!(STATE.lock().unwrap().take().unwrap().allocations.is_empty());
+
+    (*image.parent).subresources = null_mut();
+    (*renderer).vkDeviceWaitIdle = previous;
+    (*renderer).descriptorSetCachePool = null_mut();
+    (*renderer).descriptorSetCachePoolCount = 0;
+    (*renderer).descriptorSetCachePoolCapacity = 0;
+    SDL_free_REAL((*renderer).submittedCommandBuffers.cast());
+    (*renderer).submittedCommandBuffers = null_mut();
+    (*renderer).submittedCommandBufferCapacity = 0;
+    SDL_DestroyMutex_REAL((*renderer).fencePool.lock);
+    SDL_DestroyMutex_REAL((*renderer).acquireUniformBufferLock);
+    SDL_DestroyMutex_REAL((*renderer).acquireCommandBufferLock);
+    println!("Vulkan submission faults, early fence release and two-window presentation passed");
+}

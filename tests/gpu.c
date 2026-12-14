@@ -45,6 +45,7 @@ static void readback(SDL_GPUDevice *device)
     };
     SDL_GPUTransferBuffer *buffer = SDL_CreateGPUTransferBuffer(device, &buffer_info);
     CHECK(buffer);
+    enum { DROP_EARLY = 4 };
     SDL_GPUFence *fences[FRAMES];
     for (int frame = 0; frame < FRAMES; ++frame) {
         SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
@@ -62,15 +63,23 @@ static void readback(SDL_GPUDevice *device)
         SDL_EndGPUCopyPass(copy);
         fences[frame] = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
         CHECK(fences[frame]);
+        if (frame < DROP_EARLY) {
+            /* The command buffer still needs this fence for completion. */
+            SDL_ReleaseGPUFence(device, fences[frame]);
+            fences[frame] = NULL;
+        }
     }
     /* Exercise both inline and dynamically allocated fence storage. */
-    CHECK(SDL_WaitForGPUFences(device, false, fences, 2));
-    CHECK(SDL_WaitForGPUFences(device, true, fences, FRAMES));
+    CHECK(SDL_WaitForGPUFences(device, false, fences + DROP_EARLY, 2));
+    CHECK(SDL_WaitForGPUFences(device, true, fences + DROP_EARLY, FRAMES - DROP_EARLY));
+    CHECK(SDL_WaitForGPUIdle(device));
     const Uint8 *pixels = SDL_MapGPUTransferBuffer(device, buffer, false);
     CHECK(pixels);
     for (int frame = 0; frame < FRAMES; ++frame) {
-        CHECK(SDL_QueryGPUFence(device, fences[frame]));
-        SDL_ReleaseGPUFence(device, fences[frame]);
+        if (fences[frame]) {
+            CHECK(SDL_QueryGPUFence(device, fences[frame]));
+            SDL_ReleaseGPUFence(device, fences[frame]);
+        }
         const Uint8 expected[4] = { (frame & 1) ? 255 : 0, (frame & 2) ? 255 : 0,
                                     (frame & 4) ? 255 : 0, 255 };
         for (int y = 0; y < HEIGHT; ++y) {

@@ -2,6 +2,8 @@ use rust native;
 // SPDX-License-Identifier: Zlib
 //! Fail each command-buffer growth while a previous window is still queued.
 use super::*;
+#[path = "vulkan_submit.rs"]
+mod submission_tests;
 
 static BARRIERS: AtomicUsize = AtomicUsize::new(0);
 
@@ -12,13 +14,18 @@ unsafe extern "C" fn barrier(
     u32 images, *const VkImageMemoryBarrier image,
 ) {
     assert_eq!(src, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-    assert_eq!(dst, src);
     assert_eq!((memory, buffers, images), (0, 0, 1));
     assert_eq!((*image).sType, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
-    assert_eq!((*image).oldLayout, VK_IMAGE_LAYOUT_UNDEFINED);
-    assert_eq!((*image).newLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     assert_eq!((*image).image.addr(), 57);
-    BARRIERS.fetch_add(1, SeqCst);
+    if (*image).newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR {
+        assert_eq!(dst, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        assert_eq!((*image).oldLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    } else {
+        assert_eq!(dst, src);
+        assert_eq!((*image).oldLayout, VK_IMAGE_LAYOUT_UNDEFINED);
+        assert_eq!((*image).newLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        BARRIERS.fetch_add(1, SeqCst);
+    }
 }
 
 pub(super) unsafe fn run(
@@ -106,6 +113,7 @@ pub(super) unsafe fn run(
     cmd.presentDataCount = MAX_PRESENT_COUNT as u32;
     assert!(!presentation::poll(raw, second, &mut out, null_mut(), null_mut()));
     assert_eq!(SCRIPT.lock().unwrap().as_ref().unwrap().requests, 2);
+    submission_tests::run(&mut cmd, a, b);
     SDL_free_REAL(cmd.presentDatas.cast());
     SDL_free_REAL(cmd.waitSemaphores.cast());
     SDL_free_REAL(cmd.signalSemaphores.cast());
