@@ -23,6 +23,9 @@ use rust native;
 
 use super::layout::*;
 use super::abort_process;
+
+#[path = "web_gles_recovery.rs"]
+mod recovery;
 #[repr(C)]
 pub struct SDL_WindowData {
     [u8; 0] _private,
@@ -544,6 +547,8 @@ pub struct SDL_VertexSolid {
 #[repr(C)]
 pub struct GLES2_RenderData {
     pub SDL_GLContext context,
+    pub bool watching,
+    pub bool unavailable,
     pub bool debug_enabled,
     pub bool GL_OES_EGL_image_external_supported,
     pub bool GL_EXT_blend_minmax_supported,
@@ -3252,6 +3257,7 @@ unsafe extern "C" fn GLES2_RunCommandQueue(
     mut *mut c_void vertices,
     usize vertsize,
 ) -> bool {
+    if (*(*renderer).internal.cast::<GLES2_RenderData>()).unavailable { return true; }
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let colorswap: bool = !(*renderer).target.is_null()
         && ((*(*renderer).target).format as c_uint
@@ -3519,44 +3525,10 @@ unsafe extern "C" fn GLES2_RunCommandQueue(
 unsafe extern "C" fn GLES2_DestroyRenderer(*mut SDL_Renderer renderer) {
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     if !data.is_null() {
-        GLES2_ActivateRenderer(renderer);
-        let mut i: c_int = 0i32;
-        while i < GLES2_SHADER_COUNT as c_int {
-            let id: GLuint = (*data).shader_id_cache[i as usize];
-            if id != 0 {
-                (*data).glDeleteShader.unwrap_or_else(|| abort_process())(id);
-            }
-            i += 1;
-        }
-        let mut entry: *mut GLES2_ProgramCacheEntry = core::ptr::null_mut::<
-            GLES2_ProgramCacheEntry,
-        >();
-        let mut next: *mut GLES2_ProgramCacheEntry = core::ptr::null_mut::<
-            GLES2_ProgramCacheEntry,
-        >();
-        entry = (*data).program_cache.head;
-        while !entry.is_null() {
-            next = (*entry).next as *mut GLES2_ProgramCacheEntry;
-            (*data).glDeleteProgram.unwrap_or_else(|| abort_process())((*entry).id);
-            SDL_free((*entry).shader_params as *mut c_void);
-            SDL_free(entry as *mut c_void);
-            entry = next;
-        }
+        if (*data).watching { recovery::listen(renderer, false); }
         if !(*data).context.is_null() {
-            (*data)
-                .glDeleteBuffers
-                .unwrap_or_else(|| abort_process())(
-                (core::mem::size_of::<[GLuint; 8]>() as usize)
-                    .wrapping_div(core::mem::size_of::<GLuint>() as usize) as GLsizei,
-                &raw mut (*data).vertex_buffers as *mut GLuint,
-            );
-            GL_CheckAllErrors(
-                c"".as_ptr(),
-                renderer,
-                c"SDL_render_gles2.c".as_ptr(),
-                1663i32,
-                c"GLES2_DestroyRenderer".as_ptr(),
-            );
+            GLES2_ActivateRenderer(renderer);
+            recovery::release(data);
             SDL_GL_DestroyContext((*data).context);
         }
         SDL_free(data as *mut c_void);
@@ -3567,6 +3539,9 @@ unsafe extern "C" fn GLES2_CreatePalette(
     mut *mut SDL_TexturePalette palette,
 ) -> bool {
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
+    if (*data).unavailable {
+        return SDL_SetError(c"WebGL context is unavailable".as_ptr());
+    }
     let mut palettedata: *mut GLES2_PaletteData = SDL_calloc(
         1usize,
         core::mem::size_of::<GLES2_PaletteData>() as usize,
@@ -3639,6 +3614,7 @@ unsafe extern "C" fn GLES2_UpdatePalette(
     c_int ncolors,
     *mut SDL_Color colors,
 ) -> bool {
+    if (*(*renderer).internal.cast::<GLES2_RenderData>()).unavailable { return true; }
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let palettedata: *mut GLES2_PaletteData = (*palette).internal
         as *mut GLES2_PaletteData;
@@ -3695,6 +3671,9 @@ unsafe extern "C" fn GLES2_CreateTexture(
 ) -> bool {
     let mut renderdata: *mut GLES2_RenderData = (*renderer).internal
         as *mut GLES2_RenderData;
+    if (*renderdata).unavailable {
+        return SDL_SetError(c"WebGL context is unavailable".as_ptr());
+    }
     let mut data: *mut GLES2_TextureData = core::ptr::null_mut::<GLES2_TextureData>();
     let mut format: GLenum = 0;
     let mut r#type: GLenum = 0;
@@ -4096,7 +4075,6 @@ unsafe extern "C" fn GLES2_CreateTexture(
             return false;
         }
     }
-    (*texture).internal = data as *mut c_void;
     (*renderdata)
         .glActiveTexture
         .unwrap_or_else(|| abort_process())(GL_TEXTURE0 as GLenum);
@@ -4211,6 +4189,7 @@ unsafe extern "C" fn GLES2_CreateTexture(
             return SDL_SetError(c"Texture framebuffer was incomplete".as_ptr());
         }
     }
+    (*texture).internal = data as *mut c_void;
     return GL_CheckAllErrors(
         c"".as_ptr(),
         renderer,
@@ -4279,6 +4258,7 @@ unsafe extern "C" fn GLES2_UpdateTexture(
     mut *const c_void pixels,
     c_int pitch,
 ) -> bool {
+    if (*(*renderer).internal.cast::<GLES2_RenderData>()).unavailable { return true; }
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let tdata: *mut GLES2_TextureData = (*texture).internal as *mut GLES2_TextureData;
     GLES2_ActivateRenderer(renderer);
@@ -4420,6 +4400,7 @@ unsafe extern "C" fn GLES2_UpdateTextureYUV(
     *const u8 Vplane,
     c_int Vpitch,
 ) -> bool {
+    if (*(*renderer).internal.cast::<GLES2_RenderData>()).unavailable { return true; }
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let tdata: *mut GLES2_TextureData = (*texture).internal as *mut GLES2_TextureData;
     GLES2_ActivateRenderer(renderer);
@@ -4498,6 +4479,7 @@ unsafe extern "C" fn GLES2_UpdateTextureNV(
     *const u8 UVplane,
     c_int UVpitch,
 ) -> bool {
+    if (*(*renderer).internal.cast::<GLES2_RenderData>()).unavailable { return true; }
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     let tdata: *mut GLES2_TextureData = (*texture).internal as *mut GLES2_TextureData;
     GLES2_ActivateRenderer(renderer);
@@ -4607,6 +4589,7 @@ unsafe extern "C" fn GLES2_SetRenderTarget(
     *mut SDL_Renderer renderer,
     *mut SDL_Texture texture,
 ) -> bool {
+    if (*(*renderer).internal.cast::<GLES2_RenderData>()).unavailable { return true; }
     let mut data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
     (*data).drawstate.viewport_dirty = true;
     (*data)
@@ -4637,38 +4620,7 @@ unsafe extern "C" fn GLES2_DestroyTexture(
         (*data).drawstate.target = core::ptr::null_mut::<SDL_Texture>();
     }
     if !tdata.is_null() {
-        if (*tdata).fbo != 0 {
-            (*data)
-                .glDeleteFramebuffers
-                .unwrap_or_else(|| abort_process())(
-                1 as GLsizei,
-                &raw mut (*tdata).fbo,
-            );
-        }
-        if (*tdata).texture != 0 && !(*tdata).texture_external {
-            (*data)
-                .glDeleteTextures
-                .unwrap_or_else(|| abort_process())(
-                1 as GLsizei,
-                &raw mut (*tdata).texture,
-            );
-        }
-        if (*tdata).texture_v != 0 && (*tdata).texture_v_external == 0 {
-            (*data)
-                .glDeleteTextures
-                .unwrap_or_else(|| abort_process())(
-                1 as GLsizei,
-                &raw mut (*tdata).texture_v,
-            );
-        }
-        if (*tdata).texture_u != 0 && (*tdata).texture_u_external == 0 {
-            (*data)
-                .glDeleteTextures
-                .unwrap_or_else(|| abort_process())(
-                1 as GLsizei,
-                &raw mut (*tdata).texture_u,
-            );
-        }
+        recovery::release_texture(data, tdata);
         SDL_free((*tdata).pixel_data);
         SDL_free(tdata as *mut c_void);
         (*texture).internal = NULL;
@@ -4679,6 +4631,10 @@ unsafe extern "C" fn GLES2_RenderReadPixels(
     *const SDL_Rect rect,
 ) -> *mut SDL_Surface {
     let data: *mut GLES2_RenderData = (*renderer).internal as *mut GLES2_RenderData;
+    if (*data).unavailable {
+        SDL_SetError(c"WebGL context is unavailable".as_ptr());
+        return core::ptr::null_mut();
+    }
     let format: SDL_PixelFormat = (if !(*renderer).target.is_null() {
         (*(*renderer).target).format as c_uint
     } else {
@@ -4722,6 +4678,7 @@ unsafe extern "C" fn GLES2_RenderReadPixels(
     return surface;
 }
 unsafe extern "C" fn GLES2_RenderPresent(*mut SDL_Renderer renderer) -> bool {
+    if (*(*renderer).internal.cast::<GLES2_RenderData>()).unavailable { return true; }
     return SDL_GL_SwapWindow((*renderer).window);
 }
 unsafe extern "C" fn GLES2_SetVSync(*mut SDL_Renderer renderer, c_int vsync) -> bool {
@@ -4745,7 +4702,6 @@ unsafe extern "C" fn GLES2_CreateRenderer(
     let mut current_block: int;
     let mut data: *mut GLES2_RenderData = core::ptr::null_mut::<GLES2_RenderData>();
     let mut window_flags: SDL_WindowFlags = 0 as SDL_WindowFlags;
-    let mut window_framebuffer: GLint = 0;
     let mut value: GLint = 0;
     let mut profile_mask: c_int = 0i32;
     let mut major: c_int = 0i32;
@@ -5173,21 +5129,6 @@ unsafe extern "C" fn GLES2_CreateRenderer(
                                                 SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER.as_ptr(),
                                                 value as i64,
                                             );
-                                            (*data)
-                                                .glGenBuffers
-                                                .unwrap_or_else(|| abort_process())(
-                                                (core::mem::size_of::<[GLuint; 8]>() as usize)
-                                                    .wrapping_div(core::mem::size_of::<GLuint>() as usize)
-                                                    as GLsizei,
-                                                &raw mut (*data).vertex_buffers as *mut GLuint,
-                                            );
-                                            (*data)
-                                                .glGetIntegerv
-                                                .unwrap_or_else(|| abort_process())(
-                                                GL_FRAMEBUFFER_BINDING as GLenum,
-                                                &raw mut window_framebuffer,
-                                            );
-                                            (*data).window_framebuffer = window_framebuffer as GLuint;
                                             SDL_AddSupportedTextureFormat(
                                                 renderer,
                                                 SDL_PIXELFORMAT_BGRA32,
@@ -5262,77 +5203,7 @@ unsafe extern "C" fn GLES2_CreateRenderer(
                                                     {
                                                         (*renderer).npot_texture_wrap_unsupported = true;
                                                     }
-                                                    if SDL_GL_ExtensionSupported(
-                                                        c"GL_EXT_sRGB_write_control".as_ptr(),
-                                                    ) {
-                                                        (*data)
-                                                            .glDisable
-                                                            .unwrap_or_else(|| abort_process())(
-                                                            GL_FRAMEBUFFER_SRGB as GLenum,
-                                                        );
-                                                    }
-                                                    (*data)
-                                                        .glDisable
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        GL_DEPTH_TEST as GLenum,
-                                                    );
-                                                    (*data)
-                                                        .glDisable
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        GL_CULL_FACE as GLenum,
-                                                    );
-                                                    (*data)
-                                                        .glActiveTexture
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        GL_TEXTURE0 as GLenum,
-                                                    );
-                                                    (*data)
-                                                        .glPixelStorei
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        GL_PACK_ALIGNMENT as GLenum,
-                                                        1 as GLint,
-                                                    );
-                                                    (*data)
-                                                        .glPixelStorei
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        GL_UNPACK_ALIGNMENT as GLenum,
-                                                        1 as GLint,
-                                                    );
-                                                    (*data)
-                                                        .glEnableVertexAttribArray
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        GLES2_ATTRIBUTE_POSITION as c_int as GLuint,
-                                                    );
-                                                    (*data)
-                                                        .glEnableVertexAttribArray
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        GLES2_ATTRIBUTE_COLOR as c_int as GLuint,
-                                                    );
-                                                    (*data)
-                                                        .glDisableVertexAttribArray
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        GLES2_ATTRIBUTE_TEXCOORD as c_int as GLuint,
-                                                    );
-                                                    (*data)
-                                                        .glClearColor
-                                                        .unwrap_or_else(|| abort_process())(
-                                                        1.0f32,
-                                                        1.0f32,
-                                                        1.0f32,
-                                                        1.0f32,
-                                                    );
-                                                    (*data).drawstate.clear_color.r = 1.0f32;
-                                                    (*data).drawstate.clear_color.g = 1.0f32;
-                                                    (*data).drawstate.clear_color.b = 1.0f32;
-                                                    (*data).drawstate.clear_color.a = 1.0f32;
-                                                    (*data)
-                                                        .drawstate
-                                                        .projection[3i32 as usize][0i32 as usize] = -1.0f32
-                                                        as GLfloat;
-                                                    (*data)
-                                                        .drawstate
-                                                        .projection[3i32 as usize][3i32 as usize] = 1.0f32
-                                                        as GLfloat;
+                                                    recovery::initialize(data);
                                                     GL_CheckAllErrors(
                                                         c"".as_ptr(),
                                                         renderer,
@@ -5340,7 +5211,7 @@ unsafe extern "C" fn GLES2_CreateRenderer(
                                                         2464i32,
                                                         c"GLES2_CreateRenderer".as_ptr(),
                                                     );
-                                                    return true;
+                                                    return recovery::listen(renderer, true);
                                                 }
                                             }
                                         }

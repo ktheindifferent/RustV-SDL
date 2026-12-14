@@ -1,0 +1,150 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Leave a target bound and a streaming texture locked across two real WebGL
+//! resets. The Playwright test checks the colors presented and keyboard input.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr::{null, null_mut};
+
+struct Probe {
+    *mut SDL_Window window,
+    *mut SDL_Renderer renderer,
+    *mut SDL_Texture stream,
+    *mut SDL_Texture target,
+    *mut c_void pixels,
+    i32 pitch,
+    usize frame,
+    bool redraw,
+}
+
+const COLORS: [[u8; 4]; 4] = [
+    [48, 208, 191, 255], [255, 168, 91, 255], [180, 153, 244, 255], [254, 119, 126, 255],
+];
+
+fn check(bool success) -> result<(), ()> {
+    if success { return ok(()); }
+    let error = unsafe { CStr::from_ptr(SDL_GetError()) };
+    eprintln!("Recovery error: {}", error.to_string_lossy());
+    err(())
+}
+
+impl Probe {
+    unsafe fn lock(&mut self) -> result<(), ()> {
+        unsafe {
+            check(SDL_LockTexture(self.stream, null(), &mut self.pixels, &mut self.pitch))?;
+            check(!self.pixels.is_null() && self.pitch >= 32)
+        }
+    }
+
+    unsafe fn draw(&mut self) -> result<(), ()> {
+        unsafe {
+            if self.frame == 0 || self.frame == 3 {
+                self.lock()?;
+            } else {
+                check(SDL_GetRenderTarget(self.renderer) == self.target)?;
+            }
+            let color = COLORS[self.frame];
+            for y in 0..4 {
+                let row = self.pixels.cast::<u8>().add(y * self.pitch as usize);
+                for x in 0..8 {
+                    row.add(x * 4).cast::<[u8; 4]>().write(color);
+                }
+            }
+            SDL_UnlockTexture(self.stream);
+            self.pixels = null_mut();
+
+            check(SDL_SetRenderTarget(self.renderer, self.target))?;
+            check(SDL_RenderTexture(self.renderer, self.stream, null(), null()))?;
+            check(SDL_SetRenderTarget(self.renderer, null_mut()))?;
+            check(SDL_RenderTexture(self.renderer, self.target, null(), null()))?;
+            check(SDL_SetRenderDrawColor(self.renderer, 5, 11, 16, 255))?;
+            check(SDL_RenderDebugText(self.renderer, 4.0, 4.0, c"RESET".as_ptr()))?;
+            check(SDL_RenderPresent(self.renderer))?;
+            if self.frame < 2 {
+                check(SDL_SetRenderTarget(self.renderer, self.target))?;
+                self.lock()?;
+            }
+            self.redraw = false;
+            println!("Recovery frame {}", self.frame);
+            ok(())
+        }
+    }
+}
+
+unsafe extern "C" fn start(
+    *mut *mut c_void state, i32 _argc, *mut *mut c_char _argv,
+) -> SDL_AppResult {
+    unsafe {
+        SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, c"waitevent".as_ptr());
+        if !SDL_Init(SDL_INIT_VIDEO) { return SDL_APP_FAILURE; }
+        let window = SDL_CreateWindow(c"Restore".as_ptr(), 320, 180, SDL_WINDOW_OPENGL);
+        if window.is_null() { return SDL_APP_FAILURE; }
+        let renderer = SDL_CreateRenderer(window, c"opengles2".as_ptr());
+        if renderer.is_null() {
+            SDL_DestroyWindow(window);
+            return SDL_APP_FAILURE;
+        }
+        let stream = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, 8, 4);
+        let target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 32, 32);
+        let mut probe = Box::new(Probe {
+            window, renderer, stream, target, frame: 0, pixels: null_mut(), pitch: 0, redraw: false,
+        });
+        let ready = !stream.is_null() && !target.is_null() && probe.draw().is_ok();
+        *state = Box::into_raw(probe).cast();
+        if ready { SDL_APP_CONTINUE } else { SDL_APP_FAILURE }
+    }
+}
+
+unsafe extern "C" fn event(*mut c_void state, *mut SDL_Event data) -> SDL_AppResult {
+    if state.is_null() { return SDL_APP_CONTINUE; }
+    unsafe {
+        let probe = &mut *state.cast::<Probe>();
+        let kind = (*data).r#type;
+        if kind == SDL_EVENT_RENDER_DEVICE_LOST.value() {
+            if probe.frame == 3 && !probe.redraw && (*data).render.windowID == SDL_GetWindowID(probe.window) {
+                println!("Recovery stopped after framebuffer failure");
+                return SDL_APP_SUCCESS;
+            }
+            return SDL_APP_FAILURE;
+        }
+        if kind == SDL_EVENT_RENDER_DEVICE_RESET.value() {
+            if probe.frame >= 2 || probe.redraw || (*data).render.windowID != SDL_GetWindowID(probe.window) {
+                return SDL_APP_FAILURE;
+            }
+            probe.frame += 1;
+            probe.redraw = true;
+        } else if kind == SDL_EVENT_KEY_DOWN.value() && !(*data).key.repeat {
+            if (*data).key.key == SDLK_ESCAPE && probe.frame == 3 { return SDL_APP_SUCCESS; }
+            if (*data).key.key == SDLK_SPACE && probe.frame == 2 {
+                probe.frame = 3;
+                probe.redraw = true;
+            }
+        }
+    }
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn iterate(*mut c_void state) -> SDL_AppResult {
+    unsafe {
+        let probe = &mut *state.cast::<Probe>();
+        if probe.redraw && probe.draw().is_err() { return SDL_APP_FAILURE; }
+    }
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn finish(*mut c_void state, SDL_AppResult _status) {
+    if state.is_null() { return; }
+    unsafe {
+        let probe = Box::from_raw(state.cast::<Probe>());
+        if !probe.pixels.is_null() { SDL_UnlockTexture(probe.stream); }
+        SDL_DestroyRenderer(probe.renderer);
+        SDL_DestroyWindow(probe.window);
+    }
+}
+
+fn main() {
+    let status = unsafe {
+        SDL_EnterAppMainCallbacks(0, null_mut(), some(start), some(iterate), some(event), some(finish))
+    };
+    assert_eq!(status, 0);
+}

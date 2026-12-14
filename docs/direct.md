@@ -206,6 +206,23 @@ and the next stroke after the browser interrupts the tip or eraser. Use
 when `tfinger.dx` and `tfinger.dy` are both zero. A browser or device
 without a pressure sensor can still report a constant value.
 
+When the browser resets an SDL-owned GLES2 renderer, the driver requests
+WebGL restoration. Keep polling events. Input can still arrive and draws
+are discarded while the device is unavailable. After
+`SDL_EVENT_RENDER_DEVICE_RESET`, inspect `event.render.windowID`, upload
+your textures again and redraw every render target. The driver restores
+empty storage, the active target and the memory of any outstanding
+streaming lock. Recreate any external textures from their new GL handles.
+If the device cannot be rebuilt, `SDL_EVENT_RENDER_DEVICE_LOST` means the
+renderer must be destroyed. A browser can decline to restore WebGL.
+Applications that own an `SDL_GLContext` manage their own recovery.
+
+The [recovery probe](../tests/web_recovery.rv) uses the browser's
+`WEBGL_lose_context` extension twice with a streaming texture locked and
+a render target bound. It checks the presented colors, keyboard input and
+the window ID. A third reset simulates a failed framebuffer allocation to
+check the permanent loss event and cleanup.
+
 The [timer probe](../tests/web_timers.rv) runs inside the browser callback
 loop. It tests rescheduling, cancellation inside a callback, a timer that
 starts a second timer and long delays that must still be pending at shutdown.
@@ -222,6 +239,8 @@ node tests/web_client.mjs build/browser/contacts.html --contacts
 node tests/web_client.mjs build/browser/contacts.html --failure
 python3 tools/client.py build/browser tests/web_timers.rv -o build/browser/timers.html
 node tests/web_client.mjs build/browser/timers.html --timers
+python3 tools/client.py build/browser tests/web_recovery.rv -O -o build/browser/recovery.html
+node tests/web_client.mjs build/browser/recovery.html --recovery
 ```
 
 ## Build a local Android app

@@ -1,0 +1,244 @@
+use rust native;
+// RustV-SDL WebGL context recovery for the SDL GLES2 renderer.
+// SPDX-License-Identifier: Zlib
+//
+// The browser restores the WebGL context in place. Recreating SDL's window
+// would also remove the keyboard, pointer, focus and resize callbacks.
+// A raw SDL_GLContext retains its application's own loss policy.
+use super::*;
+use super::super::web_SDL_emscriptenopengles::SDL_WindowData as WebWindow;
+
+const DEVICE_RESET: SDL_EventType = 0x2001;
+const DEVICE_LOST: SDL_EventType = 0x2002;
+const CALLING_THREAD: usize = 2;
+type Handler = option<unsafe extern "C" fn(c_int, *const c_void, *mut c_void) -> bool>;
+
+unsafe extern "C" {
+    fn emscripten_set_webglcontextlost_callback_on_thread(
+        *const c_char target, *mut c_void user, bool capture, Handler callback, usize thread,
+    ) -> c_int;
+    fn emscripten_set_webglcontextrestored_callback_on_thread(
+        *const c_char target, *mut c_void user, bool capture, Handler callback, usize thread,
+    ) -> c_int;
+    fn SDL_GL_GetCurrentWindow() -> *mut SDL_Window;
+    fn SDL_PushEvent(*mut SDL_Event event) -> bool;
+    fn SDL_FlushRenderer(*mut SDL_Renderer renderer) -> bool;
+    fn SDL_DestroyTexture(*mut SDL_Texture texture);
+}
+
+pub(super) unsafe fn listen(*mut SDL_Renderer renderer, bool enable) -> bool {
+    let data = (*renderer).internal.cast::<GLES2_RenderData>();
+    let window = (*(*renderer).window).internal.cast::<WebWindow>();
+    if window.is_null() || (*window).canvas_id.is_null() { return true; }
+    let target = (*window).canvas_id;
+    let (lost, restored): (Handler, Handler) = if enable {
+        (some(on_lost), some(on_restored))
+    } else {
+        (none(), none())
+    };
+    let user = renderer.cast::<c_void>();
+    let first = emscripten_set_webglcontextlost_callback_on_thread(
+        target, user, false, lost, CALLING_THREAD,
+    );
+    let second = emscripten_set_webglcontextrestored_callback_on_thread(
+        target, user, false, restored, CALLING_THREAD,
+    );
+    (*data).watching = enable;
+    if enable && (first != 0 || second != 0) {
+        listen(renderer, false);
+        return SDL_SetError(c"Could not monitor the WebGL context".as_ptr());
+    }
+    true
+}
+
+unsafe extern "C" fn on_lost(c_int _kind, *const c_void _reserved, *mut c_void user) -> bool {
+    let renderer = user.cast::<SDL_Renderer>();
+    let data = (*renderer).internal.cast::<GLES2_RenderData>();
+    if (*data).unavailable { return true; }
+    (*data).unavailable = true;
+    // Release the JS table entries while GL is lost. Deleting the old
+    // names *after* restoration would signal INVALID_OPERATION on the
+    // new device. Keep the CPU side of every outstanding lock intact.
+    let active = SDL_GL_GetCurrentContext();
+    let previous = SDL_GL_GetCurrentWindow();
+    if active != (*data).context && !SDL_GL_MakeCurrent((*renderer).window, (*data).context) {
+        notify(renderer, false);
+        return false;
+    }
+    release(data);
+    (*data).drawstate = core::mem::zeroed();
+    let mut texture = (*renderer).textures;
+    while !texture.is_null() {
+        let palette = (*texture).palette;
+        if !palette.is_null() && !(*palette).internal.is_null() {
+            GLES2_DestroyPalette(renderer, palette);
+            (*palette).internal = core::ptr::null_mut();
+            (*palette).version = 0;
+        }
+        (*texture).palette_version = 0;
+        let backing = (*texture).internal.cast::<GLES2_TextureData>();
+        if !backing.is_null() { release_texture(data, backing); }
+        texture = (*texture).next;
+    }
+    if active != (*data).context { SDL_GL_MakeCurrent(previous, active); }
+    // Consuming this event calls preventDefault and allows restoration.
+    true
+}
+
+unsafe extern "C" fn on_restored(c_int _kind, *const c_void _reserved, *mut c_void user) -> bool {
+    let renderer = user.cast::<SDL_Renderer>();
+    let data = (*renderer).internal.cast::<GLES2_RenderData>();
+    if !(*data).unavailable { return false; }
+
+    // Emscripten invokes both callbacks on the owning browser thread.
+    // Flush drops commands for the previous context without executing them.
+    SDL_FlushRenderer(renderer);
+    (*data).unavailable = false;
+    let active = SDL_GL_GetCurrentContext();
+    let previous = SDL_GL_GetCurrentWindow();
+    let ready = SDL_GL_MakeCurrent((*renderer).window, (*data).context) && restore(renderer, data);
+    (*data).unavailable = !ready;
+    if active != (*data).context {
+        SDL_GL_MakeCurrent(previous, active);
+    }
+    notify(renderer, ready);
+    false
+}
+
+unsafe fn notify(*mut SDL_Renderer renderer, bool ready) {
+    // A failed rebuild may leave some objects on the new device. Its
+    // resources are valid for shutdown only. Do not try the next reset.
+    if !ready { listen(renderer, false); }
+    let mut event = SDL_Event { padding: [0; 128] };
+    event.render.r#type = if ready { DEVICE_RESET } else { DEVICE_LOST };
+    event.render.windowID = (*(*renderer).window).id;
+    // An event filter may destroy the renderer. Do not touch it afterwards.
+    SDL_PushEvent(&raw mut event);
+}
+
+pub(super) unsafe fn release_texture(*mut GLES2_RenderData data, *mut GLES2_TextureData texture) {
+    if (*texture).fbo != 0 {
+        (*data).glDeleteFramebuffers.unwrap_or_else(|| abort_process())(1, &raw const (*texture).fbo);
+        (*texture).fbo = 0;
+    }
+    for (name, owned) in [
+        (&raw mut (*texture).texture, !(*texture).texture_external),
+        (&raw mut (*texture).texture_v, (*texture).texture_v_external == 0),
+        (&raw mut (*texture).texture_u, (*texture).texture_u_external == 0),
+    ] {
+        if *name != 0 && owned {
+            (*data).glDeleteTextures.unwrap_or_else(|| abort_process())(1, name);
+        }
+        *name = 0;
+    }
+}
+
+// GL drops the objects on loss. Deleting the names also releases their
+// entries in Emscripten's handle tables. Use the same path on shutdown.
+pub(super) unsafe fn release(*mut GLES2_RenderData data) {
+    for id in &mut (*data).shader_id_cache {
+        if *id != 0 {
+            (*data).glDeleteShader.unwrap_or_else(|| abort_process())(*id);
+            *id = 0;
+        }
+    }
+    let mut program = (*data).program_cache.head;
+    while !program.is_null() {
+        let next = (*program).next;
+        (*data).glDeleteProgram.unwrap_or_else(|| abort_process())((*program).id);
+        SDL_free((*program).shader_params.cast());
+        SDL_free(program.cast());
+        program = next;
+    }
+    (*data).program_cache = core::mem::zeroed();
+    if let some(delete) = (*data).glDeleteBuffers {
+        delete(8, &raw const (*data).vertex_buffers as *const GLuint);
+    }
+    (*data).vertex_buffers = [0; 8];
+    (*data).vertex_buffer_size = [0; 8];
+    (*data).current_vertex_buffer = 0;
+}
+
+pub(super) unsafe fn initialize(*mut GLES2_RenderData data) {
+    let mut framebuffer = 0;
+    (*data).glGenBuffers.unwrap_or_else(|| abort_process())(
+        8, &raw mut (*data).vertex_buffers as *mut GLuint,
+    );
+    (*data).glGetIntegerv.unwrap_or_else(|| abort_process())(
+        GL_FRAMEBUFFER_BINDING as GLenum, &raw mut framebuffer,
+    );
+    (*data).window_framebuffer = framebuffer as GLuint;
+    let disable = (*data).glDisable.unwrap_or_else(|| abort_process());
+    if SDL_GL_ExtensionSupported(c"GL_EXT_sRGB_write_control".as_ptr()) {
+        disable(GL_FRAMEBUFFER_SRGB as GLenum);
+    }
+    disable(GL_DEPTH_TEST as GLenum);
+    disable(GL_CULL_FACE as GLenum);
+    (*data).glActiveTexture.unwrap_or_else(|| abort_process())(GL_TEXTURE0 as GLenum);
+    let store = (*data).glPixelStorei.unwrap_or_else(|| abort_process());
+    store(GL_PACK_ALIGNMENT as GLenum, 1);
+    store(GL_UNPACK_ALIGNMENT as GLenum, 1);
+    let enable = (*data).glEnableVertexAttribArray.unwrap_or_else(|| abort_process());
+    enable(GLES2_ATTRIBUTE_POSITION as GLuint);
+    enable(GLES2_ATTRIBUTE_COLOR as GLuint);
+    (*data).glDisableVertexAttribArray.unwrap_or_else(|| abort_process())(
+        GLES2_ATTRIBUTE_TEXCOORD as GLuint,
+    );
+    (*data).glClearColor.unwrap_or_else(|| abort_process())(1.0, 1.0, 1.0, 1.0);
+    (*data).drawstate.clear_color = SDL_FColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    (*data).drawstate.projection[3][0] = -1.0;
+    (*data).drawstate.projection[3][3] = 1.0;
+}
+
+unsafe fn restore(*mut SDL_Renderer renderer, *mut GLES2_RenderData data) -> bool {
+    GLES2_InvalidateCachedState(renderer);
+    if !GLES2_CacheShaders(data) { return false; }
+    initialize(data);
+
+    // The renderer owns this atlas. Let its normal lazy path re-create it.
+    let atlas = (*renderer).debug_char_texture_atlas;
+    if !atlas.is_null() {
+        (*renderer).debug_char_texture_atlas = core::ptr::null_mut();
+        SDL_DestroyTexture(atlas);
+    }
+    let target = (*renderer).target;
+    (*renderer).target = core::ptr::null_mut();
+    let success = storage(renderer);
+    (*renderer).target = target;
+    (*renderer).viewport_queued = false;
+    (*renderer).cliprect_queued = false;
+    (*renderer).color_queued = false;
+    success && GLES2_SetRenderTarget(renderer, target)
+}
+
+// SDL_EVENT_RENDER_DEVICE_RESET tells applications to supply texture data
+// again. Recreate empty storage so the SDL objects remain usable for
+// uploads and cleanup. A shared palette must only be rebuilt once.
+unsafe fn storage(*mut SDL_Renderer renderer) -> bool {
+    let mut texture = (*renderer).textures;
+    while !texture.is_null() {
+        let palette = (*texture).palette;
+        if !palette.is_null() && (*palette).internal.is_null()
+            && !GLES2_CreatePalette(renderer, palette) { return false; }
+        // Wrapper textures use the native texture in the same list.
+        let old = (*texture).internal.cast::<GLES2_TextureData>();
+        if !old.is_null() {
+            (*texture).internal = core::ptr::null_mut();
+            if !GLES2_CreateTexture(renderer, texture, 0) {
+                // A late GL error can be reported after allocation.
+                if !(*texture).internal.is_null() { GLES2_DestroyTexture(renderer, texture); }
+                (*texture).internal = old.cast();
+                return false;
+            }
+            let fresh = (*texture).internal.cast::<GLES2_TextureData>();
+            // A streaming lock can span this event. Its CPU pointer must
+            // remain valid until SDL_UnlockTexture.
+            core::ptr::swap(&raw mut (*fresh).pixel_data, &raw mut (*old).pixel_data);
+            (*texture).internal = old.cast();
+            GLES2_DestroyTexture(renderer, texture);
+            (*texture).internal = fresh.cast();
+        }
+        texture = (*texture).next;
+    }
+    true
+}

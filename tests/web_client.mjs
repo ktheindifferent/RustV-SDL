@@ -12,8 +12,9 @@ const focus = process.argv[3] === "--focus";
 const contacts = process.argv[3] === "--contacts";
 const failure = process.argv[3] === "--failure";
 const timers = process.argv[3] === "--timers";
-if (!html || (process.argv[3] && !(focus || contacts || failure || timers))) {
-  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers]");
+const recovery = process.argv[3] === "--recovery";
+if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery))) {
+  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery]");
 }
 const stem = basename(html, extname(html));
 const origin = "https://sdl.test";
@@ -62,6 +63,7 @@ try {
   });
   page.on("pageerror", error => problems.push(error.message));
   page.on("console", message => {
+    if (recovery && message.text().startsWith("Recovery ")) trace.push(message.text());
     if (contacts && /^(Contact |Pressure |Tilt |Pen )/.test(message.text())) trace.push(message.text());
     if (message.text() === "Relative mouse focus passed") ranProbe = true;
     if (message.text() === "Timer callbacks passed") ranProbe = true;
@@ -167,6 +169,53 @@ try {
       stylus("pointerleave", -1, 0);
     });
     await page.keyboard.press("Escape");
+  } else if (recovery) {
+    await check([48, 208, 191]);
+    async function interrupt(fail) {
+      await canvas.evaluate(async (element, fail) => {
+        const gl = element.getContext("webgl2") || element.getContext("webgl");
+        const reset = gl.getExtension("WEBGL_lose_context");
+        if (!reset) throw new Error("Missing WEBGL_lose_context");
+        const event = name => new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Missing " + name)), 20_000);
+          element.addEventListener(name, e => {
+            clearTimeout(timer);
+            resolve(e);
+          }, { once: true });
+        });
+        const lost = event("webglcontextlost");
+        reset.loseContext();
+        if (!(await lost).defaultPrevented) throw new Error("SDL did not request restoration");
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const restored = event("webglcontextrestored");
+        // Reject one target after a real restore. SDL must signal a
+        // permanent loss and permit clean shutdown of partial storage.
+        const checkStatus = gl.checkFramebufferStatus;
+        let rejected = false;
+        if (fail) gl.checkFramebufferStatus = () => {
+          rejected = true;
+          return gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+        };
+        try {
+          reset.restoreContext();
+          await restored;
+          if (fail && !rejected) throw new Error("Expected a target allocation attempt");
+        } finally {
+          if (fail) gl.checkFramebufferStatus = checkStatus;
+        }
+      }, fail);
+    }
+    for (const color of [[255, 168, 91], [180, 153, 244]]) {
+      await interrupt(false);
+      await check(color);
+      assert.equal(await canvas.evaluate(element => {
+        const gl = element.getContext("webgl2") || element.getContext("webgl");
+        return gl.getError();
+      }), 0);
+    }
+    await page.keyboard.press("Space");
+    await check([254, 119, 126]);
+    await interrupt(true);
   } else if (!focus && !timers) {
     await check([48, 208, 191]);
     await canvas.click();
@@ -226,6 +275,15 @@ try {
     assert.ok(trace.includes("Tilt -23"));
     assert.equal(trace.filter(text => text === "Tilt 27").length, 4);
     console.log("Independent fingers, pressure, cancellation, pen reentry and eraser passed");
+  } else if (recovery) {
+    assert.deepEqual(trace, [
+      ...[0, 1, 2, 3].map(i => "Recovery frame " + i),
+      "Recovery stopped after framebuffer failure",
+    ]);
+    assert.ok(await canvas.evaluate(element =>
+      element.dispatchEvent(new Event("webglcontextlost", { cancelable: true }))),
+    "SDL left a context callback on the canvas after shutdown");
+    console.log("Two WebGL resets, streaming lock, active target, input and failed restore cleanup passed");
   } else if (timers) {
     assert.equal(ranProbe, true, "Expected the timer callbacks to complete");
     assert.deepEqual(await page.evaluate(() => window.timerCounts()), [2, 0]);
