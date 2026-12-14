@@ -1,11 +1,11 @@
 """Compare fixed, read-only and dynamic streams with unmodified SDL."""
 import argparse
-import os
 import subprocess
 from pathlib import Path
 import struct
 import tempfile
 
+from slice_probe import build_slice_probe
 from software_records import ROOT, fallback, run
 
 FIELDS = struct.Struct("=6Q")
@@ -55,13 +55,8 @@ def main():
         print("Corrected repeated two-byte writes and checked 240 read/write pairs, retries and ownership")
         if args.compiler:
             folder = Path(temp)
-            slices = folder / "slices.rs"
             exe = folder / "io_slices"
-            subprocess.run([args.compiler.resolve(), "emit-sync", "--slices",
-                            *sorted((ROOT / "port/src").glob("*.rv")), "-o", slices], check=True)
-            subprocess.run(["rustc", "--edition=2021", "-C", "opt-level=1", "-C", "overflow-checks=on",
-                            ROOT / "tests/io_stream.rs", "-o", exe], check=True,
-                           env={**os.environ, "RUSTV_SLICES": str(slices)})
+            build_slice_probe(args.compiler, "io_stream", exe)
             subprocess.run([exe], check=True, timeout=60)
 
 

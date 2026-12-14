@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from slice_probe import build_slice_probe
 from software_records import ROOT, fallback, cc
 
 
@@ -39,13 +40,8 @@ def run(directory, reference, port, sanitize, compiler):
     build_probe(port, "tests/audio_queue.c", probe, flags)
     subprocess.run([probe], check=True, timeout=30, env=env)
     if compiler:
-        slices = directory / "slices.rs"
-        binary = directory / "queue-rs"
-        subprocess.run([compiler.resolve(), "emit-sync", "--slices",
-                        *sorted((ROOT / "port/src").glob("*.rv")), "-o", slices], check=True)
-        subprocess.run(["rustc", "--edition=2021", "-C", "opt-level=1", "-C", "overflow-checks=on",
-                        ROOT / "tests/audio_queue.rs", "-o", binary], check=True,
-                       env={**env, "RUSTV_SLICES": str(slices)})
+        binary = directory / "queue-probe"
+        build_slice_probe(compiler, "audio_queue", binary, env=env)
         subprocess.run([binary], check=True, timeout=60)
 
 

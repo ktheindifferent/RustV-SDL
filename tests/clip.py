@@ -6,6 +6,8 @@ import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 
+from slice_probe import build_slice_probe
+
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("reference", type=Path)
@@ -29,11 +31,6 @@ with TemporaryDirectory() as tmp:
     ], check=True)
     subprocess.run([probe, str(args.short), str(args.long)], env=env, check=True)
     if args.compiler:
-        slices = Path(tmp) / "slices.rs"
         binary = Path(tmp) / "clip-slices"
-        subprocess.run([args.compiler.resolve(), "emit-sync", "--slices",
-                        *sorted((ROOT / "port/src").glob("*.rv")), "-o", slices], check=True)
-        subprocess.run(["rustc", "--edition=2021", "-C", "opt-level=1", "-C", "overflow-checks=on",
-                        ROOT / "tests/clip_stream.rs", "-o", binary], check=True,
-                       env={**env, "RUSTV_SLICES": str(slices)})
+        build_slice_probe(args.compiler, "clip_stream", binary, env=env)
         subprocess.run([binary], check=True, timeout=60)

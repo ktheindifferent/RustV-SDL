@@ -1,12 +1,12 @@
 """Build BMP fixtures from pixel matrices without an image codec."""
 import argparse
-import os
 import random
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
+from slice_probe import build_slice_probe
 from software_records import ROOT, fallback, run
 
 
@@ -167,12 +167,8 @@ def main():
                 f.write(struct.pack("=4I", 0, 0, len(data), 0) + data)
                 malformed += 1
         if args.compiler:
-            slices = root / "slices.rs"
             exe = root / "slices"
-            subprocess.run([args.compiler.resolve(), "emit-sync", "--slices",
-                            *sorted((ROOT / "port/src").glob("*.rv")), "-o", slices], check=True)
-            subprocess.run(["rustc", "--edition=2021", "-C", "opt-level=1", ROOT / "tests/bmp.rs",
-                            "-o", exe], check=True, env={**os.environ, "RUSTV_SLICES": str(slices)})
+            build_slice_probe(args.compiler, "bmp", exe)
             subprocess.run([exe, fixtures], check=True, timeout=90)
         original = root / "reference.bin"
         actual = root / "ported.bin"

@@ -2,7 +2,6 @@
 import argparse
 import itertools
 import math
-import os
 from pathlib import Path
 import random
 import struct
@@ -10,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+from slice_probe import build_slice_probe
 from software_records import ROOT, fallback, run
 
 S16 = 0x8010 if sys.byteorder == "little" else 0x9010
@@ -307,7 +307,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("ported", type=Path)
-    parser.add_argument("--compiler", type=Path, help="also test safe Rust slices")
+    parser.add_argument("--compiler", type=Path, help="also test the checked slice interface with RustV")
     parser.add_argument("--sanitize", action="store_true")
     args = parser.parse_args()
     reference, port = args.reference.resolve(), args.ported.resolve()
@@ -341,12 +341,8 @@ def main():
         print(f"Matched {matched:,} WAVE streams and {baseline.stat().st_size:,} sample bytes against upstream SDL")
         print(f"Checked {independent:,} additional partial blocks and rejected {bad:,} malformed files")
         if args.compiler:
-            slices = folder / "slices.rs"
             exe = folder / "slices"
-            subprocess.run([args.compiler.resolve(), "emit-sync", "--slices",
-                            *sorted((ROOT / "port/src").glob("*.rv")), "-o", slices], check=True)
-            subprocess.run(["rustc", "--edition=2021", "-C", "opt-level=1", ROOT / "tests/wave.rs",
-                            "-o", exe], check=True, env={**os.environ, "RUSTV_SLICES": str(slices)})
+            build_slice_probe(args.compiler, "wave", exe)
             clips = folder / "clips"
             with clips.open("wb") as out:
                 for file, rate, stereo in playback():

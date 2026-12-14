@@ -1,31 +1,32 @@
+use rust native;
 // Compare the SDK's safe slices, the freestanding library and a conversion
 // assembled from complete frames, with and without a partial final strip.
 include!(env!("RUSTV_SLICES"));
 use rustv::*;
 
 #[repr(C)]
-struct Read(*const u8, u64);
+struct Read(*const u8, int);
 #[repr(C)]
-struct Write(*mut u8, u64);
-fn input(b: &[u8]) -> Read {
-    Read(b.as_ptr(), b.len() as u64)
+struct Write(*mut u8, int);
+fn input(&[u8] b) -> Read {
+    Read(b.as_ptr(), len(b) as int)
 }
-fn buffer(b: &mut [u8]) -> Write {
-    Write(b.as_mut_ptr(), b.len() as u64)
+fn buffer(&mut [u8] b) -> Write {
+    Write(b.as_mut_ptr(), len(b) as int)
 }
 extern "C" {
     #[link_name = "rv_sdl_convert_frame"]
     fn standalone(
-        data: Read,
-        result: Write,
-        w: u64,
-        h: u64,
-        from: Read,
-        first: Read,
-        to: Read,
-        last: Read,
-        work: Write,
-        simd: bool,
+        Read data,
+        Write result,
+        int w,
+        int h,
+        Read from,
+        Read first,
+        Read to,
+        Read last,
+        Write work,
+        bool simd,
     ) -> u8;
 }
 
@@ -41,14 +42,14 @@ fn bridge((name, space): Spec) -> Spec {
     )
 }
 
-fn complete(data: &[u8], width: u64, height: u64, from: Spec, to: Spec, simd: bool) -> Vec<u8> {
+fn complete(&[u8] data, int width, int height, Spec from, Spec to, bool simd) -> list<u8> {
     let full = rv_SdlPlane { p_width: width, p_height: height, p_pitch: 0 };
     let packed = rv_SdlPlane { p_pitch: width * 4, ..full };
     let a = rv_sdl_video_format(from.0.as_bytes());
     let b = rv_sdl_video_format(to.0.as_bytes());
     let first = rv_sdl_video_space(from.1.as_bytes());
     let last = rv_sdl_video_space(to.1.as_bytes());
-    let mut dst = vec![0x42; rv_sdl_pixel_bytes(to.0.as_bytes(), width, height) as usize];
+    let mut dst = list![0x42; rv_sdl_pixel_bytes(to.0.as_bytes(), width, height) as usize];
     if a != 0 && b != 0 && first == last {
         assert!(rv_sdl_video_convert(a, data, full, b, &mut dst, full));
         return dst;
@@ -56,7 +57,7 @@ fn complete(data: &[u8], width: u64, height: u64, from: Spec, to: Spec, simd: bo
     let (start, end) = (bridge(from), bridge(to));
     let mut src;
     let pixels = if a != 0 {
-        src = vec![0; (width * height * 4) as usize];
+        src = list![0; (width * height * 4) as usize];
         assert!(rv_sdl_video_decode(
             a,
             first,
@@ -70,7 +71,7 @@ fn complete(data: &[u8], width: u64, height: u64, from: Spec, to: Spec, simd: bo
     } else {
         data
     };
-    let mut rgb = vec![0x42; rv_sdl_pixel_bytes(end.0.as_bytes(), width, height) as usize];
+    let mut rgb = list![0x42; rv_sdl_pixel_bytes(end.0.as_bytes(), width, height) as usize];
     assert!(rv_sdl_convert_pixels(
         pixels,
         &mut rgb,
@@ -90,19 +91,19 @@ fn complete(data: &[u8], width: u64, height: u64, from: Spec, to: Spec, simd: bo
     dst
 }
 
-fn run(w: u64, h: u64, from: Spec, to: Spec, simd: bool) {
+fn run(int w, int h, Spec from, Spec to, bool simd) {
     let (a, first) = (from.0.as_bytes(), from.1.as_bytes());
     let (b, last) = (to.0.as_bytes(), to.1.as_bytes());
     let n = rv_sdl_pixel_bytes(a, w, h) as usize;
     let m = rv_sdl_pixel_bytes(b, w, h) as usize;
     let bytes = rv_sdl_frame_workspace(w, h, a, first, b, last) as usize;
     assert!(bytes <= 1088 + w as usize * 128);
-    let mut work = vec![0xaa; bytes];
-    let data: Vec<u8> = (0..n).map(|i| (i * 37 + i / 7 + 3) as u8).collect();
+    let mut work = list![0xaa; bytes];
+    let data: list<u8> = (0..n).map(|i| (i * 37 + i / 7 + 3) as u8).collect();
     // RGB X padding can retain the previous destination byte. Give both
     // outputs identical contents and vary the scratch bytes independently.
-    let mut actual = vec![0x42; m];
-    let mut dll = vec![0x42; m];
+    let mut actual = list![0x42; m];
+    let mut dll = list![0x42; m];
     let expected = complete(&data, w, h, from, to, simd);
     assert!(rv_sdl_convert_frame(&data, &mut actual, w, h, a, first, b, last, &mut work, simd));
     // The C entry point gets independent slices that stay alive for the call.
@@ -123,11 +124,11 @@ fn run(w: u64, h: u64, from: Spec, to: Spec, simd: bool) {
     };
     assert_eq!(result, 1);
     for (name, row) in [("Rust", actual), ("C", dll)] {
-        if let Some(i) = row.iter().zip(&expected).position(|(got, want)| got != want) {
+        if let some(i) = row.iter().zip(&expected).position(|(got, want)| got != want) {
             panic!("{name} {w}x{h} {from:?} to {to:?} byte {i} was {}, expected {}", row[i], expected[i]);
         }
     }
-    let mut dst = vec![0x99; m];
+    let mut dst = list![0x99; m];
     assert!(!rv_sdl_convert_frame(&data[1..], &mut dst, w, h, a, first, b, last, &mut work, simd));
     assert!(!rv_sdl_convert_frame(&data, &mut dst[1..], w, h, a, first, b, last, &mut work, simd));
     if bytes > 0 {
@@ -187,7 +188,7 @@ fn invalid() {
 
 fn main() {
     invalid();
-    let mut specs = vec![
+    let mut specs = list![
         ("rgba32", "srgb"),
         ("rgb24", "srgb"),
         ("rgb565", "srgb"),
@@ -197,8 +198,8 @@ fn main() {
     ];
     for name in ["yv12", "iyuv", "nv12", "nv21", "yuy2", "uyvy", "yvyu", "p010"] {
         assert_ne!(rv_sdl_video_format(name.as_bytes()), 0);
-        specs.push((name, "bt709"));
-        specs.push((name, "bt2020_full"));
+        push(specs, (name, "bt709"));
+        push(specs, (name, "bt2020_full"));
     }
     let mut count = 0;
     for (w, h) in [(1, 1), (3, 2), (18, 15), (17, 16), (7, 17), (16, 32), (33, 35)] {
