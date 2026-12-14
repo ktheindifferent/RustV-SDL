@@ -1,0 +1,320 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/linux/SDL_progressbar.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_isalpha_REAL(c_int x) -> c_int;
+    fn SDL_isalnum_REAL(c_int x) -> c_int;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcat_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_asprintf_REAL(*mut *mut c_char strp, *const c_char fmt, ...) -> c_int;
+    fn SDL_DBus_GetContext() -> *mut SDL_DBusContext;
+    fn getpid() -> __pid_t;
+    fn SDL_GetAppID() -> *const c_char;
+}
+pub const SDL_PROGRESS_STATE_NONE: SDL_ProgressState = 0;
+pub const SDL_PROGRESS_STATE_INVALID: SDL_ProgressState = -1;
+pub const UnityLauncherAPI_DBUS_INTERFACE: [c_char; 34] = unsafe {
+    core::mem::transmute::<
+        [u8; 34],
+        [c_char; 34],
+    >(*b"com.canonical.Unity.LauncherEntry\0")
+};
+pub const UnityLauncherAPI_DBUS_SIGNAL: [c_char; 7] = unsafe {
+    core::mem::transmute::<[u8; 7], [c_char; 7]>(*b"Update\0")
+};
+unsafe extern "C" fn GetDBUSObjectPath() -> *mut c_char {
+    let mut app_id: *mut c_char = SDL_strdup_REAL(SDL_GetAppID());
+    if app_id.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    let mut p: *mut c_char = app_id;
+    while *p != 0 {
+        if SDL_isalnum_REAL(*p as c_int) == 0 {
+            *p = '_' as i32 as c_char;
+        }
+        p = p.offset(1);
+    }
+    if SDL_isalpha_REAL(*app_id.offset(0i32 as isize) as c_int) == 0
+        && *app_id.offset(0i32 as isize) as c_int != '_' as i32
+    {
+        app_id = SDL_realloc_REAL(
+            app_id as *mut c_void,
+            SDL_strlen_REAL(app_id).wrapping_add(2usize),
+        ) as *mut c_char;
+        if app_id.is_null() {
+            return core::ptr::null_mut::<c_char>();
+        }
+        memmove(
+            app_id.offset(1i32 as isize) as *mut c_void,
+            app_id as *const c_void,
+            SDL_strlen_REAL(app_id).wrapping_add(1usize),
+        );
+        *app_id.offset(0i32 as isize) = '_' as i32 as c_char;
+    }
+    let mut path: *mut c_char = core::ptr::null_mut::<c_char>();
+    if SDL_asprintf_REAL(&raw mut path, c"/org/libsdl/%s_%d".as_ptr(), app_id, getpid())
+        < 0i32
+    {
+        path = core::ptr::null_mut::<c_char>();
+    }
+    SDL_free_REAL(app_id as *mut c_void);
+    return path;
+}
+unsafe extern "C" fn GetAppDesktopPath() -> *mut c_char {
+    let desktop_suffix: *const c_char = c".desktop".as_ptr();
+    let app_id: *const c_char = SDL_GetAppID();
+    let desktop_path_total_length: usize = (SDL_strlen_REAL(app_id) as usize)
+        .wrapping_add(SDL_strlen_REAL(desktop_suffix) as usize)
+        .wrapping_add(1usize);
+    let mut desktop_path: *mut c_char = SDL_malloc_REAL(desktop_path_total_length)
+        as *mut c_char;
+    if desktop_path.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    *desktop_path = '\0' as i32 as c_char;
+    SDL_strlcat_REAL(desktop_path, app_id, desktop_path_total_length);
+    SDL_strlcat_REAL(desktop_path, desktop_suffix, desktop_path_total_length);
+    return desktop_path;
+}
+unsafe extern "C" fn ShouldShowProgress(SDL_ProgressState progressState) -> c_int {
+    if progressState as c_int == SDL_PROGRESS_STATE_INVALID as c_int
+        || progressState as c_int == SDL_PROGRESS_STATE_NONE as c_int
+    {
+        return 0i32;
+    }
+    return 1i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DBUS_ApplyWindowProgress(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) -> bool {
+    let dbus: *mut SDL_DBusContext = SDL_DBus_GetContext();
+    if dbus.is_null() || (*dbus).session_conn.is_null() {
+        return false;
+    }
+    let objectPath: *mut c_char = GetDBUSObjectPath();
+    if objectPath.is_null() {
+        return false;
+    }
+    let msg: *mut DBusMessage = (*dbus)
+        .message_new_signal
+        .unwrap_or_else(|| abort_process())(
+        objectPath,
+        UnityLauncherAPI_DBUS_INTERFACE.as_ptr(),
+        UnityLauncherAPI_DBUS_SIGNAL.as_ptr(),
+    );
+    if msg.is_null() {
+        SDL_free_REAL(objectPath as *mut c_void);
+        return false;
+    }
+    let mut desktop_path: *mut c_char = GetAppDesktopPath();
+    if desktop_path.is_null() {
+        (*dbus).message_unref.unwrap_or_else(|| abort_process())(msg);
+        SDL_free_REAL(objectPath as *mut c_void);
+        return false;
+    }
+    let mut progress_visible_str: *const c_char = c"progress-visible".as_ptr();
+    let mut progress_str: *const c_char = c"progress".as_ptr();
+    let progress_visible: c_int = ShouldShowProgress((*window).progress_state) as c_int;
+    let mut progress: c_double = (*window).progress_value as c_double;
+    let mut args: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    let mut props: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    (*dbus)
+        .message_iter_init_append
+        .unwrap_or_else(|| abort_process())(msg, &raw mut args);
+    (*dbus)
+        .message_iter_append_basic
+        .unwrap_or_else(|| abort_process())(
+        &raw mut args,
+        DBUS_TYPE_STRING,
+        &raw mut desktop_path as *const c_void,
+    );
+    (*dbus)
+        .message_iter_open_container
+        .unwrap_or_else(|| abort_process())(
+        &raw mut args,
+        DBUS_TYPE_ARRAY,
+        c"{sv}".as_ptr(),
+        &raw mut props,
+    );
+    let mut key_it: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    let mut value_it: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    (*dbus)
+        .message_iter_open_container
+        .unwrap_or_else(|| abort_process())(
+        &raw mut props,
+        DBUS_TYPE_DICT_ENTRY,
+        core::ptr::null::<c_char>(),
+        &raw mut key_it,
+    );
+    (*dbus)
+        .message_iter_append_basic
+        .unwrap_or_else(|| abort_process())(
+        &raw mut key_it,
+        DBUS_TYPE_STRING,
+        &raw mut progress_visible_str as *const c_void,
+    );
+    (*dbus)
+        .message_iter_open_container
+        .unwrap_or_else(|| abort_process())(
+        &raw mut key_it,
+        DBUS_TYPE_VARIANT,
+        c"b".as_ptr(),
+        &raw mut value_it,
+    );
+    (*dbus)
+        .message_iter_append_basic
+        .unwrap_or_else(|| abort_process())(
+        &raw mut value_it,
+        DBUS_TYPE_BOOLEAN,
+        &raw const progress_visible as *const c_void,
+    );
+    (*dbus)
+        .message_iter_close_container
+        .unwrap_or_else(|| abort_process())(&raw mut key_it, &raw mut value_it);
+    (*dbus)
+        .message_iter_close_container
+        .unwrap_or_else(|| abort_process())(&raw mut props, &raw mut key_it);
+    (*dbus)
+        .message_iter_open_container
+        .unwrap_or_else(|| abort_process())(
+        &raw mut props,
+        DBUS_TYPE_DICT_ENTRY,
+        core::ptr::null::<c_char>(),
+        &raw mut key_it,
+    );
+    (*dbus)
+        .message_iter_append_basic
+        .unwrap_or_else(|| abort_process())(
+        &raw mut key_it,
+        DBUS_TYPE_STRING,
+        &raw mut progress_str as *const c_void,
+    );
+    (*dbus)
+        .message_iter_open_container
+        .unwrap_or_else(|| abort_process())(
+        &raw mut key_it,
+        DBUS_TYPE_VARIANT,
+        c"d".as_ptr(),
+        &raw mut value_it,
+    );
+    (*dbus)
+        .message_iter_append_basic
+        .unwrap_or_else(|| abort_process())(
+        &raw mut value_it,
+        DBUS_TYPE_DOUBLE,
+        &raw mut progress as *const c_void,
+    );
+    (*dbus)
+        .message_iter_close_container
+        .unwrap_or_else(|| abort_process())(&raw mut key_it, &raw mut value_it);
+    (*dbus)
+        .message_iter_close_container
+        .unwrap_or_else(|| abort_process())(&raw mut props, &raw mut key_it);
+    (*dbus)
+        .message_iter_close_container
+        .unwrap_or_else(|| abort_process())(&raw mut args, &raw mut props);
+    (*dbus)
+        .connection_send
+        .unwrap_or_else(|| abort_process())(
+        (*dbus).session_conn,
+        msg,
+        core::ptr::null_mut::<dbus_uint32_t>(),
+    );
+    SDL_free_REAL(desktop_path as *mut c_void);
+    (*dbus).message_unref.unwrap_or_else(|| abort_process())(msg);
+    SDL_free_REAL(objectPath as *mut c_void);
+    return true;
+}
+pub const DBUS_TYPE_BOOLEAN: c_int = 'b' as i32;
+pub const DBUS_TYPE_DOUBLE: c_int = 'd' as i32;
+pub const DBUS_TYPE_ARRAY: c_int = 'a' as i32;
+pub const DBUS_TYPE_DICT_ENTRY: c_int = 'e' as i32;

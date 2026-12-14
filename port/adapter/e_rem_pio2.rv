@@ -1,0 +1,208 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/libm/e_rem_pio2.c.
+/*
+ * ====================================================
+ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+ *
+ * Developed at SunPro, a Sun Microsystems, Inc. business.
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ */
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_uclibc_fabs(c_double x) -> c_double;
+    fn __kernel_rem_pio2(
+        *const c_double _,
+        *mut c_double _,
+        c_int _,
+        c_int _,
+        c_uint _,
+        *const i32 _,
+    ) -> i32;
+}
+static two_over_pi: [i32; 66] = [
+    0xa2f983i32, 0x6e4e44i32, 0x1529fci32, 0x2757d1i32, 0xf534ddi32, 0xc0db62i32,
+    0x95993ci32, 0x439041i32, 0xfe5163i32, 0xabdebbi32, 0xc561b7i32, 0x246e3ai32,
+    0x424dd2i32, 0xe00649i32, 0x2eea09i32, 0xd1921ci32, 0xfe1debi32, 0x1cb129i32,
+    0xa73ee8i32, 0x8235f5i32, 0x2ebb44i32, 0x84e99ci32, 0x7026b4i32, 0x5f7e41i32,
+    0x3991d6i32, 0x398353i32, 0x39f49ci32, 0x845f8bi32, 0xbdf928i32, 0x3b1ff8i32,
+    0x97ffdei32, 0x5980fi32, 0xef2f11i32, 0x8b5a0ai32, 0x6d1f6di32, 0x367ecfi32,
+    0x27cb09i32, 0xb74f46i32, 0x3f669ei32, 0x5fea2di32, 0x7527bai32, 0xc7ebe5i32,
+    0xf17b3di32, 0x739f7i32, 0x8a5292i32, 0xea6bfbi32, 0x5fb11fi32, 0x8d5d08i32,
+    0x560330i32, 0x46fc7bi32, 0x6babf0i32, 0xcfbc20i32, 0x9af436i32, 0x1da9e3i32,
+    0x91615ei32, 0xe61b08i32, 0x659985i32, 0x5f14a0i32, 0x68408di32, 0xffd880i32,
+    0x4d7327i32, 0x310606i32, 0x1556cai32, 0x73a8c9i32, 0x60e27bi32, 0xc08c6bi32,
+];
+static npio2_hw: [i32; 32] = [
+    0x3ff921fbi32, 0x400921fbi32, 0x4012d97ci32, 0x401921fbi32, 0x401f6a7ai32,
+    0x4022d97ci32, 0x4025fdbbi32, 0x402921fbi32, 0x402c463ai32, 0x402f6a7ai32,
+    0x4031475ci32, 0x4032d97ci32, 0x40346b9ci32, 0x4035fdbbi32, 0x40378fdbi32,
+    0x403921fbi32, 0x403ab41bi32, 0x403c463ai32, 0x403dd85ai32, 0x403f6a7ai32,
+    0x40407e4ci32, 0x4041475ci32, 0x4042106ci32, 0x4042d97ci32, 0x4043a28ci32,
+    0x40446b9ci32, 0x404534aci32, 0x4045fdbbi32, 0x4046c6cbi32, 0x40478fdbi32,
+    0x404858ebi32, 0x404921fbi32,
+];
+static zero: c_double = 0.00000000000000000000e+00f64;
+static pio2_3t: c_double = 8.47842766036889956997e-32f64;
+static two24: c_double = 1.67772160000000000000e+07f64;
+static pio2_2t: c_double = 2.02226624879595063154e-21f64;
+static pio2_2: c_double = 6.07710050630396597660e-11f64;
+static pio2_3: c_double = 2.02226624871116645580e-21f64;
+static pio2_1t: c_double = 6.07710050650619224932e-11f64;
+static pio2_1: c_double = 1.57079632673412561417e+00f64;
+static half: c_double = 5.00000000000000000000e-01f64;
+static invpio2: c_double = 6.36619772367581382433e-01f64;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __ieee754_rem_pio2(c_double x, mut *mut c_double y) -> i32 {
+    let mut z: c_double = 0.0f64;
+    let mut w: c_double = 0.;
+    let mut t: c_double = 0.;
+    let mut r: c_double = 0.;
+    let mut r#fn: c_double = 0.;
+    let mut tx: [c_double; 3] = [0.; 3];
+    let mut e0: i32 = 0;
+    let mut i: i32 = 0;
+    let mut j: i32 = 0;
+    let mut nx: i32 = 0;
+    let mut n: i32 = 0;
+    let mut ix: i32 = 0;
+    let mut hx: i32 = 0;
+    let mut low: u32 = 0;
+    let mut gh_u: ieee_double_shape_type = ieee_double_shape_type {
+        value: 0.,
+    };
+    gh_u.value = x;
+    hx = gh_u.parts.msw as i32;
+    ix = hx & 0x7fffffffi32;
+    if ix <= 0x3fe921fbi32 {
+        *y.offset(0i32 as isize) = x;
+        *y.offset(1i32 as isize) = 0i32 as c_double;
+        return 0i32;
+    }
+    if ix < 0x4002d97ci32 {
+        if hx > 0i32 {
+            z = x - pio2_1;
+            if ix != 0x3ff921fbi32 {
+                *y.offset(0i32 as isize) = z - pio2_1t;
+                *y.offset(1i32 as isize) = z - *y.offset(0i32 as isize) - pio2_1t;
+            } else {
+                z -= pio2_2;
+                *y.offset(0i32 as isize) = z - pio2_2t;
+                *y.offset(1i32 as isize) = z - *y.offset(0i32 as isize) - pio2_2t;
+            }
+            return 1i32;
+        } else {
+            z = x + pio2_1;
+            if ix != 0x3ff921fbi32 {
+                *y.offset(0i32 as isize) = z + pio2_1t;
+                *y.offset(1i32 as isize) = z - *y.offset(0i32 as isize) + pio2_1t;
+            } else {
+                z += pio2_2;
+                *y.offset(0i32 as isize) = z + pio2_2t;
+                *y.offset(1i32 as isize) = z - *y.offset(0i32 as isize) + pio2_2t;
+            }
+            return -(1i32);
+        }
+    }
+    if ix <= 0x413921fbi32 {
+        t = SDL_uclibc_fabs(x);
+        n = (t * invpio2 + half) as i32;
+        r#fn = n as c_double;
+        r = t - r#fn * pio2_1;
+        w = r#fn * pio2_1t;
+        if n < 32i32 && ix != npio2_hw[(n - 1i32) as usize] {
+            *y.offset(0i32 as isize) = r - w;
+        } else {
+            let mut high: u32 = 0;
+            j = ix >> 20i32;
+            *y.offset(0i32 as isize) = r - w;
+            let mut gh_u_0: ieee_double_shape_type = ieee_double_shape_type {
+                value: 0.,
+            };
+            gh_u_0.value = *y.offset(0i32 as isize);
+            high = gh_u_0.parts.msw;
+            i = (j as u32).wrapping_sub(high >> 20i32 & 0x7ff as u32) as i32;
+            if i > 16i32 {
+                t = r;
+                w = r#fn * pio2_2;
+                r = t - w;
+                w = r#fn * pio2_2t - (t - r - w);
+                *y.offset(0i32 as isize) = r - w;
+                let mut gh_u_1: ieee_double_shape_type = ieee_double_shape_type {
+                    value: 0.,
+                };
+                gh_u_1.value = *y.offset(0i32 as isize);
+                high = gh_u_1.parts.msw;
+                i = (j as u32).wrapping_sub(high >> 20i32 & 0x7ff as u32)
+                    as i32;
+                if i > 49i32 {
+                    t = r;
+                    w = r#fn * pio2_3;
+                    r = t - w;
+                    w = r#fn * pio2_3t - (t - r - w);
+                    *y.offset(0i32 as isize) = r - w;
+                }
+            }
+        }
+        *y.offset(1i32 as isize) = r - *y.offset(0i32 as isize) - w;
+        if hx < 0i32 {
+            *y.offset(0i32 as isize) = -*y.offset(0i32 as isize);
+            *y.offset(1i32 as isize) = -*y.offset(1i32 as isize);
+            return -n;
+        } else {
+            return n
+        }
+    }
+    if ix >= 0x7ff00000i32 {
+        let ref mut fresh0 = *y.offset(1i32 as isize);
+        *fresh0 = x - x;
+        *y.offset(0i32 as isize) = *fresh0;
+        return 0i32;
+    }
+    let mut gl_u: ieee_double_shape_type = ieee_double_shape_type {
+        value: 0.,
+    };
+    gl_u.value = x;
+    low = gl_u.parts.lsw;
+    let mut sl_u: ieee_double_shape_type = ieee_double_shape_type {
+        value: 0.,
+    };
+    sl_u.value = z;
+    sl_u.parts.lsw = low;
+    z = sl_u.value;
+    e0 = (ix >> 20i32) - 1046i32;
+    let mut sh_u: ieee_double_shape_type = ieee_double_shape_type {
+        value: 0.,
+    };
+    sh_u.value = z;
+    sh_u.parts.msw = (ix - (e0 << 20i32)) as u32;
+    z = sh_u.value;
+    i = 0i32 as i32;
+    while i < 2i32 {
+        tx[i as usize] = z as i32 as c_double;
+        z = (z - tx[i as usize]) * two24;
+        i += 1;
+    }
+    tx[2i32 as usize] = z;
+    nx = 3i32 as i32;
+    while nx > 0i32 && tx[(nx - 1i32) as usize] == zero {
+        nx -= 1;
+    }
+    n = __kernel_rem_pio2(
+        &raw mut tx as *mut c_double,
+        y,
+        e0 as c_int,
+        nx as c_int,
+        2u32,
+        &raw const two_over_pi as *const i32,
+    );
+    if hx < 0i32 {
+        *y.offset(0i32 as isize) = -*y.offset(0i32 as isize);
+        *y.offset(1i32 as isize) = -*y.offset(1i32 as isize);
+        return -n;
+    }
+    return n;
+}

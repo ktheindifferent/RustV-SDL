@@ -1,0 +1,339 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/linux/SDL_system_theme.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_SetSystemTheme(SDL_SystemTheme theme);
+    fn SDL_DBus_GetContext() -> *mut SDL_DBusContext;
+}
+pub const SDL_SYSTEM_THEME_DARK: SDL_SystemTheme = 2;
+pub const SDL_SYSTEM_THEME_LIGHT: SDL_SystemTheme = 1;
+pub const SDL_SYSTEM_THEME_UNKNOWN: SDL_SystemTheme = 0;
+pub const DBUS_HANDLER_RESULT_NOT_YET_HANDLED: DBusHandlerResult = 1;
+pub const DBUS_HANDLER_RESULT_HANDLED: DBusHandlerResult = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SystemThemeData {
+    pub *mut SDL_DBusContext dbus,
+    pub SDL_SystemTheme theme,
+}
+pub const PORTAL_DESTINATION: [c_char; 31] = unsafe {
+    core::mem::transmute::<[u8; 31], [c_char; 31]>(*b"org.freedesktop.portal.Desktop\0")
+};
+pub const PORTAL_PATH: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"/org/freedesktop/portal/desktop\0")
+};
+pub const PORTAL_INTERFACE: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"org.freedesktop.portal.Settings\0")
+};
+pub const PORTAL_METHOD: [c_char; 5] = unsafe {
+    core::mem::transmute::<[u8; 5], [c_char; 5]>(*b"Read\0")
+};
+pub const SIGNAL_INTERFACE: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"org.freedesktop.portal.Settings\0")
+};
+pub const SIGNAL_NAMESPACE: [c_char; 27] = unsafe {
+    core::mem::transmute::<[u8; 27], [c_char; 27]>(*b"org.freedesktop.appearance\0")
+};
+pub const SIGNAL_NAME: [c_char; 15] = unsafe {
+    core::mem::transmute::<[u8; 15], [c_char; 15]>(*b"SettingChanged\0")
+};
+pub const SIGNAL_KEY: [c_char; 13] = unsafe {
+    core::mem::transmute::<[u8; 13], [c_char; 13]>(*b"color-scheme\0")
+};
+static mut system_theme_data: SystemThemeData = SystemThemeData {
+    dbus: core::ptr::null::<SDL_DBusContext>() as *mut SDL_DBusContext,
+    theme: SDL_SYSTEM_THEME_UNKNOWN,
+};
+unsafe extern "C" fn DBus_ExtractThemeVariant(
+    *mut DBusMessageIter iter,
+    mut *mut SDL_SystemTheme theme,
+) -> bool {
+    let dbus: *mut SDL_DBusContext = system_theme_data.dbus;
+    let mut color_scheme: u32 = 0;
+    let mut variant_iter: DBusMessageIter = DBusMessageIter {
+        dummy1: core::ptr::null_mut::<c_void>(),
+        dummy2: core::ptr::null_mut::<c_void>(),
+        dummy3: 0,
+        dummy4: 0,
+        dummy5: 0,
+        dummy6: 0,
+        dummy7: 0,
+        dummy8: 0,
+        dummy9: 0,
+        dummy10: 0,
+        dummy11: 0,
+        pad1: 0,
+        pad2: core::ptr::null_mut::<c_void>(),
+        pad3: core::ptr::null_mut::<c_void>(),
+    };
+    if (*dbus).message_iter_get_arg_type.unwrap_or_else(|| abort_process())(iter)
+        != DBUS_TYPE_VARIANT
+    {
+        return false;
+    }
+    (*dbus)
+        .message_iter_recurse
+        .unwrap_or_else(|| abort_process())(iter, &raw mut variant_iter);
+    if (*dbus)
+        .message_iter_get_arg_type
+        .unwrap_or_else(|| abort_process())(&raw mut variant_iter)
+        != DBUS_TYPE_UINT32
+    {
+        return false;
+    }
+    (*dbus)
+        .message_iter_get_basic
+        .unwrap_or_else(|| abort_process())(
+        &raw mut variant_iter,
+        &raw mut color_scheme as *mut c_void,
+    );
+    match color_scheme {
+        0 => {
+            *theme = SDL_SYSTEM_THEME_UNKNOWN;
+        }
+        1 => {
+            *theme = SDL_SYSTEM_THEME_DARK;
+        }
+        2 => {
+            *theme = SDL_SYSTEM_THEME_LIGHT;
+        }
+        _ => {}
+    }
+    return true;
+}
+unsafe extern "C" fn DBus_MessageFilter(
+    *mut DBusConnection conn,
+    *mut DBusMessage msg,
+    *mut c_void data,
+) -> DBusHandlerResult {
+    let dbus: *mut SDL_DBusContext = data as *mut SDL_DBusContext;
+    if (*dbus)
+        .message_is_signal
+        .unwrap_or_else(|| abort_process())(
+        msg,
+        SIGNAL_INTERFACE.as_ptr(),
+        SIGNAL_NAME.as_ptr(),
+    ) != 0
+    {
+        let mut signal_iter: DBusMessageIter = DBusMessageIter {
+            dummy1: core::ptr::null_mut::<c_void>(),
+            dummy2: core::ptr::null_mut::<c_void>(),
+            dummy3: 0,
+            dummy4: 0,
+            dummy5: 0,
+            dummy6: 0,
+            dummy7: 0,
+            dummy8: 0,
+            dummy9: 0,
+            dummy10: 0,
+            dummy11: 0,
+            pad1: 0,
+            pad2: core::ptr::null_mut::<c_void>(),
+            pad3: core::ptr::null_mut::<c_void>(),
+        };
+        let mut namespace: *const c_char = core::ptr::null::<c_char>();
+        let mut key: *const c_char = core::ptr::null::<c_char>();
+        (*dbus)
+            .message_iter_init
+            .unwrap_or_else(|| abort_process())(msg, &raw mut signal_iter);
+        if !((*dbus)
+            .message_iter_get_arg_type
+            .unwrap_or_else(|| abort_process())(&raw mut signal_iter)
+            != DBUS_TYPE_STRING)
+        {
+            (*dbus)
+                .message_iter_get_basic
+                .unwrap_or_else(|| abort_process())(
+                &raw mut signal_iter,
+                &raw mut namespace as *mut c_void,
+            );
+            if !(SDL_strcmp_REAL(SIGNAL_NAMESPACE.as_ptr(), namespace) != 0i32) {
+                if !((*dbus)
+                    .message_iter_next
+                    .unwrap_or_else(|| abort_process())(&raw mut signal_iter) == 0)
+                {
+                    if !((*dbus)
+                        .message_iter_get_arg_type
+                        .unwrap_or_else(|| abort_process())(&raw mut signal_iter)
+                        != DBUS_TYPE_STRING)
+                    {
+                        (*dbus)
+                            .message_iter_get_basic
+                            .unwrap_or_else(|| abort_process())(
+                            &raw mut signal_iter,
+                            &raw mut key as *mut c_void,
+                        );
+                        if !(SDL_strcmp_REAL(SIGNAL_KEY.as_ptr(), key) != 0i32) {
+                            if !((*dbus)
+                                .message_iter_next
+                                .unwrap_or_else(|| abort_process())(
+                                &raw mut signal_iter,
+                            ) == 0)
+                            {
+                                if DBus_ExtractThemeVariant(
+                                    &raw mut signal_iter,
+                                    &raw mut system_theme_data.theme,
+                                ) {
+                                    SDL_SetSystemTheme(system_theme_data.theme);
+                                    return DBUS_HANDLER_RESULT_HANDLED;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SystemTheme_Init() -> bool {
+    let mut dbus: *mut SDL_DBusContext = SDL_DBus_GetContext();
+    let mut msg: *mut DBusMessage = core::ptr::null_mut::<DBusMessage>();
+    static mut namespace: *const c_char = SIGNAL_NAMESPACE.as_ptr();
+    static mut key: *const c_char = SIGNAL_KEY.as_ptr();
+    system_theme_data.theme = SDL_SYSTEM_THEME_UNKNOWN;
+    system_theme_data.dbus = dbus;
+    if dbus.is_null() {
+        return false;
+    }
+    msg = (*dbus)
+        .message_new_method_call
+        .unwrap_or_else(|| abort_process())(
+        PORTAL_DESTINATION.as_ptr(),
+        PORTAL_PATH.as_ptr(),
+        PORTAL_INTERFACE.as_ptr(),
+        PORTAL_METHOD.as_ptr(),
+    );
+    if !msg.is_null() {
+        if (*dbus)
+            .message_append_args
+            .unwrap_or_else(|| abort_process())(
+            msg,
+            DBUS_TYPE_STRING,
+            &raw mut namespace,
+            DBUS_TYPE_STRING,
+            &raw mut key,
+            DBUS_TYPE_INVALID,
+        ) != 0
+        {
+            let reply: *mut DBusMessage = (*dbus)
+                .connection_send_with_reply_and_block
+                .unwrap_or_else(|| abort_process())(
+                (*dbus).session_conn,
+                msg,
+                300i32,
+                core::ptr::null_mut::<DBusError>(),
+            );
+            if !reply.is_null() {
+                let mut reply_iter: DBusMessageIter = DBusMessageIter {
+                    dummy1: core::ptr::null_mut::<c_void>(),
+                    dummy2: core::ptr::null_mut::<c_void>(),
+                    dummy3: 0,
+                    dummy4: 0,
+                    dummy5: 0,
+                    dummy6: 0,
+                    dummy7: 0,
+                    dummy8: 0,
+                    dummy9: 0,
+                    dummy10: 0,
+                    dummy11: 0,
+                    pad1: 0,
+                    pad2: core::ptr::null_mut::<c_void>(),
+                    pad3: core::ptr::null_mut::<c_void>(),
+                };
+                let mut variant_outer_iter: DBusMessageIter = DBusMessageIter {
+                    dummy1: core::ptr::null_mut::<c_void>(),
+                    dummy2: core::ptr::null_mut::<c_void>(),
+                    dummy3: 0,
+                    dummy4: 0,
+                    dummy5: 0,
+                    dummy6: 0,
+                    dummy7: 0,
+                    dummy8: 0,
+                    dummy9: 0,
+                    dummy10: 0,
+                    dummy11: 0,
+                    pad1: 0,
+                    pad2: core::ptr::null_mut::<c_void>(),
+                    pad3: core::ptr::null_mut::<c_void>(),
+                };
+                (*dbus)
+                    .message_iter_init
+                    .unwrap_or_else(|| abort_process())(reply, &raw mut reply_iter);
+                if !((*dbus)
+                    .message_iter_get_arg_type
+                    .unwrap_or_else(|| abort_process())(&raw mut reply_iter)
+                    != DBUS_TYPE_VARIANT)
+                {
+                    (*dbus)
+                        .message_iter_recurse
+                        .unwrap_or_else(|| abort_process())(
+                        &raw mut reply_iter,
+                        &raw mut variant_outer_iter,
+                    );
+                    DBus_ExtractThemeVariant(
+                        &raw mut variant_outer_iter,
+                        &raw mut system_theme_data.theme,
+                    );
+                }
+                (*dbus).message_unref.unwrap_or_else(|| abort_process())(reply);
+            }
+        }
+        (*dbus).message_unref.unwrap_or_else(|| abort_process())(msg);
+    }
+    (*dbus)
+        .bus_add_match
+        .unwrap_or_else(|| abort_process())(
+        (*dbus).session_conn,
+        c"type='signal', interface='org.freedesktop.portal.Settings',member='SettingChanged', arg0='org.freedesktop.appearance',arg1='color-scheme'"
+            .as_ptr(),
+        core::ptr::null_mut::<DBusError>(),
+    );
+    (*dbus)
+        .connection_add_filter
+        .unwrap_or_else(|| abort_process())(
+        (*dbus).session_conn,
+        some(
+            DBus_MessageFilter
+                as unsafe extern "C" fn(
+                    *mut DBusConnection,
+                    *mut DBusMessage,
+                    *mut c_void,
+                ) -> DBusHandlerResult,
+        ),
+        dbus as *mut c_void,
+        none(),
+    );
+    (*dbus)
+        .connection_flush
+        .unwrap_or_else(|| abort_process())((*dbus).session_conn);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SystemTheme_Get() -> SDL_SystemTheme {
+    return system_theme_data.theme;
+}

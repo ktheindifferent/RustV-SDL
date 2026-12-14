@@ -1,0 +1,156 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/main/generic/SDL_sysmain_callbacks.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_atof_REAL(*const c_char str) -> c_double;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_WaitEvent_REAL(*mut SDL_Event event) -> bool;
+    fn SDL_AddHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_DelayPrecise_REAL(int ns);
+    fn SDL_InitMainCallbacks(
+        c_int argc,
+        *mut *mut c_char argv,
+        SDL_AppInit_func appinit,
+        SDL_AppIterate_func _appiter,
+        SDL_AppEvent_func _appevent,
+        SDL_AppQuit_func _appquit,
+    ) -> SDL_AppResult;
+    fn SDL_IterateMainCallbacks(bool pump_events) -> SDL_AppResult;
+    fn SDL_QuitMainCallbacks(SDL_AppResult result);
+}
+pub const SDL_HINT_MAIN_CALLBACK_RATE: [c_char; 23] = unsafe {
+    core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"SDL_MAIN_CALLBACK_RATE\0")
+};
+static mut callback_rate_increment: int = 0u64;
+static mut iterate_after_waitevent: bool = false;
+unsafe extern "C" fn MainCallbackRateHintChanged(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char newValue,
+) {
+    iterate_after_waitevent = !newValue.is_null()
+        && SDL_strcmp_REAL(newValue, c"waitevent".as_ptr()) == 0i32;
+    if iterate_after_waitevent {
+        callback_rate_increment = 0u64;
+    } else {
+        let callback_rate: c_double = if !newValue.is_null() {
+            SDL_atof_REAL(newValue) as c_double
+        } else {
+            0.0f64
+        };
+        if callback_rate > 0.0f64 {
+            callback_rate_increment = (SDL_NS_PER_SECOND as c_double / callback_rate)
+                as int;
+        } else {
+            callback_rate_increment = 0u64;
+        }
+    };
+}
+unsafe extern "C" fn GenericIterateMainCallbacks() -> SDL_AppResult {
+    if iterate_after_waitevent {
+        SDL_WaitEvent_REAL(core::ptr::null_mut::<SDL_Event>());
+    }
+    return SDL_IterateMainCallbacks(!iterate_after_waitevent);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_EnterAppMainCallbacks_REAL(
+    c_int argc,
+    *mut *mut c_char argv,
+    SDL_AppInit_func appinit,
+    SDL_AppIterate_func appiter,
+    SDL_AppEvent_func appevent,
+    SDL_AppQuit_func appquit,
+) -> c_int {
+    let mut rc: SDL_AppResult = SDL_InitMainCallbacks(
+        argc,
+        argv,
+        appinit,
+        appiter,
+        appevent,
+        appquit,
+    );
+    if rc as c_uint == SDL_APP_CONTINUE as c_int as c_uint {
+        SDL_AddHintCallback_REAL(
+            SDL_HINT_MAIN_CALLBACK_RATE.as_ptr(),
+            some(
+                MainCallbackRateHintChanged
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_char,
+                        *const c_char,
+                        *const c_char,
+                    ),
+            ),
+            NULL,
+        );
+        let mut next_iteration: int = if callback_rate_increment != 0 {
+            SDL_GetTicksNS_REAL().wrapping_add(callback_rate_increment)
+        } else {
+            0u64
+        };
+        loop {
+            rc = GenericIterateMainCallbacks();
+            if !(rc as c_uint == SDL_APP_CONTINUE as c_int as c_uint) {
+                break;
+            }
+            if callback_rate_increment == 0u64 {
+                next_iteration = 0u64;
+            } else {
+                let now: int = SDL_GetTicksNS_REAL() as int;
+                if next_iteration > now {
+                    SDL_DelayPrecise_REAL(next_iteration.wrapping_sub(now));
+                } else {
+                    next_iteration = now;
+                }
+                next_iteration = next_iteration.wrapping_add(callback_rate_increment);
+            }
+        }
+        SDL_RemoveHintCallback_REAL(
+            SDL_HINT_MAIN_CALLBACK_RATE.as_ptr(),
+            some(
+                MainCallbackRateHintChanged
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_char,
+                        *const c_char,
+                        *const c_char,
+                    ),
+            ),
+            NULL,
+        );
+    }
+    SDL_QuitMainCallbacks(rc);
+    return if rc as c_uint == SDL_APP_FAILURE as c_int as c_uint { 1i32 } else { 0i32 };
+}

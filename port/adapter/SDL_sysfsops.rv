@@ -1,0 +1,335 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/filesystem/posix/SDL_sysfsops.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn remove(*const c_char __filename) -> c_int;
+    fn rename(*const c_char __old, *const c_char __new) -> c_int;
+    fn strerror(c_int __errnum) -> *mut c_char;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_asprintf_REAL(*mut *mut c_char strp, *const c_char fmt, ...) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_IOFromFile_REAL(
+        *const c_char file,
+        *const c_char mode,
+    ) -> *mut SDL_IOStream;
+    fn SDL_CloseIO_REAL(*mut SDL_IOStream context) -> bool;
+    fn SDL_GetIOStatus_REAL(*mut SDL_IOStream context) -> SDL_IOStatus;
+    fn SDL_ReadIO_REAL(
+        *mut SDL_IOStream context,
+        *mut c_void ptr,
+        usize size,
+    ) -> usize;
+    fn SDL_WriteIO_REAL(
+        *mut SDL_IOStream context,
+        *const c_void ptr,
+        usize size,
+    ) -> usize;
+    fn SDL_FlushIO_REAL(*mut SDL_IOStream context) -> bool;
+    fn __errno_location() -> *mut c_int;
+    fn closedir(*mut DIR __dirp) -> c_int;
+    fn opendir(*const c_char __name) -> *mut DIR;
+    fn readdir(*mut DIR __dirp) -> *mut dirent;
+    fn stat(*const c_char __file, *mut stat __buf) -> c_int;
+    fn mkdir(*const c_char __path, __mode_t __mode) -> c_int;
+    fn getcwd(*mut c_char __buf, usize __size) -> *mut c_char;
+}
+pub const SDL_PATHTYPE_OTHER: SDL_PathType = 3;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_EnumerateDirectory(
+    *const c_char path,
+    SDL_EnumerateDirectoryCallback cb,
+    *mut c_void userdata,
+) -> bool {
+    let apath: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut pathwithsep: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut pathwithseplen: c_int = SDL_asprintf_REAL(
+        &raw mut pathwithsep,
+        c"%s%s".as_ptr(),
+        if !apath.is_null() { apath as *const c_char } else { path },
+        if if !apath.is_null() { *apath as c_int } else { *path as c_int } != 0 {
+            c"/".as_ptr()
+        } else {
+            c"".as_ptr()
+        },
+    );
+    let extralen: usize = if !apath.is_null() {
+        (SDL_strlen_REAL(apath) as usize).wrapping_sub(SDL_strlen_REAL(path) as usize)
+    } else {
+        0usize
+    };
+    SDL_free_REAL(apath as *mut c_void);
+    if pathwithseplen == -(1i32) || pathwithsep.is_null() {
+        return false;
+    }
+    pathwithseplen -= 1;
+    while pathwithseplen > 0i32
+        && *pathwithsep.offset((pathwithseplen - 1i32) as isize) as c_int == '/' as i32
+    {
+        let fresh0 = pathwithseplen;
+        pathwithseplen = pathwithseplen - 1;
+        *pathwithsep.offset(fresh0 as isize) = '\0' as i32 as c_char;
+    }
+    let dir: *mut DIR = opendir(pathwithsep);
+    if dir.is_null() {
+        SDL_free_REAL(pathwithsep as *mut c_void);
+        return SDL_SetError_REAL(
+            c"Can't open directory: %s".as_ptr(),
+            strerror(*__errno_location()),
+        );
+    }
+    let mut result: SDL_EnumerationResult = SDL_ENUM_CONTINUE;
+    let mut ent: *mut dirent = core::ptr::null_mut::<dirent>();
+    while result as c_uint == SDL_ENUM_CONTINUE as c_int as c_uint
+        && {
+            ent = readdir(dir);
+            !ent.is_null()
+        }
+    {
+        let name: *const c_char = &raw mut (*ent).d_name as *mut c_char;
+        if SDL_strcmp_REAL(name, c".".as_ptr()) == 0i32
+            || SDL_strcmp_REAL(name, c"..".as_ptr()) == 0i32
+        {
+            continue;
+        }
+        result = cb
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            pathwithsep.offset(extralen as isize),
+            name,
+        );
+    }
+    closedir(dir);
+    SDL_free_REAL(pathwithsep as *mut c_void);
+    return result as c_uint != SDL_ENUM_FAILURE as c_int as c_uint;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_RemovePath(*const c_char path) -> bool {
+    let mut rc: c_int = remove(path);
+    if rc < 0i32 {
+        if *__errno_location() == ENOENT {
+            return true;
+        }
+        return SDL_SetError_REAL(
+            c"Can't remove path: %s".as_ptr(),
+            strerror(*__errno_location()),
+        );
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_RenamePath(
+    *const c_char oldpath,
+    *const c_char newpath,
+) -> bool {
+    let mut rc: c_int = rename(oldpath, newpath);
+    if rc < 0i32 {
+        return SDL_SetError_REAL(
+            c"Can't rename path: %s".as_ptr(),
+            strerror(*__errno_location()),
+        );
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_CopyFile(
+    *const c_char oldpath,
+    *const c_char newpath,
+) -> bool {
+    let mut current_block: int;
+    let mut buffer: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut input: *mut SDL_IOStream = core::ptr::null_mut::<SDL_IOStream>();
+    let mut output: *mut SDL_IOStream = core::ptr::null_mut::<SDL_IOStream>();
+    let maxlen: usize = 4096usize;
+    let mut len: usize = 0;
+    let mut result: bool = false;
+    input = SDL_IOFromFile_REAL(oldpath, c"rb".as_ptr());
+    if !input.is_null() {
+        output = SDL_IOFromFile_REAL(newpath, c"wb".as_ptr());
+        if !output.is_null() {
+            buffer = SDL_malloc_REAL(maxlen) as *mut c_char;
+            if !buffer.is_null() {
+                loop {
+                    len = SDL_ReadIO_REAL(input, buffer as *mut c_void, maxlen);
+                    if !(len > 0usize) {
+                        current_block = 17965632435239708295;
+                        break;
+                    }
+                    if SDL_WriteIO_REAL(output, buffer as *const c_void, len) < len {
+                        current_block = 7775471272182535873;
+                        break;
+                    }
+                }
+                match current_block {
+                    7775471272182535873 => {}
+                    _ => {
+                        if !(SDL_GetIOStatus_REAL(input) as c_uint
+                            != SDL_IO_STATUS_EOF as c_int as c_uint)
+                        {
+                            SDL_CloseIO_REAL(input);
+                            input = core::ptr::null_mut::<SDL_IOStream>();
+                            if SDL_FlushIO_REAL(output) {
+                                result = SDL_CloseIO_REAL(output);
+                                output = core::ptr::null_mut::<SDL_IOStream>();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !output.is_null() {
+        SDL_CloseIO_REAL(output);
+    }
+    if !input.is_null() {
+        SDL_CloseIO_REAL(input);
+    }
+    SDL_free_REAL(buffer as *mut c_void);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_CreateDirectory(*const c_char path) -> bool {
+    let mut rc: c_int = mkdir(path, 0o770 as __mode_t);
+    if rc < 0i32 {
+        let origerrno: c_int = *__errno_location();
+        if origerrno == EEXIST {
+            let mut statbuf: stat = stat {
+                st_dev: 0,
+                st_ino: 0,
+                st_nlink: 0,
+                st_mode: 0,
+                st_uid: 0,
+                st_gid: 0,
+                __pad0: 0,
+                st_rdev: 0,
+                st_size: 0,
+                st_blksize: 0,
+                st_blocks: 0,
+                st_atim: timespec { tv_sec: 0, tv_nsec: 0 },
+                st_mtim: timespec { tv_sec: 0, tv_nsec: 0 },
+                st_ctim: timespec { tv_sec: 0, tv_nsec: 0 },
+                __glibc_reserved: [0; 3],
+            };
+            if stat(path, &raw mut statbuf) == 0i32
+                && statbuf.st_mode & __S_IFMT as __mode_t == 0o40000 as __mode_t
+            {
+                return true;
+            }
+        }
+        return SDL_SetError_REAL(
+            c"Can't create directory: %s".as_ptr(),
+            strerror(origerrno),
+        );
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetPathInfo(
+    *const c_char path,
+    mut *mut SDL_PathInfo info,
+) -> bool {
+    let mut statbuf: stat = stat {
+        st_dev: 0,
+        st_ino: 0,
+        st_nlink: 0,
+        st_mode: 0,
+        st_uid: 0,
+        st_gid: 0,
+        __pad0: 0,
+        st_rdev: 0,
+        st_size: 0,
+        st_blksize: 0,
+        st_blocks: 0,
+        st_atim: timespec { tv_sec: 0, tv_nsec: 0 },
+        st_mtim: timespec { tv_sec: 0, tv_nsec: 0 },
+        st_ctim: timespec { tv_sec: 0, tv_nsec: 0 },
+        __glibc_reserved: [0; 3],
+    };
+    let mut rc: c_int = stat(path, &raw mut statbuf);
+    if rc < 0i32 {
+        return SDL_SetError_REAL(
+            c"Can't stat: %s".as_ptr(),
+            strerror(*__errno_location()),
+        )
+    } else if statbuf.st_mode & __S_IFMT as __mode_t == 0o100000 as __mode_t {
+        (*info).r#type = SDL_PATHTYPE_FILE;
+        (*info).size = statbuf.st_size as int;
+    } else if statbuf.st_mode & __S_IFMT as __mode_t == 0o40000 as __mode_t {
+        (*info).r#type = SDL_PATHTYPE_DIRECTORY;
+        (*info).size = 0u64;
+    } else {
+        (*info).r#type = SDL_PATHTYPE_OTHER;
+        (*info).size = statbuf.st_size as int;
+    }
+    (*info).create_time = (statbuf.st_ctim.tv_sec as int as c_ulonglong)
+        .wrapping_mul(SDL_NS_PER_SECOND as c_ulonglong) as SDL_Time
+        + statbuf.st_ctim.tv_nsec as SDL_Time;
+    (*info).modify_time = (statbuf.st_mtim.tv_sec as int as c_ulonglong)
+        .wrapping_mul(SDL_NS_PER_SECOND as c_ulonglong) as SDL_Time
+        + statbuf.st_mtim.tv_nsec as SDL_Time;
+    (*info).access_time = (statbuf.st_atim.tv_sec as int as c_ulonglong)
+        .wrapping_mul(SDL_NS_PER_SECOND as c_ulonglong) as SDL_Time
+        + statbuf.st_atim.tv_nsec as SDL_Time;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetCurrentDirectory() -> *mut c_char {
+    let mut buflen: usize = 64usize;
+    let mut buf: *mut c_char = core::ptr::null_mut::<c_char>();
+    loop {
+        let ptr: *mut c_void = SDL_realloc_REAL(buf as *mut c_void, buflen);
+        if ptr.is_null() {
+            SDL_free_REAL(buf as *mut c_void);
+            return core::ptr::null_mut::<c_char>();
+        }
+        buf = ptr as *mut c_char;
+        if !getcwd(buf, buflen.wrapping_sub(1usize)).is_null() {
+            break;
+        }
+        if *__errno_location() == ERANGE {
+            buflen = buflen.wrapping_mul(2usize);
+        } else {
+            SDL_free_REAL(buf as *mut c_void);
+            SDL_SetError_REAL(
+                c"getcwd failed: %s".as_ptr(),
+                strerror(*__errno_location()),
+            );
+            return core::ptr::null_mut::<c_char>();
+        }
+    }
+    buflen = SDL_strlen_REAL(buf);
+    if buflen == 0usize
+        || *buf.offset(buflen.wrapping_sub(1usize) as isize) as c_int != '/' as i32
+    {
+        *buf.offset(buflen as isize) = '/' as i32 as c_char;
+        *buf.offset(buflen.wrapping_add(1usize) as isize) = '\0' as i32 as c_char;
+    }
+    return buf;
+}
+pub const ENOENT: c_int = 2i32;
+pub const __S_IFMT: c_int = 0o170000i32;

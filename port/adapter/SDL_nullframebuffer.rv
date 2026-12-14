@@ -1,0 +1,128 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/dummy/SDL_nullframebuffer.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_ClearProperty_REAL(SDL_PropertiesID props, *const c_char name) -> bool;
+    fn SDL_CreateSurface_REAL(
+        c_int width,
+        c_int height,
+        SDL_PixelFormat format,
+    ) -> *mut SDL_Surface;
+    fn SDL_SaveBMP_REAL(*mut SDL_Surface surface, *const c_char file) -> bool;
+    fn SDL_GetWindowID_REAL(*mut SDL_Window window) -> SDL_WindowID;
+    fn SDL_GetWindowProperties_REAL(*mut SDL_Window window) -> SDL_PropertiesID;
+    fn SDL_GetWindowSizeInPixels_REAL(
+        *mut SDL_Window window,
+        *mut c_int w,
+        *mut c_int h,
+    ) -> bool;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_SetSurfaceProperty(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut SDL_Surface surface,
+    ) -> bool;
+}
+pub const SDL_HINT_VIDEO_DUMMY_SAVE_FRAMES: [c_char; 28] = unsafe {
+    core::mem::transmute::<[u8; 28], [c_char; 28]>(*b"SDL_VIDEO_DUMMY_SAVE_FRAMES\0")
+};
+pub const DUMMY_SURFACE: [c_char; 28] = unsafe {
+    core::mem::transmute::<[u8; 28], [c_char; 28]>(*b"SDL.internal.window.surface\0")
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DUMMY_CreateWindowFramebuffer(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    mut *mut SDL_PixelFormat format,
+    mut *mut *mut c_void pixels,
+    mut *mut c_int pitch,
+) -> bool {
+    let mut surface: *mut SDL_Surface = core::ptr::null_mut::<SDL_Surface>();
+    let surface_format: SDL_PixelFormat = SDL_PIXELFORMAT_XRGB8888;
+    let mut w: c_int = 0;
+    let mut h: c_int = 0;
+    SDL_GetWindowSizeInPixels_REAL(window, &raw mut w, &raw mut h);
+    surface = SDL_CreateSurface_REAL(w, h, surface_format);
+    if surface.is_null() {
+        return false;
+    }
+    SDL_SetSurfaceProperty(
+        SDL_GetWindowProperties_REAL(window),
+        DUMMY_SURFACE.as_ptr(),
+        surface,
+    );
+    *format = surface_format;
+    *pixels = (*surface).pixels;
+    *pitch = (*surface).pitch;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DUMMY_UpdateWindowFramebuffer(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+    *const SDL_Rect rects,
+    c_int numrects,
+) -> bool {
+    static mut frame_number: c_int = 0;
+    let mut surface: *mut SDL_Surface = SDL_GetPointerProperty_REAL(
+        SDL_GetWindowProperties_REAL(window),
+        DUMMY_SURFACE.as_ptr(),
+        NULL,
+    ) as *mut SDL_Surface;
+    if surface.is_null() {
+        return SDL_SetError_REAL(c"Couldn't find dummy surface for window".as_ptr());
+    }
+    if SDL_GetHintBoolean_REAL(SDL_HINT_VIDEO_DUMMY_SAVE_FRAMES.as_ptr(), false) {
+        let mut file: [c_char; 128] = [0; 128];
+        frame_number += 1;
+        SDL_snprintf_REAL(
+            &raw mut file as *mut c_char,
+            core::mem::size_of::<[c_char; 128]>() as usize,
+            c"SDL_window%u-%8.8d.bmp".as_ptr(),
+            SDL_GetWindowID_REAL(window),
+            frame_number,
+        );
+        SDL_SaveBMP_REAL(surface, &raw mut file as *mut c_char);
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DUMMY_DestroyWindowFramebuffer(
+    *mut SDL_VideoDevice _this,
+    *mut SDL_Window window,
+) {
+    SDL_ClearProperty_REAL(SDL_GetWindowProperties_REAL(window), DUMMY_SURFACE.as_ptr());
+}

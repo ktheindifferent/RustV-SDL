@@ -1,0 +1,590 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/video/SDL_clipboard.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strncmp_REAL(
+        *const c_char str1,
+        *const c_char str2,
+        usize maxlen,
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_UninitializedVideo() -> bool;
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_SendClipboardUpdate(
+        bool owner,
+        *mut *mut c_char mime_types,
+        usize num_mime_types,
+    );
+    fn SDL_AllocateTemporaryMemory(usize size) -> *mut c_void;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FreeClipboardMimeTypes(mut *mut SDL_VideoDevice _this) {
+    if !(*_this).clipboard_mime_types.is_null() {
+        let mut i: usize = 0usize;
+        while i < (*_this).num_clipboard_mime_types {
+            SDL_free_REAL(
+                *(*_this).clipboard_mime_types.offset(i as isize) as *mut c_void,
+            );
+            i = i.wrapping_add(1);
+        }
+        SDL_free_REAL((*_this).clipboard_mime_types as *mut c_void);
+        (*_this).clipboard_mime_types = core::ptr::null_mut::<*mut c_char>();
+        (*_this).num_clipboard_mime_types = 0usize;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CancelClipboardData(u32 sequence) {
+    let mut _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if _this.is_null() {
+        return;
+    }
+    if sequence != 0 && sequence != (*_this).clipboard_sequence {
+        return;
+    }
+    if is_some((*_this).clipboard_cleanup) {
+        (*_this)
+            .clipboard_cleanup
+            .unwrap_or_else(|| abort_process())((*_this).clipboard_userdata);
+    }
+    SDL_FreeClipboardMimeTypes(_this);
+    (*_this).clipboard_callback = none();
+    (*_this).clipboard_cleanup = none();
+    (*_this).clipboard_userdata = NULL;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SaveClipboardMimeTypes(
+    *const *const c_char mime_types,
+    usize num_mime_types,
+) -> bool {
+    let mut _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if _this.is_null() {
+        return SDL_UninitializedVideo();
+    }
+    SDL_FreeClipboardMimeTypes(_this);
+    if !mime_types.is_null() && num_mime_types > 0usize {
+        let mut num_allocated: usize = 0usize;
+        (*_this).clipboard_mime_types = SDL_malloc_REAL(
+            num_mime_types.wrapping_mul(core::mem::size_of::<*mut c_char>() as usize),
+        ) as *mut *mut c_char;
+        if !(*_this).clipboard_mime_types.is_null() {
+            let mut i: usize = 0usize;
+            while i < num_mime_types {
+                let ref mut fresh4 = *(*_this).clipboard_mime_types.offset(i as isize);
+                *fresh4 = SDL_strdup_REAL(*mime_types.offset(i as isize));
+                if !(*(*_this).clipboard_mime_types.offset(i as isize)).is_null() {
+                    num_allocated = num_allocated.wrapping_add(1);
+                }
+                i = i.wrapping_add(1);
+            }
+        }
+        if num_allocated < num_mime_types {
+            SDL_FreeClipboardMimeTypes(_this);
+            return false;
+        }
+        (*_this).num_clipboard_mime_types = num_mime_types;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetClipboardData_REAL(
+    SDL_ClipboardDataCallback callback,
+    SDL_ClipboardCleanupCallback cleanup,
+    *mut c_void userdata,
+    *const *const c_char mime_types,
+    usize num_mime_types,
+) -> bool {
+    let mut _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if _this.is_null() {
+        return SDL_UninitializedVideo();
+    }
+    if !(is_some(callback) && !mime_types.is_null() && num_mime_types > 0usize
+        || is_none(callback) && mime_types.is_null() && num_mime_types == 0usize)
+    {
+        return SDL_SetError_REAL(c"Invalid parameters".as_ptr());
+    }
+    SDL_CancelClipboardData(0u32);
+    (*_this).clipboard_sequence = (*_this).clipboard_sequence.wrapping_add(1);
+    if (*_this).clipboard_sequence == 0 {
+        (*_this).clipboard_sequence = 1u32;
+    }
+    (*_this).clipboard_callback = callback;
+    (*_this).clipboard_cleanup = cleanup;
+    (*_this).clipboard_userdata = userdata;
+    if !SDL_SaveClipboardMimeTypes(mime_types, num_mime_types) {
+        SDL_ClearClipboardData_REAL();
+        return false;
+    }
+    if is_some((*_this).SetClipboardData) {
+        if !(*_this).SetClipboardData.unwrap_or_else(|| abort_process())(_this) {
+            return false;
+        }
+    } else if is_some((*_this).SetClipboardText) {
+        let mut text: *mut c_char = core::ptr::null_mut::<c_char>();
+        let mut size: usize = 0;
+        let mut i: usize = 0usize;
+        while i < num_mime_types {
+            let mime_type: *const c_char = *(*_this)
+                .clipboard_mime_types
+                .offset(i as isize);
+            if SDL_IsTextMimeType(mime_type) {
+                let data: *const c_void = (*_this)
+                    .clipboard_callback
+                    .unwrap_or_else(|| abort_process())(
+                    (*_this).clipboard_userdata,
+                    mime_type,
+                    &raw mut size,
+                );
+                if !data.is_null() {
+                    text = SDL_malloc_REAL(size.wrapping_add(1usize)) as *mut c_char;
+                    memcpy(text as *mut c_void, data, size);
+                    *text.offset(size as isize) = '\0' as i32 as c_char;
+                    if !(*_this)
+                        .SetClipboardText
+                        .unwrap_or_else(|| abort_process())(_this, text)
+                    {
+                        SDL_free_REAL(text as *mut c_void);
+                        return false;
+                    }
+                    break;
+                }
+            }
+            i = i.wrapping_add(1);
+        }
+        if !text.is_null() {
+            SDL_free_REAL(text as *mut c_void);
+        } else if !(*_this)
+            .SetClipboardText
+            .unwrap_or_else(|| abort_process())(_this, c"".as_ptr())
+        {
+            return false
+        }
+    }
+    let mime_types_copy: *mut *mut c_char = SDL_CopyClipboardMimeTypes(
+        mime_types,
+        num_mime_types,
+        true,
+    );
+    if mime_types_copy.is_null() {
+        return SDL_SetError_REAL(c"unable to copy current mime types".as_ptr());
+    }
+    SDL_SendClipboardUpdate(true, mime_types_copy, num_mime_types);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ClearClipboardData_REAL() -> bool {
+    return SDL_SetClipboardData_REAL(
+        none(),
+        none(),
+        NULL,
+        core::ptr::null::<*const c_char>(),
+        0usize,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetInternalClipboardData(
+    *mut SDL_VideoDevice _this,
+    *const c_char mime_type,
+    mut *mut usize size,
+) -> *mut c_void {
+    let mut data: *mut c_void = NULL;
+    if is_some((*_this).clipboard_callback) {
+        if !SDL_HasInternalClipboardData(_this, mime_type) {
+            return NULL;
+        }
+        let provided_data: *const c_void = (*_this)
+            .clipboard_callback
+            .unwrap_or_else(|| abort_process())(
+            (*_this).clipboard_userdata,
+            mime_type,
+            size,
+        );
+        if !provided_data.is_null() {
+            data = SDL_malloc_REAL(
+                (*size).wrapping_add(core::mem::size_of::<u32>() as usize),
+            );
+            if !data.is_null() {
+                memcpy(data, provided_data, *size);
+                memset(
+                    (data as *mut u8).offset(*size as isize) as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<u32>() as usize,
+                );
+            } else {
+                *size = 0usize;
+            }
+        }
+    }
+    return data;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetClipboardData_REAL(
+    *const c_char mime_type,
+    mut *mut usize size,
+) -> *mut c_void {
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let mut unused: usize = 0;
+    if _this.is_null() {
+        SDL_UninitializedVideo();
+        return NULL;
+    }
+    if mime_type.is_null() {
+        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"mime_type".as_ptr());
+        return NULL;
+    }
+    if size.is_null() {
+        size = &raw mut unused;
+    }
+    *size = 0usize;
+    if is_some((*_this).GetClipboardData) {
+        return (*_this)
+            .GetClipboardData
+            .unwrap_or_else(|| abort_process())(_this, mime_type, size)
+    } else if is_some((*_this).GetClipboardText)
+        && SDL_IsTextMimeType(mime_type) as c_int != 0
+    {
+        let mut text: *mut c_char = (*_this)
+            .GetClipboardText
+            .unwrap_or_else(|| abort_process())(_this);
+        if !text.is_null() {
+            if *text as c_int == '\0' as i32 {
+                SDL_free_REAL(text as *mut c_void);
+                text = core::ptr::null_mut::<c_char>();
+            } else {
+                *size = SDL_strlen_REAL(text);
+            }
+        }
+        return text as *mut c_void;
+    } else {
+        return SDL_GetInternalClipboardData(_this, mime_type, size)
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasInternalClipboardData(
+    *mut SDL_VideoDevice _this,
+    *const c_char mime_type,
+) -> bool {
+    let mut i: usize = 0usize;
+    while i < (*_this).num_clipboard_mime_types {
+        if SDL_strcmp_REAL(mime_type, *(*_this).clipboard_mime_types.offset(i as isize))
+            == 0i32
+        {
+            return true;
+        }
+        i = i.wrapping_add(1);
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasClipboardData_REAL(*const c_char mime_type) -> bool {
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if _this.is_null() {
+        return SDL_UninitializedVideo();
+    }
+    if mime_type.is_null() {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"mime_type".as_ptr(),
+        );
+    }
+    if is_some((*_this).HasClipboardData) {
+        return (*_this)
+            .HasClipboardData
+            .unwrap_or_else(|| abort_process())(_this, mime_type)
+    } else if is_some((*_this).HasClipboardText)
+        && SDL_IsTextMimeType(mime_type) as c_int != 0
+    {
+        return (*_this).HasClipboardText.unwrap_or_else(|| abort_process())(_this)
+    } else {
+        return SDL_HasInternalClipboardData(_this, mime_type)
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CopyClipboardMimeTypes(
+    *const *const c_char clipboard_mime_types,
+    usize num_mime_types,
+    bool temporary,
+) -> *mut *mut c_char {
+    let mut allocSize: usize = core::mem::size_of::<*mut c_char>() as usize;
+    let mut i: usize = 0usize;
+    while i < num_mime_types {
+        allocSize = (allocSize as c_ulong)
+            .wrapping_add(
+                (core::mem::size_of::<*mut c_char>() as usize)
+                    .wrapping_add(
+                        SDL_strlen_REAL(*clipboard_mime_types.offset(i as isize))
+                            as usize,
+                    )
+                    .wrapping_add(1usize) as c_ulong,
+            ) as usize;
+        i = i.wrapping_add(1);
+    }
+    let mut ret: *mut c_char = core::ptr::null_mut::<c_char>();
+    if temporary {
+        ret = SDL_AllocateTemporaryMemory(allocSize) as *mut c_char;
+    } else {
+        ret = SDL_malloc_REAL(allocSize) as *mut c_char;
+    }
+    if ret.is_null() {
+        return core::ptr::null_mut::<*mut c_char>();
+    }
+    let result: *mut *mut c_char = ret as *mut *mut c_char;
+    ret = ret
+        .offset(
+            (core::mem::size_of::<*mut c_char>() as usize)
+                .wrapping_mul((num_mime_types as usize).wrapping_add(1usize)) as isize,
+        );
+    let mut i_0: usize = 0usize;
+    while i_0 < num_mime_types {
+        let ref mut fresh0 = *result.offset(i_0 as isize);
+        *fresh0 = ret;
+        let mut mime_type: *const c_char = *clipboard_mime_types.offset(i_0 as isize);
+        let mut c: c_char = 0;
+        loop {
+            let fresh1 = mime_type;
+            mime_type = mime_type.offset(1);
+            let fresh2 = ret;
+            ret = ret.offset(1);
+            *fresh2 = *fresh1;
+            c = *fresh2;
+            if !(c as c_int != '\0' as i32) {
+                break;
+            }
+        }
+        i_0 = i_0.wrapping_add(1);
+    }
+    let ref mut fresh3 = *result.offset(num_mime_types as isize);
+    *fresh3 = core::ptr::null_mut::<c_char>();
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetClipboardMimeTypes_REAL(
+    mut *mut usize num_mime_types,
+) -> *mut *mut c_char {
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if !num_mime_types.is_null() {
+        *num_mime_types = 0usize;
+    }
+    if _this.is_null() {
+        SDL_UninitializedVideo();
+        return core::ptr::null_mut::<*mut c_char>();
+    }
+    if !num_mime_types.is_null() {
+        *num_mime_types = (*_this).num_clipboard_mime_types;
+    }
+    return SDL_CopyClipboardMimeTypes(
+        (*_this).clipboard_mime_types as *mut *const c_char,
+        (*_this).num_clipboard_mime_types,
+        false,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsTextMimeType(*const c_char mime_type) -> bool {
+    return SDL_strncmp_REAL(mime_type, c"text".as_ptr(), 4usize) == 0i32;
+}
+unsafe extern "C" fn SDL_GetTextMimeTypes(
+    *mut SDL_VideoDevice _this,
+    mut *mut usize num_mime_types,
+) -> *const *const c_char {
+    if is_some((*_this).GetTextMimeTypes) {
+        return (*_this)
+            .GetTextMimeTypes
+            .unwrap_or_else(|| abort_process())(_this, num_mime_types)
+    } else {
+        static mut text_mime_types: [*const c_char; 1] = [
+            c"text/plain;charset=utf-8".as_ptr(),
+        ];
+        *num_mime_types = (core::mem::size_of::<[*const c_char; 1]>() as usize)
+            .wrapping_div(core::mem::size_of::<*const c_char>() as usize) as usize;
+        return &raw const text_mime_types as *const *const c_char;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ClipboardTextCallback(
+    *mut c_void userdata,
+    *const c_char mime_type,
+    mut *mut usize size,
+) -> *const c_void {
+    let text: *mut c_char = userdata as *mut c_char;
+    if !text.is_null() {
+        *size = SDL_strlen_REAL(text);
+    } else {
+        *size = 0usize;
+    }
+    return text as *const c_void;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetClipboardText_REAL(*const c_char text) -> bool {
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let mut num_mime_types: usize = 0;
+    let mut text_mime_types: *const *const c_char = core::ptr::null::<*const c_char>();
+    if _this.is_null() {
+        return SDL_UninitializedVideo();
+    }
+    if !text.is_null() && *text as c_int != 0 {
+        text_mime_types = SDL_GetTextMimeTypes(_this, &raw mut num_mime_types);
+        return SDL_SetClipboardData_REAL(
+            some(
+                SDL_ClipboardTextCallback
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_char,
+                        *mut usize,
+                    ) -> *const c_void,
+            ),
+            some(SDL_free_REAL as unsafe extern "C" fn(*mut c_void)),
+            SDL_strdup_REAL(text) as *mut c_void,
+            text_mime_types,
+            num_mime_types,
+        );
+    }
+    return SDL_ClearClipboardData_REAL();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetClipboardText_REAL() -> *mut c_char {
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let mut i: usize = 0;
+    let mut num_mime_types: usize = 0;
+    let mut text_mime_types: *const *const c_char = core::ptr::null::<*const c_char>();
+    let mut length: usize = 0;
+    let mut text: *mut c_char = core::ptr::null_mut::<c_char>();
+    if _this.is_null() {
+        SDL_UninitializedVideo();
+        return SDL_strdup_REAL(c"".as_ptr());
+    }
+    text_mime_types = SDL_GetTextMimeTypes(_this, &raw mut num_mime_types);
+    i = 0usize;
+    while i < num_mime_types {
+        let clipdata: *mut c_void = SDL_GetClipboardData_REAL(
+            *text_mime_types.offset(i as isize),
+            &raw mut length,
+        );
+        if !clipdata.is_null() {
+            text = clipdata as *mut c_char;
+            break;
+        } else {
+            i = i.wrapping_add(1);
+        }
+    }
+    if text.is_null() {
+        text = SDL_strdup_REAL(c"".as_ptr());
+    }
+    return text;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasClipboardText_REAL() -> bool {
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    let mut i: usize = 0;
+    let mut num_mime_types: usize = 0;
+    let mut text_mime_types: *const *const c_char = core::ptr::null::<*const c_char>();
+    if _this.is_null() {
+        return SDL_UninitializedVideo();
+    }
+    text_mime_types = SDL_GetTextMimeTypes(_this, &raw mut num_mime_types);
+    i = 0usize;
+    while i < num_mime_types {
+        if SDL_HasClipboardData_REAL(*text_mime_types.offset(i as isize)) {
+            return true;
+        }
+        i = i.wrapping_add(1);
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetPrimarySelectionText_REAL(
+    mut *const c_char text,
+) -> bool {
+    let mut _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if _this.is_null() {
+        return SDL_UninitializedVideo();
+    }
+    if text.is_null() {
+        text = c"".as_ptr();
+    }
+    if is_some((*_this).SetPrimarySelectionText) {
+        if !(*_this)
+            .SetPrimarySelectionText
+            .unwrap_or_else(|| abort_process())(_this, text)
+        {
+            return false;
+        }
+    } else {
+        SDL_free_REAL((*_this).primary_selection_text as *mut c_void);
+        (*_this).primary_selection_text = SDL_strdup_REAL(text);
+    }
+    let mime_types: *mut *mut c_char = SDL_CopyClipboardMimeTypes(
+        (*_this).clipboard_mime_types as *mut *const c_char,
+        (*_this).num_clipboard_mime_types,
+        true,
+    );
+    if mime_types.is_null() {
+        return SDL_SetError_REAL(c"unable to copy current mime types".as_ptr());
+    }
+    SDL_SendClipboardUpdate(true, mime_types, (*_this).num_clipboard_mime_types);
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPrimarySelectionText_REAL() -> *mut c_char {
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if _this.is_null() {
+        SDL_UninitializedVideo();
+        return SDL_strdup_REAL(c"".as_ptr());
+    }
+    if is_some((*_this).GetPrimarySelectionText) {
+        return (*_this)
+            .GetPrimarySelectionText
+            .unwrap_or_else(|| abort_process())(_this)
+    } else {
+        let mut text: *const c_char = (*_this).primary_selection_text;
+        if text.is_null() {
+            text = c"".as_ptr();
+        }
+        return SDL_strdup_REAL(text);
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasPrimarySelectionText_REAL() -> bool {
+    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if _this.is_null() {
+        return SDL_UninitializedVideo();
+    }
+    if is_some((*_this).HasPrimarySelectionText) {
+        return (*_this)
+            .HasPrimarySelectionText
+            .unwrap_or_else(|| abort_process())(_this)
+    } else if !(*_this).primary_selection_text.is_null()
+        && *(*_this).primary_selection_text.offset(0i32 as isize) as c_int != '\0' as i32
+    {
+        return true
+    } else {
+        return false
+    };
+}

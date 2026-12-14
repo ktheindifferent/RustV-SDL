@@ -28,7 +28,50 @@ if(HAVE_DBUS_DBUS_H)
     list(APPEND platform_flags --cfg rv_dbus)
 endif()
 
+# Keep the backend table in step with SDL's configure-time choices.
+if(SDL_FSOPS_POSIX)
+    list(APPEND platform_flags --cfg rv_fsops)
+endif()
+if(HAVE_PPOLL)
+    list(APPEND platform_flags --cfg rv_ppoll)
+endif()
+if(SDL_INPUT_LINUXEV)
+    list(APPEND platform_flags --cfg rv_linuxinput)
+    if(SDL_VIDEO_DRIVER_DUMMY)
+        list(APPEND platform_flags --cfg rv_dummy_video)
+    endif()
+endif()
+if(SDL_AUDIO_DRIVER_DUMMY)
+    list(APPEND platform_flags --cfg rv_dummy_audio)
+endif()
+if(SDL_AUDIO_DRIVER_DISK)
+    list(APPEND platform_flags --cfg rv_disk_audio)
+endif()
+if(SDL_AUDIO_DRIVER_ALSA AND SDL_AUDIO_DRIVER_PIPEWIRE AND SDL_AUDIO_DRIVER_PULSEAUDIO
+   AND SDL_AUDIO_DRIVER_SNDIO AND SDL_AUDIO_DRIVER_DISK AND SDL_AUDIO_DRIVER_DUMMY
+   AND NOT SDL_AUDIO_DRIVER_JACK AND NOT SDL_AUDIO_DRIVER_OSS)
+    list(APPEND platform_flags --cfg rv_desktop_audio)
+endif()
+if(SDL_SENSOR_DUMMY)
+    list(APPEND platform_flags --cfg rv_dummy_sensor)
+endif()
+if(HAVE_FRIBIDI_H AND SDL_FRIBIDI_DYNAMIC)
+    list(APPEND platform_flags --cfg rv_fribidi)
+endif()
+if(HAVE_LIBTHAI_H AND SDL_LIBTHAI_DYNAMIC)
+    list(APPEND platform_flags --cfg rv_libthai)
+endif()
+if(HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCHDIR_NP)
+    list(APPEND platform_flags --cfg rv_process)
+endif()
+if(HAVE_SEM_TIMEDWAIT)
+    list(APPEND platform_flags --cfg rv_timed_sem)
+endif()
+
 function(rustv_linux_source relative sha256)
+    if(ARGC GREATER 2 AND NOT ARGV2 IN_LIST platform_flags)
+        return()
+    endif()
     set(input "${SDL3_SOURCE_DIR}/src/${relative}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
     file(SHA256 "${input}" actual)
@@ -44,22 +87,41 @@ set_source_files_properties("${rustv_port}/adapter/rv_linux.c" PROPERTIES
 
 # Reuse the same lowering as abi.rv. Extract just the RustV compilation
 # unit to avoid shipping a second copy of compiler intrinsics in libSDL3.
-set(rustv_platform_object "${rustv_gen}/rustv_platform.o")
-set(platform_archive "${rustv_gen}/platform.a")
-add_custom_command(OUTPUT "${rustv_platform_object}"
-    BYPRODUCTS "${platform_archive}"
-    COMMAND "${RUSTV_NATIVE_RUSTC}" --edition=2024 --crate-name rustv_sdl_platform
-            --crate-type=staticlib -Ccodegen-units=1 -Cpanic=abort -Copt-level=2
-            -Clto=fat -Crelocation-model=pic ${platform_flags}
-            -o "${platform_archive}" "${native_tree}/drivers.rs"
-    COMMAND "${CMAKE_COMMAND}" "-DAR=${CMAKE_AR}" -DUNIT=rustv_sdl_platform
-            "-DARCHIVE=${platform_archive}" "-DOBJECT=${rustv_platform_object}"
-            -P "${rustv_port}/cmake/Extract.cmake"
-    DEPENDS "${rustv_native_object}" "${CMAKE_CURRENT_LIST_FILE}"
-            "${rustv_port}/cmake/LinuxSources.cmake" "${rustv_port}/cmake/Extract.cmake"
-    COMMENT "Compiling RustV-SDL Linux drivers" VERBATIM)
-set_source_files_properties("${rustv_platform_object}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-add_custom_target(rustv_sdl_platform DEPENDS "${rustv_platform_object}")
-add_dependencies(rustv_sdl_platform rustv_sdl_native)
-add_dependencies(rustv_sdl_kernels rustv_sdl_platform)
+function(rustv_linux_object unit entry)
+    set(crate "rustv_sdl_${unit}")
+    set(object "${rustv_gen}/rustv_${unit}.o")
+    set(archive "${rustv_gen}/${unit}.a")
+    add_custom_command(OUTPUT "${object}"
+        BYPRODUCTS "${archive}"
+        COMMAND "${RUSTV_NATIVE_RUSTC}" --edition=2024 --crate-name "${crate}"
+                --crate-type=staticlib -Ccodegen-units=1 -Cpanic=abort -Copt-level=2
+                -Clto=fat -Crelocation-model=pic ${ARGN}
+                -o "${archive}" "${native_tree}/${entry}.rs"
+        COMMAND "${CMAKE_COMMAND}" "-DAR=${CMAKE_AR}" "-DUNIT=${crate}"
+                "-DARCHIVE=${archive}" "-DOBJECT=${object}"
+                -P "${rustv_port}/cmake/Extract.cmake"
+        DEPENDS "${rustv_native_object}" "${CMAKE_CURRENT_LIST_FILE}"
+                "${rustv_port}/cmake/Extract.cmake"
+        COMMENT "Compiling RustV-SDL ${unit}" VERBATIM)
+    set_source_files_properties("${object}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    add_custom_target("${crate}" DEPENDS "${object}")
+    add_dependencies("${crate}" rustv_sdl_native)
+    add_dependencies(rustv_sdl_kernels "${crate}")
+    set("rustv_${unit}_object" "${object}" PARENT_SCOPE)
+endfunction()
+
+rustv_linux_object(platform drivers ${platform_flags})
 message(STATUS "RustV-SDL Linux drivers enabled ${platform_flags}")
+
+# Match the upstream link topology. The static library embeds these
+# routines while the shared library pulls them from the fallback archive.
+include("${rustv_port}/cmake/MathSources.cmake")
+rustv_linux_object(math math)
+if(TARGET SDL_uclibc)
+    set_property(TARGET SDL_uclibc PROPERTY LINKER_LANGUAGE C)
+    target_sources(SDL_uclibc PRIVATE "${rustv_math_object}")
+    add_dependencies(SDL_uclibc rustv_sdl_math)
+endif()
+if(TARGET SDL3-static)
+    target_sources(SDL3-static PRIVATE "${rustv_math_object}")
+endif()

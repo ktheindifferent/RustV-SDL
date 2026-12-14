@@ -111,9 +111,48 @@ static int check_async(const char *path)
     return 0;
 }
 
-int main(void)
+static int check_process(const char *self)
 {
+    const char *args[] = { self, "--echo", NULL };
+    struct sigaction disposition = {0};
+    sigemptyset(&disposition.sa_mask);
+    disposition.sa_handler = application_handler;
+    CHECK(sigaction(SIGPIPE, &disposition, NULL) == 0);
+    CHECK(SDL_Init(0));
+    SDL_Process *child = SDL_CreateProcess(args, true);
+    CHECK(child);
+    CHECK(sigaction(SIGPIPE, NULL, &disposition) == 0);
+    CHECK(disposition.sa_handler == application_handler);
+
+    const char input[] = "file\0data\n";
+    SDL_IOStream *pipe = SDL_GetProcessInput(child);
+    CHECK(pipe);
+    CHECK(SDL_WriteIO(pipe, input, sizeof(input)) == sizeof(input));
+    CHECK(SDL_CloseIO(pipe));
+    int status = 0;
+    size_t count = 0;
+    void *output = SDL_ReadProcess(child, &count, &status);
+    CHECK(output && status == 42 && count == sizeof(input));
+    CHECK(memcmp(output, input, count) == 0);
+    SDL_free(output);
+    SDL_DestroyProcess(child);
+    SDL_Quit();
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "--echo") == 0) {
+        int ch;
+        while ((ch = getchar()) != EOF) {
+            if (putchar(ch) == EOF) {
+                return 1;
+            }
+        }
+        return ferror(stdin) || fflush(stdout) ? 1 : 42;
+    }
     CHECK(check_signals() == 0);
+    CHECK(check_process(argv[0]) == 0);
     char path[] = "/tmp/rustv-async-XXXXXX";
     int fd = mkstemp(path);
     CHECK(fd >= 0);
@@ -121,6 +160,6 @@ int main(void)
     int result = check_async(path);
     unlink(path);
     CHECK(result == 0);
-    puts("Signal dispositions, deferred quit events and asynchronous file reads passed");
+    puts("Signal dispositions, quit events, child process I/O and asynchronous reads passed");
     return 0;
 }

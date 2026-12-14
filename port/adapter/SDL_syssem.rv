@@ -1,0 +1,121 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/pthread/SDL_syssem.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn __errno_location() -> *mut c_int;
+    fn clock_gettime(clockid_t __clock_id, *mut timespec __tp) -> c_int;
+    fn sem_init(*mut sem_t __sem, c_int __pshared, c_uint __value) -> c_int;
+    fn sem_destroy(*mut sem_t __sem) -> c_int;
+    fn sem_wait(*mut sem_t __sem) -> c_int;
+    fn sem_timedwait(*mut sem_t __sem, *const timespec __abstime) -> c_int;
+    fn sem_trywait(*mut sem_t __sem) -> c_int;
+    fn sem_post(*mut sem_t __sem) -> c_int;
+    fn sem_getvalue(*mut sem_t __sem, *mut c_int __sval) -> c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CreateSemaphore_REAL(
+    u32 initial_value,
+) -> *mut SDL_Semaphore {
+    let mut sem: *mut SDL_Semaphore = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_Semaphore>() as usize,
+    ) as *mut SDL_Semaphore;
+    if !sem.is_null() {
+        if sem_init(&raw mut (*sem).sem, 0i32, initial_value as c_uint) < 0i32 {
+            SDL_SetError_REAL(c"sem_init() failed".as_ptr());
+            SDL_free_REAL(sem as *mut c_void);
+            sem = core::ptr::null_mut::<SDL_Semaphore>();
+        }
+    }
+    return sem;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_DestroySemaphore_REAL(mut *mut SDL_Semaphore sem) {
+    if !sem.is_null() {
+        sem_destroy(&raw mut (*sem).sem);
+        SDL_free_REAL(sem as *mut c_void);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_WaitSemaphoreTimeoutNS(
+    mut *mut SDL_Semaphore sem,
+    i64 timeoutNS,
+) -> bool {
+    let mut ts_timeout: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
+    if sem.is_null() {
+        return true;
+    }
+    if timeoutNS == 0i64 {
+        return sem_trywait(&raw mut (*sem).sem) == 0i32;
+    }
+    if timeoutNS < 0i64 {
+        let mut rc: c_int = 0;
+        loop {
+            rc = sem_wait(&raw mut (*sem).sem);
+            if !(rc < 0i32 && *__errno_location() == EINTR) {
+                break;
+            }
+        }
+        return rc == 0i32;
+    }
+    clock_gettime(CLOCK_REALTIME, &raw mut ts_timeout);
+    ts_timeout.tv_sec = (ts_timeout.tv_sec as c_longlong
+        + timeoutNS as c_longlong / SDL_NS_PER_SECOND) as __time_t;
+    ts_timeout.tv_nsec = (ts_timeout.tv_nsec as c_longlong
+        + timeoutNS as c_longlong % SDL_NS_PER_SECOND) as __syscall_slong_t;
+    while ts_timeout.tv_nsec >= 1000000000 as __syscall_slong_t {
+        ts_timeout.tv_sec += 1 as __time_t;
+        ts_timeout.tv_nsec -= 1000000000 as __syscall_slong_t;
+    }
+    let mut rc_0: c_int = 0;
+    loop {
+        rc_0 = sem_timedwait(&raw mut (*sem).sem, &raw mut ts_timeout);
+        if !(rc_0 < 0i32 && *__errno_location() == EINTR) {
+            break;
+        }
+    }
+    return rc_0 == 0i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetSemaphoreValue_REAL(mut *mut SDL_Semaphore sem) -> u32 {
+    let mut ret: c_int = 0i32;
+    if sem.is_null() {
+        return 0u32;
+    }
+    sem_getvalue(&raw mut (*sem).sem, &raw mut ret);
+    if ret < 0i32 {
+        ret = 0i32;
+    }
+    return ret as u32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SignalSemaphore_REAL(mut *mut SDL_Semaphore sem) {
+    if sem.is_null() {
+        return;
+    }
+    sem_post(&raw mut (*sem).sem);
+}
+pub const EINTR: c_int = 4i32;

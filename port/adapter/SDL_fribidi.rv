@@ -1,0 +1,410 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/unix/SDL_fribidi.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_utf8strnlen_REAL(*const c_char str, usize bytes) -> usize;
+    fn SDL_LoadObject_REAL(*const c_char sofile) -> *mut SDL_SharedObject;
+    fn SDL_LoadFunction_REAL(
+        *mut SDL_SharedObject handle,
+        *const c_char name,
+    ) -> SDL_FunctionPointer;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+}
+pub type FriBidiChar = u32;
+pub type FriBidiStrIndex = c_int;
+pub type FriBidiFlags = u32;
+pub type FriBidiLevel = c_schar;
+pub type FriBidiCharType = c_uint;
+pub type FriBidiParType = c_uint;
+pub const FRIBIDI_PAR_LTR: FriBidiParType = 272;
+pub type FriBidiJoiningType = u8;
+pub type FriBidiArabicProp = u8;
+pub type FriBidiCharSet = c_uint;
+pub const FRIBIDI_CHAR_SET_UTF8: FriBidiCharSet = 1;
+pub type SDL_FriBidiUnicodeToCharset = option<
+    unsafe extern "C" fn(
+        FriBidiCharSet,
+        *const FriBidiChar,
+        FriBidiStrIndex,
+        *mut c_char,
+    ) -> FriBidiStrIndex,
+>;
+pub type SDL_FriBidiCharsetToUnicode = option<
+    unsafe extern "C" fn(
+        FriBidiCharSet,
+        *const c_char,
+        FriBidiStrIndex,
+        *mut FriBidiChar,
+    ) -> FriBidiStrIndex,
+>;
+pub type SDL_FriBidiGetBidiTypes = option<
+    unsafe extern "C" fn(*const FriBidiChar, FriBidiStrIndex, *mut FriBidiCharType),
+>;
+pub type SDL_FriBidiGetParDirection = option<
+    unsafe extern "C" fn(*const FriBidiCharType, FriBidiStrIndex) -> FriBidiParType,
+>;
+pub type SDL_FriBidiGetParEmbeddingLevels = option<
+    unsafe extern "C" fn(
+        *const FriBidiCharType,
+        FriBidiStrIndex,
+        *mut FriBidiParType,
+        *mut FriBidiLevel,
+    ) -> FriBidiLevel,
+>;
+pub type SDL_FriBidiGetJoiningTypes = option<
+    unsafe extern "C" fn(*const FriBidiChar, FriBidiStrIndex, *mut FriBidiJoiningType),
+>;
+pub type SDL_FriBidiJoinArabic = option<
+    unsafe extern "C" fn(
+        *const FriBidiCharType,
+        FriBidiStrIndex,
+        *const FriBidiLevel,
+        *mut FriBidiArabicProp,
+    ),
+>;
+pub type SDL_FriBidiShape = option<
+    unsafe extern "C" fn(
+        FriBidiFlags,
+        *const FriBidiLevel,
+        FriBidiStrIndex,
+        *mut FriBidiArabicProp,
+        *mut FriBidiChar,
+    ),
+>;
+pub type SDL_FriBidiReorderLine = option<
+    unsafe extern "C" fn(
+        FriBidiFlags,
+        *const FriBidiCharType,
+        FriBidiStrIndex,
+        FriBidiStrIndex,
+        FriBidiParType,
+        *mut FriBidiLevel,
+        *mut FriBidiChar,
+        *mut FriBidiStrIndex,
+    ) -> FriBidiLevel,
+>;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_FriBidi {
+    pub *mut SDL_SharedObject lib,
+    pub SDL_FriBidiUnicodeToCharset unicode_to_charset,
+    pub SDL_FriBidiCharsetToUnicode charset_to_unicode,
+    pub SDL_FriBidiGetBidiTypes get_bidi_types,
+    pub SDL_FriBidiGetParDirection get_par_direction,
+    pub SDL_FriBidiGetParEmbeddingLevels get_par_embedding_levels,
+    pub SDL_FriBidiGetJoiningTypes get_joining_types,
+    pub SDL_FriBidiJoinArabic join_arabic,
+    pub SDL_FriBidiShape shape,
+    pub SDL_FriBidiReorderLine reorder_line,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct FriBidiLibraryNote {
+    pub FriBidiLibraryNote_Nhdr nhdr,
+    pub [c_char; 4] name,
+    pub [c_char; 119] dlopen_json,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct FriBidiLibraryNote_Nhdr {
+    pub u32 n_namesz,
+    pub u32 n_descsz,
+    pub u32 n_type,
+}
+pub const FRIBIDI_CHAR_ZWNBSP: c_int = 0xfeffi32;
+pub const FRIBIDI_CHAR_FILL: c_int = FRIBIDI_CHAR_ZWNBSP;
+pub const FRIBIDI_FLAG_SHAPE_MIRRORING: c_int = 0x1i32;
+pub const FRIBIDI_FLAG_REORDER_NSM: c_int = 0x2i32;
+pub const FRIBIDI_FLAG_SHAPE_ARAB_PRES: c_int = 0x100i32;
+pub const FRIBIDI_FLAG_SHAPE_ARAB_LIGA: c_int = 0x200i32;
+pub const FRIBIDI_FLAG_REMOVE_SPECIALS: c_int = 0x40000i32;
+pub const FRIBIDI_FLAGS_DEFAULT: c_int = FRIBIDI_FLAG_SHAPE_MIRRORING
+    | FRIBIDI_FLAG_REORDER_NSM | FRIBIDI_FLAG_REMOVE_SPECIALS;
+pub const FRIBIDI_FLAGS_ARABIC: c_int = FRIBIDI_FLAG_SHAPE_ARAB_PRES
+    | FRIBIDI_FLAG_SHAPE_ARAB_LIGA;
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static mut s_SDL_dlopen_note_33: FriBidiLibraryNote = unsafe {
+    FriBidiLibraryNote {
+        nhdr: FriBidiLibraryNote_Nhdr {
+            n_namesz: core::mem::size_of::<[c_char; 4]>() as u32,
+            n_descsz: core::mem::size_of::<[c_char; 119]>() as u32,
+            n_type: SDL_ELF_NOTE_DLOPEN_TYPE as u32,
+        },
+        name: SDL_ELF_NOTE_DLOPEN_VENDOR,
+        dlopen_json: core::mem::transmute::<
+            [u8; 119],
+            [c_char; 119],
+        >(
+            *b"[{\"feature\":\"fribidi\",\"description\":\"Bidirectional text support\",\"priority\":\"suggested\",\"soname\":[\"libfribidi.so.0\"]}]\0",
+        ),
+    }
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FriBidi_Create() -> *mut SDL_FriBidi {
+    let mut fribidi: *mut SDL_FriBidi = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_FriBidi>() as usize,
+    ) as *mut SDL_FriBidi;
+    if fribidi.is_null() {
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).lib = SDL_LoadObject_REAL(SDL_FRIBIDI_DYNAMIC.as_ptr());
+    if (*fribidi).lib.is_null() {
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).unicode_to_charset = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiUnicodeToCharset,
+    >(SDL_LoadFunction_REAL((*fribidi).lib, c"fribidi_unicode_to_charset".as_ptr()));
+    if is_none((*fribidi).unicode_to_charset) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).charset_to_unicode = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiCharsetToUnicode,
+    >(SDL_LoadFunction_REAL((*fribidi).lib, c"fribidi_charset_to_unicode".as_ptr()));
+    if is_none((*fribidi).charset_to_unicode) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).get_bidi_types = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiGetBidiTypes,
+    >(SDL_LoadFunction_REAL((*fribidi).lib, c"fribidi_get_bidi_types".as_ptr()));
+    if is_none((*fribidi).get_bidi_types) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).get_par_direction = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiGetParDirection,
+    >(SDL_LoadFunction_REAL((*fribidi).lib, c"fribidi_get_par_direction".as_ptr()));
+    if is_none((*fribidi).get_par_direction) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).get_par_embedding_levels = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiGetParEmbeddingLevels,
+    >(
+        SDL_LoadFunction_REAL(
+            (*fribidi).lib,
+            c"fribidi_get_par_embedding_levels".as_ptr(),
+        ),
+    );
+    if is_none((*fribidi).get_par_embedding_levels) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).get_joining_types = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiGetJoiningTypes,
+    >(SDL_LoadFunction_REAL((*fribidi).lib, c"fribidi_get_joining_types".as_ptr()));
+    if is_none((*fribidi).get_joining_types) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).join_arabic = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiJoinArabic,
+    >(SDL_LoadFunction_REAL((*fribidi).lib, c"fribidi_join_arabic".as_ptr()));
+    if is_none((*fribidi).join_arabic) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).shape = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiShape,
+    >(SDL_LoadFunction_REAL((*fribidi).lib, c"fribidi_shape".as_ptr()));
+    if is_none((*fribidi).shape) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    (*fribidi).reorder_line = core::mem::transmute::<
+        SDL_FunctionPointer,
+        SDL_FriBidiReorderLine,
+    >(SDL_LoadFunction_REAL((*fribidi).lib, c"fribidi_reorder_line".as_ptr()));
+    if is_none((*fribidi).reorder_line) {
+        SDL_UnloadObject_REAL((*fribidi).lib);
+        SDL_free_REAL(fribidi as *mut c_void);
+        return core::ptr::null_mut::<SDL_FriBidi>();
+    }
+    return fribidi;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FriBidi_Process(
+    *mut SDL_FriBidi fribidi,
+    *mut c_char utf8,
+    mut isize utf8_len,
+    bool shaping,
+    mut *mut FriBidiParType out_par_type,
+) -> *mut c_char {
+    let mut types: *mut FriBidiCharType = core::ptr::null_mut::<FriBidiCharType>();
+    let mut levels: *mut FriBidiLevel = core::ptr::null_mut::<FriBidiLevel>();
+    let mut props: *mut FriBidiArabicProp = core::ptr::null_mut::<FriBidiArabicProp>();
+    let mut str: *mut FriBidiChar = core::ptr::null_mut::<FriBidiChar>();
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut len: FriBidiStrIndex = 0;
+    let mut max_level: FriBidiLevel = 0;
+    let mut start: FriBidiStrIndex = 0;
+    let mut end: FriBidiStrIndex = 0;
+    let mut direction: FriBidiParType = 0 as FriBidiParType;
+    let mut str_direction: FriBidiParType = 0 as FriBidiParType;
+    let mut i: c_uint = 0;
+    let mut c: c_uint = 0;
+    if fribidi.is_null() || utf8.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    if utf8_len < 0isize {
+        utf8_len = SDL_strlen_REAL(utf8) as isize;
+    }
+    str = SDL_calloc_REAL(
+        SDL_utf8strnlen_REAL(utf8, utf8_len as usize),
+        core::mem::size_of::<FriBidiChar>() as usize,
+    ) as *mut FriBidiChar;
+    len = (*fribidi)
+        .charset_to_unicode
+        .unwrap_or_else(|| abort_process())(
+        FRIBIDI_CHAR_SET_UTF8,
+        utf8,
+        utf8_len as FriBidiStrIndex,
+        str,
+    );
+    direction = FRIBIDI_PAR_LTR;
+    types = core::ptr::null_mut::<FriBidiCharType>();
+    levels = core::ptr::null_mut::<FriBidiLevel>();
+    props = SDL_calloc_REAL(
+        (len as c_int + 1i32) as usize,
+        core::mem::size_of::<FriBidiArabicProp>() as usize,
+    ) as *mut FriBidiArabicProp;
+    levels = SDL_calloc_REAL(
+        (len as c_int + 1i32) as usize,
+        core::mem::size_of::<FriBidiLevel>() as usize,
+    ) as *mut FriBidiLevel;
+    types = SDL_calloc_REAL(
+        (len as c_int + 1i32) as usize,
+        core::mem::size_of::<FriBidiCharType>() as usize,
+    ) as *mut FriBidiCharType;
+    (*fribidi).get_bidi_types.unwrap_or_else(|| abort_process())(str, len, types);
+    str_direction = (*fribidi)
+        .get_par_direction
+        .unwrap_or_else(|| abort_process())(types, len);
+    max_level = (*fribidi)
+        .get_par_embedding_levels
+        .unwrap_or_else(|| abort_process())(types, len, &raw mut direction, levels);
+    if shaping {
+        (*fribidi)
+            .get_joining_types
+            .unwrap_or_else(|| abort_process())(
+            str,
+            len,
+            props as *mut FriBidiJoiningType,
+        );
+        (*fribidi)
+            .join_arabic
+            .unwrap_or_else(|| abort_process())(types, len, levels, props);
+        (*fribidi)
+            .shape
+            .unwrap_or_else(|| abort_process())(
+            (FRIBIDI_FLAGS_DEFAULT | FRIBIDI_FLAGS_ARABIC) as FriBidiFlags,
+            levels,
+            len,
+            props,
+            str,
+        );
+    }
+    end = 0i32 as FriBidiStrIndex;
+    start = 0i32 as FriBidiStrIndex;
+    while end < len {
+        if *str.offset(end as isize) == '\n' as i32 as FriBidiChar
+            || *str.offset(end as isize) == '\r' as i32 as FriBidiChar
+            || *str.offset(end as isize) == '\u{c}' as i32 as FriBidiChar
+            || *str.offset(end as isize) == '\u{b}' as i32 as FriBidiChar
+            || end == len as c_int - 1i32
+        {
+            max_level = (*fribidi)
+                .reorder_line
+                .unwrap_or_else(|| abort_process())(
+                (FRIBIDI_FLAGS_DEFAULT | FRIBIDI_FLAGS_ARABIC) as FriBidiFlags,
+                types,
+                end - start + 1 as FriBidiStrIndex,
+                start,
+                direction,
+                levels,
+                str,
+                core::ptr::null_mut::<FriBidiStrIndex>(),
+            );
+            start = (end as c_int + 1i32) as FriBidiStrIndex;
+        }
+        end += 1;
+    }
+    i = 0u32;
+    c = 0u32;
+    while i < len as c_uint {
+        if *str.offset(i as isize) != FRIBIDI_CHAR_FILL as FriBidiChar {
+            let fresh0 = c;
+            c = c.wrapping_add(1);
+            *str.offset(fresh0 as isize) = *str.offset(i as isize);
+        }
+        i = i.wrapping_add(1);
+    }
+    len = c as FriBidiStrIndex;
+    result = SDL_malloc_REAL((len as c_int * 4i32 + 1i32) as usize) as *mut c_char;
+    (*fribidi)
+        .unicode_to_charset
+        .unwrap_or_else(|| abort_process())(FRIBIDI_CHAR_SET_UTF8, str, len, result);
+    SDL_free_REAL(levels as *mut c_void);
+    SDL_free_REAL(props as *mut c_void);
+    SDL_free_REAL(types as *mut c_void);
+    if !out_par_type.is_null() {
+        *out_par_type = str_direction;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_FriBidi_Destroy(*mut SDL_FriBidi fribidi) {
+    if fribidi.is_null() {
+        return;
+    }
+    SDL_UnloadObject_REAL((*fribidi).lib);
+    SDL_free_REAL(fribidi as *mut c_void);
+}
+pub const SDL_FRIBIDI_DYNAMIC: [c_char; 16] = unsafe {
+    core::mem::transmute::<[u8; 16], [c_char; 16]>(*b"libfribidi.so.0\0")
+};

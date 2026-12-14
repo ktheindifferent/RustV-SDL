@@ -10,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from audio import compile_probe
-from binding import linux_members
+from binding import RUSTV_OBJECTS, linux_members
 
 
 def symbols(library, *options):
@@ -45,18 +45,25 @@ def check_link(reference, port):
     provided = new["rustv_native.o"]
     if required - provided:
         raise AssertionError(f"missing native symbols {required - provided}")
-    platform = set()
-    for name in linux_members():
-        if name not in old or name in new:
-            raise AssertionError(f"unexpected archive membership for {name}")
-        platform.update(old[name])
-    provided = new["rustv_platform.o"]
-    if platform != provided:
-        raise AssertionError(f"Linux symbols missing {platform - provided}, added {provided - platform}")
+    def check_group(group, member):
+        expected = set()
+        for name in linux_members(group):
+            if name not in old or name in new:
+                raise AssertionError(f"unexpected archive membership for {name}")
+            expected.update(old[name])
+        supplied = new[member]
+        if expected != supplied:
+            raise AssertionError(f"{member} missing {expected - supplied}, added {supplied - expected}")
+        return len(expected)
+
+    platform = check_group("Linux", "rustv_platform.o")
+    math_count = check_group("Math", "rustv_math.o")
     for line in symbols(port / "libSDL3.a", "-A", "-u"):
-        if (":rustv_native.o:" in line or ":rustv_platform.o:" in line) and line.split()[-1].startswith(("_R", "_ZN", "rust_")):
+        if (line.rsplit(":", 2)[1] in RUSTV_OBJECTS
+                and line.split()[-1].startswith(("_R", "_ZN", "rust_"))):
             raise AssertionError(f"unresolved Rust runtime dependency {line}")
-    print(f"Matched {len(want)} shared symbols, {len(required)} native and {len(platform)} Linux replacements")
+    print(f"Matched {len(want)} shared symbols, {len(required)} native, {platform} Linux "
+          f"and {math_count} fallback math replacements")
 
 
 def compare(libraries):
@@ -118,6 +125,22 @@ def compare_hash_tables(reference, port):
     print("Matched 160,000 hash table operations and verified four concurrent writers")
 
 
+def compare_fallback_math(reference, port):
+    # Binary records contain two operands, a scale exponent and 22 results.
+    # Include NaN payloads, infinities and the sign bit of zero.
+    with TemporaryDirectory() as temp:
+        probe = Path(temp) / "fallback_math"
+        left, right = (subprocess.check_output([compile_probe(path, probe, "fallback_math.c")],
+                                               timeout=60) for path in (reference, port))
+        if len(left) != 33092 * 25 * 8 or len(right) != len(left):
+            raise AssertionError("incomplete math transcript")
+        if left != right:
+            i = next(i for i, (a, b) in enumerate(zip(left, right)) if a != b)
+            row, field = divmod(i // 8, 25)
+            raise AssertionError(f"fallback math differs at record {row}, field {field}")
+    print("Matched all 728,024 fallback math values bit for bit")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="original SDL build directory")
@@ -125,6 +148,7 @@ def main():
     args = parser.parse_args()
     check_link(args.reference, args.port)
     compare_hash_tables(args.reference, args.port)
+    compare_fallback_math(args.reference, args.port)
     compare([c.CDLL(str((path / "libSDL3.so").resolve())) for path in (args.reference, args.port)])
 
 

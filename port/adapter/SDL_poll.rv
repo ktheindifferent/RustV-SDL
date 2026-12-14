@@ -1,0 +1,94 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/unix/SDL_poll.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn ppoll(
+        *mut pollfd __fds,
+        nfds_t __nfds,
+        *const timespec __timeout,
+        *const __sigset_t __ss,
+    ) -> c_int;
+    fn __errno_location() -> *mut c_int;
+}
+pub type nfds_t = c_ulong;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct pollfd {
+    pub c_int fd,
+    pub c_short events,
+    pub c_short revents,
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IOReady(
+    mut c_int fd,
+    c_int flags,
+    i64 timeoutNS,
+) -> c_int {
+    let mut result: c_int = 0;
+    loop {
+        let mut info: pollfd = pollfd {
+            fd: 0,
+            events: 0,
+            revents: 0,
+        };
+        info.fd = fd;
+        info.events = 0i16;
+        if flags & SDL_IOR_READ != 0 {
+            info.events = (info.events as c_int | (POLLIN | POLLPRI)) as c_short;
+        }
+        if flags & SDL_IOR_WRITE != 0 {
+            info.events = (info.events as c_int | POLLOUT) as c_short;
+        }
+        let mut timeout: *mut timespec = core::ptr::null_mut::<timespec>();
+        let mut ts: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
+        if timeoutNS >= 0i64 {
+            ts.tv_sec = (timeoutNS as c_longlong / SDL_NS_PER_SECOND) as __time_t;
+            ts.tv_nsec = (timeoutNS as c_ulonglong)
+                .wrapping_sub(
+                    (ts.tv_sec as int as c_ulonglong)
+                        .wrapping_mul(SDL_NS_PER_SECOND as c_ulonglong),
+                ) as __syscall_slong_t;
+            timeout = &raw mut ts;
+        }
+        result = ppoll(
+            &raw mut info,
+            1 as nfds_t,
+            timeout,
+            core::ptr::null::<__sigset_t>(),
+        );
+        if !(result < 0i32 && *__errno_location() == EINTR
+            && flags & SDL_IOR_NO_RETRY == 0)
+        {
+            break;
+        }
+    }
+    return result;
+}
+pub const SDL_IOR_READ: c_int = 0x1i32;
+pub const SDL_IOR_WRITE: c_int = 0x2i32;
+pub const SDL_IOR_NO_RETRY: c_int = 0x4i32;
+pub const POLLIN: c_int = 0x1i32;
+pub const POLLPRI: c_int = 0x2i32;
+pub const POLLOUT: c_int = 0x4i32;
+pub const EINTR: c_int = 4i32;

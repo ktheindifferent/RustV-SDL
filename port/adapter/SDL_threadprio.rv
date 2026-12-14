@@ -1,0 +1,356 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/core/linux/SDL_threadprio.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn getrlimit(__rlimit_resource_t __resource, *mut rlimit __rlimits) -> c_int;
+    fn setrlimit(__rlimit_resource_t __resource, *const rlimit __rlimits) -> c_int;
+    fn setpriority(__priority_which_t __which, id_t __who, c_int __prio) -> c_int;
+    fn sched_getparam(__pid_t __pid, *mut sched_param __param) -> c_int;
+    fn sched_setscheduler(
+        __pid_t __pid,
+        c_int __policy,
+        *const sched_param __param,
+    ) -> c_int;
+    fn sched_getscheduler(__pid_t __pid) -> c_int;
+    fn pthread_once(
+        *mut pthread_once_t __once_control,
+        option<unsafe extern "C" fn()> __init_routine,
+    ) -> c_int;
+    fn getpid() -> __pid_t;
+    fn SDL_DBus_GetContext() -> *mut SDL_DBusContext;
+    fn SDL_DBus_CallMethodOnConnection(
+        *mut DBusConnection conn,
+        *mut *mut DBusMessage save_reply,
+        *const c_char node,
+        *const c_char path,
+        *const c_char interface,
+        *const c_char method,
+        ...
+    ) -> bool;
+    fn SDL_DBus_QueryPropertyOnConnection(
+        *mut DBusConnection conn,
+        *mut *mut DBusMessage save_reply,
+        *const c_char node,
+        *const c_char path,
+        *const c_char interface,
+        *const c_char property,
+        c_int expectedtype,
+        *mut c_void result,
+    ) -> bool;
+}
+pub type __rlim_t = c_ulong;
+pub type __id_t = c_uint;
+pub type id_t = __id_t;
+pub type pthread_once_t = c_int;
+pub const SDL_THREAD_PRIORITY_LOW: SDL_ThreadPriority = 0;
+pub type __priority_which_t = __priority_which;
+pub type __priority_which = c_uint;
+pub const PRIO_PROCESS: __priority_which = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rlimit {
+    pub rlim_t rlim_cur,
+    pub rlim_t rlim_max,
+}
+pub type rlim_t = __rlim_t;
+pub type __rlimit_resource_t = __rlimit_resource;
+pub type __rlimit_resource = c_uint;
+pub const __RLIMIT_RTTIME: __rlimit_resource = 15;
+pub const RTKIT_DBUS_NODE: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"org.freedesktop.RealtimeKit1\0")
+};
+pub const RTKIT_DBUS_PATH: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"/org/freedesktop/RealtimeKit1\0")
+};
+pub const RTKIT_DBUS_INTERFACE: [c_char; 29] = unsafe {
+    core::mem::transmute::<[u8; 29], [c_char; 29]>(*b"org.freedesktop.RealtimeKit1\0")
+};
+pub const XDG_PORTAL_DBUS_NODE: [c_char; 31] = unsafe {
+    core::mem::transmute::<[u8; 31], [c_char; 31]>(*b"org.freedesktop.portal.Desktop\0")
+};
+pub const XDG_PORTAL_DBUS_PATH: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"/org/freedesktop/portal/desktop\0")
+};
+pub const XDG_PORTAL_DBUS_INTERFACE: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"org.freedesktop.portal.Realtime\0")
+};
+static mut rtkit_use_session_conn: bool = false;
+static mut rtkit_dbus_node: *const c_char = core::ptr::null::<c_char>();
+static mut rtkit_dbus_path: *const c_char = core::ptr::null::<c_char>();
+static mut rtkit_dbus_interface: *const c_char = core::ptr::null::<c_char>();
+static mut rtkit_initialize_once: pthread_once_t = PTHREAD_ONCE_INIT;
+static mut rtkit_min_nice_level: i32 = -(20i32);
+static mut rtkit_max_realtime_priority: i32 = 99i32;
+static mut rtkit_max_rttime_usec: i64 = 200000i64;
+unsafe extern "C" fn realtime_portal_supported(*mut DBusConnection conn) -> bool {
+    let mut res: i64 = 0;
+    return SDL_DBus_QueryPropertyOnConnection(
+        conn,
+        core::ptr::null_mut::<*mut DBusMessage>(),
+        XDG_PORTAL_DBUS_NODE.as_ptr(),
+        XDG_PORTAL_DBUS_PATH.as_ptr(),
+        XDG_PORTAL_DBUS_INTERFACE.as_ptr(),
+        c"RTTimeUSecMax".as_ptr(),
+        DBUS_TYPE_INT64,
+        &raw mut res as *mut c_void,
+    );
+}
+unsafe extern "C" fn set_rtkit_interface() {
+    let dbus: *mut SDL_DBusContext = SDL_DBus_GetContext();
+    if !dbus.is_null() && realtime_portal_supported((*dbus).session_conn) as c_int != 0 {
+        rtkit_use_session_conn = true;
+        rtkit_dbus_node = XDG_PORTAL_DBUS_NODE.as_ptr();
+        rtkit_dbus_path = XDG_PORTAL_DBUS_PATH.as_ptr();
+        rtkit_dbus_interface = XDG_PORTAL_DBUS_INTERFACE.as_ptr();
+    } else {
+        rtkit_use_session_conn = false;
+        rtkit_dbus_node = RTKIT_DBUS_NODE.as_ptr();
+        rtkit_dbus_path = RTKIT_DBUS_PATH.as_ptr();
+        rtkit_dbus_interface = RTKIT_DBUS_INTERFACE.as_ptr();
+    };
+}
+unsafe extern "C" fn get_rtkit_dbus_connection() -> *mut DBusConnection {
+    let dbus: *mut SDL_DBusContext = SDL_DBus_GetContext();
+    if !dbus.is_null() {
+        return if rtkit_use_session_conn as c_int != 0 {
+            (*dbus).session_conn
+        } else {
+            (*dbus).system_conn
+        };
+    }
+    return core::ptr::null_mut::<DBusConnection>();
+}
+unsafe extern "C" fn rtkit_initialize() {
+    let mut dbus_conn: *mut DBusConnection = core::ptr::null_mut::<DBusConnection>();
+    set_rtkit_interface();
+    dbus_conn = get_rtkit_dbus_connection();
+    if dbus_conn.is_null()
+        || !SDL_DBus_QueryPropertyOnConnection(
+            dbus_conn,
+            core::ptr::null_mut::<*mut DBusMessage>(),
+            rtkit_dbus_node,
+            rtkit_dbus_path,
+            rtkit_dbus_interface,
+            c"MinNiceLevel".as_ptr(),
+            DBUS_TYPE_INT32,
+            &raw mut rtkit_min_nice_level as *mut c_void,
+        )
+    {
+        rtkit_min_nice_level = -(20i32) as i32;
+    }
+    if dbus_conn.is_null()
+        || !SDL_DBus_QueryPropertyOnConnection(
+            dbus_conn,
+            core::ptr::null_mut::<*mut DBusMessage>(),
+            rtkit_dbus_node,
+            rtkit_dbus_path,
+            rtkit_dbus_interface,
+            c"MaxRealtimePriority".as_ptr(),
+            DBUS_TYPE_INT32,
+            &raw mut rtkit_max_realtime_priority as *mut c_void,
+        )
+    {
+        rtkit_max_realtime_priority = 99i32 as i32;
+    }
+    if dbus_conn.is_null()
+        || !SDL_DBus_QueryPropertyOnConnection(
+            dbus_conn,
+            core::ptr::null_mut::<*mut DBusMessage>(),
+            rtkit_dbus_node,
+            rtkit_dbus_path,
+            rtkit_dbus_interface,
+            c"RTTimeUSecMax".as_ptr(),
+            DBUS_TYPE_INT64,
+            &raw mut rtkit_max_rttime_usec as *mut c_void,
+        )
+    {
+        rtkit_max_rttime_usec = 200000i64;
+    }
+}
+unsafe extern "C" fn rtkit_initialize_realtime_thread() -> bool {
+    let mut err: c_int = 0;
+    let mut rlimit: rlimit = rlimit { rlim_cur: 0, rlim_max: 0 };
+    let nLimit: c_int = __RLIMIT_RTTIME as c_int;
+    let nPid: pid_t = 0 as pid_t;
+    let nSchedPolicy: c_int = sched_getscheduler(nPid as __pid_t) | SCHED_RESET_ON_FORK;
+    let mut schedParam: sched_param = sched_param { sched_priority: 0 };
+    memset(
+        &raw mut schedParam as *mut c_void,
+        0i32,
+        core::mem::size_of::<sched_param>() as usize,
+    );
+    err = getrlimit(nLimit as __rlimit_resource_t, &raw mut rlimit);
+    if err != 0 {
+        return false;
+    }
+    rlimit.rlim_max = rtkit_max_rttime_usec as rlim_t;
+    rlimit.rlim_cur = rlimit.rlim_max.wrapping_div(2 as rlim_t);
+    err = setrlimit(nLimit as __rlimit_resource_t, &raw mut rlimit);
+    if err != 0 {
+        return false;
+    }
+    err = sched_getparam(nPid as __pid_t, &raw mut schedParam);
+    if err != 0 {
+        return false;
+    }
+    err = sched_setscheduler(nPid as __pid_t, nSchedPolicy, &raw mut schedParam);
+    if err != 0 {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn rtkit_setpriority_nice(pid_t thread, c_int nice_level) -> bool {
+    let mut dbus_conn: *mut DBusConnection = core::ptr::null_mut::<DBusConnection>();
+    let mut pid: int = getpid() as int;
+    let mut tid: int = thread as int;
+    let mut nice: i32 = nice_level as i32;
+    pthread_once(
+        &raw mut rtkit_initialize_once,
+        some(rtkit_initialize as unsafe extern "C" fn()),
+    );
+    dbus_conn = get_rtkit_dbus_connection();
+    if nice < rtkit_min_nice_level {
+        nice = rtkit_min_nice_level;
+    }
+    if dbus_conn.is_null()
+        || !SDL_DBus_CallMethodOnConnection(
+            dbus_conn,
+            core::ptr::null_mut::<*mut DBusMessage>(),
+            rtkit_dbus_node,
+            rtkit_dbus_path,
+            rtkit_dbus_interface,
+            c"MakeThreadHighPriorityWithPID".as_ptr(),
+            DBUS_TYPE_UINT64,
+            &raw mut pid,
+            DBUS_TYPE_UINT64,
+            &raw mut tid,
+            DBUS_TYPE_INT32,
+            &raw mut nice,
+            DBUS_TYPE_INVALID,
+            DBUS_TYPE_INVALID,
+        )
+    {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn rtkit_setpriority_realtime(
+    pid_t thread,
+    c_int rt_priority,
+) -> bool {
+    let mut dbus_conn: *mut DBusConnection = core::ptr::null_mut::<DBusConnection>();
+    let mut pid: int = getpid() as int;
+    let mut tid: int = thread as int;
+    let mut priority: u32 = rt_priority as u32;
+    pthread_once(
+        &raw mut rtkit_initialize_once,
+        some(rtkit_initialize as unsafe extern "C" fn()),
+    );
+    dbus_conn = get_rtkit_dbus_connection();
+    if priority > rtkit_max_realtime_priority as u32 {
+        priority = rtkit_max_realtime_priority as u32;
+    }
+    rtkit_initialize_realtime_thread();
+    if dbus_conn.is_null()
+        || !SDL_DBus_CallMethodOnConnection(
+            dbus_conn,
+            core::ptr::null_mut::<*mut DBusMessage>(),
+            rtkit_dbus_node,
+            rtkit_dbus_path,
+            rtkit_dbus_interface,
+            c"MakeThreadRealtimeWithPID".as_ptr(),
+            DBUS_TYPE_UINT64,
+            &raw mut pid,
+            DBUS_TYPE_UINT64,
+            &raw mut tid,
+            DBUS_TYPE_UINT32,
+            &raw mut priority,
+            DBUS_TYPE_INVALID,
+            DBUS_TYPE_INVALID,
+        )
+    {
+        return false;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetLinuxThreadPriority_REAL(
+    i64 threadID,
+    c_int priority,
+) -> bool {
+    if setpriority(PRIO_PROCESS, threadID as id_t, priority) == 0i32 {
+        return true;
+    }
+    if rtkit_setpriority_nice(threadID as pid_t, priority) {
+        return true;
+    }
+    return SDL_SetError_REAL(c"setpriority() failed".as_ptr());
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetLinuxThreadPriorityAndPolicy_REAL(
+    i64 threadID,
+    c_int sdlPriority,
+    c_int schedPolicy,
+) -> bool {
+    let mut osPriority: c_int = 0;
+    if schedPolicy == SCHED_RR || schedPolicy == SCHED_FIFO {
+        if sdlPriority == SDL_THREAD_PRIORITY_LOW as c_int {
+            osPriority = 1i32;
+        } else if sdlPriority == SDL_THREAD_PRIORITY_HIGH as c_int {
+            osPriority = (rtkit_max_realtime_priority * 3i32 / 4i32) as c_int;
+        } else if sdlPriority == SDL_THREAD_PRIORITY_TIME_CRITICAL as c_int {
+            osPriority = rtkit_max_realtime_priority as c_int;
+        } else {
+            osPriority = (rtkit_max_realtime_priority / 2i32) as c_int;
+        }
+    } else {
+        if sdlPriority == SDL_THREAD_PRIORITY_LOW as c_int {
+            osPriority = 19i32;
+        } else if sdlPriority == SDL_THREAD_PRIORITY_HIGH as c_int {
+            osPriority = -(10i32);
+        } else if sdlPriority == SDL_THREAD_PRIORITY_TIME_CRITICAL as c_int {
+            osPriority = -(20i32);
+        } else {
+            osPriority = 0i32;
+        }
+        if setpriority(PRIO_PROCESS, threadID as id_t, osPriority) == 0i32 {
+            return true;
+        }
+    }
+    if schedPolicy == SCHED_RR || schedPolicy == SCHED_FIFO {
+        if rtkit_setpriority_realtime(threadID as pid_t, osPriority) {
+            return true;
+        }
+    } else if rtkit_setpriority_nice(threadID as pid_t, osPriority) {
+        return true
+    }
+    return SDL_SetError_REAL(c"setpriority() failed".as_ptr());
+}
+pub const SCHED_RESET_ON_FORK: c_int = 0x40000000i32;
+pub const PTHREAD_ONCE_INIT: c_int = 0i32;
+pub const DBUS_TYPE_INT32: c_int = 'i' as i32;
+pub const DBUS_TYPE_INT64: c_int = 'x' as i32;
+pub const DBUS_TYPE_UINT64: c_int = 't' as i32;

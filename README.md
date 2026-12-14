@@ -44,7 +44,7 @@ The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustVâ
 
 The [Linux platform modules](port/adapter/drivers.rv) handle properties, hints, file paths and storage, asynchronous reads, environment variables, thread startup, recursive mutexes, clocks, shared objects, key translation, event watchers and application startup. The [porting notes](docs/linux.md) cover the ABI, feature selection and verification procedure.
 
-Run the [native ABI probe](tests/native_abi.c) through CTest. After building the original libraries below, compare exported symbol versions, static archive membership, numeric results and [dictionary behavior](tests/hash.c) with
+Run the [native ABI probe](tests/native_abi.c) through CTest. After building the original libraries below, compare exported symbol versions, static archive membership, numeric results and [dictionary behavior](tests/hash.c) and [fallback math](tests/fallback_math.c) with
 
 ```sh
 python3 tests/native_abi.py build/reference build/port/upstream

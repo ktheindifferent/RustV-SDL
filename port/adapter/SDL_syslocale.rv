@@ -1,0 +1,117 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/locale/unix/SDL_syslocale.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strlcat_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strchr_REAL(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+}
+unsafe extern "C" fn normalize_locale_str(
+    *mut c_char dst,
+    *mut c_char str,
+    usize buflen,
+) {
+    let mut ptr: *mut c_char = SDL_strchr_REAL(str, '.' as i32);
+    if !ptr.is_null() {
+        *ptr = '\0' as i32 as c_char;
+    }
+    ptr = SDL_strchr_REAL(str, '@' as i32);
+    if !ptr.is_null() {
+        *ptr = '\0' as i32 as c_char;
+    }
+    if *str.offset(0i32 as isize) as c_int == 'C' as i32
+        && *str.offset(1i32 as isize) as c_int == '\0' as i32
+    {
+        return;
+    }
+    if *str != 0 {
+        if *dst != 0 {
+            SDL_strlcat_REAL(dst, c",".as_ptr(), buflen);
+        }
+        SDL_strlcat_REAL(dst, str, buflen);
+    }
+}
+unsafe extern "C" fn normalize_locales(
+    *mut c_char dst,
+    mut *mut c_char src,
+    usize buflen,
+) {
+    let mut ptr: *mut c_char = core::ptr::null_mut::<c_char>();
+    loop {
+        ptr = SDL_strchr_REAL(src, ':' as i32);
+        if ptr.is_null() {
+            break;
+        }
+        *ptr = '\0' as i32 as c_char;
+        normalize_locale_str(dst, src, buflen);
+        src = ptr.offset(1i32 as isize);
+    }
+    normalize_locale_str(dst, src, buflen);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetPreferredLocales(
+    *mut c_char buf,
+    usize buflen,
+) -> bool {
+    let mut stack_1 = [0u128; 8];
+    let mut isstack: bool = false;
+    let mut envr: *const c_char = core::ptr::null::<c_char>();
+    let mut tmp: *mut c_char = core::ptr::null_mut::<c_char>();
+    isstack = (core::mem::size_of::<c_char>() as usize).wrapping_mul(buflen as usize)
+        < SDL_MAX_SMALL_ALLOC_STACKSIZE as usize;
+    tmp = (if isstack as c_int != 0 {
+        stack_1.as_mut_ptr().cast::<u8>() as *mut c_char
+    } else {
+        SDL_malloc_REAL((core::mem::size_of::<c_char>() as usize).wrapping_mul(buflen))
+            as *mut c_char
+    });
+    if tmp.is_null() {
+        return false;
+    }
+    *tmp = '\0' as i32 as c_char;
+    envr = SDL_getenv_REAL(c"LANG".as_ptr());
+    if !envr.is_null() {
+        SDL_strlcpy_REAL(tmp, envr, buflen);
+    }
+    envr = SDL_getenv_REAL(c"LANGUAGE".as_ptr());
+    if !envr.is_null() {
+        if *tmp != 0 {
+            SDL_strlcat_REAL(tmp, c":".as_ptr(), buflen);
+        }
+        SDL_strlcat_REAL(tmp, envr, buflen);
+    }
+    if *tmp as c_int == '\0' as i32 {
+        SDL_SetError_REAL(c"LANG environment variable isn't set".as_ptr());
+    } else {
+        normalize_locales(buf, tmp, buflen);
+    }
+    if !isstack {
+        SDL_free_REAL(tmp as *mut c_void);
+    }
+    return true;
+}
