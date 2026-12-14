@@ -48,38 +48,46 @@ def find_sdk(sdl_version):
 
 
 def guard_activity_exit(code):
-    """Adapt SDL 3.4.14's SDLMain in the temporary copy used to build the APK."""
-    declaration = "class SDLMain implements Runnable {"
-    invoke = "SDLActivity.mSingleton.main();"
-    guard = "if (SDLActivity.mSingleton != null && !SDLActivity.mSingleton.isFinishing()) {"
-    end = "}  // else: Activity is already being destroyed"
-    if code.count(declaration) != 1:
-        raise ValueError("Check the SDLMain declaration against SDL 3.4.14")
-    start, body = code.split(declaration)
-    if any(body.count(key) != 1 for key in (invoke, guard, end)):
-        raise ValueError("Check SDLActivity's main thread against SDL 3.4.14")
-    before, tail = body.split(guard)
-    block, after = tail.split(end)
-    if invoke not in before or "SDLActivity.mSingleton.finish();" not in block:
+    """Connect the SDL 3.4.14 template to the Android activity handoff."""
+    def once(source, old, new):
+        if source.count(old) != 1:
+            raise ValueError("Check SDLActivity's lifecycle against SDL 3.4.14")
+        return source.replace(old, new)
+
+    code = once(code, "super.onCreate(savedInstanceState);", """super.onCreate(savedInstanceState);
+        if (ActivityHandoff.defer(this)) {
+            waitingForWorker = true;
+            return;
+        }""")
+    code = once(code, "super.onWindowFocusChanged(hasFocus);",
+                "super.onWindowFocusChanged(hasFocus);\n        if (waitingForWorker) return;")
+    code = once(code, "protected void onDestroy() {", """protected void onDestroy() {
+        if (waitingForWorker) {
+            ActivityHandoff.discard(this);
+            super.onDestroy();
+            return;
+        }""")
+    code = once(code, "protected static Thread mSDLThread;",
+                "private boolean waitingForWorker;\n    protected static Thread mSDLThread;")
+    start = code.index("        if (SDLActivity.mSDLThread != null) {", code.index("protected void onDestroy()"))
+    end = code.index("        SDLActivity.nativeQuit();", start) + len("        SDLActivity.nativeQuit();")
+    if "SDLActivity.mSDLThread.join(1000);" not in code[start:end]:
+        raise ValueError("Check the SDLActivity shutdown timeout against SDL 3.4.14")
+    code = code[:start] + "        ActivityHandoff.shutdown();" + code[end:]
+    code = once(code, "class SDLMain implements Runnable {", """class SDLMain implements Runnable {
+    private final SDLActivity owner = SDLActivity.mSingleton;""")
+    start = code.index("        SDLActivity.nativeInitMainThread();", code.index("class SDLMain implements"))
+    marker = "}  // else: Activity is already being destroyed"
+    end = code.index(marker, start) + len(marker)
+    if "SDLActivity.mSingleton.finish();" not in code[start:end]:
         raise ValueError("Unexpected SDLActivity completion handler")
-    # Android also calls onDestroy during a configuration change. A worker
-    # can finish during the join in onDestroy, or even after its timeout.
-    # Capture the owner at thread creation and check both identities on the
-    # UI thread so the old worker can never finish a replacement activity.
-    return (start + declaration + """
-    private final SDLActivity owner = SDLActivity.mSingleton;
-""" + before.replace(invoke, "owner.main();") + """final Thread completed = Thread.currentThread();
-        owner.runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (owner == SDLActivity.mSingleton && completed == SDLActivity.mSDLThread
-                        && !owner.isChangingConfigurations() && !owner.isFinishing() && !owner.isDestroyed()) {
-                    SDLActivity.mSDLThread = null;
-                    SDLActivity.mSDLMainFinished = true;
-                    owner.finish();
-                }
-            }
-        });""" + after)
+    return code[:start] + """        SDLActivity.nativeInitMainThread();
+        try {
+            if (ActivityHandoff.shouldRun()) owner.main();
+        } finally {
+            SDLActivity.nativeCleanupMainThread();
+            ActivityHandoff.completed(owner);
+        }""" + code[end:]
 
 
 def activity_sources(work):
@@ -88,7 +96,9 @@ def activity_sources(work):
     code = source.read_text(encoding="utf-8")
     staged = work / source.name
     staged.write_text(guard_activity_exit(code), encoding="utf-8")
-    return [staged if item == source else item for item in sorted(JAVA.rglob("*.java"))]
+    sources = [staged if item == source else item for item in sorted(JAVA.rglob("*.java"))]
+    sources.append(Path(__file__).resolve().with_name("ActivityHandoff.java"))
+    return sources
 
 
 def run(*args):

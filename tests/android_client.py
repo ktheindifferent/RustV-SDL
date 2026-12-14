@@ -46,10 +46,10 @@ def main():
         activities = [p for p in activity_sources(folder) if p.name == "SDLActivity.java"]
         assert activities == [folder / "SDLActivity.java"]
         staged = activities[0].read_text()
-        assert "owner.runOnUiThread(" in staged
-        assert "owner == SDLActivity.mSingleton && completed == SDLActivity.mSDLThread" in staged
-        assert "owner.main();" in staged and "SDLActivity.mSingleton.main();" not in staged
-        assert "!owner.isChangingConfigurations()" in staged and "owner.finish();" in staged
+        assert "ActivityHandoff.defer(this)" in staged
+        assert "ActivityHandoff.shutdown();" in staged
+        assert "ActivityHandoff.completed(owner);" in staged
+        assert "owner.main();" in staged and "SDLActivity.mSDLThread.join(1000);" not in staged
         assert original.read_bytes() == before
         source = folder / "app"
         source.mkdir()

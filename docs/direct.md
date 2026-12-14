@@ -242,9 +242,13 @@ The palette sets `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` before
 initializing video. Each new activity starts `SDL_main` again. It rebuilds
 the window and renderer and reuses only the selected palette index in
 the same process. Persist data separately if it must survive process death.
-The packager adjusts the completion callback in a temporary copy of
-SDL 3.4.14's Java source. The UI thread checks that the completed worker
-still belongs to the current activity before calling `finish()`.
+The packager adds an [activity handoff](../tools/ActivityHandoff.java)
+to a temporary copy of the SDL 3.4.14 Java sources. When Android replaces
+an activity, the old worker gets a quit request. It can finish a GPU
+frame and clean up before the UI thread tears down SDL. A replacement
+that arrives early waits for that worker without blocking the UI thread.
+Only the most recent replacement can start a new session. A worker that
+finishes normally can close only its own activity.
 
 To check the result in an emulator, change the card, press Home and
 open the app again. The same color should appear without a tap. Change
