@@ -187,10 +187,20 @@ canvas while the window retains keyboard focus. A keyboard or gamepad
 can ask to recapture the mouse in that window. The browser still decides
 when it is allowed to grant pointer lock.
 
+The [contact probe](../tests/web_contacts.rv) receives public SDL events
+from synthetic pointer events on the canvas. The test checks independent
+finger IDs, movement and pressure, a late release after cancellation,
+the last position on release, and pen pressure and tilt. Use
+`SDL_EVENT_FINGER_MOTION` to read changes in `tfinger.pressure` even
+when `tfinger.dx` and `tfinger.dy` are both zero. A browser or device
+without a pressure sensor can still report a constant value.
+
 ```sh
 node tests/web_client.mjs build/browser/palette.html
 python3 tools/client.py build/browser tests/web_focus.rv -O -o build/browser/focus.html
 node tests/web_client.mjs build/browser/focus.html --focus
+python3 tools/client.py build/browser tests/web_contacts.rv -O -o build/browser/contacts.html
+node tests/web_client.mjs build/browser/contacts.html --contacts
 ```
 
 ## Build a local Android app

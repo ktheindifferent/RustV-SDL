@@ -412,8 +412,20 @@ The [linking helper](../port/cmake/wasm_exports.py) preserves JavaScript
 entry points and marks the segments for embedded scripts and library
 dependencies. The browser backend still uses these scripts to call web APIs.
 The [comparison](../tests/wasm_segments.py) checks every snippet against the
-same SDL build apart from three timer snippets replaced by typed Emscripten
-calls in the dummy audio driver.
+same SDL build. It accounts for three dummy audio timers replaced by typed
+Emscripten calls and checks one specific change to the pointer callback.
+That callback copies the pressure field before the pen-only axes. No other
+bytes in the embedded scripts or library dependencies may change.
+
+The [RustV browser driver](../port/adapter/web_SDL_emscriptenevents.rv)
+passes finger pressure through to SDL. In the 3.4.14 snapshot this field is
+fixed at 1. A pressure change at a stationary contact produces a motion
+event with zero displacement. When the browser reports a new position
+on release, SDL sends that last displacement at the previous pressure,
+then an up event at zero pressure. A cancellation ends just that finger.
+A later leave or release for that ID cannot create a new press.
+The [browser example and probes](direct.md#run-the-same-app-in-a-browser)
+cover these paths in Chromium and Firefox.
 
 The native source files are maintained in RustV. They were initially
 translated from SDL 3.4.14 using Clang and C2Rust, then adapted for this

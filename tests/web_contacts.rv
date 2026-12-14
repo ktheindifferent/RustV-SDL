@@ -1,0 +1,69 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Log the public SDL events. tests/web_client.mjs sends two fingers and
+//! a pen through the canvas, then verifies this trace outside the module.
+use sdl3_sys::everything::*;
+use std::ffi::{c_char, c_void};
+use std::ptr::null_mut;
+
+unsafe extern "C" fn start(
+    *mut *mut c_void state, i32 _argc, *mut *mut c_char _argv,
+) -> SDL_AppResult {
+    unsafe {
+        SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, c"waitevent".as_ptr());
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, c"0".as_ptr());
+        SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, c"0".as_ptr());
+        SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, c"0".as_ptr());
+        if !SDL_Init(SDL_INIT_VIDEO) { return SDL_APP_FAILURE; }
+        let window = SDL_CreateWindow(c"Contacts".as_ptr(), 320, 180, SDL_WINDOW_RESIZABLE);
+        if window.is_null() { return SDL_APP_FAILURE; }
+        *state = window.cast();
+    }
+    println!("Contacts ready");
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn event(*mut c_void _state, *mut SDL_Event data) -> SDL_AppResult {
+    unsafe {
+        let kind = (*data).r#type;
+        if kind == SDL_EVENT_KEY_DOWN.value() && (*data).key.key == SDLK_ESCAPE {
+            return SDL_APP_SUCCESS;
+        }
+        if kind == SDL_EVENT_PEN_AXIS.value() {
+            let axis = (*data).paxis;
+            if axis.axis == SDL_PEN_AXIS_PRESSURE {
+                println!("Pressure {}", axis.value);
+            }
+            if axis.axis == SDL_PEN_AXIS_XTILT {
+                println!("Tilt {}", axis.value);
+            }
+            return SDL_APP_CONTINUE;
+        }
+        let phase = if kind == SDL_EVENT_FINGER_DOWN.value() { "down" }
+            else if kind == SDL_EVENT_FINGER_UP.value() { "up" }
+            else if kind == SDL_EVENT_FINGER_MOTION.value() { "move" }
+            else if kind == SDL_EVENT_FINGER_CANCELED.value() { "cancel" }
+            else { return SDL_APP_CONTINUE; };
+        let point = (*data).tfinger;
+        println!("Contact {} {} {} {} {} {} {}", phase, point.fingerID.0,
+                 point.x, point.y, point.dx, point.dy, point.pressure);
+    }
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn iterate(*mut c_void _state) -> SDL_AppResult {
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn finish(*mut c_void state, SDL_AppResult _status) {
+    if !state.is_null() {
+        unsafe { SDL_DestroyWindow(state.cast()); }
+    }
+}
+
+fn main() {
+    let status = unsafe {
+        SDL_EnterAppMainCallbacks(0, null_mut(), some(start), some(iterate), some(event), some(finish))
+    };
+    assert_eq!(status, 0);
+}

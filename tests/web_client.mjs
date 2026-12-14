@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Zlib
-// Run the built palette example on a synthetic origin. No web server,
+// Run the built palette or input probes on a synthetic origin. No web server,
 // credentials, controller or physical display is needed.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -9,7 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const html = process.argv[2];
 const focus = process.argv[3] === "--focus";
-if (!html) throw new Error("Usage: node tests/web_client.mjs APP.html [--focus]");
+const contacts = process.argv[3] === "--contacts";
+if (!html) throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts]");
 const stem = basename(html, extname(html));
 const origin = "https://sdl.test";
 const files = new Map();
@@ -35,8 +36,10 @@ try {
   });
   const problems = [];
   let ranProbe = false;
+  const trace = [];
   page.on("pageerror", error => problems.push(error.message));
   page.on("console", message => {
+    if (contacts && /^(Contact |Pressure |Tilt )/.test(message.text())) trace.push(message.text());
     if (message.text() === "Relative mouse focus passed") ranProbe = true;
     if (message.type() === "error") problems.push(message.text());
   });
@@ -73,7 +76,41 @@ try {
     } while (Date.now() < end);
     assert.deepEqual(color, expected);
   }
-  if (!focus) {
+  if (contacts) {
+    await page.waitForFunction(() => typeof document.querySelector("#canvas")
+      .sdlEventHandlerPointerGeneric === "function");
+    await canvas.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      function send(type, pointerId, x, y, pressure, pen = false) {
+        const held = type === "pointerdown" || type === "pointermove";
+        element.dispatchEvent(new PointerEvent(type, {
+          pointerId, pointerType: pen ? "pen" : "touch", bubbles: true, cancelable: true,
+          button: type === "pointermove" ? -1 : 0, buttons: held ? 1 : 0,
+          clientX: rect.left + x * (rect.width - 1), clientY: rect.top + y * (rect.height - 1),
+          pressure, tiltX: pen && held ? -23 : 0,
+        }));
+      }
+      send("pointerdown", 11, 0.25, 0.75, 0.25);
+      send("pointerdown", 29, 0.75, 0.25, 0.5);
+      send("pointermove", 11, 0.25, 0.75, 0.625); // pressure alone
+      send("pointermove", 29, 0.5, 0.5, 0.75);
+      send("pointercancel", 11, 0.25, 0.75, 0);
+      send("pointerleave", 11, 0.25, 0.75, 0);
+      send("pointerup", 11, 0.25, 0.75, 0); // stale release must stay silent
+      send("pointerup", 29, 0.5, 0.5, 0);
+      // An up event can carry one last change of position. Exercise the
+      // maximum signed DOM ID and an ID whose unsigned bits are all set.
+      send("pointerdown", 2147483647, 0.25, 0.5, 0.875);
+      send("pointerdown", -1, 0.5, 0.5, 0.125);
+      send("pointerup", 2147483647, 0.75, 0.5, 0);
+      send("pointerup", -1, 0.5, 0.5, 0);
+      send("pointerenter", 31, 0.1, 0.4, 0, true);
+      send("pointerdown", 31, 0.1, 0.4, 0.375, true);
+      send("pointerup", 31, 0.1, 0.4, 0, true);
+      send("pointerleave", 31, 0.1, 0.4, 0, true);
+    });
+    await page.keyboard.press("Escape");
+  } else if (!focus) {
     await check([48, 208, 191]);
     await canvas.click();
     await check([255, 168, 91]);
@@ -87,7 +124,41 @@ try {
   assert.deepEqual(problems, []);
   assert.equal(await page.locator("#status").textContent(), "Application closed.");
   if (focus) assert.equal(ranProbe, true, "Expected the relative mouse focus probe");
-  console.log(focus ? "Canvas focus and recapture passed" : "Mouse, keyboard, touch and clean shutdown passed");
+  if (contacts) {
+    const expected = [
+      ["down", 12, 0.25, 0.75, 0, 0, 0.25],
+      ["down", 30, 0.75, 0.25, 0, 0, 0.5],
+      ["move", 12, 0.25, 0.75, 0, 0, 0.625],
+      ["move", 30, 0.5, 0.5, -0.25, 0.25, 0.75],
+      ["cancel", 12, 0.25, 0.75, 0, 0, 0],
+      ["up", 30, 0.5, 0.5, 0, 0, 0],
+      ["down", 2147483648, 0.25, 0.5, 0, 0, 0.875],
+      ["down", 4294967296, 0.5, 0.5, 0, 0, 0.125],
+      ["move", 2147483648, 0.75, 0.5, 0.5, 0, 0.875],
+      ["up", 2147483648, 0.75, 0.5, 0, 0, 0],
+      ["up", 4294967296, 0.5, 0.5, 0, 0, 0],
+    ];
+    console.log(trace.join("\n"));
+    const touches = trace.filter(text => text.startsWith("Contact "));
+    assert.equal(touches.length, expected.length);
+    for (const [row, line] of touches.entries()) {
+      const [, phase, id, ...fields] = line.split(" ");
+      const [kind, finger, ...values] = expected[row];
+      assert.equal(phase, kind);
+      assert.equal(Number(id), finger);
+      assert.equal(fields.length, values.length);
+      for (const [i, value] of values.entries()) {
+        // Some browser backends round synthesized client coordinates to CSS pixels.
+        const tolerance = i < 4 ? 0.01 : 1e-6;
+        assert.ok(Math.abs(Number(fields[i]) - value) <= tolerance, line);
+      }
+    }
+    assert.ok(trace.includes("Pressure 0.375"));
+    assert.ok(trace.includes("Tilt -23"));
+    console.log("Independent fingers, pressure changes, cancellation and pen axes passed");
+  } else {
+    console.log(focus ? "Canvas focus and recapture passed" : "Mouse, keyboard, touch and clean shutdown passed");
+  }
 } finally {
   await browser.close();
 }

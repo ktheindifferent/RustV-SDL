@@ -82,6 +82,19 @@ def check_scripts(reference, port):
     if sum(timers.values()) != 3:
         raise AssertionError("Check the reference dummy audio driver")
     expected = original - timers
+    # RustV-SDL also reads PointerEvent.pressure for touch contacts. Match
+    # that specific change to the generated callback, byte for byte. Pen
+    # axes and every other field must still occupy the same slots.
+    samples = [key for key in expected if key[0] == b"em_asm"
+               and b"SDL3.makePointerEventCStruct = function(" in key[1]]
+    if len(samples) != 1 or expected[samples[0]] != 1:
+        raise AssertionError("Check the reference canvas pointer callback")
+    segment, source = samples[0]
+    guard = b"if (ptrtype == 3) { HEAPF32[idx++] = event.pressure;"
+    if source.count(guard) != 1:
+        raise AssertionError("Check the reference pen pressure slot")
+    del expected[samples[0]]
+    expected[segment, source.replace(guard, b"HEAPF32[idx++] = event.pressure; if (ptrtype == 3) {")] += 1
     if expected != current:
         for diff, label in ((expected - current, "Missing"), (current - expected, "Extra")):
             for (name, text), count in diff.items():
