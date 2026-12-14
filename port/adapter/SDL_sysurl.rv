@@ -1,0 +1,149 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/misc/unix/SDL_sysurl.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+#[repr(C)]
+pub struct SDL_Process {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_CreateEnvironment_REAL(bool populated) -> *mut SDL_Environment;
+    fn SDL_SetEnvironmentVariable_REAL(
+        *mut SDL_Environment env,
+        *const c_char name,
+        *const c_char value,
+        bool overwrite,
+    ) -> bool;
+    fn SDL_UnsetEnvironmentVariable_REAL(
+        *mut SDL_Environment env,
+        *const c_char name,
+    ) -> bool;
+    fn SDL_DestroyEnvironment_REAL(*mut SDL_Environment env);
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_CreateProperties_REAL() -> SDL_PropertiesID;
+    fn SDL_SetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_SetBooleanProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool value,
+    ) -> bool;
+    fn SDL_DestroyProperties_REAL(SDL_PropertiesID props);
+    fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
+    fn SDL_CreateProcessWithProperties_REAL(SDL_PropertiesID props) -> *mut SDL_Process;
+    fn SDL_DestroyProcess_REAL(*mut SDL_Process process);
+    fn SDL_DBus_OpenURI(
+        *const c_char uri,
+        *const c_char window_id,
+        *const c_char activation_token,
+    ) -> bool;
+    fn Wayland_GetActivationTokenForExport(
+        *mut SDL_VideoDevice _this,
+        *mut *mut c_char token,
+        *mut *mut c_char window_id,
+    ) -> bool;
+}
+pub const SDL_PROP_PROCESS_CREATE_ARGS_POINTER: [c_char; 24] = unsafe {
+    core::mem::transmute::<[u8; 24], [c_char; 24]>(*b"SDL.process.create.args\0")
+};
+pub const SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER: [c_char; 31] = unsafe {
+    core::mem::transmute::<[u8; 31], [c_char; 31]>(*b"SDL.process.create.environment\0")
+};
+pub const SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"SDL.process.create.background\0")
+};
+unsafe extern "C" fn GetActivationToken(
+    *mut *mut c_char token,
+    *mut *mut c_char window_id,
+) {
+    let vid: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+    if !vid.is_null() && SDL_strcmp_REAL((*vid).name, c"wayland".as_ptr()) == 0i32 {
+        Wayland_GetActivationTokenForExport(vid, token, window_id);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_OpenURL(*const c_char url) -> bool {
+    let mut props: SDL_PropertiesID = 0;
+    let mut activation_token: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut window_id: *mut c_char = core::ptr::null_mut::<c_char>();
+    #[cfg(rv_wayland)]
+    GetActivationToken(&raw mut activation_token, &raw mut window_id);
+    #[cfg(rv_dbus)]
+    if SDL_DBus_OpenURI(url, window_id, activation_token) {
+        SDL_free_REAL(activation_token as *mut c_void);
+        SDL_free_REAL(window_id as *mut c_void);
+        return true;
+    }
+    let mut args: [*const c_char; 3] = [
+        c"xdg-open".as_ptr(),
+        url,
+        core::ptr::null::<c_char>(),
+    ];
+    let mut env: *mut SDL_Environment = core::ptr::null_mut::<SDL_Environment>();
+    let mut process: *mut SDL_Process = core::ptr::null_mut::<SDL_Process>();
+    let mut result: bool = false;
+    env = SDL_CreateEnvironment_REAL(true);
+    if !env.is_null() {
+        SDL_UnsetEnvironmentVariable_REAL(env, c"LD_PRELOAD".as_ptr());
+        if !activation_token.is_null() {
+            SDL_SetEnvironmentVariable_REAL(
+                env,
+                c"XDG_ACTIVATION_TOKEN".as_ptr(),
+                activation_token,
+                false,
+            );
+        }
+        props = SDL_CreateProperties_REAL();
+        if !(props == 0) {
+            SDL_SetPointerProperty_REAL(
+                props,
+                SDL_PROP_PROCESS_CREATE_ARGS_POINTER.as_ptr(),
+                &raw mut args as *mut *const c_char as *mut c_void,
+            );
+            SDL_SetPointerProperty_REAL(
+                props,
+                SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER.as_ptr(),
+                env as *mut c_void,
+            );
+            SDL_SetBooleanProperty_REAL(
+                props,
+                SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN.as_ptr(),
+                true,
+            );
+            process = SDL_CreateProcessWithProperties_REAL(props);
+            SDL_DestroyProperties_REAL(props);
+            if !process.is_null() {
+                result = true;
+            }
+        }
+    }
+    SDL_free_REAL(activation_token as *mut c_void);
+    SDL_free_REAL(window_id as *mut c_void);
+    SDL_DestroyEnvironment_REAL(env);
+    SDL_DestroyProcess_REAL(process);
+    return result;
+}

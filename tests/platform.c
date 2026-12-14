@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Zlib
+#define _POSIX_C_SOURCE 200809L
+#include <SDL3/SDL.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "%s failed at line %d. %s\n", #expr, __LINE__, SDL_GetError()); \
+        return 1; \
+    } \
+} while (0)
+
+static volatile sig_atomic_t application_calls;
+
+static void application_handler(int signum)
+{
+    application_calls = signum;
+}
+
+static int SDLCALL signal_from_worker(void *unused)
+{
+    (void)unused;
+    return raise(SIGINT);
+}
+
+static bool SDLCALL count_quit(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_QUIT) {
+        ++*(int *)userdata;
+    }
+    return true;
+}
+
+static int check_signals(void)
+{
+    // These dispositions are local to this short-lived process. Never
+    // signal a parent, a process group or another running SDL application.
+    struct sigaction action = {0};
+    sigemptyset(&action.sa_mask);
+    action.sa_handler = SIG_DFL;
+    CHECK(sigaction(SIGINT, &action, NULL) == 0);
+    action.sa_handler = SIG_IGN;
+    CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+    CHECK(SDL_SetHintWithPriority(SDL_HINT_NO_SIGNAL_HANDLERS, "0", SDL_HINT_OVERRIDE));
+    CHECK(SDL_Init(SDL_INIT_EVENTS));
+    CHECK(sigaction(SIGTERM, NULL, &action) == 0 && action.sa_handler == SIG_IGN);
+    CHECK(sigaction(SIGINT, NULL, &action) == 0 && action.sa_handler != SIG_DFL);
+    int calls = 0, status = -1;
+    CHECK(SDL_AddEventWatch(count_quit, &calls));
+    SDL_Thread *worker = SDL_CreateThread(signal_from_worker, "events worker", NULL);
+    CHECK(worker);
+    SDL_WaitThread(worker, &status);
+    CHECK(status == 0 && calls == 0);
+    CHECK(raise(SIGINT) == 0 && calls == 0);
+    SDL_PumpEvents();
+    CHECK(calls == 1 && SDL_HasEvent(SDL_EVENT_QUIT));
+    SDL_FlushEvent(SDL_EVENT_QUIT);
+    SDL_PumpEvents();
+    CHECK(calls == 1 && !SDL_HasEvent(SDL_EVENT_QUIT));
+    SDL_RemoveEventWatch(count_quit, &calls);
+    SDL_Quit();
+    CHECK(sigaction(SIGINT, NULL, &action) == 0 && action.sa_handler == SIG_DFL);
+    CHECK(sigaction(SIGTERM, NULL, &action) == 0 && action.sa_handler == SIG_IGN);
+
+    action.sa_handler = application_handler;
+    CHECK(sigaction(SIGINT, &action, NULL) == 0);
+    CHECK(SDL_Init(SDL_INIT_EVENTS));
+    CHECK(raise(SIGINT) == 0 && application_calls == SIGINT);
+    CHECK(sigaction(SIGINT, NULL, &action) == 0 && action.sa_handler == application_handler);
+    SDL_Quit();
+    CHECK(sigaction(SIGINT, NULL, &action) == 0 && action.sa_handler == application_handler);
+
+    action.sa_handler = SIG_DFL;
+    CHECK(sigaction(SIGINT, &action, NULL) == 0);
+    CHECK(SDL_SetHintWithPriority(SDL_HINT_NO_SIGNAL_HANDLERS, "1", SDL_HINT_OVERRIDE));
+    CHECK(SDL_Init(SDL_INIT_EVENTS));
+    CHECK(sigaction(SIGINT, NULL, &action) == 0 && action.sa_handler == SIG_DFL);
+    SDL_Quit();
+    return 0;
+}
+
+static int check_async(const char *path)
+{
+    unsigned char data[4099];
+    for (size_t i = 0; i < sizeof(data); ++i) {
+        data[i] = (unsigned char)(i * 87 + i / 8);
+    }
+    CHECK(SDL_Init(0));
+    CHECK(SDL_SaveFile(path, data, sizeof(data)));
+    SDL_AsyncIOQueue *queue = SDL_CreateAsyncIOQueue();
+    CHECK(queue);
+    CHECK(!SDL_AsyncIOFromFile(path, "unknown"));
+    SDL_ClearError();
+    CHECK(SDL_LoadFileAsync(path, queue, data));
+    SDL_AsyncIOOutcome event;
+    const Uint64 deadline = SDL_GetTicks() + 10000;
+    while (!SDL_WaitAsyncIOResult(queue, &event, 250)) {
+        CHECK(SDL_GetTicks() < deadline);
+    }
+    CHECK(event.type == SDL_ASYNCIO_TASK_READ && event.result == SDL_ASYNCIO_COMPLETE);
+    CHECK(event.userdata == data && event.bytes_transferred == sizeof(data));
+    CHECK(event.buffer && memcmp(event.buffer, data, sizeof(data)) == 0);
+    CHECK(((unsigned char *)event.buffer)[sizeof(data)] == 0);
+    SDL_free(event.buffer);
+    SDL_DestroyAsyncIOQueue(queue);
+    SDL_Quit();
+    return 0;
+}
+
+int main(void)
+{
+    CHECK(check_signals() == 0);
+    char path[] = "/tmp/rustv-async-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    close(fd);
+    int result = check_async(path);
+    unlink(path);
+    CHECK(result == 0);
+    puts("Signal dispositions, deferred quit events and asynchronous file reads passed");
+    return 0;
+}

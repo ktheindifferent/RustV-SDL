@@ -70,9 +70,16 @@ int main(void)
     SDL_Surface *screen = SDL_RenderReadPixels(renderer, NULL);
     CHECK(screen);
     Uint8 r, g, blue, alpha;
-    CHECK(SDL_ReadSurfacePixel(screen, 120, 80, &r, &g, &blue, &alpha));
+    // A compositor may maximize the window or scale its backing store.
+    // Sample the fill and the background in presentation coordinates.
+    SDL_FRect presentation;
+    CHECK(SDL_GetRenderLogicalPresentationRect(renderer, &presentation));
+    int center = (int)(presentation.x + presentation.w * 0.5f);
+    CHECK(SDL_ReadSurfacePixel(screen, center, (int)(presentation.y + presentation.h * 0.5f),
+                               &r, &g, &blue, &alpha));
     CHECK(r == 140 && g == 211 && blue == 88);
-    CHECK(SDL_ReadSurfacePixel(screen, 25, 5, &r, &g, &blue, &alpha));
+    CHECK(SDL_ReadSurfacePixel(screen, center, (int)(presentation.y + presentation.h * 0.125f),
+                               &r, &g, &blue, &alpha));
     CHECK(r == 16 && g == 32 && blue == 48);
     SDL_DestroySurface(screen);
     CHECK(SDL_RenderPresent(renderer));

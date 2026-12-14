@@ -1,0 +1,92 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/events/SDL_quit.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use core::ptr::{null, null_mut};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+// On Linux a signal disposition can be SIG_IGN (1) or SIG_DFL (0).
+// Keep those values as raw pointers, never as callable Rust functions.
+#[repr(C)]
+struct SignalAction {
+    *const c_void handler,
+    __sigset_t mask,
+    c_int flags,
+    *const c_void restorer,
+}
+
+const _: [(); 152] = [(); core::mem::size_of::<SignalAction>()];
+const _: [(); 136] = [(); core::mem::offset_of!(SignalAction, flags)];
+
+unsafe extern "C" {
+    fn sigaction(c_int signal, *const SignalAction action, *mut SignalAction old) -> c_int;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_SendAppEvent(SDL_EventType event);
+}
+
+// SDL dispatches the quit event on the event pump thread. The handler can
+// interrupt that thread (including the allocator) or run on another thread.
+// Only a lock-free atomic store is safe here.
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_signal(c_int signal) {
+    if signal == SIGINT || signal == SIGTERM {
+        PENDING.store(true, Ordering::Relaxed);
+    }
+}
+
+unsafe fn change_handler(*const c_void from, *const c_void to) {
+    for signal in [SIGINT, SIGTERM] {
+        let mut action: SignalAction = core::mem::zeroed();
+        if sigaction(signal, null(), &raw mut action) == 0 && action.handler == from {
+            action.handler = to;
+            sigaction(signal, &raw const action, null_mut());
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitQuit() -> bool {
+    if !SDL_GetHintBoolean_REAL(c"SDL_NO_SIGNAL_HANDLERS".as_ptr(), false) {
+        change_handler(null(), handle_signal as *const c_void);
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitQuit() {
+    change_handler(handle_signal as *const c_void, null());
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendPendingSignalEvents() {
+    if PENDING.swap(false, Ordering::Relaxed) {
+        SDL_SendAppEvent(SDL_EVENT_QUIT);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SendQuit() {
+    PENDING.store(false, Ordering::Relaxed);
+    SDL_SendAppEvent(SDL_EVENT_QUIT);
+}

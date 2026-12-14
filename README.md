@@ -9,8 +9,8 @@ Use [RustV 0.0.2](https://github.com/ktheindifferent/RustV/releases/tag/v0.0.2) 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DRUSTV_COMPILER=/absolute/path/to/rustv1
-cmake --build build/port --target SDL3-shared testautomation testyuv rustv-sdl-smoke rustv-sdl-native-abi
-ctest --test-dir build/port --output-on-failure -R '^(static-renderer|native-abi)$'
+cmake --build build/port --target SDL3-shared testautomation testyuv rustv-sdl-smoke rustv-sdl-native-abi rustv-sdl-platform
+ctest --test-dir build/port --output-on-failure -R '^(static-renderer|native-abi|linux-platform)$'
 (cd build/port/upstream && SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy \
   ./test/testautomation --filter Rect --seed RVSDL3414)
 (cd build/port/upstream && SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy \
@@ -34,13 +34,15 @@ The helper selects the [CMake toolchain](port/cmake/Cargo.cmake) for this invoca
 
 ## What runs in RustV
 
-The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [Linux build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles one position-independent `no_std` object for both libraries. It calls SDL’s allocator and platform math library. The public dynamic API table stays in place.
+The [native modules](port/adapter/abi.rv) implement C ABI entry points in RustV’s native profile. The [Linux build](port/cmake/Native.cmake) lowers these modules into the build tree with `rustv1 project emit`. The Rust backend compiles position-independent `no_std` objects shared by both libraries. It calls SDL’s allocator and platform math library. The public dynamic API table stays in place.
 
 - [Atomics](port/adapter/atomic.rv) cover signed, unsigned and pointer operations, memory barriers and spinlocks. The exchange and addition calls return the previous value.
 - [Dictionaries](port/adapter/hashtable.rv) use Robin Hood hashing with backward-shift deletion and optional SDL read/write locks. Rehashing preserves caller-owned keys and values. Replacement and removal call the registered destructor.
 - [Memory](port/adapter/memory.rv) handles overlapping moves, byte and word fills, aligned allocations, padding and overflow checks.
 - [Ordering](port/adapter/sort.rv) handles ordinary and userdata callbacks on arbitrary records. Short arrays use insertion sort and larger arrays use an in-place heap. Search returns a pointer into the caller’s original records.
 - [Lists](port/adapter/lists.rv) manage SDL nodes, preserving caller ownership of entries. [Identifiers](port/adapter/identifiers.rv) implement GUID conversion and independent tokenizer cursors. [Standard operations](port/adapter/standard.rv) implement ASCII classification and single and double precision math.
+
+The [Linux platform modules](port/adapter/drivers.rv) handle properties, hints, file paths and storage, asynchronous reads, environment variables, thread startup, recursive mutexes, clocks, shared objects, key translation, event watchers and application startup. The [porting notes](docs/linux.md) cover the ABI, feature selection and verification procedure.
 
 Run the [native ABI probe](tests/native_abi.c) through CTest. After building the original libraries below, compare exported symbol versions, static archive membership, numeric results and [dictionary behavior](tests/hash.c) with
 

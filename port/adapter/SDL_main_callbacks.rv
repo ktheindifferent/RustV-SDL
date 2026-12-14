@@ -1,0 +1,246 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/main/SDL_main_callbacks.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_CompareAndSwapAtomicInt_REAL(
+        *mut SDL_AtomicInt a,
+        c_int oldval,
+        c_int newval,
+    ) -> bool;
+    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
+    fn SDL_PumpEvents_REAL();
+    fn SDL_PeepEvents_REAL(
+        *mut SDL_Event events,
+        c_int numevents,
+        SDL_EventAction action,
+        u32 minType,
+        u32 maxType,
+    ) -> c_int;
+    fn SDL_AddEventWatch_REAL(SDL_EventFilter filter, *mut c_void userdata) -> bool;
+    fn SDL_RemoveEventWatch_REAL(SDL_EventFilter filter, *mut c_void userdata);
+    fn SDL_InitSubSystem_REAL(SDL_InitFlags flags) -> bool;
+    fn SDL_Quit_REAL();
+    fn SDL_SetMainReady_REAL();
+}
+pub type SDL_EventAction = c_uint;
+pub const SDL_GETEVENT: SDL_EventAction = 2;
+pub const SDL_PEEKEVENT: SDL_EventAction = 1;
+pub const SDL_ADDEVENT: SDL_EventAction = 0;
+pub type SDL_InitFlags = u32;
+pub type SDL_AppResult = c_uint;
+pub const SDL_APP_FAILURE: SDL_AppResult = 2;
+pub const SDL_APP_SUCCESS: SDL_AppResult = 1;
+pub const SDL_APP_CONTINUE: SDL_AppResult = 0;
+pub type SDL_AppInit_func = option<
+    unsafe extern "C" fn(*mut *mut c_void, c_int, *mut *mut c_char) -> SDL_AppResult,
+>;
+pub type SDL_AppIterate_func = option<
+    unsafe extern "C" fn(*mut c_void) -> SDL_AppResult,
+>;
+pub type SDL_AppEvent_func = option<
+    unsafe extern "C" fn(*mut c_void, *mut SDL_Event) -> SDL_AppResult,
+>;
+pub type SDL_AppQuit_func = option<unsafe extern "C" fn(*mut c_void, SDL_AppResult)>;
+pub const SDL_INIT_EVENTS: c_uint = 0x4000u32;
+static mut SDL_main_event_callback: SDL_AppEvent_func = none();
+static mut SDL_main_iteration_callback: SDL_AppIterate_func = none();
+static mut SDL_main_quit_callback: SDL_AppQuit_func = none();
+static mut apprc: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+static mut SDL_main_appstate: *mut c_void = NULL;
+unsafe extern "C" fn ShouldDispatchImmediately(*mut SDL_Event event) -> bool {
+    match (*event).r#type {
+        257 | 258 | 259 | 260 | 261 | 262 => return true,
+        _ => return false,
+    };
+}
+unsafe extern "C" fn SDL_DispatchMainCallbackEvent(*mut SDL_Event event) {
+    if SDL_GetAtomicInt_REAL(&raw mut apprc) == SDL_APP_CONTINUE as c_int {
+        SDL_CompareAndSwapAtomicInt_REAL(
+            &raw mut apprc,
+            SDL_APP_CONTINUE as c_int,
+            SDL_main_event_callback
+                .unwrap_or_else(|| abort_process())(SDL_main_appstate, event)
+                as c_int,
+        );
+    }
+}
+unsafe extern "C" fn SDL_DispatchMainCallbackEvents() {
+    let mut events: [SDL_Event; 16] = [SDL_Event { r#type: 0 }; 16];
+    loop {
+        let count: c_int = SDL_PeepEvents_REAL(
+            &raw mut events as *mut SDL_Event,
+            (core::mem::size_of::<[SDL_Event; 16]>() as usize)
+                .wrapping_div(core::mem::size_of::<SDL_Event>() as usize) as c_int,
+            SDL_GETEVENT,
+            SDL_EVENT_FIRST as c_int as u32,
+            SDL_EVENT_LAST as c_int as u32,
+        );
+        if count <= 0i32 {
+            break;
+        }
+        let mut i: c_int = 0i32;
+        while i < count {
+            let event: *mut SDL_Event = (&raw mut events as *mut SDL_Event)
+                .offset(i as isize) as *mut SDL_Event;
+            if !ShouldDispatchImmediately(event) {
+                SDL_DispatchMainCallbackEvent(event);
+            }
+            i += 1;
+        }
+    };
+}
+unsafe extern "C" fn SDL_MainCallbackEventWatcher(
+    *mut c_void userdata,
+    *mut SDL_Event event,
+) -> bool {
+    if ShouldDispatchImmediately(event) {
+        SDL_DispatchMainCallbackEvents();
+        SDL_DispatchMainCallbackEvent(event);
+        if (*event).r#type == SDL_EVENT_TERMINATING as c_int as u32 {
+            SDL_CompareAndSwapAtomicInt_REAL(
+                &raw mut apprc,
+                SDL_APP_CONTINUE as c_int,
+                SDL_APP_SUCCESS as c_int,
+            );
+        }
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasMainCallbacks() -> bool {
+    if is_some({ SDL_main_iteration_callback }) {
+        return true;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitMainCallbacks(
+    c_int argc,
+    *mut *mut c_char argv,
+    SDL_AppInit_func appinit,
+    SDL_AppIterate_func appiter,
+    SDL_AppEvent_func appevent,
+    SDL_AppQuit_func appquit,
+) -> SDL_AppResult {
+    SDL_main_iteration_callback = appiter;
+    SDL_main_event_callback = appevent;
+    SDL_main_quit_callback = appquit;
+    SDL_SetAtomicInt_REAL(&raw mut apprc, SDL_APP_CONTINUE as c_int);
+    let rc: SDL_AppResult = appinit
+        .unwrap_or_else(|| abort_process())(&raw mut SDL_main_appstate, argc, argv)
+        as SDL_AppResult;
+    if SDL_CompareAndSwapAtomicInt_REAL(
+        &raw mut apprc,
+        SDL_APP_CONTINUE as c_int,
+        rc as c_int,
+    ) as c_int != 0 && rc as c_uint == SDL_APP_CONTINUE as c_int as c_uint
+    {
+        if !SDL_InitSubSystem_REAL(SDL_INIT_EVENTS as SDL_InitFlags) {
+            SDL_SetAtomicInt_REAL(&raw mut apprc, SDL_APP_FAILURE as c_int);
+            return SDL_APP_FAILURE;
+        }
+        if !SDL_AddEventWatch_REAL(
+            some(
+                SDL_MainCallbackEventWatcher
+                    as unsafe extern "C" fn(*mut c_void, *mut SDL_Event) -> bool,
+            ),
+            NULL,
+        ) {
+            SDL_SetAtomicInt_REAL(&raw mut apprc, SDL_APP_FAILURE as c_int);
+            return SDL_APP_FAILURE;
+        }
+    }
+    return SDL_GetAtomicInt_REAL(&raw mut apprc) as SDL_AppResult;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IterateMainCallbacks(bool pump_events) -> SDL_AppResult {
+    if pump_events {
+        SDL_PumpEvents_REAL();
+    }
+    SDL_DispatchMainCallbackEvents();
+    let mut rc: SDL_AppResult = SDL_GetAtomicInt_REAL(&raw mut apprc) as SDL_AppResult;
+    if rc as c_uint == SDL_APP_CONTINUE as c_int as c_uint {
+        rc = SDL_main_iteration_callback
+            .unwrap_or_else(|| abort_process())(SDL_main_appstate);
+        if !SDL_CompareAndSwapAtomicInt_REAL(
+            &raw mut apprc,
+            SDL_APP_CONTINUE as c_int,
+            rc as c_int,
+        ) {
+            rc = SDL_GetAtomicInt_REAL(&raw mut apprc) as SDL_AppResult;
+        }
+    }
+    return rc;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitMainCallbacks(SDL_AppResult result) {
+    SDL_RemoveEventWatch_REAL(
+        some(
+            SDL_MainCallbackEventWatcher
+                as unsafe extern "C" fn(*mut c_void, *mut SDL_Event) -> bool,
+        ),
+        NULL,
+    );
+    SDL_main_quit_callback
+        .unwrap_or_else(|| abort_process())(SDL_main_appstate, result);
+    SDL_main_appstate = NULL;
+    SDL_Quit_REAL();
+}
+unsafe extern "C" fn SDL_CheckDefaultArgcArgv(
+    mut *mut c_int argc,
+    mut *mut *mut *mut c_char argv,
+) {
+    if (*argv).is_null() {
+        static mut dummyargv0: [c_char; 8] = [
+            'S' as i32 as c_char,
+            'D' as i32 as c_char,
+            'L' as i32 as c_char,
+            '_' as i32 as c_char,
+            'a' as i32 as c_char,
+            'p' as i32 as c_char,
+            'p' as i32 as c_char,
+            '\0' as i32 as c_char,
+        ];
+        static mut argvdummy: [*mut c_char; 2] = unsafe {
+            [
+                &raw const dummyargv0 as *mut c_char,
+                core::ptr::null::<c_char>() as *mut c_char,
+            ]
+        };
+        *argc = 1i32;
+        *argv = &raw mut argvdummy as *mut *mut c_char;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CallMainFunction(
+    mut c_int argc,
+    mut *mut *mut c_char argv,
+    SDL_main_func mainFunction,
+) -> c_int {
+    SDL_CheckDefaultArgcArgv(&raw mut argc, &raw mut argv);
+    SDL_SetMainReady_REAL();
+    return mainFunction.unwrap_or_else(|| abort_process())(argc, argv);
+}

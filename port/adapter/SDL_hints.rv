@@ -1,0 +1,489 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/SDL_hints.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_isdigit_REAL(c_int x) -> c_int;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_atoi_REAL(*const c_char str) -> c_int;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strcasecmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_CompareAndSwapAtomicU32_REAL(
+        *mut SDL_AtomicU32 a,
+        u32 oldval,
+        u32 newval,
+    ) -> bool;
+    fn SDL_GetAtomicU32_REAL(*mut SDL_AtomicU32 a) -> u32;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateProperties_REAL() -> SDL_PropertiesID;
+    fn SDL_LockProperties_REAL(SDL_PropertiesID props) -> bool;
+    fn SDL_UnlockProperties_REAL(SDL_PropertiesID props);
+    fn SDL_SetPointerPropertyWithCleanup_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+        SDL_CleanupPropertyCallback cleanup,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_GetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_EnumerateProperties_REAL(
+        SDL_PropertiesID props,
+        SDL_EnumeratePropertiesCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_DestroyProperties_REAL(SDL_PropertiesID props);
+    fn SDL_GetPersistentString(*const c_char string) -> *const c_char;
+}
+pub type SDL_HintPriority = c_uint;
+pub const SDL_HINT_OVERRIDE: SDL_HintPriority = 2;
+pub const SDL_HINT_NORMAL: SDL_HintPriority = 1;
+pub const SDL_HINT_DEFAULT: SDL_HintPriority = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Hint {
+    pub *mut c_char value,
+    pub SDL_HintPriority priority,
+    pub *mut SDL_HintWatch callbacks,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_HintWatch {
+    pub SDL_HintCallback callback,
+    pub *mut c_void userdata,
+    pub *mut SDL_HintWatch next,
+}
+pub const SDL_HINT_AUDIO_DRIVER: [c_char; 17] = unsafe {
+    core::mem::transmute::<[u8; 17], [c_char; 17]>(*b"SDL_AUDIO_DRIVER\0")
+};
+pub const SDL_HINT_VIDEO_DRIVER: [c_char; 17] = unsafe {
+    core::mem::transmute::<[u8; 17], [c_char; 17]>(*b"SDL_VIDEO_DRIVER\0")
+};
+static mut SDL_hint_props: SDL_AtomicU32 = SDL_AtomicU32 { value: 0 };
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitHints() {}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitHints() {
+    let mut props: SDL_PropertiesID = 0;
+    loop {
+        props = SDL_GetAtomicU32_REAL(&raw mut SDL_hint_props) as SDL_PropertiesID;
+        if SDL_CompareAndSwapAtomicU32_REAL(
+            &raw mut SDL_hint_props,
+            props as u32,
+            0u32,
+        ) {
+            break;
+        }
+    }
+    if props != 0 {
+        SDL_DestroyProperties_REAL(props);
+    }
+}
+unsafe extern "C" fn GetHintProperties(bool create) -> SDL_PropertiesID {
+    let mut props: SDL_PropertiesID = SDL_GetAtomicU32_REAL(&raw mut SDL_hint_props)
+        as SDL_PropertiesID;
+    if props == 0 && create as c_int != 0 {
+        props = SDL_CreateProperties_REAL();
+        if !SDL_CompareAndSwapAtomicU32_REAL(
+            &raw mut SDL_hint_props,
+            0u32,
+            props as u32,
+        ) {
+            SDL_DestroyProperties_REAL(props);
+            props = SDL_GetAtomicU32_REAL(&raw mut SDL_hint_props) as SDL_PropertiesID;
+        }
+    }
+    return props;
+}
+unsafe extern "C" fn CleanupHintProperty(*mut c_void userdata, *mut c_void value) {
+    let hint: *mut SDL_Hint = value as *mut SDL_Hint;
+    SDL_free_REAL((*hint).value as *mut c_void);
+    let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
+    while !entry.is_null() {
+        let freeable: *mut SDL_HintWatch = entry;
+        entry = (*entry).next as *mut SDL_HintWatch;
+        SDL_free_REAL(freeable as *mut c_void);
+    }
+    SDL_free_REAL(hint as *mut c_void);
+}
+unsafe extern "C" fn GetHintEnvironmentVariable(*const c_char name) -> *const c_char {
+    let mut result: *const c_char = SDL_getenv_REAL(name);
+    if result.is_null() && !name.is_null() && *name as c_int != 0 {
+        if SDL_strcmp_REAL(name, SDL_HINT_VIDEO_DRIVER.as_ptr()) == 0i32 {
+            result = SDL_getenv_REAL(c"SDL_VIDEODRIVER".as_ptr());
+        } else if SDL_strcmp_REAL(name, SDL_HINT_AUDIO_DRIVER.as_ptr()) == 0i32 {
+            result = SDL_getenv_REAL(c"SDL_AUDIODRIVER".as_ptr());
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetHintWithPriority_REAL(
+    *const c_char name,
+    mut *const c_char value,
+    mut SDL_HintPriority priority,
+) -> bool {
+    if name.is_null() || *name == 0 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"name".as_ptr(),
+        );
+    }
+    let env: *const c_char = GetHintEnvironmentVariable(name);
+    if !env.is_null() && (priority as c_uint) < SDL_HINT_OVERRIDE as c_int as c_uint {
+        return SDL_SetError_REAL(c"An environment variable is taking priority".as_ptr());
+    }
+    let hints: SDL_PropertiesID = GetHintProperties(true) as SDL_PropertiesID;
+    if hints == 0 {
+        return false;
+    }
+    let mut result: bool = false;
+    SDL_LockProperties_REAL(hints);
+    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty_REAL(hints, name, NULL)
+        as *mut SDL_Hint;
+    if !hint.is_null() {
+        if priority as c_uint >= (*hint).priority as c_uint {
+            if (*hint).value != value as *mut c_char
+                && (value.is_null() || (*hint).value.is_null()
+                    || SDL_strcmp_REAL((*hint).value, value) != 0i32)
+            {
+                let old_value: *mut c_char = (*hint).value;
+                (*hint).value = if !value.is_null() {
+                    SDL_strdup_REAL(value)
+                } else {
+                    core::ptr::null_mut::<c_char>()
+                };
+                let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
+                while !entry.is_null() {
+                    let next: *mut SDL_HintWatch = (*entry).next as *mut SDL_HintWatch;
+                    (*entry)
+                        .callback
+                        .unwrap_or_else(|| abort_process())(
+                        (*entry).userdata,
+                        name,
+                        old_value,
+                        value,
+                    );
+                    entry = next;
+                }
+                SDL_free_REAL(old_value as *mut c_void);
+            }
+            (*hint).priority = priority;
+            result = true;
+        }
+    } else {
+        hint = SDL_malloc_REAL(core::mem::size_of::<SDL_Hint>() as usize)
+            as *mut SDL_Hint;
+        if !hint.is_null() {
+            (*hint).value = if !value.is_null() {
+                SDL_strdup_REAL(value)
+            } else {
+                core::ptr::null_mut::<c_char>()
+            };
+            (*hint).priority = priority;
+            (*hint).callbacks = core::ptr::null_mut::<SDL_HintWatch>();
+            result = SDL_SetPointerPropertyWithCleanup_REAL(
+                hints,
+                name,
+                hint as *mut c_void,
+                some(
+                    CleanupHintProperty as unsafe extern "C" fn(*mut c_void, *mut c_void),
+                ),
+                NULL,
+            );
+        }
+    }
+    SDL_UnlockProperties_REAL(hints);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ResetHint_REAL(*const c_char name) -> bool {
+    if name.is_null() || *name == 0 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"name".as_ptr(),
+        );
+    }
+    let env: *const c_char = GetHintEnvironmentVariable(name);
+    let hints: SDL_PropertiesID = GetHintProperties(false) as SDL_PropertiesID;
+    if hints == 0 {
+        return false;
+    }
+    let mut result: bool = false;
+    SDL_LockProperties_REAL(hints);
+    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty_REAL(hints, name, NULL)
+        as *mut SDL_Hint;
+    if !hint.is_null() {
+        if env.is_null() && !(*hint).value.is_null()
+            || !env.is_null() && (*hint).value.is_null()
+            || !env.is_null() && SDL_strcmp_REAL(env, (*hint).value) != 0i32
+        {
+            let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
+            while !entry.is_null() {
+                let next: *mut SDL_HintWatch = (*entry).next as *mut SDL_HintWatch;
+                (*entry)
+                    .callback
+                    .unwrap_or_else(|| abort_process())(
+                    (*entry).userdata,
+                    name,
+                    (*hint).value,
+                    env,
+                );
+                entry = next;
+            }
+        }
+        SDL_free_REAL((*hint).value as *mut c_void);
+        (*hint).value = core::ptr::null_mut::<c_char>();
+        (*hint).priority = SDL_HINT_DEFAULT;
+        result = true;
+    }
+    SDL_UnlockProperties_REAL(hints);
+    return result;
+}
+unsafe extern "C" fn ResetHintsCallback(
+    *mut c_void userdata,
+    SDL_PropertiesID hints,
+    *const c_char name,
+) {
+    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty_REAL(hints, name, NULL)
+        as *mut SDL_Hint;
+    if hint.is_null() {
+        return;
+    }
+    let env: *const c_char = GetHintEnvironmentVariable(name);
+    if env.is_null() && !(*hint).value.is_null()
+        || !env.is_null() && (*hint).value.is_null()
+        || !env.is_null() && SDL_strcmp_REAL(env, (*hint).value) != 0i32
+    {
+        let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
+        while !entry.is_null() {
+            let next: *mut SDL_HintWatch = (*entry).next as *mut SDL_HintWatch;
+            (*entry)
+                .callback
+                .unwrap_or_else(|| abort_process())(
+                (*entry).userdata,
+                name,
+                (*hint).value,
+                env,
+            );
+            entry = next;
+        }
+    }
+    SDL_free_REAL((*hint).value as *mut c_void);
+    (*hint).value = core::ptr::null_mut::<c_char>();
+    (*hint).priority = SDL_HINT_DEFAULT;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ResetHints_REAL() {
+    SDL_EnumerateProperties_REAL(
+        GetHintProperties(false),
+        some(
+            ResetHintsCallback
+                as unsafe extern "C" fn(*mut c_void, SDL_PropertiesID, *const c_char),
+        ),
+        NULL,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SetHint_REAL(
+    *const c_char name,
+    *const c_char value,
+) -> bool {
+    return SDL_SetHintWithPriority_REAL(name, value, SDL_HINT_NORMAL);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetHint_REAL(*const c_char name) -> *const c_char {
+    if name.is_null() {
+        return core::ptr::null::<c_char>();
+    }
+    let mut result: *const c_char = GetHintEnvironmentVariable(name);
+    let hints: SDL_PropertiesID = GetHintProperties(false) as SDL_PropertiesID;
+    if hints != 0 {
+        SDL_LockProperties_REAL(hints);
+        let hint: *mut SDL_Hint = SDL_GetPointerProperty_REAL(hints, name, NULL)
+            as *mut SDL_Hint;
+        if !hint.is_null() {
+            if result.is_null()
+                || (*hint).priority as c_uint == SDL_HINT_OVERRIDE as c_int as c_uint
+            {
+                result = SDL_GetPersistentString((*hint).value);
+            }
+        }
+        SDL_UnlockProperties_REAL(hints);
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetStringInteger(
+    *const c_char value,
+    c_int default_value,
+) -> c_int {
+    if value.is_null() || *value == 0 {
+        return default_value;
+    }
+    if SDL_strcasecmp_REAL(value, c"false".as_ptr()) == 0i32 {
+        return 0i32;
+    }
+    if SDL_strcasecmp_REAL(value, c"true".as_ptr()) == 0i32 {
+        return 1i32;
+    }
+    if *value as c_int == '-' as i32 || SDL_isdigit_REAL(*value as c_int) != 0 {
+        return SDL_atoi_REAL(value);
+    }
+    return default_value;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetStringBoolean(
+    *const c_char value,
+    bool default_value,
+) -> bool {
+    if value.is_null() || *value == 0 {
+        return default_value;
+    }
+    if *value as c_int == '0' as i32
+        || SDL_strcasecmp_REAL(value, c"false".as_ptr()) == 0i32
+    {
+        return false;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetHintBoolean_REAL(
+    *const c_char name,
+    bool default_value,
+) -> bool {
+    let hint: *const c_char = SDL_GetHint_REAL(name);
+    return SDL_GetStringBoolean(hint, default_value);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_AddHintCallback_REAL(
+    *const c_char name,
+    mut SDL_HintCallback callback,
+    mut *mut c_void userdata,
+) -> bool {
+    if name.is_null() || *name == 0 {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"name".as_ptr(),
+        );
+    }
+    if is_none(callback) {
+        return SDL_SetError_REAL(
+            c"Parameter '%s' is invalid".as_ptr(),
+            c"callback".as_ptr(),
+        );
+    }
+    let hints: SDL_PropertiesID = GetHintProperties(true) as SDL_PropertiesID;
+    if hints == 0 {
+        return false;
+    }
+    let mut entry: *mut SDL_HintWatch = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_HintWatch>() as usize,
+    ) as *mut SDL_HintWatch;
+    if entry.is_null() {
+        return false;
+    }
+    (*entry).callback = callback;
+    (*entry).userdata = userdata;
+    let mut result: bool = false;
+    SDL_LockProperties_REAL(hints);
+    SDL_RemoveHintCallback_REAL(name, callback, userdata);
+    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty_REAL(hints, name, NULL)
+        as *mut SDL_Hint;
+    if !hint.is_null() {
+        result = true;
+    } else {
+        hint = SDL_malloc_REAL(core::mem::size_of::<SDL_Hint>() as usize)
+            as *mut SDL_Hint;
+        if hint.is_null() {
+            SDL_free_REAL(entry as *mut c_void);
+            SDL_UnlockProperties_REAL(hints);
+            return false;
+        } else {
+            (*hint).value = core::ptr::null_mut::<c_char>();
+            (*hint).priority = SDL_HINT_DEFAULT;
+            (*hint).callbacks = core::ptr::null_mut::<SDL_HintWatch>();
+            result = SDL_SetPointerPropertyWithCleanup_REAL(
+                hints,
+                name,
+                hint as *mut c_void,
+                some(
+                    CleanupHintProperty as unsafe extern "C" fn(*mut c_void, *mut c_void),
+                ),
+                NULL,
+            );
+        }
+    }
+    (*entry).next = (*hint).callbacks as *mut SDL_HintWatch;
+    (*hint).callbacks = entry;
+    let mut value: *const c_char = SDL_GetHint_REAL(name);
+    callback.unwrap_or_else(|| abort_process())(userdata, name, value, value);
+    SDL_UnlockProperties_REAL(hints);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RemoveHintCallback_REAL(
+    *const c_char name,
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    if name.is_null() || *name == 0 {
+        return;
+    }
+    let hints: SDL_PropertiesID = GetHintProperties(false) as SDL_PropertiesID;
+    if hints == 0 {
+        return;
+    }
+    SDL_LockProperties_REAL(hints);
+    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty_REAL(hints, name, NULL)
+        as *mut SDL_Hint;
+    if !hint.is_null() {
+        let mut prev: *mut SDL_HintWatch = core::ptr::null_mut::<SDL_HintWatch>();
+        let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
+        while !entry.is_null() {
+            if callback.map(|f| f as *const ())
+                == (*entry).callback.map(|f| f as *const ())
+                && userdata == (*entry).userdata
+            {
+                if !prev.is_null() {
+                    (*prev).next = (*entry).next;
+                } else {
+                    (*hint).callbacks = (*entry).next as *mut SDL_HintWatch;
+                }
+                SDL_free_REAL(entry as *mut c_void);
+                break;
+            } else {
+                prev = entry;
+                entry = (*entry).next as *mut SDL_HintWatch;
+            }
+        }
+    }
+    SDL_UnlockProperties_REAL(hints);
+}

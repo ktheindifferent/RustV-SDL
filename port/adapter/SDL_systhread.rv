@@ -1,0 +1,277 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/thread/pthread/SDL_systhread.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_RunThread(*mut SDL_Thread thread);
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_SetLinuxThreadPriorityAndPolicy_REAL(
+        i64 threadID,
+        c_int sdlPriority,
+        c_int schedPolicy,
+    ) -> bool;
+    fn pthread_create(
+        *mut pthread_t __newthread,
+        *const pthread_attr_t __attr,
+        option<unsafe extern "C" fn(*mut c_void) -> *mut c_void> __start_routine,
+        *mut c_void __arg,
+    ) -> c_int;
+    fn pthread_join(pthread_t __th, *mut *mut c_void __thread_return) -> c_int;
+    fn pthread_detach(pthread_t __th) -> c_int;
+    fn pthread_self() -> pthread_t;
+    fn pthread_attr_init(*mut pthread_attr_t __attr) -> c_int;
+    fn pthread_attr_setdetachstate(
+        *mut pthread_attr_t __attr,
+        c_int __detachstate,
+    ) -> c_int;
+    fn pthread_attr_setstacksize(
+        *mut pthread_attr_t __attr,
+        usize __stacksize,
+    ) -> c_int;
+    fn pthread_getschedparam(
+        pthread_t __target_thread,
+        *mut c_int __policy,
+        *mut sched_param __param,
+    ) -> c_int;
+    fn pthread_setcanceltype(c_int __type, *mut c_int __oldtype) -> c_int;
+    fn sigemptyset(*mut sigset_t __set) -> c_int;
+    fn sigaddset(*mut sigset_t __set, c_int __signo) -> c_int;
+    fn syscall(c_long __sysno, ...) -> c_long;
+    fn pthread_sigmask(
+        c_int __how,
+        *const __sigset_t __newmask,
+        *mut __sigset_t __oldmask,
+    ) -> c_int;
+    fn dlsym(*mut c_void __handle, *const c_char __name) -> *mut c_void;
+}
+pub type pid_t = __pid_t;
+pub type sigset_t = __sigset_t;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union pthread_attr_t {
+    pub __size: [c_char; 56],
+    pub __align: c_long,
+}
+pub const SDL_ErrorCodeOutOfMemory: SDL_ErrorCode = 2;
+pub const SDL_ErrorCodeGeneric: SDL_ErrorCode = 1;
+pub const SDL_ErrorCodeNone: SDL_ErrorCode = 0;
+pub type SDL_ThreadPriority = c_uint;
+pub const SDL_THREAD_PRIORITY_TIME_CRITICAL: SDL_ThreadPriority = 3;
+pub const SDL_THREAD_PRIORITY_HIGH: SDL_ThreadPriority = 2;
+pub const SDL_THREAD_PRIORITY_NORMAL: SDL_ThreadPriority = 1;
+pub const SDL_THREAD_PRIORITY_LOW: SDL_ThreadPriority = 0;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct sched_param {
+    pub c_int sched_priority,
+}
+pub type ThreadStartMode = c_uint;
+pub const PTHREAD_CREATE_DETACHED: ThreadStartMode = 1;
+pub const PTHREAD_CREATE_JOINABLE: ThreadStartMode = 0;
+pub type CancellationType = c_uint;
+pub const PTHREAD_CANCEL_ASYNCHRONOUS: CancellationType = 1;
+pub const PTHREAD_CANCEL_DEFERRED: CancellationType = 0;
+static mut sig_list: [c_int; 10] = [
+    SIGHUP,
+    SIGINT,
+    SIGQUIT,
+    SIGPIPE,
+    SIGALRM,
+    SIGTERM,
+    SIGWINCH,
+    SIGVTALRM,
+    SIGPROF,
+    0i32,
+];
+unsafe extern "C" fn RunThread(*mut c_void data) -> *mut c_void {
+    SDL_RunThread(data as *mut SDL_Thread);
+    return NULL;
+}
+static mut checked_setname: bool = false;
+static mut ppthread_setname_np: option<
+    unsafe extern "C" fn(pthread_t, *const c_char) -> c_int,
+> = none();
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_CreateThread(
+    mut *mut SDL_Thread thread,
+    SDL_FunctionPointer pfnBeginThread,
+    SDL_FunctionPointer pfnEndThread,
+) -> bool {
+    let mut r#type: pthread_attr_t = pthread_attr_t { __size: [0; 56] };
+    if !checked_setname {
+        let r#fn: *mut c_void = dlsym(RTLD_DEFAULT, c"pthread_setname_np".as_ptr());
+        ppthread_setname_np = core::mem::transmute::<
+            *mut c_void,
+            option<unsafe extern "C" fn(pthread_t, *const c_char) -> c_int>,
+        >(r#fn);
+        checked_setname = true;
+    }
+    if pthread_attr_init(&raw mut r#type) != 0i32 {
+        return SDL_SetError_REAL(c"Couldn't initialize pthread attributes".as_ptr());
+    }
+    pthread_attr_setdetachstate(&raw mut r#type, PTHREAD_CREATE_JOINABLE as c_int);
+    if (*thread).stacksize != 0 {
+        pthread_attr_setstacksize(&raw mut r#type, (*thread).stacksize);
+    }
+    if pthread_create(
+        &raw mut (*thread).handle,
+        &raw mut r#type,
+        some(RunThread as unsafe extern "C" fn(*mut c_void) -> *mut c_void),
+        thread as *mut c_void,
+    ) != 0i32
+    {
+        return SDL_SetError_REAL(c"Not enough resources to create thread".as_ptr());
+    }
+    (*thread).threadid = (*thread).handle as SDL_ThreadID;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_SetupThread(*const c_char name) {
+    let mut i: c_int = 0;
+    let mut mask: sigset_t = __sigset_t { __val: [0; 16] };
+    if !name.is_null() {
+        if is_some({ ppthread_setname_np }) {
+            if ppthread_setname_np
+                .unwrap_or_else(|| abort_process())(pthread_self(), name) == ERANGE
+            {
+                let mut namebuf: [c_char; 16] = [0; 16];
+                SDL_strlcpy_REAL(
+                    &raw mut namebuf as *mut c_char,
+                    name,
+                    core::mem::size_of::<[c_char; 16]>() as usize,
+                );
+                ppthread_setname_np
+                    .unwrap_or_else(|| abort_process())(
+                    pthread_self(),
+                    &raw mut namebuf as *mut c_char,
+                );
+            }
+        }
+    }
+    sigemptyset(&raw mut mask);
+    i = 0i32;
+    while sig_list[i as usize] != 0 {
+        sigaddset(&raw mut mask, sig_list[i as usize]);
+        i += 1;
+    }
+    pthread_sigmask(SIG_BLOCK, &raw mut mask, core::ptr::null_mut::<__sigset_t>());
+    let mut oldstate: c_int = 0;
+    pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS as c_int, &raw mut oldstate);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetCurrentThreadID_REAL() -> SDL_ThreadID {
+    return pthread_self() as SDL_ThreadID;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_SetThreadPriority(
+    SDL_ThreadPriority priority,
+) -> bool {
+    let mut sched: sched_param = sched_param { sched_priority: 0 };
+    let mut policy: c_int = 0;
+    let mut pri_policy: c_int = 0;
+    let thread: pthread_t = pthread_self();
+    let policyhint: *const c_char = SDL_GetHint_REAL(
+        SDL_HINT_THREAD_PRIORITY_POLICY.as_ptr(),
+    );
+    let timecritical_realtime_hint: bool = SDL_GetHintBoolean_REAL(
+        SDL_HINT_THREAD_FORCE_REALTIME_TIME_CRITICAL.as_ptr(),
+        false,
+    ) as bool;
+    if pthread_getschedparam(thread, &raw mut policy, &raw mut sched) != 0i32 {
+        return SDL_SetError_REAL(c"pthread_getschedparam() failed".as_ptr());
+    }
+    match priority as c_uint {
+        0 | 1 => {
+            pri_policy = SCHED_OTHER;
+        }
+        2 | 3 => {
+            pri_policy = SCHED_OTHER;
+        }
+        _ => {
+            pri_policy = policy;
+        }
+    }
+    if timecritical_realtime_hint as c_int != 0
+        && priority as c_uint == SDL_THREAD_PRIORITY_TIME_CRITICAL as c_int as c_uint
+    {
+        pri_policy = SCHED_RR;
+    }
+    if !policyhint.is_null() {
+        if !(SDL_strcmp_REAL(policyhint, c"current".as_ptr()) == 0i32) {
+            if SDL_strcmp_REAL(policyhint, c"other".as_ptr()) == 0i32 {
+                policy = SCHED_OTHER;
+            } else if SDL_strcmp_REAL(policyhint, c"rr".as_ptr()) == 0i32 {
+                policy = SCHED_RR;
+            } else if SDL_strcmp_REAL(policyhint, c"fifo".as_ptr()) == 0i32 {
+                policy = SCHED_FIFO;
+            } else {
+                policy = pri_policy;
+            }
+        }
+    } else {
+        policy = pri_policy;
+    }
+    let linuxTid: pid_t = syscall(SYS_gettid as c_long) as pid_t;
+    return SDL_SetLinuxThreadPriorityAndPolicy_REAL(
+        linuxTid as i64,
+        priority as c_int,
+        policy,
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_WaitThread(*mut SDL_Thread thread) {
+    pthread_join((*thread).handle as pthread_t, core::ptr::null_mut::<*mut c_void>());
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_DetachThread(*mut SDL_Thread thread) {
+    pthread_detach((*thread).handle as pthread_t);
+}
+pub const SDL_HINT_THREAD_FORCE_REALTIME_TIME_CRITICAL: [c_char; 40] = unsafe {
+    core::mem::transmute::<
+        [u8; 40],
+        [c_char; 40],
+    >(*b"SDL_THREAD_FORCE_REALTIME_TIME_CRITICAL\0")
+};
+pub const SDL_HINT_THREAD_PRIORITY_POLICY: [c_char; 27] = unsafe {
+    core::mem::transmute::<[u8; 27], [c_char; 27]>(*b"SDL_THREAD_PRIORITY_POLICY\0")
+};
+pub const SCHED_OTHER: c_int = 0i32;
+pub const SCHED_FIFO: c_int = 1i32;
+pub const SCHED_RR: c_int = 2i32;
+pub const SIG_BLOCK: c_int = 0i32;
+pub const RTLD_DEFAULT: *mut c_void = core::ptr::null_mut::<c_void>();
+pub const SIGHUP: c_int = 1i32;
+pub const SIGQUIT: c_int = 3i32;
+pub const SIGPIPE: c_int = 13i32;
+pub const SIGALRM: c_int = 14i32;
+pub const SIGVTALRM: c_int = 26i32;
+pub const SIGPROF: c_int = 27i32;
+pub const SIGWINCH: c_int = 28i32;
+pub const ERANGE: c_int = 34i32;
+pub const __NR_gettid: c_int = 186i32;
+pub const SYS_gettid: c_int = __NR_gettid;

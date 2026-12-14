@@ -1,0 +1,553 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/filesystem/unix/SDL_sysfilesystem.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+/*
+  The two functions below (prefixed with `xdg_`) have been copied from:
+  https://gitlab.freedesktop.org/xdg/xdg-user-dirs/-/blob/master/xdg-user-dir-lookup.c
+  and have been adapted to work with SDL. They are licensed under the following
+  terms:
+
+  Copyright (c) 2007 Red Hat, Inc.
+
+  Permission is hereby granted, free of charge, to any person
+  obtaining a copy of this software and associated documentation files
+  (the "Software"), to deal in the Software without restriction,
+  including without limitation the rights to use, copy, modify, merge,
+  publish, distribute, sublicense, and/or sell copies of the Software,
+  and to permit persons to whom the Software is furnished to do so,
+  subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be
+  included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+  BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+  ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+  CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*/
+
+use super::layout::*;
+#[repr(C)]
+pub struct _IO_wide_data {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct _IO_codecvt {
+    [u8; 0] _private,
+}
+#[repr(C)]
+pub struct _IO_marker {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn fclose(*mut FILE __stream) -> c_int;
+    fn fopen(*const c_char __filename, *const c_char __modes) -> *mut FILE;
+    fn fgets(*mut c_char __s, c_int __n, *mut FILE __stream) -> *mut c_char;
+    fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn strerror(c_int __errnum) -> *mut c_char;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strlcat_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strrchr_REAL(*const c_char str, c_int c) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_strncmp_REAL(
+        *const c_char str1,
+        *const c_char str2,
+        usize maxlen,
+    ) -> c_int;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn mkdir(*const c_char __path, __mode_t __mode) -> c_int;
+    fn __errno_location() -> *mut c_int;
+    fn access(*const c_char __name, c_int __type) -> c_int;
+    fn getpid() -> __pid_t;
+    fn readlink(*const c_char __path, *mut c_char __buf, usize __len) -> isize;
+}
+pub type __mode_t = c_uint;
+pub type __off_t = c_long;
+pub type __off64_t = c_long;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _IO_FILE {
+    pub c_int _flags,
+    pub *mut c_char _IO_read_ptr,
+    pub *mut c_char _IO_read_end,
+    pub *mut c_char _IO_read_base,
+    pub *mut c_char _IO_write_base,
+    pub *mut c_char _IO_write_ptr,
+    pub *mut c_char _IO_write_end,
+    pub *mut c_char _IO_buf_base,
+    pub *mut c_char _IO_buf_end,
+    pub *mut c_char _IO_save_base,
+    pub *mut c_char _IO_backup_base,
+    pub *mut c_char _IO_save_end,
+    pub *mut _IO_marker _markers,
+    pub *mut _IO_FILE _chain,
+    pub c_int _fileno,
+    pub [u8; 3] _flags2,
+    pub [c_char; 1] _short_backupbuf,
+    pub __off_t _old_offset,
+    pub c_ushort _cur_column,
+    pub c_schar _vtable_offset,
+    pub [c_char; 1] _shortbuf,
+    pub *mut c_void _lock,
+    pub __off64_t _offset,
+    pub *mut _IO_codecvt _codecvt,
+    pub *mut _IO_wide_data _wide_data,
+    pub *mut _IO_FILE _freeres_list,
+    pub *mut c_void _freeres_buf,
+    pub *mut *mut _IO_FILE _prevchain,
+    pub c_int _mode,
+    pub [c_char; 20] _unused2,
+}
+pub type _IO_lock_t = ();
+pub type FILE = _IO_FILE;
+unsafe extern "C" fn readSymLink(*const c_char path) -> *mut c_char {
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut len: isize = 64isize;
+    let mut rc: isize = -(1i32) as isize;
+    loop {
+        let ptr: *mut c_char = SDL_realloc_REAL(result as *mut c_void, len as usize)
+            as *mut c_char;
+        if ptr.is_null() {
+            break;
+        }
+        result = ptr;
+        rc = readlink(path, result, len as usize);
+        if rc == -(1i32) as isize {
+            break;
+        }
+        if rc < len {
+            *result.offset(rc as isize) = '\0' as i32 as c_char;
+            return result;
+        }
+        len *= 2isize;
+    }
+    SDL_free_REAL(result as *mut c_void);
+    return core::ptr::null_mut::<c_char>();
+}
+unsafe extern "C" fn GetExePath() -> *mut c_char {
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    if result.is_null() && access(c"/proc".as_ptr(), F_OK) == 0i32 {
+        result = readSymLink(c"/proc/self/exe".as_ptr());
+        if result.is_null() {
+            let mut path: [c_char; 64] = [0; 64];
+            let rc: c_int = SDL_snprintf_REAL(
+                &raw mut path as *mut c_char,
+                core::mem::size_of::<[c_char; 64]>() as usize,
+                c"/proc/%llu/exe".as_ptr(),
+                getpid() as c_ulonglong,
+            ) as c_int;
+            if rc > 0i32 && (rc as usize) < core::mem::size_of::<[c_char; 64]>() as usize
+            {
+                result = readSymLink(&raw mut path as *mut c_char);
+            }
+        }
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetBasePath() -> *mut c_char {
+    let path: *mut c_char = GetExePath();
+    if path.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    let mut ptr: *mut c_char = SDL_strrchr_REAL(path, '/' as i32);
+    *ptr.offset(1i32 as isize) = '\0' as i32 as c_char;
+    ptr = SDL_realloc_REAL(
+        path as *mut c_void,
+        (ptr.offset_from(path) as c_long as usize).wrapping_add(2usize),
+    ) as *mut c_char;
+    return if !ptr.is_null() { ptr } else { path };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetExeName() -> *mut c_char {
+    let path: *mut c_char = GetExePath();
+    if path.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    let mut ptr: *mut c_char = SDL_strrchr_REAL(path, '/' as i32);
+    let slen: usize = SDL_strlen_REAL(ptr) as usize;
+    memmove(path as *mut c_void, ptr.offset(1i32 as isize) as *const c_void, slen);
+    ptr = SDL_realloc_REAL(path as *mut c_void, slen) as *mut c_char;
+    return if !ptr.is_null() { ptr } else { path };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetPrefPath(
+    *const c_char org,
+    *const c_char app,
+) -> *mut c_char {
+    let mut current_block: int;
+    let mut envr: *const c_char = SDL_getenv_REAL(c"XDG_DATA_HOME".as_ptr());
+    let mut append: *const c_char = core::ptr::null::<c_char>();
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut ptr: *mut c_char = core::ptr::null_mut::<c_char>();
+    if envr.is_null() {
+        envr = SDL_getenv_REAL(c"HOME".as_ptr());
+        if envr.is_null() {
+            SDL_SetError_REAL(
+                c"neither XDG_DATA_HOME nor HOME environment is set".as_ptr(),
+            );
+            return core::ptr::null_mut::<c_char>();
+        }
+        append = c"/.local/share/".as_ptr();
+    } else {
+        append = c"/".as_ptr();
+    }
+    let mut len: usize = SDL_strlen_REAL(envr);
+    if *envr.offset(len.wrapping_sub(1usize) as isize) as c_int == '/' as i32 {
+        append = append.offset(1i32 as isize);
+    }
+    len = len
+        .wrapping_add(
+            SDL_strlen_REAL(append)
+                .wrapping_add(SDL_strlen_REAL(org))
+                .wrapping_add(SDL_strlen_REAL(app))
+                .wrapping_add(3usize),
+        );
+    result = SDL_malloc_REAL(len) as *mut c_char;
+    if result.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    if *org != 0 {
+        SDL_snprintf_REAL(result, len, c"%s%s%s/%s/".as_ptr(), envr, append, org, app);
+    } else {
+        SDL_snprintf_REAL(result, len, c"%s%s%s/".as_ptr(), envr, append, app);
+    }
+    ptr = result.offset(1i32 as isize);
+    loop {
+        if !(*ptr != 0) {
+            current_block = 9828876828309294594;
+            break;
+        }
+        if *ptr as c_int == '/' as i32 {
+            *ptr = '\0' as i32 as c_char;
+            if mkdir(result, 0o700 as __mode_t) != 0i32 && *__errno_location() != EEXIST
+            {
+                current_block = 7926847637148285842;
+                break;
+            }
+            *ptr = '/' as i32 as c_char;
+        }
+        ptr = ptr.offset(1);
+    }
+    match current_block {
+        9828876828309294594 => {
+            if !(mkdir(result, 0o700 as __mode_t) != 0i32
+                && *__errno_location() != EEXIST)
+            {
+                return result;
+            }
+        }
+        _ => {}
+    }
+    SDL_SetError_REAL(
+        c"Couldn't create directory '%s': '%s'".as_ptr(),
+        result,
+        strerror(*__errno_location()),
+    );
+    SDL_free_REAL(result as *mut c_void);
+    return core::ptr::null_mut::<c_char>();
+}
+unsafe extern "C" fn xdg_user_dir_lookup_with_fallback(
+    *const c_char r#type,
+    *const c_char fallback,
+) -> *mut c_char {
+    let mut current_block: int;
+    let mut file: *mut FILE = core::ptr::null_mut::<FILE>();
+    let mut home_dir: *const c_char = core::ptr::null::<c_char>();
+    let mut config_home: *const c_char = core::ptr::null::<c_char>();
+    let mut config_file: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut buffer: [c_char; 512] = [0; 512];
+    let mut user_dir: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut p: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut d: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut len: c_int = 0;
+    let mut relative: c_int = 0;
+    let mut l: usize = 0;
+    home_dir = SDL_getenv_REAL(c"HOME".as_ptr());
+    if !home_dir.is_null() {
+        config_home = SDL_getenv_REAL(c"XDG_CONFIG_HOME".as_ptr());
+        if config_home.is_null() || *config_home.offset(0i32 as isize) as c_int == 0i32 {
+            l = SDL_strlen_REAL(home_dir)
+                .wrapping_add(SDL_strlen_REAL(c"/.config/user-dirs.dirs".as_ptr()))
+                .wrapping_add(1usize);
+            config_file = SDL_malloc_REAL(l) as *mut c_char;
+            if config_file.is_null() {
+                current_block = 11442477627940959573;
+            } else {
+                SDL_strlcpy_REAL(config_file, home_dir, l);
+                SDL_strlcat_REAL(config_file, c"/.config/user-dirs.dirs".as_ptr(), l);
+                current_block = 10048703153582371463;
+            }
+        } else {
+            l = SDL_strlen_REAL(config_home)
+                .wrapping_add(SDL_strlen_REAL(c"/user-dirs.dirs".as_ptr()))
+                .wrapping_add(1usize);
+            config_file = SDL_malloc_REAL(l) as *mut c_char;
+            if config_file.is_null() {
+                current_block = 11442477627940959573;
+            } else {
+                SDL_strlcpy_REAL(config_file, config_home, l);
+                SDL_strlcat_REAL(config_file, c"/user-dirs.dirs".as_ptr(), l);
+                current_block = 10048703153582371463;
+            }
+        }
+        match current_block {
+            11442477627940959573 => {}
+            _ => {
+                file = fopen(config_file, c"r".as_ptr()) as *mut FILE;
+                SDL_free_REAL(config_file as *mut c_void);
+                if !file.is_null() {
+                    user_dir = core::ptr::null_mut::<c_char>();
+                    while !fgets(
+                            &raw mut buffer as *mut c_char,
+                            core::mem::size_of::<[c_char; 512]>() as c_int,
+                            file,
+                        )
+                        .is_null()
+                    {
+                        len = SDL_strlen_REAL(&raw mut buffer as *mut c_char) as c_int;
+                        if len > 0i32
+                            && buffer[(len - 1i32) as usize] as c_int == '\n' as i32
+                        {
+                            buffer[(len - 1i32) as usize] = 0i8;
+                        }
+                        p = &raw mut buffer as *mut c_char;
+                        while *p as c_int == ' ' as i32 || *p as c_int == '\t' as i32 {
+                            p = p.offset(1);
+                        }
+                        if SDL_strncmp_REAL(p, c"XDG_".as_ptr(), 4usize) != 0i32 {
+                            continue;
+                        }
+                        p = p.offset(4i32 as isize);
+                        if SDL_strncmp_REAL(p, r#type, SDL_strlen_REAL(r#type)) != 0i32 {
+                            continue;
+                        }
+                        p = p.offset(SDL_strlen_REAL(r#type) as isize);
+                        if SDL_strncmp_REAL(p, c"_DIR".as_ptr(), 4usize) != 0i32 {
+                            continue;
+                        }
+                        p = p.offset(4i32 as isize);
+                        while *p as c_int == ' ' as i32 || *p as c_int == '\t' as i32 {
+                            p = p.offset(1);
+                        }
+                        if *p as c_int != '=' as i32 {
+                            continue;
+                        }
+                        p = p.offset(1);
+                        while *p as c_int == ' ' as i32 || *p as c_int == '\t' as i32 {
+                            p = p.offset(1);
+                        }
+                        if *p as c_int != '"' as i32 {
+                            continue;
+                        }
+                        p = p.offset(1);
+                        relative = 0i32;
+                        if SDL_strncmp_REAL(p, c"$HOME/".as_ptr(), 6usize) == 0i32 {
+                            p = p.offset(6i32 as isize);
+                            relative = 1i32;
+                        } else if *p as c_int != '/' as i32 {
+                            continue;
+                        }
+                        SDL_free_REAL(user_dir as *mut c_void);
+                        if relative != 0 {
+                            l = SDL_strlen_REAL(home_dir)
+                                .wrapping_add(1usize)
+                                .wrapping_add(SDL_strlen_REAL(p))
+                                .wrapping_add(1usize);
+                            user_dir = SDL_malloc_REAL(l) as *mut c_char;
+                            if user_dir.is_null() {
+                                break;
+                            }
+                            SDL_strlcpy_REAL(user_dir, home_dir, l);
+                            SDL_strlcat_REAL(user_dir, c"/".as_ptr(), l);
+                        } else {
+                            user_dir = SDL_malloc_REAL(
+                                SDL_strlen_REAL(p).wrapping_add(1usize),
+                            ) as *mut c_char;
+                            if user_dir.is_null() {
+                                break;
+                            }
+                            *user_dir = 0i8;
+                        }
+                        d = user_dir.offset(SDL_strlen_REAL(user_dir) as isize);
+                        while *p as c_int != 0 && *p as c_int != '"' as i32 {
+                            if *p as c_int == '\\' as i32
+                                && *p.offset(1i32 as isize) as c_int != 0i32
+                            {
+                                p = p.offset(1);
+                            }
+                            let fresh0 = p;
+                            p = p.offset(1);
+                            let fresh1 = d;
+                            d = d.offset(1);
+                            *fresh1 = *fresh0;
+                        }
+                        *d = 0i8;
+                    }
+                    fclose(file);
+                    if !user_dir.is_null() {
+                        return user_dir;
+                    }
+                }
+            }
+        }
+    }
+    if !fallback.is_null() {
+        return SDL_strdup_REAL(fallback);
+    }
+    return core::ptr::null_mut::<c_char>();
+}
+unsafe extern "C" fn xdg_user_dir_lookup(*const c_char r#type) -> *mut c_char {
+    let mut home_dir: *const c_char = core::ptr::null::<c_char>();
+    let mut dir: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut user_dir: *mut c_char = core::ptr::null_mut::<c_char>();
+    dir = xdg_user_dir_lookup_with_fallback(r#type, core::ptr::null::<c_char>());
+    if !dir.is_null() {
+        return dir;
+    }
+    home_dir = SDL_getenv_REAL(c"HOME".as_ptr());
+    if home_dir.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    if SDL_strcmp_REAL(r#type, c"DESKTOP".as_ptr()) == 0i32 {
+        let length: usize = SDL_strlen_REAL(home_dir)
+            .wrapping_add(SDL_strlen_REAL(c"/Desktop".as_ptr()))
+            .wrapping_add(1usize);
+        user_dir = SDL_malloc_REAL(length) as *mut c_char;
+        if user_dir.is_null() {
+            return core::ptr::null_mut::<c_char>();
+        }
+        SDL_strlcpy_REAL(user_dir, home_dir, length);
+        SDL_strlcat_REAL(user_dir, c"/Desktop".as_ptr(), length);
+        return user_dir;
+    }
+    return core::ptr::null_mut::<c_char>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_GetUserFolder(SDL_Folder folder) -> *mut c_char {
+    let mut current_block: int;
+    let mut param: *const c_char = core::ptr::null::<c_char>();
+    let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut newresult: *mut c_char = core::ptr::null_mut::<c_char>();
+    match folder as c_uint {
+        0 => {
+            param = SDL_getenv_REAL(c"HOME".as_ptr());
+            if param.is_null() {
+                SDL_SetError_REAL(c"No $HOME environment variable available".as_ptr());
+                return core::ptr::null_mut::<c_char>();
+            }
+            result = SDL_strdup_REAL(param);
+            current_block = 7138416715427232360;
+        }
+        1 => {
+            param = c"DESKTOP".as_ptr();
+            current_block = 14576567515993809846;
+        }
+        2 => {
+            param = c"DOCUMENTS".as_ptr();
+            current_block = 14576567515993809846;
+        }
+        3 => {
+            param = c"DOWNLOAD".as_ptr();
+            current_block = 14576567515993809846;
+        }
+        4 => {
+            param = c"MUSIC".as_ptr();
+            current_block = 14576567515993809846;
+        }
+        5 => {
+            param = c"PICTURES".as_ptr();
+            current_block = 14576567515993809846;
+        }
+        6 => {
+            param = c"PUBLICSHARE".as_ptr();
+            current_block = 14576567515993809846;
+        }
+        7 => {
+            SDL_SetError_REAL(c"Saved Games folder unavailable on XDG".as_ptr());
+            return core::ptr::null_mut::<c_char>();
+        }
+        8 => {
+            SDL_SetError_REAL(c"Screenshots folder unavailable on XDG".as_ptr());
+            return core::ptr::null_mut::<c_char>();
+        }
+        9 => {
+            param = c"TEMPLATES".as_ptr();
+            current_block = 14576567515993809846;
+        }
+        10 => {
+            param = c"VIDEOS".as_ptr();
+            current_block = 14576567515993809846;
+        }
+        _ => {
+            SDL_SetError_REAL(c"Invalid SDL_Folder: %d".as_ptr(), folder as c_int);
+            return core::ptr::null_mut::<c_char>();
+        }
+    }
+    match current_block {
+        14576567515993809846 => {
+            if param.is_null() {
+                SDL_SetError_REAL(c"No corresponding XDG user directory".as_ptr());
+                return core::ptr::null_mut::<c_char>();
+            }
+            result = xdg_user_dir_lookup(param);
+            if result.is_null() {
+                SDL_SetError_REAL(c"XDG directory not available".as_ptr());
+                return core::ptr::null_mut::<c_char>();
+            }
+        }
+        _ => {}
+    }
+    newresult = SDL_realloc_REAL(
+        result as *mut c_void,
+        SDL_strlen_REAL(result).wrapping_add(2usize),
+    ) as *mut c_char;
+    if newresult.is_null() {
+        SDL_free_REAL(result as *mut c_void);
+        return core::ptr::null_mut::<c_char>();
+    }
+    result = newresult;
+    SDL_strlcat_REAL(
+        result,
+        c"/".as_ptr(),
+        SDL_strlen_REAL(result).wrapping_add(2usize),
+    );
+    return result;
+}
+pub const F_OK: c_int = 0i32;
+pub const EEXIST: c_int = 17i32;

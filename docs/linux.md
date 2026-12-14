@@ -1,0 +1,32 @@
+# Linux platform port
+
+The supported native target is x86-64 Linux with glibc. Use the [standalone build](../README.md#build-rustv-sdl) or [Cargo toolchain](../port/cmake/Cargo.cmake) with RustV 0.0.2. These builds share the same SDL headers and use the usual C calling convention.
+
+## Following a call
+
+For `SDL_LoadFileAsync`, SDL's public dynamic API dispatches to `SDL_LoadFileAsync_REAL` in [SDL_asyncio.rv](../port/adapter/SDL_asyncio.rv). The function allocates the result buffer and submits the read to SDL's asynchronous I/O interface. The [generic backend](../port/adapter/SDL_asyncio_generic.rv) manages the work queue and the [mutex implementation](../port/adapter/SDL_sysmutex.rv) uses pthreads. The caller retrieves the outcome from the queue and releases the returned buffer using `SDL_free`.
+
+[SDL_quit.rv](../port/adapter/SDL_quit.rv) installs handlers only where the application has left the default signal disposition. A signal handler records a pending quit in an atomic flag. The event pump consumes the flag before dispatching the event. This keeps allocation and application callbacks out of signal context.
+
+## Editing the drivers
+
+The files under `port/adapter` are the maintained source. RustV's native profile preserves FFI declarations, representation attributes and unsafe pointer operations. The initial migration used Clang and C2Rust 0.22.1 to translate the selected SDL 3.4.14 Linux code paths, consolidated shared declarations, replaced unsupported stack allocation and signal handling, and converted the result with `rustv1 project translate`. Each module records its upstream source. Original notices, including the XDG and keysym table notices, are preserved. Building this repository requires no C2Rust installation.
+
+The [source list](../port/cmake/LinuxSources.cmake) pins every replaced input by SHA-256. [Linux.cmake](../port/cmake/Linux.cmake) excludes these C files and includes the RustV object in both SDL libraries. It forwards the Wayland and D-Bus selections from SDL. The released SDK imports the same flat `port/adapter` and `port/cmake` directories. Keep new native modules there and keep `port/src` for portable RustV.
+
+On a different ABI or an unsupported configuration, CMake retains the corresponding upstream drivers. The public dynamic dispatch table, system libraries, platform backends outside the source list and portions of the files listed in [Overlay.cmake](../port/cmake/Overlay.cmake) still use C. Check the build log for `RustV-SDL Linux drivers enabled` to confirm that this target was selected.
+
+## Verification
+
+The [C layout checks](../port/adapter/rv_linux.c) use the consumer's actual SDL headers. The [native checks](../port/adapter/abi_checks.rv) validate the RustV side. Update both when a shared record changes. Keep handles opaque when only their identities cross the boundary.
+
+```sh
+rustv1 project verify port/adapter
+cmake --build build/port --target rustv-sdl-platform rustv-sdl-smoke testautomation
+ctest --test-dir build/port -R 'linux-platform|static-renderer' --output-on-failure
+python3 tests/native_abi.py build/reference build/port/upstream
+SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy SDL_RENDER_DRIVER=software \
+  build/port/upstream/test/testautomation --seed RVSDL3414
+```
+
+[platform.c](../tests/platform.c) runs inside its own process, exercises signal delivery from a worker thread, tests application-owned dispositions and checks an asynchronous file read with embedded zero bytes. The [binding check](../tests/binding.py) verifies the actual objects in a consumer's compiled `sdl3-sys` archive. The [renderer test](../tests/smoke.c) can also run on X11 or Wayland by selecting `SDL_VIDEO_DRIVER=x11` or `SDL_VIDEO_DRIVER=wayland` in a graphical session.

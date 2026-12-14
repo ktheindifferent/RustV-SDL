@@ -1,0 +1,179 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/stdlib/SDL_iconv.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+#[repr(C)]
+pub struct SDL_iconv_data_t {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn iconv_close(iconv_t __cd) -> c_int;
+    fn iconv_open(*const c_char __tocode, *const c_char __fromcode) -> iconv_t;
+    fn iconv(
+        iconv_t __cd,
+        *mut *mut c_char __inbuf,
+        *mut usize __inbytesleft,
+        *mut *mut c_char __outbuf,
+        *mut usize __outbytesleft,
+    ) -> usize;
+    fn __errno_location() -> *mut c_int;
+}
+pub type ptrdiff_t = isize;
+pub type SDL_iconv_t = *mut SDL_iconv_data_t;
+pub type iconv_t = *mut c_void;
+pub const SDL_ICONV_ERROR: usize = -(1i32) as usize;
+pub const SDL_ICONV_E2BIG: usize = -(2i32) as usize;
+pub const SDL_ICONV_EILSEQ: usize = -(3i32) as usize;
+pub const SDL_ICONV_EINVAL: usize = -(4i32) as usize;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_iconv_open_REAL(
+    *const c_char tocode,
+    *const c_char fromcode,
+) -> SDL_iconv_t {
+    return iconv_open(tocode, fromcode) as usize as SDL_iconv_t;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_iconv_close_REAL(SDL_iconv_t cd) -> c_int {
+    if cd as usize == SDL_ICONV_ERROR {
+        return -(1i32);
+    }
+    return iconv_close(cd as usize as iconv_t);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_iconv_REAL(
+    SDL_iconv_t cd,
+    *mut *const c_char inbuf,
+    *mut usize inbytesleft,
+    *mut *mut c_char outbuf,
+    *mut usize outbytesleft,
+) -> usize {
+    if cd as usize == SDL_ICONV_ERROR {
+        return SDL_ICONV_ERROR;
+    }
+    let retCode: usize = iconv(
+        cd as usize as iconv_t,
+        inbuf as *mut c_void as *mut *mut c_char,
+        inbytesleft,
+        outbuf,
+        outbytesleft,
+    ) as usize;
+    if retCode == -(1i32) as usize {
+        match *__errno_location() {
+            E2BIG => return SDL_ICONV_E2BIG,
+            EILSEQ => return SDL_ICONV_EILSEQ,
+            EINVAL => return SDL_ICONV_EINVAL,
+            _ => return SDL_ICONV_ERROR,
+        }
+    }
+    return retCode;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_iconv_string_REAL(
+    mut *const c_char tocode,
+    mut *const c_char fromcode,
+    mut *const c_char inbuf,
+    mut usize inbytesleft,
+) -> *mut c_char {
+    let mut cd: SDL_iconv_t = core::ptr::null_mut::<SDL_iconv_data_t>();
+    let mut string: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut stringsize: usize = 0;
+    let mut outbuf: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut outbytesleft: usize = 0;
+    let mut retCode: usize = 0usize;
+    if tocode.is_null() || *tocode == 0 {
+        tocode = c"UTF-8".as_ptr();
+    }
+    if fromcode.is_null() || *fromcode == 0 {
+        fromcode = c"UTF-8".as_ptr();
+    }
+    cd = SDL_iconv_open_REAL(tocode, fromcode);
+    if cd == -(1i32) as SDL_iconv_t {
+        return core::ptr::null_mut::<c_char>();
+    }
+    stringsize = inbytesleft;
+    string = SDL_malloc_REAL(
+        stringsize.wrapping_add(core::mem::size_of::<u32>() as usize),
+    ) as *mut c_char;
+    if string.is_null() {
+        SDL_iconv_close_REAL(cd);
+        return core::ptr::null_mut::<c_char>();
+    }
+    outbuf = string;
+    outbytesleft = stringsize;
+    memset(outbuf as *mut c_void, 0i32, core::mem::size_of::<u32>() as usize);
+    while inbytesleft > 0usize {
+        let oldinbytesleft: usize = inbytesleft;
+        retCode = SDL_iconv_REAL(
+            cd,
+            &raw mut inbuf,
+            &raw mut inbytesleft,
+            &raw mut outbuf,
+            &raw mut outbytesleft,
+        );
+        match retCode {
+            SDL_ICONV_E2BIG => {
+                let diff: ptrdiff_t = outbuf.offset_from(string) as c_long as ptrdiff_t;
+                let oldstring: *mut c_char = string;
+                stringsize = stringsize.wrapping_mul(2usize);
+                string = SDL_realloc_REAL(
+                    string as *mut c_void,
+                    stringsize.wrapping_add(core::mem::size_of::<u32>() as usize),
+                ) as *mut c_char;
+                if string.is_null() {
+                    SDL_free_REAL(oldstring as *mut c_void);
+                    SDL_iconv_close_REAL(cd);
+                    return core::ptr::null_mut::<c_char>();
+                }
+                outbuf = string.offset(diff as isize);
+                outbytesleft = stringsize.wrapping_sub(diff as usize);
+                memset(
+                    outbuf as *mut c_void,
+                    0i32,
+                    core::mem::size_of::<u32>() as usize,
+                );
+                continue;
+            }
+            SDL_ICONV_EILSEQ => {
+                inbuf = inbuf.offset(1);
+                inbytesleft = inbytesleft.wrapping_sub(1);
+            }
+            SDL_ICONV_EINVAL | SDL_ICONV_ERROR => {
+                inbytesleft = 0usize;
+            }
+            _ => {}
+        }
+        if oldinbytesleft == inbytesleft {
+            break;
+        }
+    }
+    memset(outbuf as *mut c_void, 0i32, core::mem::size_of::<u32>() as usize);
+    SDL_iconv_close_REAL(cd);
+    return string;
+}
+pub const EILSEQ: c_int = 84;
+pub const E2BIG: c_int = 7;
+pub const EINVAL: c_int = 22;

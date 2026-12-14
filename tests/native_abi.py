@@ -10,6 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from audio import compile_probe
+from binding import linux_members
 
 
 def symbols(library, *options):
@@ -44,10 +45,18 @@ def check_link(reference, port):
     provided = new["rustv_native.o"]
     if required - provided:
         raise AssertionError(f"missing native symbols {required - provided}")
+    platform = set()
+    for name in linux_members():
+        if name not in old or name in new:
+            raise AssertionError(f"unexpected archive membership for {name}")
+        platform.update(old[name])
+    provided = new["rustv_platform.o"]
+    if platform != provided:
+        raise AssertionError(f"Linux symbols missing {platform - provided}, added {provided - platform}")
     for line in symbols(port / "libSDL3.a", "-A", "-u"):
-        if ":rustv_native.o:" in line and line.split()[-1].startswith(("_R", "_ZN", "rust_")):
+        if (":rustv_native.o:" in line or ":rustv_platform.o:" in line) and line.split()[-1].startswith(("_R", "_ZN", "rust_")):
             raise AssertionError(f"unresolved Rust runtime dependency {line}")
-    print(f"Matched {len(want)} shared symbols and {len(required)} native replacements")
+    print(f"Matched {len(want)} shared symbols, {len(required)} native and {len(platform)} Linux replacements")
 
 
 def compare(libraries):

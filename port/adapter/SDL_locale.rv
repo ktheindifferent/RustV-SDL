@@ -1,0 +1,159 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/locale/SDL_locale.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_isspace_REAL(c_int x) -> c_int;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
+    fn SDL_SYS_GetPreferredLocales(*mut c_char buf, usize buflen) -> bool;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Locale {
+    pub *const c_char language,
+    pub *const c_char country,
+}
+pub const SDL_HINT_PREFERRED_LOCALES: [c_char; 22] = unsafe {
+    core::mem::transmute::<[u8; 22], [c_char; 22]>(*b"SDL_PREFERRED_LOCALES\0")
+};
+unsafe extern "C" fn build_locales_from_csv_string(
+    mut *mut c_char csv,
+    mut *mut c_int count,
+) -> *mut *mut SDL_Locale {
+    let mut i: c_int = 0;
+    let mut num_locales: c_int = 0;
+    let mut slen: usize = 0;
+    let mut alloclen: usize = 0;
+    let mut ptr: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut loc: *mut SDL_Locale = core::ptr::null_mut::<SDL_Locale>();
+    let mut result: *mut *mut SDL_Locale = core::ptr::null_mut::<*mut SDL_Locale>();
+    if !count.is_null() {
+        *count = 0i32;
+    }
+    while !csv.is_null() && *csv as c_int != 0 && SDL_isspace_REAL(*csv as c_int) != 0 {
+        csv = csv.offset(1);
+    }
+    if csv.is_null() || *csv == 0 {
+        return core::ptr::null_mut::<*mut SDL_Locale>();
+    }
+    num_locales = 1i32;
+    ptr = csv;
+    while *ptr != 0 {
+        if *ptr as c_int == ',' as i32 {
+            num_locales += 1;
+        }
+        ptr = ptr.offset(1);
+    }
+    slen = (ptr.offset_from(csv) as c_long as usize).wrapping_add(1usize);
+    alloclen = ((num_locales + 1i32) as usize)
+        .wrapping_mul(core::mem::size_of::<*mut SDL_Locale>() as usize)
+        .wrapping_add(
+            (num_locales as usize)
+                .wrapping_mul(core::mem::size_of::<SDL_Locale>() as usize),
+        )
+        .wrapping_add(slen as usize) as usize;
+    result = SDL_calloc_REAL(1usize, alloclen) as *mut *mut SDL_Locale;
+    if result.is_null() {
+        return core::ptr::null_mut::<*mut SDL_Locale>();
+    }
+    loc = result.offset((num_locales + 1i32) as isize) as *mut SDL_Locale;
+    ptr = loc.offset(num_locales as isize) as *mut c_char;
+    memcpy(ptr as *mut c_void, csv as *const c_void, slen);
+    i = 0i32;
+    let fresh0 = i;
+    i = i + 1;
+    let ref mut fresh1 = *result.offset(fresh0 as isize);
+    *fresh1 = loc;
+    loop {
+        while SDL_isspace_REAL(*ptr as c_int) != 0 {
+            ptr = ptr.offset(1);
+        }
+        if *ptr as c_int == '\0' as i32 {
+            break;
+        }
+        let fresh2 = ptr;
+        ptr = ptr.offset(1);
+        (*loc).language = fresh2;
+        loop {
+            let ch: c_char = *ptr;
+            if ch as c_int == '_' as i32 {
+                let fresh3 = ptr;
+                ptr = ptr.offset(1);
+                *fresh3 = '\0' as i32 as c_char;
+                (*loc).country = ptr;
+            } else if SDL_isspace_REAL(ch as c_int) != 0 {
+                let fresh4 = ptr;
+                ptr = ptr.offset(1);
+                *fresh4 = '\0' as i32 as c_char;
+            } else if ch as c_int == ',' as i32 {
+                let fresh5 = ptr;
+                ptr = ptr.offset(1);
+                *fresh5 = '\0' as i32 as c_char;
+                loc = loc.offset(1);
+                let fresh6 = i;
+                i = i + 1;
+                let ref mut fresh7 = *result.offset(fresh6 as isize);
+                *fresh7 = loc;
+                break;
+            } else {
+                if ch as c_int == '\0' as i32 {
+                    break;
+                }
+                ptr = ptr.offset(1);
+            }
+        }
+    }
+    if !count.is_null() {
+        *count = num_locales;
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPreferredLocales_REAL(
+    *mut c_int count,
+) -> *mut *mut SDL_Locale {
+    let mut locbuf: [c_char; 128] = [0; 128];
+    let hint: *const c_char = SDL_GetHint_REAL(SDL_HINT_PREFERRED_LOCALES.as_ptr());
+    if !hint.is_null() {
+        SDL_strlcpy_REAL(
+            &raw mut locbuf as *mut c_char,
+            hint,
+            core::mem::size_of::<[c_char; 128]>() as usize,
+        );
+    } else {
+        memset(
+            &raw mut locbuf as *mut c_char as *mut c_void,
+            0i32,
+            core::mem::size_of::<[c_char; 128]>() as usize,
+        );
+        SDL_SYS_GetPreferredLocales(
+            &raw mut locbuf as *mut c_char,
+            core::mem::size_of::<[c_char; 128]>() as usize,
+        );
+    }
+    return build_locales_from_csv_string(&raw mut locbuf as *mut c_char, count);
+}

@@ -4,10 +4,13 @@
 execute_process(COMMAND "${AR}" t "${ARCHIVE}" OUTPUT_VARIABLE members
                 COMMAND_ERROR_IS_FATAL ANY OUTPUT_STRIP_TRAILING_WHITESPACE)
 string(REPLACE "\n" ";" members "${members}")
-list(FILTER members INCLUDE REGEX "(^|[.])rustv_lib[-.].*\\.o$")
+if(NOT DEFINED UNIT)
+    set(UNIT rustv_lib)
+endif()
+list(FILTER members INCLUDE REGEX "(^|[.])${UNIT}[-.].*\\.o$")
 list(LENGTH members count)
 if(NOT count EQUAL 1)
-    message(FATAL_ERROR "Expected one rustv_lib object in ${ARCHIVE}, found ${count}")
+    message(FATAL_ERROR "Expected one ${UNIT} object in ${ARCHIVE}, found ${count}")
 endif()
 execute_process(COMMAND "${AR}" p "${ARCHIVE}" "${members}"
                 OUTPUT_FILE "${OBJECT}.tmp" COMMAND_ERROR_IS_FATAL ANY)

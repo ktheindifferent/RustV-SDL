@@ -8,16 +8,24 @@ import re
 import subprocess
 
 PORT = Path(__file__).resolve().parents[1] / "port"
+RUSTV_OBJECTS = ("rustv_sdl.o", "rustv_native.o", "rustv_platform.o")
+
+
+def linux_members():
+    manifest = (PORT / "cmake/LinuxSources.cmake").read_text()
+    return {Path(source).name + ".o" for source in
+            re.findall(r"^rustv_linux_source\((\S+\.c) ", manifest, re.M)}
 
 
 def members():
-    required = {"rustv_sdl.o", "rustv_native.o"}
+    required = set(RUSTV_OBJECTS)
     required.update(f"{file.name}.o" for file in (PORT / "adapter").glob("*.c"))
     excluded = set()
     for file in ("Native.cmake", "RustVSDL.cmake"):
         text = (PORT / "cmake" / file).read_text()
         excluded.update(Path(source).name + ".o" for source in
                         re.findall(r'"\$\{SDL3_SOURCE_DIR\}/src/([^"]+\.c)"', text))
+    excluded.update(linux_members())
     text = (PORT / "cmake/Overlay.cmake").read_text()
     for name in re.findall(r"^rustv_source_end\((RustV_\w+)\)", text, re.M):
         required.add(f"{name}.c.o")
@@ -36,7 +44,7 @@ def check(archive):
                          f"and unexpected originals {sorted(originals)}")
     # Also catch a stale rlib left over from a different revision.
     return tuple(sha256(subprocess.check_output(["ar", "p", archive, member])).digest()
-                 for member in ("rustv_sdl.o", "rustv_native.o"))
+                 for member in RUSTV_OBJECTS)
 
 
 def main():
@@ -51,7 +59,7 @@ def main():
     for library in libraries:
         if check(library) not in expected:
             raise SystemExit(f"RustV objects in {library} differ from the SDL build")
-    print(f"Verified both RustV objects in {len(libraries)} bindings and {len(archives)} SDL archives")
+    print(f"Verified all {len(RUSTV_OBJECTS)} RustV objects in {len(libraries)} bindings and {len(archives)} SDL archives")
 
 
 if __name__ == "__main__":

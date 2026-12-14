@@ -52,6 +52,7 @@ include("${rustv_port}/cmake/Overlay.cmake")
 include("${rustv_port}/cmake/Native.cmake")
 
 function(rustv_sdl_link)
+    include("${rustv_port}/cmake/Linux.cmake")
     set_source_files_properties("${SDL3_SOURCE_DIR}/src/video/SDL_rect.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_bmp.c"
         "${SDL3_SOURCE_DIR}/src/video/SDL_fillrect.c"
@@ -90,7 +91,8 @@ function(rustv_sdl_link)
     foreach(library SDL3-static SDL3-shared)
         if(TARGET ${library})
             add_dependencies(${library} rustv_sdl_kernels)
-            target_sources(${library} PRIVATE ${rustv_adapters} ${rustv_overlays} "${rustv_object}" ${rustv_native_object})
+            target_sources(${library} PRIVATE ${rustv_adapters} ${rustv_overlays} "${rustv_object}"
+                           ${rustv_native_object} ${rustv_platform_object})
             target_include_directories(${library} PRIVATE "${rustv_gen}")
         endif()
     endforeach()
