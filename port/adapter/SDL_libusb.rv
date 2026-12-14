@@ -1,0 +1,611 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/misc/SDL_libusb.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+#[repr(C)]
+pub struct SDL_SharedObject {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn SDL_AddAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    fn SDL_LoadObject_REAL(*const c_char sofile) -> *mut SDL_SharedObject;
+    fn SDL_LoadFunction_REAL(
+        *mut SDL_SharedObject handle,
+        *const c_char name,
+    ) -> SDL_FunctionPointer;
+    fn SDL_UnloadObject_REAL(*mut SDL_SharedObject handle);
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_libusb_Layout {
+    pub SDL_libusb_Layout_Nhdr nhdr,
+    pub [c_char; 4] name,
+    pub [c_char; 128] dlopen_json,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_libusb_Layout_Nhdr {
+    pub u32 n_namesz,
+    pub u32 n_descsz,
+    pub u32 n_type,
+}
+#[used]
+#[unsafe(link_section = ".note.dlopen")]
+static mut s_SDL_dlopen_note_33: SDL_libusb_Layout = unsafe {
+    SDL_libusb_Layout {
+        nhdr: SDL_libusb_Layout_Nhdr {
+            n_namesz: core::mem::size_of::<[c_char; 4]>() as u32,
+            n_descsz: core::mem::size_of::<[c_char; 128]>() as u32,
+            n_type: SDL_ELF_NOTE_DLOPEN_TYPE as u32,
+        },
+        name: SDL_ELF_NOTE_DLOPEN_VENDOR,
+        dlopen_json: core::mem::transmute::<
+            [u8; 128],
+            [c_char; 128],
+        >(
+            *b"[{\"feature\":\"libusb\",\"description\":\"Support for joysticks through libusb\",\"priority\":\"suggested\",\"soname\":[\"libusb-1.0.so.0\"]}]\0",
+        ),
+    }
+};
+static mut SDL_libusb_refcount: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+static mut SDL_libusb_loaded: bool = false;
+static mut SDL_libusb_handle: *mut SDL_SharedObject = core::ptr::null::<
+    SDL_SharedObject,
+>() as *mut SDL_SharedObject;
+static mut SDL_libusb_context: SDL_LibUSBContext = SDL_LibUSBContext {
+    init: none(),
+    exit: none(),
+    get_device_list: none(),
+    free_device_list: none(),
+    get_device_descriptor: none(),
+    get_active_config_descriptor: none(),
+    get_config_descriptor: none(),
+    free_config_descriptor: none(),
+    get_bus_number: none(),
+    get_port_numbers: none(),
+    get_device_address: none(),
+    open: none(),
+    close: none(),
+    get_device: none(),
+    claim_interface: none(),
+    release_interface: none(),
+    kernel_driver_active: none(),
+    detach_kernel_driver: none(),
+    attach_kernel_driver: none(),
+    set_auto_detach_kernel_driver: none(),
+    set_interface_alt_setting: none(),
+    alloc_transfer: none(),
+    submit_transfer: none(),
+    cancel_transfer: none(),
+    free_transfer: none(),
+    control_transfer: none(),
+    interrupt_transfer: none(),
+    bulk_transfer: none(),
+    handle_events: none(),
+    handle_events_completed: none(),
+    interrupt_event_handler: none(),
+    has_capability: none(),
+    hotplug_register_callback: none(),
+    hotplug_deregister_callback: none(),
+    error_name: none(),
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitLibUSB(mut *mut *mut SDL_LibUSBContext ctx) -> bool {
+    if SDL_AddAtomicInt_REAL(&raw mut SDL_libusb_refcount, 1i32) == 0i32 {
+        SDL_libusb_handle = SDL_LoadObject_REAL(SDL_LIBUSB_DYNAMIC.as_ptr());
+        if !{ SDL_libusb_handle }.is_null() {
+            SDL_libusb_loaded = true;
+            SDL_libusb_context.init = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut *mut libusb_context) -> c_int>,
+            >(SDL_LoadFunction_REAL(SDL_libusb_handle, c"libusb_init".as_ptr()));
+            if is_none({ SDL_libusb_context.init }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.exit = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_context)>,
+            >(SDL_LoadFunction_REAL(SDL_libusb_handle, c"libusb_exit".as_ptr()));
+            if is_none({ SDL_libusb_context.exit }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.get_device_list = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_context,
+                        *mut *mut *mut libusb_device,
+                    ) -> isize,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_get_device_list".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.get_device_list }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.free_device_list = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut *mut libusb_device, c_int)>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_free_device_list".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.free_device_list }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.get_device_descriptor = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_device,
+                        *mut libusb_device_descriptor,
+                    ) -> c_int,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_get_device_descriptor".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.get_device_descriptor }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.get_active_config_descriptor = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_device,
+                        *mut *mut libusb_config_descriptor,
+                    ) -> c_int,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_get_active_config_descriptor".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.get_active_config_descriptor }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.get_config_descriptor = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_device,
+                        u8,
+                        *mut *mut libusb_config_descriptor,
+                    ) -> c_int,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_get_config_descriptor".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.get_config_descriptor }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.free_config_descriptor = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_config_descriptor)>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_free_config_descriptor".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.free_config_descriptor }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.get_bus_number = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device) -> u8>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_get_bus_number".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.get_bus_number }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.get_port_numbers = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device, *mut u8, c_int) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_get_port_numbers".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.get_port_numbers }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.get_device_address = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device) -> u8>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_get_device_address".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.get_device_address }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.open = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_device,
+                        *mut *mut libusb_device_handle,
+                    ) -> c_int,
+                >,
+            >(SDL_LoadFunction_REAL(SDL_libusb_handle, c"libusb_open".as_ptr()));
+            if is_none({ SDL_libusb_context.open }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.close = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device_handle)>,
+            >(SDL_LoadFunction_REAL(SDL_libusb_handle, c"libusb_close".as_ptr()));
+            if is_none({ SDL_libusb_context.close }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.get_device = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(*mut libusb_device_handle) -> *mut libusb_device,
+                >,
+            >(SDL_LoadFunction_REAL(SDL_libusb_handle, c"libusb_get_device".as_ptr()));
+            if is_none({ SDL_libusb_context.get_device }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.claim_interface = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device_handle, c_int) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_claim_interface".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.claim_interface }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.release_interface = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device_handle, c_int) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_release_interface".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.release_interface }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.kernel_driver_active = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device_handle, c_int) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_kernel_driver_active".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.kernel_driver_active }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.detach_kernel_driver = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device_handle, c_int) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_detach_kernel_driver".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.detach_kernel_driver }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.attach_kernel_driver = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device_handle, c_int) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_attach_kernel_driver".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.attach_kernel_driver }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.set_auto_detach_kernel_driver = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_device_handle, c_int) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_set_auto_detach_kernel_driver".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.set_auto_detach_kernel_driver }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.set_interface_alt_setting = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_device_handle,
+                        c_int,
+                        c_int,
+                    ) -> c_int,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_set_interface_alt_setting".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.set_interface_alt_setting }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.alloc_transfer = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(c_int) -> *mut libusb_transfer>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_alloc_transfer".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.alloc_transfer }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.submit_transfer = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_transfer) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_submit_transfer".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.submit_transfer }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.cancel_transfer = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_transfer) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_cancel_transfer".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.cancel_transfer }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.free_transfer = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_transfer)>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_free_transfer".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.free_transfer }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.control_transfer = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_device_handle,
+                        u8,
+                        u8,
+                        u16,
+                        u16,
+                        *mut c_uchar,
+                        u16,
+                        c_uint,
+                    ) -> c_int,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_control_transfer".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.control_transfer }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.interrupt_transfer = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_device_handle,
+                        c_uchar,
+                        *mut c_uchar,
+                        c_int,
+                        *mut c_int,
+                        c_uint,
+                    ) -> c_int,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_interrupt_transfer".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.interrupt_transfer }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.bulk_transfer = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_device_handle,
+                        c_uchar,
+                        *mut c_uchar,
+                        c_int,
+                        *mut c_int,
+                        c_uint,
+                    ) -> c_int,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_bulk_transfer".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.bulk_transfer }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.handle_events = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_context) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_handle_events".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.handle_events }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.handle_events_completed = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_context, *mut c_int) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_handle_events_completed".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.handle_events_completed }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.interrupt_event_handler = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(*mut libusb_context)>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_interrupt_event_handler".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.interrupt_event_handler }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.has_capability = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(u32) -> c_int>,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_has_capability".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.has_capability }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.hotplug_register_callback = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_context,
+                        c_int,
+                        c_int,
+                        c_int,
+                        c_int,
+                        c_int,
+                        libusb_hotplug_callback_fn,
+                        *mut c_void,
+                        *mut libusb_hotplug_callback_handle,
+                    ) -> c_int,
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_hotplug_register_callback".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.hotplug_register_callback }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.hotplug_deregister_callback = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<
+                    unsafe extern "C" fn(
+                        *mut libusb_context,
+                        libusb_hotplug_callback_handle,
+                    ),
+                >,
+            >(
+                SDL_LoadFunction_REAL(
+                    SDL_libusb_handle,
+                    c"libusb_hotplug_deregister_callback".as_ptr(),
+                ),
+            );
+            if is_none({ SDL_libusb_context.hotplug_deregister_callback }) {
+                SDL_libusb_loaded = false;
+            }
+            SDL_libusb_context.error_name = core::mem::transmute::<
+                SDL_FunctionPointer,
+                option<unsafe extern "C" fn(c_int) -> *const c_char>,
+            >(SDL_LoadFunction_REAL(SDL_libusb_handle, c"libusb_error_name".as_ptr()));
+            if is_none({ SDL_libusb_context.error_name }) {
+                SDL_libusb_loaded = false;
+            }
+        }
+    }
+    if SDL_libusb_loaded {
+        *ctx = &raw mut SDL_libusb_context;
+        return true;
+    } else {
+        SDL_QuitLibUSB();
+        *ctx = core::ptr::null_mut::<SDL_LibUSBContext>();
+        return false;
+    };
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_QuitLibUSB() {
+    if SDL_AddAtomicInt_REAL(&raw mut SDL_libusb_refcount, -(1i32)) == 1i32 {
+        if !{ SDL_libusb_handle }.is_null() {
+            SDL_UnloadObject_REAL(SDL_libusb_handle);
+            SDL_libusb_handle = core::ptr::null_mut::<SDL_SharedObject>();
+        }
+        SDL_libusb_loaded = false;
+    }
+}
+pub const SDL_LIBUSB_DYNAMIC: [c_char; 16] = unsafe {
+    core::mem::transmute::<[u8; 16], [c_char; 16]>(*b"libusb-1.0.so.0\0")
+};

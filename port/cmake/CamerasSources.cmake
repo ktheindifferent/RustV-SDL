@@ -1,0 +1,3 @@
+# The Cameras RustV compilation unit provides these SDL implementations.
+rustv_linux_source(camera/SDL_camera.c 2df937cc890943e1d0e3e6cbe6dcf211f1769b3843c06f8661de0cf0136b623f)
+rustv_linux_source(camera/dummy/SDL_camera_dummy.c d4715ae54c9978fe828849f563444f4e33ce76c1dff136f3ec4f2634fe582e4f)

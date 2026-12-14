@@ -1,0 +1,318 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/dialog/SDL_dialog_utils.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_strlcat_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_strcmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn convert_filters(
+    *const SDL_DialogFileFilter filters,
+    c_int nfilters,
+    NameTransform ntf,
+    *const c_char prefix,
+    *const c_char separator,
+    *const c_char suffix,
+    *const c_char filt_prefix,
+    *const c_char filt_separator,
+    *const c_char filt_suffix,
+    *const c_char ext_prefix,
+    *const c_char ext_separator,
+    *const c_char ext_suffix,
+    bool anycase,
+) -> *mut c_char {
+    let mut combined: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut new_combined: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut converted: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut terminator: *const c_char = core::ptr::null::<c_char>();
+    let mut new_length: usize = 0;
+    let mut i: c_int = 0;
+    if filters.is_null() {
+        SDL_SetError_REAL(
+            c"Called convert_filters() with NULL filters (SDL bug)".as_ptr(),
+        );
+        return core::ptr::null_mut::<c_char>();
+    }
+    combined = SDL_strdup_REAL(prefix);
+    if combined.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    i = 0i32;
+    while i < nfilters {
+        let f: *const SDL_DialogFileFilter = filters.offset(i as isize)
+            as *const SDL_DialogFileFilter;
+        converted = convert_filter(
+            *f,
+            ntf,
+            filt_prefix,
+            filt_separator,
+            filt_suffix,
+            ext_prefix,
+            ext_separator,
+            ext_suffix,
+            anycase,
+        );
+        if converted.is_null() {
+            SDL_free_REAL(combined as *mut c_void);
+            return core::ptr::null_mut::<c_char>();
+        }
+        terminator = if (i + 1i32) < nfilters { separator } else { suffix };
+        new_length = SDL_strlen_REAL(combined)
+            .wrapping_add(SDL_strlen_REAL(converted))
+            .wrapping_add(SDL_strlen_REAL(terminator))
+            .wrapping_add(1usize);
+        new_combined = SDL_realloc_REAL(combined as *mut c_void, new_length)
+            as *mut c_char;
+        if new_combined.is_null() {
+            SDL_free_REAL(converted as *mut c_void);
+            SDL_free_REAL(combined as *mut c_void);
+            return core::ptr::null_mut::<c_char>();
+        }
+        combined = new_combined;
+        SDL_strlcat_REAL(combined, converted, new_length);
+        SDL_strlcat_REAL(combined, terminator, new_length);
+        SDL_free_REAL(converted as *mut c_void);
+        i += 1;
+    }
+    new_length = SDL_strlen_REAL(combined)
+        .wrapping_add(SDL_strlen_REAL(suffix))
+        .wrapping_add(1usize);
+    new_combined = SDL_realloc_REAL(combined as *mut c_void, new_length) as *mut c_char;
+    if new_combined.is_null() {
+        SDL_free_REAL(combined as *mut c_void);
+        return core::ptr::null_mut::<c_char>();
+    }
+    combined = new_combined;
+    SDL_strlcat_REAL(combined, suffix, new_length);
+    return combined;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn convert_filter(
+    SDL_DialogFileFilter filter,
+    NameTransform ntf,
+    *const c_char prefix,
+    *const c_char separator,
+    *const c_char suffix,
+    *const c_char ext_prefix,
+    *const c_char ext_separator,
+    *const c_char ext_suffix,
+    bool anycase,
+) -> *mut c_char {
+    let mut converted: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut name_filtered: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut total_length: usize = 0;
+    let mut list: *mut c_char = convert_ext_list(
+        filter.pattern,
+        ext_prefix,
+        ext_separator,
+        ext_suffix,
+        anycase,
+    );
+    if list.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    if is_some(ntf) {
+        name_filtered = ntf.unwrap_or_else(|| abort_process())(filter.name);
+    } else {
+        name_filtered = SDL_strdup_REAL(filter.name);
+    }
+    if name_filtered.is_null() {
+        SDL_free_REAL(list as *mut c_void);
+        return core::ptr::null_mut::<c_char>();
+    }
+    total_length = SDL_strlen_REAL(prefix)
+        .wrapping_add(SDL_strlen_REAL(name_filtered))
+        .wrapping_add(SDL_strlen_REAL(separator))
+        .wrapping_add(SDL_strlen_REAL(list))
+        .wrapping_add(SDL_strlen_REAL(suffix))
+        .wrapping_add(1usize);
+    converted = SDL_malloc_REAL(total_length) as *mut c_char;
+    if converted.is_null() {
+        SDL_free_REAL(list as *mut c_void);
+        SDL_free_REAL(name_filtered as *mut c_void);
+        return core::ptr::null_mut::<c_char>();
+    }
+    SDL_snprintf_REAL(
+        converted,
+        total_length,
+        c"%s%s%s%s%s".as_ptr(),
+        prefix,
+        name_filtered,
+        separator,
+        list,
+        suffix,
+    );
+    SDL_free_REAL(list as *mut c_void);
+    SDL_free_REAL(name_filtered as *mut c_void);
+    return converted;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn convert_ext_list(
+    *const c_char list,
+    *const c_char prefix,
+    *const c_char separator,
+    *const c_char suffix,
+    bool anycase,
+) -> *mut c_char {
+    let mut converted: *mut c_char = core::ptr::null_mut::<c_char>();
+    let mut semicolons: c_int = 0;
+    let mut total_length: usize = 0;
+    semicolons = 0i32;
+    let mut c: *const c_char = list;
+    while *c != 0 {
+        semicolons += (*c as c_int == ';' as i32) as c_int;
+        c = c.offset(1);
+    }
+    total_length = SDL_strlen_REAL(list)
+        .wrapping_sub(semicolons as usize)
+        .wrapping_mul(4usize)
+        .wrapping_add((semicolons as usize).wrapping_mul(SDL_strlen_REAL(separator)))
+        .wrapping_add(SDL_strlen_REAL(prefix))
+        .wrapping_add(SDL_strlen_REAL(suffix))
+        .wrapping_add(1usize);
+    converted = SDL_malloc_REAL(total_length) as *mut c_char;
+    if converted.is_null() {
+        return core::ptr::null_mut::<c_char>();
+    }
+    *converted = '\0' as i32 as c_char;
+    SDL_strlcat_REAL(converted, prefix, total_length);
+    if SDL_strcmp_REAL(list, c"*".as_ptr()) == 0i32 {
+        SDL_strlcat_REAL(converted, c"*".as_ptr(), total_length);
+    } else {
+        let mut c_0: *const c_char = list;
+        while *c_0 != 0 {
+            if anycase as c_int != 0
+                && (*c_0 as c_int >= 'a' as i32 && *c_0 as c_int <= 'z' as i32
+                    || *c_0 as c_int >= 'A' as i32 && *c_0 as c_int <= 'Z' as i32)
+            {
+                let mut str: [c_char; 5] = [0; 5];
+                str[0i32 as usize] = '[' as i32 as c_char;
+                str[1i32 as usize] = *c_0;
+                str[2i32 as usize] = (*c_0 as c_int ^ 0x20i32) as c_char;
+                str[3i32 as usize] = ']' as i32 as c_char;
+                str[4i32 as usize] = '\0' as i32 as c_char;
+                SDL_strlcat_REAL(converted, &raw mut str as *mut c_char, total_length);
+            } else if *c_0 as c_int >= 'a' as i32 && *c_0 as c_int <= 'z' as i32
+                || *c_0 as c_int >= 'A' as i32 && *c_0 as c_int <= 'Z' as i32
+                || *c_0 as c_int >= '0' as i32 && *c_0 as c_int <= '9' as i32
+                || *c_0 as c_int == '-' as i32 || *c_0 as c_int == '_' as i32
+                || *c_0 as c_int == '.' as i32
+            {
+                let mut str_0: [c_char; 2] = [0; 2];
+                str_0[0i32 as usize] = *c_0;
+                str_0[1i32 as usize] = '\0' as i32 as c_char;
+                SDL_strlcat_REAL(converted, &raw mut str_0 as *mut c_char, total_length);
+            } else if *c_0 as c_int == ';' as i32 {
+                if c_0 == list || *c_0.offset(-(1i32) as isize) as c_int == ';' as i32 {
+                    SDL_SetError_REAL(c"Empty pattern not allowed".as_ptr());
+                    SDL_free_REAL(converted as *mut c_void);
+                    return core::ptr::null_mut::<c_char>();
+                }
+                SDL_strlcat_REAL(converted, separator, total_length);
+            } else {
+                SDL_SetError_REAL(
+                    c"Invalid character '%c' in pattern (Only [a-zA-Z0-9_.-] allowed, or a single *)"
+                        .as_ptr(),
+                    *c_0 as c_int,
+                );
+                SDL_free_REAL(converted as *mut c_void);
+                return core::ptr::null_mut::<c_char>();
+            }
+            c_0 = c_0.offset(1);
+        }
+    }
+    if *list.offset(SDL_strlen_REAL(list).wrapping_sub(1usize) as isize) as c_int
+        == ';' as i32
+    {
+        SDL_SetError_REAL(c"Empty pattern not allowed".as_ptr());
+        SDL_free_REAL(converted as *mut c_void);
+        return core::ptr::null_mut::<c_char>();
+    }
+    SDL_strlcat_REAL(converted, suffix, total_length);
+    return converted;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn validate_filters(
+    *const SDL_DialogFileFilter filters,
+    c_int nfilters,
+) -> *const c_char {
+    if !filters.is_null() {
+        let mut i: c_int = 0i32;
+        while i < nfilters {
+            let msg: *const c_char = validate_list(
+                (*filters.offset(i as isize)).pattern,
+            );
+            if !msg.is_null() {
+                return msg;
+            }
+            i += 1;
+        }
+    }
+    return core::ptr::null::<c_char>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn validate_list(*const c_char list) -> *const c_char {
+    if SDL_strcmp_REAL(list, c"*".as_ptr()) == 0i32 {
+        return core::ptr::null::<c_char>()
+    } else {
+        let mut c: *const c_char = list;
+        while *c != 0 {
+            if !(*c as c_int >= 'a' as i32 && *c as c_int <= 'z' as i32
+                || *c as c_int >= 'A' as i32 && *c as c_int <= 'Z' as i32
+                || *c as c_int >= '0' as i32 && *c as c_int <= '9' as i32
+                || *c as c_int == '-' as i32 || *c as c_int == '_' as i32
+                || *c as c_int == '.' as i32)
+            {
+                if *c as c_int == ';' as i32 {
+                    if c == list || *c.offset(-(1i32) as isize) as c_int == ';' as i32 {
+                        return c"Empty pattern not allowed".as_ptr();
+                    }
+                } else {
+                    return c"Invalid character in pattern (Only [a-zA-Z0-9_.-] allowed, or a single *)"
+                        .as_ptr()
+                }
+            }
+            c = c.offset(1);
+        }
+    }
+    if *list.offset(SDL_strlen_REAL(list).wrapping_sub(1usize) as isize) as c_int
+        == ';' as i32
+    {
+        return c"Empty pattern not allowed".as_ptr();
+    }
+    return core::ptr::null::<c_char>();
+}

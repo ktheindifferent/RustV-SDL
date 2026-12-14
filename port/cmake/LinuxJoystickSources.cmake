@@ -1,0 +1,2 @@
+# The LinuxJoystick RustV compilation unit provides these SDL implementations.
+rustv_linux_source(joystick/linux/SDL_sysjoystick.c 4c787e35305b959a680c19aedc661e90000259d0f6d2a520a169dc6821067178)

@@ -1,0 +1,2 @@
+# The PipeVideo RustV compilation unit provides these SDL implementations.
+rustv_linux_source(camera/pipewire/SDL_camera_pipewire.c a3a553762ff1ce1946a2b9c8341e513969832ff1e28a823f0f96a82dc38f61bb)

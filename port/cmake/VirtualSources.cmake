@@ -1,0 +1,2 @@
+# The Virtual RustV compilation unit provides these SDL implementations.
+rustv_linux_source(joystick/virtual/SDL_virtualjoystick.c 47b173ee890352e33e00b1a669d50d5672fa2789340bb8ed5af17a2a7eb8dc8b)

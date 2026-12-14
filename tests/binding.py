@@ -8,11 +8,20 @@ import re
 import subprocess
 
 PORT = Path(__file__).resolve().parents[1] / "port"
-DESKTOP = ("X11", "Wayland", "Kms", "Video", "Cpu", "Input", "DBus", "Alsa",
-           "Pulse", "Sndio", "PipeWire", "Images", "Surface", "Gpu", "Vulkan",
-           "Logging", "Io", "Streams")
-RUSTV_OBJECTS = ("rustv_sdl.o", "rustv_native.o", "rustv_platform.o", "rustv_math.o",
-                 *(f"rustv_{group.lower()}.o" for group in DESKTOP))
+COMMON = ("X11", "Wayland", "Kms", "Video", "Cpu", "Input", "DBus", "Alsa",
+          "Pulse", "Sndio", "PipeWire", "Images", "Surface", "Gpu", "Vulkan",
+          "Logging", "Io", "Streams", "Dialogs", "Joystick", "LinuxJoystick")
+DEVICES = ("Boot", "Power", "Cameras", "Webcam", "PipeVideo", "Hid", "Controllers", "Virtual")
+DESKTOP = COMMON + DEVICES
+MINIMAL = COMMON + ("Minimal",)
+
+
+def rustv_objects(groups):
+    return ("rustv_sdl.o", "rustv_native.o", "rustv_platform.o", "rustv_math.o",
+            *(f"rustv_{group.lower()}.o" for group in groups))
+
+
+RUSTV_OBJECTS = rustv_objects(DESKTOP)
 
 
 def overlay_members(group):
@@ -30,21 +39,27 @@ def bridge_members(group):
 def linux_members(group="Linux"):
     manifest = (PORT / f"cmake/{group}Sources.cmake").read_text()
     return {Path(source).name + ".o" for source in
-            re.findall(r"^rustv_linux_source\((\S+\.c) ", manifest, re.M)}
+            re.findall(r"^ *rustv_linux_source\((\S+\.c) ", manifest, re.M)}
 
 
-def members():
-    required = set(RUSTV_OBJECTS)
+def members(groups=DESKTOP):
+    required = set(rustv_objects(groups))
     required.update(f"{file.name}.o" for file in (PORT / "adapter").glob("*.c"))
-    excluded = set()
+    excluded = set(rustv_objects(MINIMAL if groups == DESKTOP else DESKTOP)) - required
     for file in ("Native.cmake", "RustVSDL.cmake"):
         text = (PORT / "cmake" / file).read_text()
         excluded.update(Path(source).name + ".o" for source in
                         re.findall(r'"\$\{SDL3_SOURCE_DIR\}/src/([^"]+\.c)"', text))
     excluded.update(linux_members())
     excluded.update(linux_members("Math"))
-    for group in DESKTOP:
+    inactive = (PORT / "cmake/Inactive.cmake").read_text()
+    if groups == DESKTOP:
+        inactive = inactive.split("if(rv_minimal)")[0]
+    excluded.update(Path(file).name + ".o" for file in
+                    re.findall(r"^ *rustv_linux_source\((\S+\.c) ", inactive, re.M))
+    for group in groups:
         required.update(bridge_members(group))
+    for group in set(DESKTOP + MINIMAL):
         excluded.update(linux_members(group))
     text = (PORT / "cmake/Overlay.cmake").read_text()
     for name in re.findall(r"^rustv_source_end\((RustV_\w+)\)", text, re.M):
@@ -55,8 +70,9 @@ def members():
 
 
 def check(archive):
-    required, excluded = members()
     objects = Counter(subprocess.check_output(["ar", "t", archive], text=True).splitlines())
+    groups = MINIMAL if objects["rustv_minimal.o"] else DESKTOP
+    required, excluded = members(groups)
     missing = {name for name in required if objects[name] != 1}
     originals = excluded.intersection(objects)
     if missing or originals:
@@ -64,7 +80,7 @@ def check(archive):
                          f"and unexpected originals {sorted(originals)}")
     # Also catch a stale rlib left over from a different revision.
     return tuple(sha256(subprocess.check_output(["ar", "p", archive, member])).digest()
-                 for member in RUSTV_OBJECTS)
+                 for member in rustv_objects(groups))
 
 
 def main():
@@ -79,7 +95,8 @@ def main():
     for library in libraries:
         if check(library) not in expected:
             raise SystemExit(f"RustV objects in {library} differ from the SDL build")
-    print(f"Verified all {len(RUSTV_OBJECTS)} RustV objects in {len(libraries)} bindings and {len(archives)} SDL archives")
+    counts = ", ".join(str(n) for n in sorted({len(digests) for digests in expected}))
+    print(f"Verified all {counts} RustV objects in {len(libraries)} bindings and {len(archives)} SDL archives")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,2046 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_hidapi_ps4.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_abs_REAL(c_int x) -> c_int;
+    fn SDL_crc32_REAL(u32 crc, *const c_void data, usize len) -> u32;
+    fn SDL_memcmp_REAL(*const c_void s1, *const c_void s2, usize len) -> c_int;
+    fn SDL_strlen_REAL(*const c_char str) -> usize;
+    fn SDL_atoi_REAL(*const c_char str) -> c_int;
+    fn SDL_strcasecmp_REAL(*const c_char str1, *const c_char str2) -> c_int;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_fabsf_REAL(c_float x) -> c_float;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_LockJoysticks_REAL();
+    fn SDL_UnlockJoysticks_REAL();
+    fn SDL_GetJoystickFromID_REAL(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
+    fn SDL_GetJoystickPlayerIndex_REAL(*mut SDL_Joystick joystick) -> c_int;
+    fn SDL_AssertJoysticksLocked();
+    fn SDL_PrivateJoystickAddTouchpad(*mut SDL_Joystick joystick, c_int nfingers);
+    fn SDL_PrivateJoystickAddSensor(
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        c_float rate,
+    );
+    fn SDL_PrivateJoystickSensorRate(
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        c_float rate,
+    );
+    fn SDL_SendJoystickAxis(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 axis,
+        i16 value,
+    );
+    fn SDL_SendJoystickHat(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 hat,
+        u8 value,
+    );
+    fn SDL_SendJoystickButton(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 button,
+        bool down,
+    );
+    fn SDL_SendJoystickTouchpad(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        c_int touchpad,
+        c_int finger,
+        bool down,
+        c_float x,
+        c_float y,
+        c_float pressure,
+    );
+    fn SDL_SendJoystickSensor(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        int sensor_timestamp,
+        *const c_float data,
+        c_int num_values,
+    );
+    fn SDL_SendJoystickPowerInfo(
+        *mut SDL_Joystick joystick,
+        SDL_PowerState state,
+        c_int percent,
+    );
+    fn SDL_hid_read_timeout_REAL(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+        c_int milliseconds,
+    ) -> c_int;
+    fn SDL_hid_get_feature_report_REAL(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+    ) -> c_int;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_AddHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+    fn SDL_GetTicks_REAL() -> int;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_Delay_REAL(u32 ms);
+    fn SDL_GetStringBoolean(*const c_char value, bool default_value) -> bool;
+    fn HIDAPI_SetDeviceName(*mut SDL_HIDAPI_Device device, *const c_char name);
+    fn HIDAPI_SetDeviceSerial(*mut SDL_HIDAPI_Device device, *const c_char serial);
+    fn HIDAPI_HasConnectedUSBDevice(*const c_char serial) -> bool;
+    fn HIDAPI_DisconnectBluetoothDevice(*const c_char serial);
+    fn HIDAPI_JoystickConnected(
+        *mut SDL_HIDAPI_Device device,
+        *mut SDL_JoystickID pJoystickID,
+    ) -> bool;
+    fn HIDAPI_JoystickDisconnected(
+        *mut SDL_HIDAPI_Device device,
+        SDL_JoystickID joystickID,
+    );
+    fn HIDAPI_UpdateDeviceProperties(*mut SDL_HIDAPI_Device device);
+    fn HIDAPI_SupportsPlaystationDetection(u16 vendor, u16 product) -> bool;
+    fn SDL_HIDAPI_LockRumble() -> bool;
+    fn SDL_HIDAPI_SendRumbleAndUnlock(
+        *mut SDL_HIDAPI_Device device,
+        *const u8 data,
+        c_int size,
+    ) -> c_int;
+    fn SDL_HIDAPI_SendRumble(
+        *mut SDL_HIDAPI_Device device,
+        *const u8 data,
+        c_int size,
+    ) -> c_int;
+}
+pub const SDL_JOYSTICK_TYPE_DANCE_PAD: SDL_JoystickType = 5;
+pub const SDL_GAMEPAD_TYPE_PS4: SDL_GamepadType = 5;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_DriverPS4_Context {
+    pub *mut SDL_HIDAPI_Device device,
+    pub *mut SDL_Joystick joystick,
+    pub bool is_dongle,
+    pub bool is_nacon_dongle,
+    pub bool official_controller,
+    pub bool sensors_supported,
+    pub bool lightbar_supported,
+    pub bool vibration_supported,
+    pub bool touchpad_supported,
+    pub bool effects_supported,
+    pub bool guitar_whammy_supported,
+    pub bool guitar_tilt_supported,
+    pub bool guitar_effects_selector_supported,
+    pub HIDAPI_PS4_EnhancedReportHint enhanced_report_hint,
+    pub bool enhanced_reports,
+    pub bool enhanced_mode,
+    pub bool enhanced_mode_available,
+    pub u8 report_interval,
+    pub bool report_sensors,
+    pub bool report_touchpad,
+    pub bool report_battery,
+    pub bool hardware_calibration,
+    pub [IMUCalibrationData; 6] calibration,
+    pub int last_packet,
+    pub c_int player_index,
+    pub u8 rumble_left,
+    pub u8 rumble_right,
+    pub bool color_set,
+    pub u8 led_red,
+    pub u8 led_green,
+    pub u8 led_blue,
+    pub u16 gyro_numerator,
+    pub u16 gyro_denominator,
+    pub u16 accel_numerator,
+    pub u16 accel_denominator,
+    pub int sensor_ticks,
+    pub u16 last_tick,
+    pub u16 valid_crc_packets,
+    pub PS4StatePacket_t last_state,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct PS4StatePacket_t {
+    pub u8 ucLeftJoystickX,
+    pub u8 ucLeftJoystickY,
+    pub u8 ucRightJoystickX,
+    pub u8 ucRightJoystickY,
+    pub [u8; 3] rgucButtonsHatAndCounter,
+    pub u8 ucTriggerLeft,
+    pub u8 ucTriggerRight,
+    pub [u8; 2] rgucTimestamp,
+    pub [u8; 1] _rgucPad0,
+    pub [u8; 2] rgucGyroX,
+    pub [u8; 2] rgucGyroY,
+    pub [u8; 2] rgucGyroZ,
+    pub [u8; 2] rgucAccelX,
+    pub [u8; 2] rgucAccelY,
+    pub [u8; 2] rgucAccelZ,
+    pub [u8; 5] _rgucPad1,
+    pub u8 ucBatteryLevel,
+    pub [u8; 4] _rgucPad2,
+    pub u8 ucTouchpadCounter1,
+    pub [u8; 3] rgucTouchpadData1,
+    pub u8 ucTouchpadCounter2,
+    pub [u8; 3] rgucTouchpadData2,
+    pub [u8; 12] rgucDeviceSpecific,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IMUCalibrationData {
+    pub i16 bias,
+    pub c_float scale,
+}
+pub type HIDAPI_PS4_EnhancedReportHint = c_uint;
+pub const PS4_ENHANCED_REPORT_HINT_AUTO: HIDAPI_PS4_EnhancedReportHint = 2;
+pub const PS4_ENHANCED_REPORT_HINT_ON: HIDAPI_PS4_EnhancedReportHint = 1;
+pub const PS4_ENHANCED_REPORT_HINT_OFF: HIDAPI_PS4_EnhancedReportHint = 0;
+pub type EPS4Effect = c_uint;
+pub const k_EPS4EffectLEDBlink: EPS4Effect = 4;
+pub const k_EPS4EffectLED: EPS4Effect = 2;
+pub const k_EPS4EffectRumble: EPS4Effect = 1;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DS4EffectsState_t {
+    pub u8 ucRumbleRight,
+    pub u8 ucRumbleLeft,
+    pub u8 ucLedRed,
+    pub u8 ucLedGreen,
+    pub u8 ucLedBlue,
+    pub u8 ucLedDelayOn,
+    pub u8 ucLedDelayOff,
+    pub [u8; 8] _rgucPad0,
+    pub u8 ucVolumeLeft,
+    pub u8 ucVolumeRight,
+    pub u8 ucVolumeMic,
+    pub u8 ucVolumeSpeaker,
+}
+pub const k_EPS4ReportIdUsbEffects: SDL_hidapi_ps4_Layout_0 = 5;
+pub const k_EPS4ReportIdBluetoothEffects: SDL_hidapi_ps4_Layout_0 = 17;
+pub const k_ePS4FeatureReportIdGyroCalibration_BT: SDL_hidapi_ps4_Layout_1 = 5;
+pub const k_ePS4FeatureReportIdGyroCalibration_USB: SDL_hidapi_ps4_Layout_1 = 2;
+pub const k_ePS4FeatureReportIdSerialNumber: SDL_hidapi_ps4_Layout_1 = 18;
+pub const SDL_GAMEPAD_BUTTON_PS4_TOUCHPAD: SDL_hidapi_ps4_Layout = 11;
+pub const k_EPS4ReportIdBluetoothState9: SDL_hidapi_ps4_Layout_0 = 25;
+pub const k_EPS4ReportIdBluetoothState1: SDL_hidapi_ps4_Layout_0 = 17;
+pub const k_ePS4FeatureReportIdCapabilities: SDL_hidapi_ps4_Layout_1 = 3;
+pub type SDL_hidapi_ps4_Layout = c_uint;
+pub type SDL_hidapi_ps4_Layout_0 = c_uint;
+pub type SDL_hidapi_ps4_Layout_1 = c_uint;
+pub const SDL_HINT_JOYSTICK_HIDAPI_PS4: [c_char; 24] = unsafe {
+    core::mem::transmute::<[u8; 24], [c_char; 24]>(*b"SDL_JOYSTICK_HIDAPI_PS4\0")
+};
+pub const SDL_HINT_JOYSTICK_HIDAPI_PS4_REPORT_INTERVAL: [c_char; 40] = unsafe {
+    core::mem::transmute::<
+        [u8; 40],
+        [c_char; 40],
+    >(*b"SDL_JOYSTICK_HIDAPI_PS4_REPORT_INTERVAL\0")
+};
+unsafe extern "C" fn HIDAPI_DriverPS4_RegisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_AddHintCallback_REAL(SDL_HINT_JOYSTICK_HIDAPI_PS4.as_ptr(), callback, userdata);
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_UnregisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_RemoveHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_PS4.as_ptr(),
+        callback,
+        userdata,
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_IsEnabled() -> bool {
+    return SDL_GetHintBoolean_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_PS4.as_ptr(),
+        SDL_GetHintBoolean_REAL(
+            SDL_HINT_JOYSTICK_HIDAPI.as_ptr(),
+            SDL_HIDAPI_DEFAULT != 0,
+        ),
+    );
+}
+unsafe extern "C" fn ReadFeatureReport(
+    *mut SDL_hid_device dev,
+    u8 report_id,
+    mut *mut u8 report,
+    usize length,
+) -> c_int {
+    memset(report as *mut c_void, 0i32, length);
+    *report.offset(0i32 as isize) = report_id;
+    return SDL_hid_get_feature_report_REAL(dev, report as *mut c_uchar, length);
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_IsSupportedDevice(
+    *mut SDL_HIDAPI_Device device,
+    *const c_char name,
+    SDL_GamepadType r#type,
+    u16 vendor_id,
+    u16 product_id,
+    u16 version,
+    c_int interface_number,
+    c_int interface_class,
+    c_int interface_subclass,
+    c_int interface_protocol,
+) -> bool {
+    let mut data: [u8; 64] = [0; 64];
+    let mut size: c_int = 0;
+    if r#type as c_uint == SDL_GAMEPAD_TYPE_PS4 as c_int as c_uint {
+        return true;
+    }
+    if HIDAPI_SupportsPlaystationDetection(vendor_id, product_id) {
+        if !device.is_null() && !(*device).dev.is_null() {
+            size = ReadFeatureReport(
+                (*device).dev,
+                k_ePS4FeatureReportIdCapabilities as c_int as u8,
+                &raw mut data as *mut u8,
+                core::mem::size_of::<[u8; 64]>() as usize,
+            );
+            if size == 48i32 && data[2i32 as usize] as c_int == 0x27i32 {
+                return true
+            } else {
+                return false
+            }
+        } else {
+            return true
+        }
+    }
+    return false;
+}
+unsafe extern "C" fn SetLedsForPlayerIndex(
+    mut *mut DS4EffectsState_t effects,
+    mut c_int player_index,
+) {
+    static mut colors: [[u8; 3]; 7] = [
+        [0i32 as u8, 0i32 as u8, 0x40i32 as u8],
+        [0x40i32 as u8, 0i32 as u8, 0i32 as u8],
+        [0i32 as u8, 0x40i32 as u8, 0i32 as u8],
+        [0x20i32 as u8, 0i32 as u8, 0x20i32 as u8],
+        [0x2i32 as u8, 0x1i32 as u8, 0i32 as u8],
+        [0i32 as u8, 0x1i32 as u8, 0x1i32 as u8],
+        [0x1i32 as u8, 0x1i32 as u8, 0x1i32 as u8],
+    ];
+    if player_index >= 0i32 {
+        player_index = (player_index as c_ulong)
+            .wrapping_rem(
+                (core::mem::size_of::<[[u8; 3]; 7]>() as usize)
+                    .wrapping_div(core::mem::size_of::<[u8; 3]>() as usize) as c_ulong,
+            ) as c_int;
+    } else {
+        player_index = 0i32;
+    }
+    (*effects).ucLedRed = colors[player_index as usize][0i32 as usize];
+    (*effects).ucLedGreen = colors[player_index as usize][1i32 as usize];
+    (*effects).ucLedBlue = colors[player_index as usize][2i32 as usize];
+}
+unsafe extern "C" fn ReadWiredSerial(
+    *mut SDL_HIDAPI_Device device,
+    *mut c_char serial,
+    usize serial_size,
+) -> bool {
+    let mut data: [u8; 64] = [0; 64];
+    let mut size: c_int = ReadFeatureReport(
+        (*device).dev,
+        k_ePS4FeatureReportIdSerialNumber as c_int as u8,
+        &raw mut data as *mut u8,
+        core::mem::size_of::<[u8; 64]>() as usize,
+    );
+    if size >= 7i32
+        && (data[1i32 as usize] as c_int != 0 || data[2i32 as usize] as c_int != 0
+            || data[3i32 as usize] as c_int != 0 || data[4i32 as usize] as c_int != 0
+            || data[5i32 as usize] as c_int != 0 || data[6i32 as usize] as c_int != 0)
+    {
+        SDL_snprintf_REAL(
+            serial,
+            serial_size,
+            c"%.2x-%.2x-%.2x-%.2x-%.2x-%.2x".as_ptr(),
+            data[6i32 as usize] as c_int,
+            data[5i32 as usize] as c_int,
+            data[4i32 as usize] as c_int,
+            data[3i32 as usize] as c_int,
+            data[2i32 as usize] as c_int,
+            data[1i32 as usize] as c_int,
+        );
+        return true;
+    }
+    return false;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_InitDevice(
+    mut *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut ctx: *mut SDL_DriverPS4_Context = core::ptr::null_mut::<
+        SDL_DriverPS4_Context,
+    >();
+    let mut data: [u8; 64] = [0; 64];
+    let mut size: c_int = 0;
+    let mut serial: [c_char; 18] = [0; 18];
+    let mut joystick_type: SDL_JoystickType = SDL_JOYSTICK_TYPE_GAMEPAD;
+    ctx = SDL_calloc_REAL(1usize, core::mem::size_of::<SDL_DriverPS4_Context>() as usize)
+        as *mut SDL_DriverPS4_Context;
+    if ctx.is_null() {
+        return false;
+    }
+    (*ctx).device = device;
+    (*ctx).gyro_numerator = 1u16;
+    (*ctx).gyro_denominator = 16u16;
+    (*ctx).accel_numerator = 1u16;
+    (*ctx).accel_denominator = 8192u16;
+    (*device).context = ctx as *mut c_void;
+    if !(*device).serial.is_null() && SDL_strlen_REAL((*device).serial) == 12usize {
+        let mut i: c_int = 0;
+        let mut j: c_int = -(1i32);
+        i = 0i32;
+        while i < 12i32 {
+            j += 1i32;
+            memmove(
+                (&raw mut serial as *mut c_char).offset(j as isize) as *mut c_char
+                    as *mut c_void,
+                (*device).serial.offset(i as isize) as *mut c_char as *const c_void,
+                2usize,
+            );
+            j += 2i32;
+            serial[j as usize] = '-' as i32 as c_char;
+            i += 2i32;
+        }
+        serial[j as usize] = '\0' as i32 as c_char;
+    } else {
+        serial[0i32 as usize] = '\0' as i32 as c_char;
+    }
+    (*ctx).is_dongle = (*device).vendor_id as c_int == USB_VENDOR_SONY
+        && (*device).product_id as c_int == USB_PRODUCT_SONY_DS4_DONGLE;
+    if (*ctx).is_dongle {
+        ReadWiredSerial(
+            device,
+            &raw mut serial as *mut c_char,
+            core::mem::size_of::<[c_char; 18]>() as usize,
+        );
+        (*ctx).enhanced_reports = true;
+    } else if (*device).vendor_id as c_int == USB_VENDOR_SONY
+        && (*device).product_id as c_int == USB_PRODUCT_SONY_DS4_STRIKEPAD
+    {
+        (*ctx).enhanced_reports = true;
+    } else if (*device).vendor_id as c_int == USB_VENDOR_SONY {
+        if (*device).is_bluetooth {
+            size = SDL_hid_read_timeout_REAL(
+                (*device).dev,
+                &raw mut data as *mut c_uchar,
+                core::mem::size_of::<[u8; 64]>() as usize,
+                16i32,
+            );
+            if size > 0i32
+                && data[0i32 as usize] as c_int >= k_EPS4ReportIdBluetoothState1 as c_int
+                && data[0i32 as usize] as c_int <= k_EPS4ReportIdBluetoothState9 as c_int
+            {
+                (*ctx).enhanced_reports = true;
+            }
+        } else {
+            ReadWiredSerial(
+                device,
+                &raw mut serial as *mut c_char,
+                core::mem::size_of::<[c_char; 18]>() as usize,
+            );
+            (*ctx).enhanced_reports = true;
+        }
+    } else {
+        (*ctx).enhanced_reports = true;
+    }
+    if (*device).vendor_id as c_int == USB_VENDOR_SONY {
+        (*ctx).official_controller = true;
+        (*ctx).sensors_supported = true;
+        (*ctx).lightbar_supported = true;
+        (*ctx).vibration_supported = true;
+        (*ctx).touchpad_supported = true;
+    } else {
+        size = ReadFeatureReport(
+            (*device).dev,
+            k_ePS4FeatureReportIdCapabilities as c_int as u8,
+            &raw mut data as *mut u8,
+            core::mem::size_of::<[u8; 64]>() as usize,
+        );
+        if size == 48i32 && data[2i32 as usize] as c_int == 0x27i32 {
+            let capabilities: u8 = data[4i32 as usize];
+            let device_type: u8 = data[5i32 as usize];
+            let device_specific_capabilities: u8 = data[24i32 as usize];
+            let mut gyro_numerator: u16 = (data[10i32 as usize] as u16 as c_int
+                | (data[11i32 as usize] as u16 as c_int) << 8i32) as i16 as u16;
+            let mut gyro_denominator: u16 = (data[12i32 as usize] as u16 as c_int
+                | (data[13i32 as usize] as u16 as c_int) << 8i32) as i16 as u16;
+            let mut accel_numerator: u16 = (data[14i32 as usize] as u16 as c_int
+                | (data[15i32 as usize] as u16 as c_int) << 8i32) as i16 as u16;
+            let mut accel_denominator: u16 = (data[16i32 as usize] as u16 as c_int
+                | (data[17i32 as usize] as u16 as c_int) << 8i32) as i16 as u16;
+            if capabilities as c_int & 0x2i32 != 0 {
+                (*ctx).sensors_supported = true;
+            }
+            if capabilities as c_int & 0x4i32 != 0 {
+                (*ctx).lightbar_supported = true;
+            }
+            if capabilities as c_int & 0x8i32 != 0 {
+                (*ctx).vibration_supported = true;
+            }
+            if capabilities as c_int & 0x40i32 != 0 {
+                (*ctx).touchpad_supported = true;
+            }
+            match device_type as c_int {
+                0 => {
+                    joystick_type = SDL_JOYSTICK_TYPE_GAMEPAD;
+                }
+                1 => {
+                    joystick_type = SDL_JOYSTICK_TYPE_GUITAR;
+                    if device_specific_capabilities as c_int & 0x1i32 != 0 {
+                        (*ctx).guitar_effects_selector_supported = true;
+                    }
+                    if device_specific_capabilities as c_int & 0x2i32 != 0 {
+                        (*ctx).guitar_tilt_supported = true;
+                    }
+                    if device_specific_capabilities as c_int & 0x4i32 != 0 {
+                        (*ctx).guitar_whammy_supported = true;
+                    }
+                }
+                2 => {
+                    joystick_type = SDL_JOYSTICK_TYPE_DRUM_KIT;
+                }
+                4 => {
+                    joystick_type = SDL_JOYSTICK_TYPE_DANCE_PAD;
+                }
+                6 => {
+                    joystick_type = SDL_JOYSTICK_TYPE_WHEEL;
+                }
+                7 => {
+                    joystick_type = SDL_JOYSTICK_TYPE_ARCADE_STICK;
+                }
+                8 => {
+                    joystick_type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+                }
+                _ => {
+                    joystick_type = SDL_JOYSTICK_TYPE_UNKNOWN;
+                }
+            }
+            if gyro_numerator as c_int != 0 && gyro_denominator as c_int != 0 {
+                (*ctx).gyro_numerator = gyro_numerator;
+                (*ctx).gyro_denominator = gyro_denominator;
+            }
+            if accel_numerator as c_int != 0 && accel_denominator as c_int != 0 {
+                (*ctx).accel_numerator = accel_numerator;
+                (*ctx).accel_denominator = accel_denominator;
+            }
+        } else if (*device).vendor_id as c_int == USB_VENDOR_RAZER {
+            (*ctx).vibration_supported = true;
+            (*ctx).touchpad_supported = true;
+        }
+    }
+    (*ctx).effects_supported = (*ctx).lightbar_supported as c_int != 0
+        || (*ctx).vibration_supported as c_int != 0;
+    if (*device).vendor_id as c_int == USB_VENDOR_NACON_ALT
+        && (*device).product_id as c_int
+            == USB_PRODUCT_NACON_REVOLUTION_5_PRO_PS4_WIRELESS
+    {
+        (*ctx).is_nacon_dongle = true;
+    }
+    if (*device).vendor_id as c_int == USB_VENDOR_PDP
+        && ((*device).product_id as c_int == USB_PRODUCT_VICTRIX_FS_PRO
+            || (*device).product_id as c_int == USB_PRODUCT_VICTRIX_FS_PRO_V2)
+    {
+        (*ctx).effects_supported = false;
+    }
+    (*device).joystick_type = joystick_type;
+    (*device).r#type = SDL_GAMEPAD_TYPE_PS4;
+    if (*ctx).official_controller {
+        HIDAPI_SetDeviceName(device, c"PS4 Controller".as_ptr());
+    }
+    HIDAPI_SetDeviceSerial(device, &raw mut serial as *mut c_char);
+    if (*device).is_bluetooth {
+        if HIDAPI_HasConnectedUSBDevice((*device).serial) {
+            return true;
+        }
+    } else {
+        HIDAPI_DisconnectBluetoothDevice((*device).serial);
+    }
+    if ((*ctx).is_dongle as c_int != 0 || (*ctx).is_nacon_dongle as c_int != 0)
+        && serial[0i32 as usize] as c_int == '\0' as i32
+    {
+        return true;
+    }
+    return HIDAPI_JoystickConnected(device, core::ptr::null_mut::<SDL_JoystickID>());
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_GetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+) -> c_int {
+    return -(1i32);
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_LoadOfficialCalibrationData(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    let mut i: c_int = 0;
+    let mut tries: c_int = 0;
+    let mut size: c_int = 0;
+    let mut have_data: bool = false;
+    let mut data: [u8; 64] = [0; 64];
+    if !(*ctx).official_controller {
+        return false;
+    }
+    tries = 0i32;
+    while tries < 5i32 {
+        size = ReadFeatureReport(
+            (*device).dev,
+            k_ePS4FeatureReportIdGyroCalibration_USB as c_int as u8,
+            &raw mut data as *mut u8,
+            core::mem::size_of::<[u8; 64]>() as usize,
+        );
+        if size < 35i32 {
+            return false;
+        }
+        if (*device).is_bluetooth {
+            size = ReadFeatureReport(
+                (*device).dev,
+                k_ePS4FeatureReportIdGyroCalibration_BT as c_int as u8,
+                &raw mut data as *mut u8,
+                core::mem::size_of::<[u8; 64]>() as usize,
+            );
+            if size < 35i32 {
+                return false;
+            }
+        }
+        i = 0i32;
+        while i < size {
+            if data[i as usize] != 0 {
+                have_data = true;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        if have_data {
+            break;
+        }
+        SDL_Delay_REAL(2u32);
+        tries += 1;
+    }
+    if have_data {
+        let mut sGyroPitchBias: i16 = 0;
+        let mut sGyroYawBias: i16 = 0;
+        let mut sGyroRollBias: i16 = 0;
+        let mut sGyroPitchPlus: i16 = 0;
+        let mut sGyroPitchMinus: i16 = 0;
+        let mut sGyroYawPlus: i16 = 0;
+        let mut sGyroYawMinus: i16 = 0;
+        let mut sGyroRollPlus: i16 = 0;
+        let mut sGyroRollMinus: i16 = 0;
+        let mut sGyroSpeedPlus: i16 = 0;
+        let mut sGyroSpeedMinus: i16 = 0;
+        let mut sAccXPlus: i16 = 0;
+        let mut sAccXMinus: i16 = 0;
+        let mut sAccYPlus: i16 = 0;
+        let mut sAccYMinus: i16 = 0;
+        let mut sAccZPlus: i16 = 0;
+        let mut sAccZMinus: i16 = 0;
+        let mut flNumerator: c_float = 0.;
+        let mut flDenominator: c_float = 0.;
+        let mut sRange2g: i16 = 0;
+        sGyroPitchBias = (data[1i32 as usize] as u16 as c_int
+            | (data[2i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sGyroYawBias = (data[3i32 as usize] as u16 as c_int
+            | (data[4i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sGyroRollBias = (data[5i32 as usize] as u16 as c_int
+            | (data[6i32 as usize] as u16 as c_int) << 8i32) as i16;
+        if (*device).is_bluetooth as c_int != 0 || (*ctx).is_dongle as c_int != 0 {
+            sGyroPitchPlus = (data[7i32 as usize] as u16 as c_int
+                | (data[8i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroYawPlus = (data[9i32 as usize] as u16 as c_int
+                | (data[10i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroRollPlus = (data[11i32 as usize] as u16 as c_int
+                | (data[12i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroPitchMinus = (data[13i32 as usize] as u16 as c_int
+                | (data[14i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroYawMinus = (data[15i32 as usize] as u16 as c_int
+                | (data[16i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroRollMinus = (data[17i32 as usize] as u16 as c_int
+                | (data[18i32 as usize] as u16 as c_int) << 8i32) as i16;
+        } else {
+            sGyroPitchPlus = (data[7i32 as usize] as u16 as c_int
+                | (data[8i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroPitchMinus = (data[9i32 as usize] as u16 as c_int
+                | (data[10i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroYawPlus = (data[11i32 as usize] as u16 as c_int
+                | (data[12i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroYawMinus = (data[13i32 as usize] as u16 as c_int
+                | (data[14i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroRollPlus = (data[15i32 as usize] as u16 as c_int
+                | (data[16i32 as usize] as u16 as c_int) << 8i32) as i16;
+            sGyroRollMinus = (data[17i32 as usize] as u16 as c_int
+                | (data[18i32 as usize] as u16 as c_int) << 8i32) as i16;
+        }
+        sGyroSpeedPlus = (data[19i32 as usize] as u16 as c_int
+            | (data[20i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sGyroSpeedMinus = (data[21i32 as usize] as u16 as c_int
+            | (data[22i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sAccXPlus = (data[23i32 as usize] as u16 as c_int
+            | (data[24i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sAccXMinus = (data[25i32 as usize] as u16 as c_int
+            | (data[26i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sAccYPlus = (data[27i32 as usize] as u16 as c_int
+            | (data[28i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sAccYMinus = (data[29i32 as usize] as u16 as c_int
+            | (data[30i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sAccZPlus = (data[31i32 as usize] as u16 as c_int
+            | (data[32i32 as usize] as u16 as c_int) << 8i32) as i16;
+        sAccZMinus = (data[33i32 as usize] as u16 as c_int
+            | (data[34i32 as usize] as u16 as c_int) << 8i32) as i16;
+        flNumerator = (sGyroSpeedPlus as c_int + sGyroSpeedMinus as c_int) as c_float
+            * (*ctx).gyro_denominator as c_int as c_float
+            / (*ctx).gyro_numerator as c_int as c_float;
+        flDenominator = (SDL_abs_REAL(sGyroPitchPlus as c_int - sGyroPitchBias as c_int)
+            + SDL_abs_REAL(sGyroPitchMinus as c_int - sGyroPitchBias as c_int))
+            as c_float;
+        if flDenominator != 0.0f32 {
+            (*ctx).calibration[0i32 as usize].bias = sGyroPitchBias;
+            (*ctx).calibration[0i32 as usize].scale = flNumerator / flDenominator;
+        }
+        flDenominator = (SDL_abs_REAL(sGyroYawPlus as c_int - sGyroYawBias as c_int)
+            + SDL_abs_REAL(sGyroYawMinus as c_int - sGyroYawBias as c_int)) as c_float;
+        if flDenominator != 0.0f32 {
+            (*ctx).calibration[1i32 as usize].bias = sGyroYawBias;
+            (*ctx).calibration[1i32 as usize].scale = flNumerator / flDenominator;
+        }
+        flDenominator = (SDL_abs_REAL(sGyroRollPlus as c_int - sGyroRollBias as c_int)
+            + SDL_abs_REAL(sGyroRollMinus as c_int - sGyroRollBias as c_int)) as c_float;
+        if flDenominator != 0.0f32 {
+            (*ctx).calibration[2i32 as usize].bias = sGyroRollBias;
+            (*ctx).calibration[2i32 as usize].scale = flNumerator / flDenominator;
+        }
+        sRange2g = (sAccXPlus as c_int - sAccXMinus as c_int) as i16;
+        (*ctx).calibration[3i32 as usize].bias = (sAccXPlus as c_int
+            - sRange2g as c_int / 2i32) as i16;
+        (*ctx).calibration[3i32 as usize].scale = 2.0f32
+            * (*ctx).accel_denominator as c_int as c_float
+            / (*ctx).accel_numerator as c_int as c_float / sRange2g as c_int as c_float;
+        sRange2g = (sAccYPlus as c_int - sAccYMinus as c_int) as i16;
+        (*ctx).calibration[4i32 as usize].bias = (sAccYPlus as c_int
+            - sRange2g as c_int / 2i32) as i16;
+        (*ctx).calibration[4i32 as usize].scale = 2.0f32
+            * (*ctx).accel_denominator as c_int as c_float
+            / (*ctx).accel_numerator as c_int as c_float / sRange2g as c_int as c_float;
+        sRange2g = (sAccZPlus as c_int - sAccZMinus as c_int) as i16;
+        (*ctx).calibration[5i32 as usize].bias = (sAccZPlus as c_int
+            - sRange2g as c_int / 2i32) as i16;
+        (*ctx).calibration[5i32 as usize].scale = 2.0f32
+            * (*ctx).accel_denominator as c_int as c_float
+            / (*ctx).accel_numerator as c_int as c_float / sRange2g as c_int as c_float;
+        (*ctx).hardware_calibration = true;
+        i = 0i32;
+        while i < 6i32 {
+            if SDL_abs_REAL((*ctx).calibration[i as usize].bias as c_int) > 1024i32
+                || SDL_fabsf_REAL(1.0f32 - (*ctx).calibration[i as usize].scale) > 0.5f32
+            {
+                (*ctx).hardware_calibration = false;
+            }
+            i += 1;
+        }
+    }
+    return (*ctx).hardware_calibration;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_LoadCalibrationData(
+    *mut SDL_HIDAPI_Device device,
+) {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    let mut i: c_int = 0;
+    if !HIDAPI_DriverPS4_LoadOfficialCalibrationData(device) {
+        i = 0i32;
+        while (i as usize)
+            < (core::mem::size_of::<[IMUCalibrationData; 6]>() as usize)
+                .wrapping_div(core::mem::size_of::<IMUCalibrationData>() as usize)
+        {
+            (*ctx).calibration[i as usize].bias = 0i16;
+            (*ctx).calibration[i as usize].scale = 1.0f32;
+            i += 1;
+        }
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[IMUCalibrationData; 6]>() as usize)
+            .wrapping_div(core::mem::size_of::<IMUCalibrationData>() as usize)
+    {
+        let mut scale: c_double = (*ctx).calibration[i as usize].scale as c_double;
+        if i < 3i32 {
+            scale
+                *= (*ctx).gyro_numerator as c_double
+                    / (*ctx).gyro_denominator as c_int as c_double * SDL_PI_D / 180.0f64;
+            if (*device).vendor_id as c_int == USB_VENDOR_SONY
+                && (*device).product_id as c_int == USB_PRODUCT_SONY_DS4_STRIKEPAD
+            {
+                scale *= 2.0f64;
+            }
+        } else {
+            scale
+                *= (*ctx).accel_numerator as c_double
+                    / (*ctx).accel_denominator as c_int as c_double
+                    * SDL_STANDARD_GRAVITY as c_double;
+            if (*device).vendor_id as c_int == USB_VENDOR_SONY
+                && (*device).product_id as c_int == USB_PRODUCT_SONY_DS4_STRIKEPAD
+            {
+                scale *= -2.0f64;
+            }
+        }
+        (*ctx).calibration[i as usize].scale = scale as c_float;
+        i += 1;
+    }
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_ApplyCalibrationData(
+    mut *mut SDL_DriverPS4_Context ctx,
+    c_int index,
+    i16 value,
+) -> c_float {
+    let mut calibration: *mut IMUCalibrationData = (&raw mut (*ctx).calibration
+        as *mut IMUCalibrationData)
+        .offset(index as isize) as *mut IMUCalibrationData;
+    return (value as c_float - (*calibration).bias as c_int as c_float)
+        * (*calibration).scale;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_UpdateEffects(
+    *mut SDL_DriverPS4_Context ctx,
+    EPS4Effect mask,
+    bool application_usage,
+) -> bool {
+    let mut effects: DS4EffectsState_t = DS4EffectsState_t {
+        ucRumbleRight: 0,
+        ucRumbleLeft: 0,
+        ucLedRed: 0,
+        ucLedGreen: 0,
+        ucLedBlue: 0,
+        ucLedDelayOn: 0,
+        ucLedDelayOff: 0,
+        _rgucPad0: [0; 8],
+        ucVolumeLeft: 0,
+        ucVolumeRight: 0,
+        ucVolumeMic: 0,
+        ucVolumeSpeaker: 0,
+    };
+    memset(
+        &raw mut effects as *mut c_void,
+        0i32,
+        core::mem::size_of::<DS4EffectsState_t>() as usize,
+    );
+    if (*ctx).vibration_supported {
+        effects.ucRumbleLeft = (*ctx).rumble_left;
+        effects.ucRumbleRight = (*ctx).rumble_right;
+    }
+    if (*ctx).lightbar_supported {
+        if (*ctx).color_set {
+            effects.ucLedRed = (*ctx).led_red;
+            effects.ucLedGreen = (*ctx).led_green;
+            effects.ucLedBlue = (*ctx).led_blue;
+        } else {
+            SetLedsForPlayerIndex(&raw mut effects, (*ctx).player_index);
+        }
+    }
+    return HIDAPI_DriverPS4_InternalSendJoystickEffect(
+        ctx,
+        &raw mut effects as *const c_void,
+        core::mem::size_of::<DS4EffectsState_t>() as c_int,
+        mask,
+        application_usage,
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_TickleBluetooth(*mut SDL_HIDAPI_Device device) {
+    let ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    if (*ctx).enhanced_reports {
+        let mut data: [u8; 78] = [0; 78];
+        memset(
+            &raw mut data as *mut u8 as *mut c_void,
+            0i32,
+            core::mem::size_of::<[u8; 78]>() as usize,
+        );
+        data[0i32 as usize] = k_EPS4ReportIdBluetoothEffects as c_int as u8;
+        data[1i32 as usize] = 0xc0u8;
+        if SDL_HIDAPI_LockRumble() {
+            SDL_HIDAPI_SendRumbleAndUnlock(
+                device,
+                &raw mut data as *mut u8,
+                core::mem::size_of::<[u8; 78]>() as c_int,
+            );
+        }
+    }
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_SetEnhancedModeAvailable(
+    mut *mut SDL_DriverPS4_Context ctx,
+) {
+    if (*ctx).enhanced_mode_available {
+        return;
+    }
+    (*ctx).enhanced_mode_available = true;
+    if (*ctx).touchpad_supported {
+        SDL_PrivateJoystickAddTouchpad((*ctx).joystick, 2i32);
+        (*ctx).report_touchpad = true;
+    }
+    if (*ctx).sensors_supported {
+        SDL_PrivateJoystickAddSensor(
+            (*ctx).joystick,
+            SDL_SENSOR_GYRO,
+            (1000i32 / (*ctx).report_interval as c_int) as c_float,
+        );
+        SDL_PrivateJoystickAddSensor(
+            (*ctx).joystick,
+            SDL_SENSOR_ACCEL,
+            (1000i32 / (*ctx).report_interval as c_int) as c_float,
+        );
+    }
+    if (*ctx).guitar_tilt_supported {
+        SDL_PrivateJoystickAddSensor(
+            (*ctx).joystick,
+            SDL_SENSOR_ACCEL,
+            (1000i32 / (*ctx).report_interval as c_int) as c_float,
+        );
+    }
+    if (*ctx).official_controller {
+        (*ctx).report_battery = true;
+    }
+    HIDAPI_UpdateDeviceProperties((*ctx).device);
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_SetEnhancedMode(
+    mut *mut SDL_DriverPS4_Context ctx,
+) {
+    HIDAPI_DriverPS4_SetEnhancedModeAvailable(ctx);
+    if !(*ctx).enhanced_mode {
+        (*ctx).enhanced_mode = true;
+        HIDAPI_DriverPS4_UpdateEffects(ctx, 0 as EPS4Effect, false);
+    }
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_SetEnhancedReportHint(
+    mut *mut SDL_DriverPS4_Context ctx,
+    mut HIDAPI_PS4_EnhancedReportHint enhanced_report_hint,
+) {
+    match enhanced_report_hint as c_uint {
+        1 => {
+            HIDAPI_DriverPS4_SetEnhancedMode(ctx);
+        }
+        2 => {
+            HIDAPI_DriverPS4_SetEnhancedModeAvailable(ctx);
+        }
+        0 | _ => {}
+    }
+    (*ctx).enhanced_report_hint = enhanced_report_hint;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_UpdateEnhancedModeOnEnhancedReport(
+    mut *mut SDL_DriverPS4_Context ctx,
+) {
+    (*ctx).enhanced_reports = true;
+    if (*ctx).enhanced_report_hint as c_uint
+        == PS4_ENHANCED_REPORT_HINT_AUTO as c_int as c_uint
+    {
+        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_ON);
+    }
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_UpdateEnhancedModeOnApplicationUsage(
+    *mut SDL_DriverPS4_Context ctx,
+) {
+    if (*ctx).enhanced_report_hint as c_uint
+        == PS4_ENHANCED_REPORT_HINT_AUTO as c_int as c_uint
+    {
+        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_ON);
+    }
+}
+unsafe extern "C" fn SDL_PS4EnhancedReportsChanged(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char hint,
+) {
+    let ctx: *mut SDL_DriverPS4_Context = userdata as *mut SDL_DriverPS4_Context;
+    if (*(*ctx).device).is_bluetooth {
+        if !hint.is_null() && SDL_strcasecmp_REAL(hint, c"auto".as_ptr()) == 0i32 {
+            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_AUTO);
+        } else if SDL_GetStringBoolean(hint, true) {
+            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_ON);
+        } else {
+            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_OFF);
+        }
+    } else {
+        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_ON);
+    };
+}
+unsafe extern "C" fn SDL_PS4ReportIntervalHintChanged(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char hint,
+) {
+    let DEFAULT_REPORT_INTERVAL: c_int = 4i32;
+    let mut ctx: *mut SDL_DriverPS4_Context = userdata as *mut SDL_DriverPS4_Context;
+    let mut new_report_interval: c_int = DEFAULT_REPORT_INTERVAL;
+    if !hint.is_null() {
+        let mut report_interval: c_int = SDL_atoi_REAL(hint);
+        match report_interval {
+            1 | 2 | 4 => {
+                new_report_interval = report_interval;
+            }
+            _ => {}
+        }
+    }
+    if new_report_interval != (*ctx).report_interval as c_int {
+        (*ctx).report_interval = new_report_interval as u8;
+        HIDAPI_DriverPS4_UpdateEffects(ctx, 0 as EPS4Effect, false);
+        SDL_LockJoysticks_REAL();
+        SDL_PrivateJoystickSensorRate(
+            (*ctx).joystick,
+            SDL_SENSOR_GYRO,
+            (1000i32 / (*ctx).report_interval as c_int) as c_float,
+        );
+        SDL_PrivateJoystickSensorRate(
+            (*ctx).joystick,
+            SDL_SENSOR_ACCEL,
+            (1000i32 / (*ctx).report_interval as c_int) as c_float,
+        );
+        SDL_UnlockJoysticks_REAL();
+    }
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_SetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+    mut c_int player_index,
+) {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    if (*ctx).joystick.is_null() {
+        return;
+    }
+    (*ctx).player_index = player_index;
+    HIDAPI_DriverPS4_UpdateEffects(ctx, k_EPS4EffectLED, false);
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_OpenJoystick(
+    *mut SDL_HIDAPI_Device device,
+    mut *mut SDL_Joystick joystick,
+) -> bool {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    SDL_AssertJoysticksLocked();
+    (*ctx).joystick = joystick;
+    (*ctx).last_packet = SDL_GetTicks_REAL();
+    (*ctx).report_sensors = false;
+    (*ctx).report_touchpad = false;
+    (*ctx).rumble_left = 0u8;
+    (*ctx).rumble_right = 0u8;
+    (*ctx).color_set = false;
+    memset(
+        &raw mut (*ctx).last_state as *mut c_void,
+        0i32,
+        core::mem::size_of::<PS4StatePacket_t>() as usize,
+    );
+    (*ctx).player_index = SDL_GetJoystickPlayerIndex_REAL(joystick);
+    (*joystick).nbuttons = 11i32;
+    if (*ctx).touchpad_supported {
+        (*joystick).nbuttons += 1i32;
+    }
+    (*joystick).naxes = SDL_GAMEPAD_AXIS_COUNT as c_int;
+    (*joystick).nhats = 1i32;
+    SDL_AddHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_PS4_REPORT_INTERVAL.as_ptr(),
+        some(
+            SDL_PS4ReportIntervalHintChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        ctx as *mut c_void,
+    );
+    SDL_AddHintCallback_REAL(
+        SDL_HINT_JOYSTICK_ENHANCED_REPORTS.as_ptr(),
+        some(
+            SDL_PS4EnhancedReportsChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        ctx as *mut c_void,
+    );
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_RumbleJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    if !(*ctx).vibration_supported {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    (*ctx).rumble_left = (low_frequency_rumble as c_int >> 8i32) as u8;
+    (*ctx).rumble_right = (high_frequency_rumble as c_int >> 8i32) as u8;
+    return HIDAPI_DriverPS4_UpdateEffects(ctx, k_EPS4EffectRumble, true);
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_RumbleJoystickTriggers(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 left_rumble,
+    u16 right_rumble,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_GetJoystickCapabilities(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) -> u32 {
+    let ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    let mut result: u32 = 0u32;
+    if (*ctx).enhanced_mode_available {
+        if (*ctx).lightbar_supported {
+            result |= SDL_JOYSTICK_CAP_RGB_LED as u32;
+        }
+        if (*ctx).vibration_supported {
+            result |= SDL_JOYSTICK_CAP_RUMBLE as u32;
+        }
+    }
+    return result;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_SetJoystickLED(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u8 red,
+    u8 green,
+    u8 blue,
+) -> bool {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    if !(*ctx).lightbar_supported {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    (*ctx).color_set = true;
+    (*ctx).led_red = red;
+    (*ctx).led_green = green;
+    (*ctx).led_blue = blue;
+    return HIDAPI_DriverPS4_UpdateEffects(ctx, k_EPS4EffectLED, true);
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_InternalSendJoystickEffect(
+    *mut SDL_DriverPS4_Context ctx,
+    *const c_void effect,
+    c_int size,
+    EPS4Effect mask,
+    bool application_usage,
+) -> bool {
+    let mut data: [u8; 78] = [0; 78];
+    let mut report_size: c_int = 0;
+    let mut offset: c_int = 0;
+    if !(*ctx).effects_supported {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    if !(*ctx).enhanced_mode {
+        if application_usage {
+            HIDAPI_DriverPS4_UpdateEnhancedModeOnApplicationUsage(ctx);
+        }
+        if !(*ctx).enhanced_mode {
+            return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        }
+    }
+    memset(
+        &raw mut data as *mut u8 as *mut c_void,
+        0i32,
+        core::mem::size_of::<[u8; 78]>() as usize,
+    );
+    if (*(*ctx).device).is_bluetooth as c_int != 0
+        && (*ctx).official_controller as c_int != 0
+    {
+        data[0i32 as usize] = k_EPS4ReportIdBluetoothEffects as c_int as u8;
+        data[1i32 as usize] = (0xc0i32 | (*ctx).report_interval as c_int) as u8;
+        data[3i32 as usize] = (if (*ctx).official_controller as c_int != 0 {
+            mask as c_uint
+        } else {
+            (k_EPS4EffectRumble as c_int | k_EPS4EffectLED as c_int) as c_uint
+        }) as u8;
+        report_size = 78i32;
+        offset = 6i32;
+    } else {
+        data[0i32 as usize] = k_EPS4ReportIdUsbEffects as c_int as u8;
+        data[1i32 as usize] = (if (*ctx).official_controller as c_int != 0 {
+            mask as c_uint
+        } else {
+            (k_EPS4EffectRumble as c_int | k_EPS4EffectLED as c_int
+                | k_EPS4EffectLEDBlink as c_int) as c_uint
+        }) as u8;
+        report_size = 32i32;
+        offset = 4i32;
+    }
+    memcpy(
+        (&raw mut data as *mut u8).offset(offset as isize) as *mut u8 as *mut c_void,
+        effect,
+        if (core::mem::size_of::<[u8; 78]>() as usize).wrapping_sub(offset as usize)
+            < size as usize
+        {
+            (core::mem::size_of::<[u8; 78]>() as usize).wrapping_sub(offset as usize)
+        } else {
+            size as usize
+        },
+    );
+    if (*(*ctx).device).is_bluetooth {
+        let mut ubHdr: u8 = 0xa2u8;
+        let mut unCRC: u32 = SDL_crc32_REAL(
+            0u32,
+            &raw mut ubHdr as *const c_void,
+            1usize,
+        );
+        unCRC = SDL_crc32_REAL(
+            unCRC,
+            &raw mut data as *mut u8 as *const c_void,
+            (report_size as usize).wrapping_sub(core::mem::size_of::<u32>() as usize),
+        );
+        memcpy(
+            (&raw mut data as *mut u8)
+                .offset(
+                    (report_size as usize)
+                        .wrapping_sub(core::mem::size_of::<u32>() as usize) as isize,
+                ) as *mut u8 as *mut c_void,
+            &raw mut unCRC as *const c_void,
+            core::mem::size_of::<u32>() as usize,
+        );
+    }
+    if SDL_HIDAPI_SendRumble((*ctx).device, &raw mut data as *mut u8, report_size)
+        != report_size
+    {
+        return SDL_SetError_REAL(c"Couldn't send rumble packet".as_ptr());
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_SendJoystickEffect(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    *const c_void effect,
+    c_int size,
+) -> bool {
+    let ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    let mut mask: EPS4Effect = 0 as EPS4Effect;
+    if (*(*ctx).device).is_bluetooth as c_int != 0
+        && (*ctx).official_controller as c_int != 0
+    {
+        mask = (k_EPS4EffectRumble as c_int | k_EPS4EffectLED as c_int) as EPS4Effect;
+    } else {
+        mask = (k_EPS4EffectRumble as c_int | k_EPS4EffectLED as c_int
+            | k_EPS4EffectLEDBlink as c_int) as EPS4Effect;
+    }
+    return HIDAPI_DriverPS4_InternalSendJoystickEffect(ctx, effect, size, mask, true);
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_SetJoystickSensorsEnabled(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    bool enabled,
+) -> bool {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    HIDAPI_DriverPS4_UpdateEnhancedModeOnApplicationUsage(ctx);
+    if (!(*ctx).sensors_supported || enabled as c_int != 0 && !(*ctx).enhanced_mode)
+        && !(*ctx).guitar_tilt_supported
+    {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    if enabled {
+        HIDAPI_DriverPS4_LoadCalibrationData(device);
+    }
+    (*ctx).report_sensors = enabled;
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_HandleStatePacket(
+    *mut SDL_Joystick joystick,
+    *mut SDL_hid_device dev,
+    mut *mut SDL_DriverPS4_Context ctx,
+    mut *mut PS4StatePacket_t packet,
+    c_int size,
+) {
+    static mut TOUCHPAD_SCALEX: c_float = 5.20833333e-4f32;
+    static mut TOUCHPAD_SCALEY: c_float = 1.08695652e-3f32;
+    let mut axis: i16 = 0;
+    let mut touchpad_down: bool = false;
+    let mut touchpad_x: c_int = 0;
+    let mut touchpad_y: c_int = 0;
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    if size > 9i32 && (*ctx).report_touchpad as c_int != 0
+        && (*ctx).enhanced_reports as c_int != 0
+    {
+        touchpad_down = (*packet).ucTouchpadCounter1 as c_int & 0x80i32 == 0i32;
+        touchpad_x = (*packet).rgucTouchpadData1[0i32 as usize] as c_int
+            | ((*packet).rgucTouchpadData1[1i32 as usize] as c_int & 0xfi32) << 8i32;
+        touchpad_y = (*packet).rgucTouchpadData1[1i32 as usize] as c_int >> 4i32
+            | ((*packet).rgucTouchpadData1[2i32 as usize] as c_int) << 4i32;
+        SDL_SendJoystickTouchpad(
+            timestamp,
+            joystick,
+            0i32,
+            0i32,
+            touchpad_down,
+            touchpad_x as c_float * TOUCHPAD_SCALEX,
+            touchpad_y as c_float * TOUCHPAD_SCALEY,
+            if touchpad_down as c_int != 0 { 1.0f32 } else { 0.0f32 },
+        );
+        touchpad_down = (*packet).ucTouchpadCounter2 as c_int & 0x80i32 == 0i32;
+        touchpad_x = (*packet).rgucTouchpadData2[0i32 as usize] as c_int
+            | ((*packet).rgucTouchpadData2[1i32 as usize] as c_int & 0xfi32) << 8i32;
+        touchpad_y = (*packet).rgucTouchpadData2[1i32 as usize] as c_int >> 4i32
+            | ((*packet).rgucTouchpadData2[2i32 as usize] as c_int) << 4i32;
+        SDL_SendJoystickTouchpad(
+            timestamp,
+            joystick,
+            0i32,
+            1i32,
+            touchpad_down,
+            touchpad_x as c_float * TOUCHPAD_SCALEX,
+            touchpad_y as c_float * TOUCHPAD_SCALEY,
+            if touchpad_down as c_int != 0 { 1.0f32 } else { 0.0f32 },
+        );
+    }
+    if (*ctx).last_state.rgucButtonsHatAndCounter[0i32 as usize] as c_int
+        != (*packet).rgucButtonsHatAndCounter[0i32 as usize] as c_int
+    {
+        let data: u8 = ((*packet).rgucButtonsHatAndCounter[0i32 as usize] as c_int
+            >> 4i32) as u8;
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            data as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            data as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            data as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            data as c_int & 0x8i32 != 0i32,
+        );
+        let mut hat: u8 = 0;
+        let data_0: u8 = ((*packet).rgucButtonsHatAndCounter[0i32 as usize] as c_int
+            & 0xfi32) as u8;
+        match data_0 as c_int {
+            0 => {
+                hat = SDL_HAT_UP as u8;
+            }
+            1 => {
+                hat = SDL_HAT_RIGHTUP as u8;
+            }
+            2 => {
+                hat = SDL_HAT_RIGHT as u8;
+            }
+            3 => {
+                hat = SDL_HAT_RIGHTDOWN as u8;
+            }
+            4 => {
+                hat = SDL_HAT_DOWN as u8;
+            }
+            5 => {
+                hat = SDL_HAT_LEFTDOWN as u8;
+            }
+            6 => {
+                hat = SDL_HAT_LEFT as u8;
+            }
+            7 => {
+                hat = SDL_HAT_LEFTUP as u8;
+            }
+            _ => {
+                hat = SDL_HAT_CENTERED as u8;
+            }
+        }
+        SDL_SendJoystickHat(timestamp, joystick, 0u8, hat);
+    }
+    if (*ctx).last_state.rgucButtonsHatAndCounter[1i32 as usize] as c_int
+        != (*packet).rgucButtonsHatAndCounter[1i32 as usize] as c_int
+    {
+        let data_1: u8 = (*packet).rgucButtonsHatAndCounter[1i32 as usize];
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int as u8,
+            data_1 as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            data_1 as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_BACK as c_int as u8,
+            data_1 as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_START as c_int as u8,
+            data_1 as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int as u8,
+            data_1 as c_int & 0x40i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_STICK as c_int as u8,
+            data_1 as c_int & 0x80i32 != 0i32,
+        );
+    }
+    if (*packet).rgucButtonsHatAndCounter[1i32 as usize] as c_int & 0xci32 != 0 {
+        let data_2: u8 = (*packet).rgucButtonsHatAndCounter[1i32 as usize];
+        (*packet).ucTriggerLeft = (if data_2 as c_int & 0x4i32 != 0
+            && (*packet).ucTriggerLeft as c_int == 0i32
+        {
+            255i32
+        } else {
+            (*packet).ucTriggerLeft as c_int
+        }) as u8;
+        (*packet).ucTriggerRight = (if data_2 as c_int & 0x8i32 != 0
+            && (*packet).ucTriggerRight as c_int == 0i32
+        {
+            255i32
+        } else {
+            (*packet).ucTriggerRight as c_int
+        }) as u8;
+    }
+    if (*ctx).last_state.rgucButtonsHatAndCounter[2i32 as usize] as c_int
+        != (*packet).rgucButtonsHatAndCounter[2i32 as usize] as c_int
+    {
+        let data_3: u8 = ((*packet).rgucButtonsHatAndCounter[2i32 as usize] as c_int
+            & 0x3i32) as u8;
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_GUIDE as c_int as u8,
+            data_3 as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_PS4_TOUCHPAD as c_int as u8,
+            data_3 as c_int & 0x2i32 != 0i32,
+        );
+    }
+    axis = ((*packet).ucTriggerLeft as c_int * 257i32 - 32768i32) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFT_TRIGGER as c_int as u8,
+        axis,
+    );
+    axis = ((*packet).ucTriggerRight as c_int * 257i32 - 32768i32) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHT_TRIGGER as c_int as u8,
+        axis,
+    );
+    axis = ((*packet).ucLeftJoystickX as c_int * 257i32 - 32768i32) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        axis,
+    );
+    axis = ((*packet).ucLeftJoystickY as c_int * 257i32 - 32768i32) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        axis,
+    );
+    axis = ((*packet).ucRightJoystickX as c_int * 257i32 - 32768i32) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+        axis,
+    );
+    axis = ((*packet).ucRightJoystickY as c_int * 257i32 - 32768i32) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+        axis,
+    );
+    if size > 9i32 && (*ctx).report_battery as c_int != 0
+        && (*ctx).enhanced_reports as c_int != 0
+    {
+        let mut state: SDL_PowerState = SDL_POWERSTATE_UNKNOWN;
+        let mut percent: c_int = 0;
+        let level: u8 = ((*packet).ucBatteryLevel as c_int & 0xfi32) as u8;
+        if (*packet).ucBatteryLevel as c_int & 0x10i32 != 0 {
+            if level as c_int <= 10i32 {
+                state = SDL_POWERSTATE_CHARGING;
+                percent = if (level as c_int * 10i32 + 5i32) < 100i32 {
+                    level as c_int * 10i32 + 5i32
+                } else {
+                    100i32
+                };
+            } else if level as c_int == 11i32 {
+                state = SDL_POWERSTATE_CHARGED;
+                percent = 100i32;
+            } else {
+                state = SDL_POWERSTATE_UNKNOWN;
+                percent = 0i32;
+            }
+        } else {
+            state = SDL_POWERSTATE_ON_BATTERY;
+            percent = if (level as c_int * 10i32 + 5i32) < 100i32 {
+                level as c_int * 10i32 + 5i32
+            } else {
+                100i32
+            };
+        }
+        SDL_SendJoystickPowerInfo(joystick, state, percent);
+    }
+    if size > 9i32 && (*ctx).report_sensors as c_int != 0 {
+        let mut tick: u16 = 0;
+        let mut delta: u16 = 0;
+        let mut sensor_timestamp: int = 0;
+        let mut data_4: [c_float; 3] = [0.; 3];
+        tick = ((*packet).rgucTimestamp[0i32 as usize] as u16 as c_int
+            | ((*packet).rgucTimestamp[1i32 as usize] as u16 as c_int) << 8i32) as i16
+            as u16;
+        if (*ctx).last_tick as c_int <= tick as c_int {
+            delta = (tick as c_int - (*ctx).last_tick as c_int) as u16;
+        } else {
+            delta = (SDL_MAX_UINT16 as c_int - (*ctx).last_tick as c_int + tick as c_int
+                + 1i32) as u16;
+        }
+        (*ctx).sensor_ticks = (*ctx).sensor_ticks.wrapping_add(delta as int);
+        (*ctx).last_tick = tick;
+        sensor_timestamp = (*ctx)
+            .sensor_ticks
+            .wrapping_mul(SDL_NS_PER_US as int)
+            .wrapping_mul(16u64)
+            .wrapping_div(3u64);
+        data_4[0i32 as usize] = HIDAPI_DriverPS4_ApplyCalibrationData(
+            ctx,
+            0i32,
+            ((*packet).rgucGyroX[0i32 as usize] as u16 as c_int
+                | ((*packet).rgucGyroX[1i32 as usize] as u16 as c_int) << 8i32) as i16,
+        );
+        data_4[1i32 as usize] = HIDAPI_DriverPS4_ApplyCalibrationData(
+            ctx,
+            1i32,
+            ((*packet).rgucGyroY[0i32 as usize] as u16 as c_int
+                | ((*packet).rgucGyroY[1i32 as usize] as u16 as c_int) << 8i32) as i16,
+        );
+        data_4[2i32 as usize] = HIDAPI_DriverPS4_ApplyCalibrationData(
+            ctx,
+            2i32,
+            ((*packet).rgucGyroZ[0i32 as usize] as u16 as c_int
+                | ((*packet).rgucGyroZ[1i32 as usize] as u16 as c_int) << 8i32) as i16,
+        );
+        SDL_SendJoystickSensor(
+            timestamp,
+            joystick,
+            SDL_SENSOR_GYRO,
+            sensor_timestamp,
+            &raw mut data_4 as *mut c_float,
+            3i32,
+        );
+        data_4[0i32 as usize] = HIDAPI_DriverPS4_ApplyCalibrationData(
+            ctx,
+            3i32,
+            ((*packet).rgucAccelX[0i32 as usize] as u16 as c_int
+                | ((*packet).rgucAccelX[1i32 as usize] as u16 as c_int) << 8i32) as i16,
+        );
+        data_4[1i32 as usize] = HIDAPI_DriverPS4_ApplyCalibrationData(
+            ctx,
+            4i32,
+            ((*packet).rgucAccelY[0i32 as usize] as u16 as c_int
+                | ((*packet).rgucAccelY[1i32 as usize] as u16 as c_int) << 8i32) as i16,
+        );
+        data_4[2i32 as usize] = HIDAPI_DriverPS4_ApplyCalibrationData(
+            ctx,
+            5i32,
+            ((*packet).rgucAccelZ[0i32 as usize] as u16 as c_int
+                | ((*packet).rgucAccelZ[1i32 as usize] as u16 as c_int) << 8i32) as i16,
+        );
+        SDL_SendJoystickSensor(
+            timestamp,
+            joystick,
+            SDL_SENSOR_ACCEL,
+            sensor_timestamp,
+            &raw mut data_4 as *mut c_float,
+            3i32,
+        );
+    }
+    if (*ctx).guitar_whammy_supported {
+        axis = ((*packet).rgucDeviceSpecific[1i32 as usize] as c_int * 257i32 - 32768i32)
+            as i16;
+        SDL_SendJoystickAxis(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+            axis,
+        );
+    }
+    if (*ctx).guitar_effects_selector_supported {
+        static mut effects_mappings: [i16; 5] = [
+            24576i32 as i16,
+            11008i32 as i16,
+            -(1792i32) as i16,
+            -(13568i32) as i16,
+            -(26880i32) as i16,
+        ];
+        if ((*packet).rgucDeviceSpecific[0i32 as usize] as usize)
+            < (core::mem::size_of::<[i16; 5]>() as usize)
+                .wrapping_div(core::mem::size_of::<i16>() as usize)
+        {
+            SDL_SendJoystickAxis(
+                timestamp,
+                joystick,
+                SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+                effects_mappings[(*packet).rgucDeviceSpecific[0i32 as usize] as usize],
+            );
+        }
+    }
+    if (*ctx).guitar_tilt_supported {
+        let mut sensor_data: [c_float; 3] = [0.; 3];
+        sensor_data[0i32 as usize] = (*packet).rgucDeviceSpecific[2i32 as usize]
+            as c_float / 255i32 as c_float * SDL_STANDARD_GRAVITY;
+        sensor_data[1i32 as usize] = 0i32 as c_float;
+        sensor_data[2i32 as usize] = 0i32 as c_float;
+        SDL_SendJoystickSensor(
+            timestamp,
+            joystick,
+            SDL_SENSOR_ACCEL,
+            timestamp,
+            &raw mut sensor_data as *mut c_float,
+            (core::mem::size_of::<[c_float; 3]>() as usize)
+                .wrapping_div(core::mem::size_of::<c_float>() as usize) as c_int,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            (*packet).rgucDeviceSpecific[2i32 as usize] as c_int > 0xf0i32,
+        );
+    }
+    memcpy(
+        &raw mut (*ctx).last_state as *mut c_void,
+        packet as *const c_void,
+        core::mem::size_of::<PS4StatePacket_t>() as usize,
+    );
+}
+unsafe extern "C" fn VerifyCRC(*mut u8 data, c_int size) -> bool {
+    let mut ubHdr: u8 = 0xa1u8;
+    let mut unCRC: u32 = 0;
+    let mut unPacketCRC: u32 = 0;
+    let packetCRC: *mut u8 = data
+        .offset(size as isize)
+        .offset(-(core::mem::size_of::<u32>() as usize as isize));
+    unCRC = SDL_crc32_REAL(0u32, &raw mut ubHdr as *const c_void, 1usize);
+    unCRC = SDL_crc32_REAL(
+        unCRC,
+        data as *const c_void,
+        (size as usize).wrapping_sub(core::mem::size_of::<u32>() as usize),
+    );
+    unPacketCRC = (*packetCRC.offset(0i32 as isize) as u32) << 0i32
+        | (*packetCRC.offset(1i32 as isize) as u32) << 8i32
+        | (*packetCRC.offset(2i32 as isize) as u32) << 16i32
+        | (*packetCRC.offset(3i32 as isize) as u32) << 24i32;
+    return unCRC == unPacketCRC;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_IsPacketValid(
+    mut *mut SDL_DriverPS4_Context ctx,
+    *mut u8 data,
+    c_int size,
+) -> bool {
+    match *data.offset(0i32 as isize) as c_int {
+        1 => {
+            if size == 10i32 {
+                return true;
+            }
+            if (*ctx).is_nacon_dongle as c_int != 0
+                && size as usize
+                    >= (1usize)
+                        .wrapping_add(core::mem::size_of::<PS4StatePacket_t>() as usize)
+            {
+                let mut packet: *mut PS4StatePacket_t = data.offset(1i32 as isize)
+                    as *mut u8 as *mut PS4StatePacket_t;
+                if SDL_memcmp_REAL(
+                    &raw mut (*packet).rgucTimestamp as *mut u8 as *const c_void,
+                    &raw mut (*ctx).last_state.rgucTimestamp as *mut u8 as *const c_void,
+                    core::mem::size_of::<[u8; 2]>() as usize,
+                ) == 0i32
+                {
+                    return false;
+                }
+                if (*ctx).last_state.rgucAccelX[0i32 as usize] as c_int == 0i32
+                    && (*ctx).last_state.rgucAccelX[1i32 as usize] as c_int == 0i32
+                    && (*ctx).last_state.rgucAccelY[0i32 as usize] as c_int == 0i32
+                    && (*ctx).last_state.rgucAccelY[1i32 as usize] as c_int == 0i32
+                    && (*ctx).last_state.rgucAccelZ[0i32 as usize] as c_int == 0i32
+                    && (*ctx).last_state.rgucAccelZ[1i32 as usize] as c_int == 0i32
+                {
+                    memcpy(
+                        &raw mut (*ctx).last_state as *mut c_void,
+                        data.offset(1i32 as isize) as *mut u8 as *const c_void,
+                        core::mem::size_of::<PS4StatePacket_t>() as usize,
+                    );
+                    return false;
+                }
+            }
+            if size >= 64i32 && *data.offset(31i32 as isize) as c_int & 0x4i32 == 0 {
+                return true;
+            }
+        }
+        17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 => {
+            if size >= 78i32 && *data.offset(1i32 as isize) as c_int & 0x80i32 != 0 {
+                if VerifyCRC(data, 78i32) {
+                    (*ctx).valid_crc_packets = (*ctx).valid_crc_packets.wrapping_add(1);
+                } else {
+                    if (*ctx).valid_crc_packets as c_int > 0i32 {
+                        (*ctx).valid_crc_packets = (*ctx)
+                            .valid_crc_packets
+                            .wrapping_sub(1);
+                    }
+                    if (*ctx).valid_crc_packets as c_int >= 3i32 {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+        _ => {}
+    }
+    return false;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_UpdateDevice(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    let mut joystick: *mut SDL_Joystick = core::ptr::null_mut::<SDL_Joystick>();
+    let mut data: [u8; 128] = [0; 128];
+    let mut size: c_int = 0;
+    let mut packet_count: c_int = 0i32;
+    let now: int = SDL_GetTicks_REAL();
+    if (*device).num_joysticks > 0i32 {
+        joystick = SDL_GetJoystickFromID_REAL(
+            *(*device).joysticks.offset(0i32 as isize),
+        );
+    }
+    loop {
+        size = SDL_hid_read_timeout_REAL(
+            (*device).dev,
+            &raw mut data as *mut c_uchar,
+            core::mem::size_of::<[u8; 128]>() as usize,
+            0i32,
+        );
+        if !(size > 0i32) {
+            break;
+        }
+        if !HIDAPI_DriverPS4_IsPacketValid(ctx, &raw mut data as *mut u8, size) {
+            continue;
+        }
+        packet_count += 1;
+        (*ctx).last_packet = now;
+        if joystick.is_null() {
+            continue;
+        }
+        match data[0i32 as usize] as c_int {
+            1 => {
+                HIDAPI_DriverPS4_HandleStatePacket(
+                    joystick,
+                    (*device).dev,
+                    ctx,
+                    (&raw mut data as *mut u8).offset(1i32 as isize) as *mut u8
+                        as *mut PS4StatePacket_t,
+                    size - 1i32,
+                );
+            }
+            17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 => {
+                HIDAPI_DriverPS4_UpdateEnhancedModeOnEnhancedReport(ctx);
+                HIDAPI_DriverPS4_HandleStatePacket(
+                    joystick,
+                    (*device).dev,
+                    ctx,
+                    (&raw mut data as *mut u8).offset(3i32 as isize) as *mut u8
+                        as *mut PS4StatePacket_t,
+                    size - 3i32,
+                );
+            }
+            _ => {}
+        }
+    }
+    if (*device).is_bluetooth {
+        if packet_count == 0i32 {
+            if now
+                >= (*ctx)
+                    .last_packet
+                    .wrapping_add(BLUETOOTH_DISCONNECT_TIMEOUT_MS as int)
+            {
+                HIDAPI_DriverPS4_TickleBluetooth(device);
+                (*ctx).last_packet = now;
+            }
+        } else if (*device).num_joysticks == 0i32
+            && !HIDAPI_HasConnectedUSBDevice((*device).serial)
+        {
+            HIDAPI_JoystickConnected(device, core::ptr::null_mut::<SDL_JoystickID>());
+        }
+    }
+    if (*ctx).is_dongle as c_int != 0 || (*ctx).is_nacon_dongle as c_int != 0 {
+        if packet_count == 0i32 {
+            if (*device).num_joysticks > 0i32 {
+                if now
+                    >= (*ctx)
+                        .last_packet
+                        .wrapping_add(BLUETOOTH_DISCONNECT_TIMEOUT_MS as int)
+                {
+                    HIDAPI_JoystickDisconnected(
+                        device,
+                        *(*device).joysticks.offset(0i32 as isize),
+                    );
+                }
+            }
+        } else if (*device).num_joysticks == 0i32 {
+            let mut serial: [c_char; 18] = [0; 18];
+            size = ReadFeatureReport(
+                (*device).dev,
+                k_ePS4FeatureReportIdSerialNumber as c_int as u8,
+                &raw mut data as *mut u8,
+                core::mem::size_of::<[u8; 128]>() as usize,
+            );
+            if size >= 7i32
+                && (data[1i32 as usize] as c_int != 0
+                    || data[2i32 as usize] as c_int != 0
+                    || data[3i32 as usize] as c_int != 0
+                    || data[4i32 as usize] as c_int != 0
+                    || data[5i32 as usize] as c_int != 0
+                    || data[6i32 as usize] as c_int != 0)
+            {
+                SDL_snprintf_REAL(
+                    &raw mut serial as *mut c_char,
+                    core::mem::size_of::<[c_char; 18]>() as usize,
+                    c"%.2x-%.2x-%.2x-%.2x-%.2x-%.2x".as_ptr(),
+                    data[6i32 as usize] as c_int,
+                    data[5i32 as usize] as c_int,
+                    data[4i32 as usize] as c_int,
+                    data[3i32 as usize] as c_int,
+                    data[2i32 as usize] as c_int,
+                    data[1i32 as usize] as c_int,
+                );
+                HIDAPI_SetDeviceSerial(device, &raw mut serial as *mut c_char);
+            }
+            HIDAPI_JoystickConnected(device, core::ptr::null_mut::<SDL_JoystickID>());
+        }
+    }
+    if packet_count == 0i32 && size < 0i32 && (*device).num_joysticks > 0i32 {
+        HIDAPI_JoystickDisconnected(device, *(*device).joysticks.offset(0i32 as isize));
+    }
+    return size >= 0i32;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_CloseJoystick(
+    *mut SDL_HIDAPI_Device device,
+    mut *mut SDL_Joystick joystick,
+) {
+    let mut ctx: *mut SDL_DriverPS4_Context = (*device).context
+        as *mut SDL_DriverPS4_Context;
+    SDL_RemoveHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_PS4_REPORT_INTERVAL.as_ptr(),
+        some(
+            SDL_PS4ReportIntervalHintChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        ctx as *mut c_void,
+    );
+    SDL_RemoveHintCallback_REAL(
+        SDL_HINT_JOYSTICK_ENHANCED_REPORTS.as_ptr(),
+        some(
+            SDL_PS4EnhancedReportsChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        ctx as *mut c_void,
+    );
+    (*ctx).joystick = core::ptr::null_mut::<SDL_Joystick>();
+    (*ctx).report_sensors = false;
+    (*ctx).enhanced_mode = false;
+    (*ctx).enhanced_mode_available = false;
+}
+unsafe extern "C" fn HIDAPI_DriverPS4_FreeDevice(*mut SDL_HIDAPI_Device device) {}
+#[unsafe(no_mangle)]
+pub static mut SDL_HIDAPI_DriverPS4: SDL_HIDAPI_DeviceDriver = unsafe {
+    SDL_HIDAPI_DeviceDriver {
+        name: SDL_HINT_JOYSTICK_HIDAPI_PS4.as_ptr(),
+        enabled: true,
+        RegisterHints: some(
+            HIDAPI_DriverPS4_RegisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        UnregisterHints: some(
+            HIDAPI_DriverPS4_UnregisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        IsEnabled: some(HIDAPI_DriverPS4_IsEnabled as unsafe extern "C" fn() -> bool),
+        IsSupportedDevice: some(
+            HIDAPI_DriverPS4_IsSupportedDevice
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *const c_char,
+                    SDL_GamepadType,
+                    u16,
+                    u16,
+                    u16,
+                    c_int,
+                    c_int,
+                    c_int,
+                    c_int,
+                ) -> bool,
+        ),
+        InitDevice: some(
+            HIDAPI_DriverPS4_InitDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        GetDevicePlayerIndex: some(
+            HIDAPI_DriverPS4_GetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+        ),
+        SetDevicePlayerIndex: some(
+            HIDAPI_DriverPS4_SetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+        ),
+        UpdateDevice: some(
+            HIDAPI_DriverPS4_UpdateDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        OpenJoystick: some(
+            HIDAPI_DriverPS4_OpenJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                ) -> bool,
+        ),
+        RumbleJoystick: some(
+            HIDAPI_DriverPS4_RumbleJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        RumbleJoystickTriggers: some(
+            HIDAPI_DriverPS4_RumbleJoystickTriggers
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        GetJoystickCapabilities: some(
+            HIDAPI_DriverPS4_GetJoystickCapabilities
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+        ),
+        SetJoystickLED: some(
+            HIDAPI_DriverPS4_SetJoystickLED
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u8,
+                    u8,
+                    u8,
+                ) -> bool,
+        ),
+        SendJoystickEffect: some(
+            HIDAPI_DriverPS4_SendJoystickEffect
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    *const c_void,
+                    c_int,
+                ) -> bool,
+        ),
+        SetJoystickSensorsEnabled: some(
+            HIDAPI_DriverPS4_SetJoystickSensorsEnabled
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    bool,
+                ) -> bool,
+        ),
+        CloseJoystick: some(
+            HIDAPI_DriverPS4_CloseJoystick
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+        ),
+        FreeDevice: some(
+            HIDAPI_DriverPS4_FreeDevice as unsafe extern "C" fn(*mut SDL_HIDAPI_Device),
+        ),
+    }
+};
+pub const USB_VENDOR_NACON_ALT: c_int = 0x3285i32;
+pub const USB_VENDOR_PDP: c_int = 0xe6fi32;
+pub const USB_VENDOR_RAZER: c_int = 0x1532i32;
+pub const USB_PRODUCT_NACON_REVOLUTION_5_PRO_PS4_WIRELESS: c_int = 0xd16i32;
+pub const USB_PRODUCT_SONY_DS4_DONGLE: c_int = 0xba0i32;
+pub const USB_PRODUCT_SONY_DS4_STRIKEPAD: c_int = 0x5c5i32;
+pub const USB_PRODUCT_VICTRIX_FS_PRO: c_int = 0x203i32;
+pub const USB_PRODUCT_VICTRIX_FS_PRO_V2: c_int = 0x207i32;

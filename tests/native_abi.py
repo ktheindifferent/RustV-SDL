@@ -80,6 +80,8 @@ def check_link(reference, port):
     extra = {
         "Video": ("RustV_RenderDebugTextV", "RustV_NextString"),
         "PipeWire": ("RustV_PodAdd", "RustV_PodGet"),
+        "Hid": ("RustV_register_device_error_format", "RustV_register_global_error_format",
+                "RustV_v_register_device_error_format", "RustV_v_register_global_error_format"),
         "Io": tuple("RustV_v_SDL_" + name for name in
                     ("IOprintf", "asprintf", "snprintf", "sscanf", "swprintf")),
         "Logging": ("RustV_v_debug_print", "RustV_debug_print", "RustV_v_SDL_SetError",

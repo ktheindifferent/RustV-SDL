@@ -1,0 +1,126 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/tray/SDL_tray_utils.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_GetGlobalProperties_REAL() -> SDL_PropertiesID;
+    fn SDL_ClearProperty_REAL(SDL_PropertiesID props, *const c_char name) -> bool;
+    fn SDL_GetWindows_REAL(*mut c_int count) -> *mut *mut SDL_Window;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_SetObjectValid(*mut c_void object, SDL_ObjectType r#type, bool valid);
+    fn SDL_FindObject(*mut c_void object, SDL_ObjectType r#type) -> bool;
+    fn SDL_GetObjects(
+        SDL_ObjectType r#type,
+        *mut *mut c_void objects,
+        c_int count,
+    ) -> c_int;
+    static mut SDL_object_validation: bool;
+    fn SDL_SendQuit();
+    fn SDL_DestroyTray_REAL(*mut SDL_Tray tray);
+}
+pub const SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE: [c_char; 30] = unsafe {
+    core::mem::transmute::<[u8; 30], [c_char; 30]>(*b"SDL_QUIT_ON_LAST_WINDOW_CLOSE\0")
+};
+#[inline(always)]
+unsafe extern "C" fn SDL_ObjectValid(
+    *mut c_void object,
+    SDL_ObjectType r#type,
+) -> bool {
+    if object.is_null() {
+        return false;
+    }
+    if !SDL_object_validation {
+        return true;
+    }
+    return SDL_FindObject(object, r#type);
+}
+static mut active_trays: c_int = 0i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_RegisterTray(*mut SDL_Tray tray) {
+    SDL_SetObjectValid(tray as *mut c_void, SDL_OBJECT_TYPE_TRAY, true);
+    active_trays += 1;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_UnregisterTray(*mut SDL_Tray tray) {
+    SDL_SetObjectValid(tray as *mut c_void, SDL_OBJECT_TYPE_TRAY, false);
+    active_trays -= 1;
+    if active_trays > 0i32 {
+        return;
+    }
+    if !SDL_GetHintBoolean_REAL(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE.as_ptr(), true) {
+        return;
+    }
+    let mut toplevel_count: c_int = 0i32;
+    let windows: *mut *mut SDL_Window = SDL_GetWindows_REAL(
+        core::ptr::null_mut::<c_int>(),
+    );
+    if !windows.is_null() {
+        let mut i: c_int = 0i32;
+        while !(*windows.offset(i as isize)).is_null() {
+            let window: *mut SDL_Window = *windows.offset(i as isize);
+            if (*window).parent.is_null()
+                && (*window).flags & 0x8 as SDL_WindowFlags == 0
+            {
+                toplevel_count += 1;
+            }
+            i += 1;
+        }
+        SDL_free_REAL(windows as *mut c_void);
+    }
+    if toplevel_count == 0i32 {
+        SDL_SendQuit();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CleanupTrays() {
+    if active_trays == 0i32 {
+        return;
+    }
+    let trays: *mut *mut c_void = SDL_malloc_REAL(
+        (active_trays as usize)
+            .wrapping_mul(core::mem::size_of::<*mut c_void>() as usize),
+    ) as *mut *mut c_void;
+    if trays.is_null() {
+        return;
+    }
+    let count: c_int = SDL_GetObjects(SDL_OBJECT_TYPE_TRAY, trays, active_trays);
+    let mut i: c_int = 0i32;
+    while i < count {
+        SDL_DestroyTray_REAL(*trays.offset(i as isize) as *mut SDL_Tray);
+        i += 1;
+    }
+    SDL_free_REAL(trays as *mut c_void);
+    SDL_ClearProperty_REAL(
+        SDL_GetGlobalProperties_REAL(),
+        SDL_PROP_TRAY_CLEANUP.as_ptr(),
+    );
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_HasActiveTrays() -> bool {
+    return active_trays > 0i32;
+}
+pub const SDL_PROP_TRAY_CLEANUP: [c_char; 26] = unsafe {
+    core::mem::transmute::<[u8; 26], [c_char; 26]>(*b"SDL.internal.tray.cleanup\0")
+};

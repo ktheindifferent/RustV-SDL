@@ -41,6 +41,14 @@ The Linux audio drivers are separate RustV compilation units for [ALSA](../port/
 
 [Streams](../port/adapter/streams.rv) and [Surface](../port/adapter/surface.rv) replace all the executable code in their earlier partial overlays. Their C translation units verify function types and record layouts at compile time against the real headers. The [C contracts](../port/adapter/rv_contract.h) pair with RustV size, alignment and offset checks. [I/O](../port/adapter/io.rv), [logging](../port/adapter/logging.rv), [D-Bus](../port/adapter/dbus.rv) and rendering retain small C bridges for the variadic calling convention. The tests compare mixed integer and floating-point calls, wide strings, log output and rendered text.
 
+## Device selection
+
+A full Linux desktop build selects [controller drivers](../port/adapter/controllers.rv), [Linux joystick discovery](../port/adapter/SDL_sysjoystick.rv), [HID](../port/adapter/hid.rv), [virtual devices](../port/adapter/virtual.rv), [camera support](../port/adapter/cameras.rv), [power reporting](../port/adapter/power.rv), [dialogs and trays](../port/adapter/dialogs.rv). HIDAPI source notices remain in [SDL_hidapi.rv](../port/adapter/SDL_hidapi.rv) with the original distribution under [upstream](../upstream/src/hidapi).
+
+The smaller build used by LanternEngine selects [Minimal](../port/adapter/minimal.rv) for subsystems disabled by `sdl3-sys`. It shares the joystick implementation and event pump with the full build. Device tables, polling and API responses follow the enabled features. The library can still receive events from the Linux joystick backend. Disabled cameras and haptics stay disabled. [Inactive.cmake](../port/cmake/Inactive.cmake) also omits sources that would otherwise produce empty objects on this target.
+
+For a deterministic comparison without a physical controller, run `python3 tests/gamepad.py build/reference build/port/upstream`. This attaches a virtual device, exercises axes, buttons and hats, then disconnects it. The [binding check](../tests/binding.py) distinguishes the full and smaller configurations and verifies that the selected objects in the application match those built by SDL.
+
 ## Editing the drivers
 
 The files under `port/adapter` are the maintained source. RustV's native profile preserves FFI declarations, representation attributes and unsafe pointer operations. The initial migration used Clang and C2Rust 0.22.1 to translate the selected SDL 3.4.14 Linux code paths, consolidated shared declarations, replaced unsupported stack allocation and signal handling, and converted the result with `rustv1 project translate`. Each module records its upstream source. Original notices, including the XDG and keysym table notices, are preserved. Building this repository requires no C2Rust installation.

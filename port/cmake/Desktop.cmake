@@ -148,4 +148,48 @@ if(rv_desktop_video AND rv_desktop_api)
         rustv_linux_group(Streams ${stream_flags})
     endif()
 endif()
+# Both HID implementations are included through SDL header shims. Pin the
+# included sources as well, without adding them to the target.
+function(rustv_linux_include relative sha256)
+    set(input "${SDL3_SOURCE_DIR}/src/${relative}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
+    file(SHA256 "${input}" actual)
+    if(NOT actual STREQUAL sha256)
+        message(FATAL_ERROR "Review the RustV port of ${relative} before updating SDL.")
+    endif()
+endfunction()
+
+# Standalone SDL and the smaller sdl3-sys build select different device
+# tables. Do not probe cameras, controllers or haptics that were disabled.
+rustv_config_matches(rv_devices
+    SDL_CAMERA_DRIVER_DUMMY SDL_CAMERA_DRIVER_V4L2 SDL_CAMERA_DRIVER_PIPEWIRE
+    SDL_CAMERA_DRIVER_PIPEWIRE_DYNAMIC=libpipewire-0.3.so.0
+    SDL_HAPTIC_LINUX SDL_JOYSTICK_HIDAPI SDL_JOYSTICK_VIRTUAL SDL_POWER_LINUX
+    HAVE_LIBUSB SDL_LIBUSB_DYNAMIC=libusb-1.0.so.0
+    !SDL_CAMERA_DISABLED !SDL_HAPTIC_DISABLED !SDL_HIDAPI_DISABLED
+    !SDL_SENSOR_DISABLED !SDL_POWER_DISABLED !SDL_DIALOG_DISABLED !SDL_TRAY_DUMMY)
+rustv_config_matches(rv_minimal
+    SDL_CAMERA_DISABLED SDL_HAPTIC_DISABLED SDL_HIDAPI_DISABLED SDL_SENSOR_DISABLED
+    SDL_POWER_DISABLED SDL_DIALOG_DISABLED SDL_TRAY_DUMMY SDL_DIALOG_DUMMY
+    SDL_HAPTIC_DUMMY !HAVE_LIBUSB !SDL_JOYSTICK_HIDAPI !SDL_JOYSTICK_VIRTUAL !SDL_POWER_LINUX)
+if(TARGET rustv_sdl_streams AND (rv_devices OR rv_minimal))
+    include("${rustv_port}/cmake/Inactive.cmake")
+    set(device_flags)
+    if(rv_minimal)
+        list(APPEND device_flags --cfg rv_minimal)
+        rustv_linux_group(Minimal)
+    else()
+        rustv_linux_group(Boot)
+        rustv_linux_group(Power)
+        rustv_linux_group(Cameras)
+        rustv_linux_group(Webcam)
+        rustv_linux_group(PipeVideo)
+        rustv_linux_group(Hid)
+        rustv_linux_group(Controllers)
+        rustv_linux_group(Virtual)
+    endif()
+    rustv_linux_group(Dialogs ${device_flags})
+    rustv_linux_group(Joystick ${device_flags})
+    rustv_linux_group(LinuxJoystick ${device_flags})
+endif()
 message(STATUS "RustV-SDL Linux subsystems ${rv_groups}")

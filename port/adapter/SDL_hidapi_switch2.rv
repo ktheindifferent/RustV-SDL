@@ -1,0 +1,2713 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_hidapi_switch2.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_GetJoystickFromID_REAL(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
+    fn SDL_GetJoystickPlayerIndex_REAL(*mut SDL_Joystick joystick) -> c_int;
+    fn SDL_PrivateJoystickAddSensor(
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        c_float rate,
+    );
+    fn SDL_SendJoystickAxis(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 axis,
+        i16 value,
+    );
+    fn SDL_SendJoystickHat(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 hat,
+        u8 value,
+    );
+    fn SDL_SendJoystickButton(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 button,
+        bool down,
+    );
+    fn SDL_SendJoystickSensor(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        int sensor_timestamp,
+        *const c_float data,
+        c_int num_values,
+    );
+    fn SDL_hid_get_properties_REAL(*mut SDL_hid_device dev) -> SDL_PropertiesID;
+    fn SDL_hid_read_timeout_REAL(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+        c_int milliseconds,
+    ) -> c_int;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_AddHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+    fn SDL_LogWarn_REAL(c_int category, *const c_char fmt, ...);
+    fn SDL_GetTicks_REAL() -> int;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_GetStringBoolean(*const c_char value, bool default_value) -> bool;
+    fn SDL_InitLibUSB(*mut *mut SDL_LibUSBContext ctx) -> bool;
+    fn SDL_QuitLibUSB();
+    fn HIDAPI_SetDeviceName(*mut SDL_HIDAPI_Device device, *const c_char name);
+    fn HIDAPI_SetDeviceSerial(*mut SDL_HIDAPI_Device device, *const c_char serial);
+    fn HIDAPI_JoystickConnected(
+        *mut SDL_HIDAPI_Device device,
+        *mut SDL_JoystickID pJoystickID,
+    ) -> bool;
+    fn HIDAPI_JoystickDisconnected(
+        *mut SDL_HIDAPI_Device device,
+        SDL_JoystickID joystickID,
+    );
+    fn HIDAPI_UpdateDeviceProperties(*mut SDL_HIDAPI_Device device);
+    fn HIDAPI_RemapVal(
+        c_float val,
+        c_float val_min,
+        c_float val_max,
+        c_float output_min,
+        c_float output_max,
+    ) -> c_float;
+    fn SDL_HIDAPI_LockRumble() -> bool;
+    fn SDL_HIDAPI_SendRumbleAndUnlock(
+        *mut SDL_HIDAPI_Device device,
+        *const u8 data,
+        c_int size,
+    ) -> c_int;
+}
+pub type libusb_endpoint_direction = c_uint;
+pub const LIBUSB_ENDPOINT_IN: libusb_endpoint_direction = 128;
+pub const LIBUSB_ENDPOINT_OUT: libusb_endpoint_direction = 0;
+pub type libusb_transfer_type = c_uint;
+pub const LIBUSB_TRANSFER_TYPE_BULK: libusb_transfer_type = 2;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_DriverSwitch2_Context {
+    pub *mut SDL_HIDAPI_Device device,
+    pub *mut SDL_Joystick joystick,
+    pub *mut SDL_LibUSBContext libusb,
+    pub *mut libusb_device_handle device_handle,
+    pub bool interface_claimed,
+    pub u8 interface_number,
+    pub u8 out_endpoint,
+    pub u8 in_endpoint,
+    pub int rumble_timestamp,
+    pub u32 rumble_seq,
+    pub u16 rumble_hi_amp,
+    pub u16 rumble_hi_freq,
+    pub u16 rumble_lo_amp,
+    pub u16 rumble_lo_freq,
+    pub u32 rumble_error,
+    pub bool rumble_updated,
+    pub Switch2_StickCalibration left_stick,
+    pub Switch2_StickCalibration right_stick,
+    pub u8 left_trigger_zero,
+    pub u8 right_trigger_zero,
+    pub c_float gyro_bias_x,
+    pub c_float gyro_bias_y,
+    pub c_float gyro_bias_z,
+    pub c_float accel_bias_x,
+    pub c_float accel_bias_y,
+    pub c_float accel_bias_z,
+    pub bool sensors_enabled,
+    pub bool sensors_ready,
+    pub c_int sample_count,
+    pub int first_sensor_timestamp,
+    pub int sensor_ts_coeff,
+    pub c_float gyro_coeff,
+    pub bool player_lights,
+    pub c_int player_index,
+    pub bool vertical_mode,
+    pub [u8; 64] last_state,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Switch2_StickCalibration {
+    pub Switch2_AxisCalibration x,
+    pub Switch2_AxisCalibration y,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Switch2_AxisCalibration {
+    pub u16 neutral,
+    pub u16 max,
+    pub u16 min,
+}
+pub const SDL_GAMEPAD_NUM_SWITCH2_PRO_BUTTONS: SDL_hidapi_switch2_Layout = 15;
+pub const SDL_GAMEPAD_NUM_SWITCH2_JOYCON_BUTTONS: SDL_hidapi_switch2_Layout_0 = 17;
+pub const SDL_GAMEPAD_NUM_SWITCH2_GAMECUBE_BUTTONS: SDL_hidapi_switch2_Layout_1 = 12;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_PRO_LEFT_PADDLE: SDL_hidapi_switch2_Layout = 14;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_PRO_RIGHT_PADDLE: SDL_hidapi_switch2_Layout = 13;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_PRO_C: SDL_hidapi_switch2_Layout = 12;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_PRO_SHARE: SDL_hidapi_switch2_Layout = 11;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_C: SDL_hidapi_switch2_Layout_0 = 12;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_RIGHT_PADDLE2: SDL_hidapi_switch2_Layout_0 = 15;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_RIGHT_PADDLE1: SDL_hidapi_switch2_Layout_0 = 13;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_LEFT_PADDLE2: SDL_hidapi_switch2_Layout_0 = 16;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_LEFT_PADDLE1: SDL_hidapi_switch2_Layout_0 = 14;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_SHARE: SDL_hidapi_switch2_Layout_0 = 11;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_LEFT_SHOULDER: SDL_hidapi_switch2_Layout_1 = 6;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_LEFT_TRIGGER: SDL_hidapi_switch2_Layout_1 = 10;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_C: SDL_hidapi_switch2_Layout_1 = 9;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_SHARE: SDL_hidapi_switch2_Layout_1 = 8;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_GUIDE: SDL_hidapi_switch2_Layout_1 = 4;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_START: SDL_hidapi_switch2_Layout_1 = 5;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_RIGHT_SHOULDER: SDL_hidapi_switch2_Layout_1 = 7;
+pub const SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_RIGHT_TRIGGER: SDL_hidapi_switch2_Layout_1 = 11;
+pub type SDL_hidapi_switch2_Layout = c_uint;
+pub type SDL_hidapi_switch2_Layout_0 = c_uint;
+pub type SDL_hidapi_switch2_Layout_1 = c_uint;
+pub const UINT16_MAX: c_int = 65535i32;
+pub const SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER: [c_char; 32] = unsafe {
+    core::mem::transmute::<[u8; 32], [c_char; 32]>(*b"SDL.hidapi.libusb.device.handle\0")
+};
+pub const SDL_HINT_JOYSTICK_HIDAPI_SWITCH2: [c_char; 28] = unsafe {
+    core::mem::transmute::<[u8; 28], [c_char; 28]>(*b"SDL_JOYSTICK_HIDAPI_SWITCH2\0")
+};
+pub const LIBUSB_ENDPOINT_DIR_MASK: c_int = 0x80i32;
+pub const LIBUSB_TRANSFER_TYPE_MASK: c_int = 0x3i32;
+pub const RUMBLE_INTERVAL: c_int = 12i32;
+pub const RUMBLE_MAX: c_int = 29000i32;
+unsafe extern "C" fn ParseStickCalibration(
+    mut *mut Switch2_StickCalibration stick_data,
+    *const u8 data,
+) {
+    (*stick_data).x.neutral = *data.offset(0i32 as isize) as u16;
+    (*stick_data).x.neutral = ((*stick_data).x.neutral as c_int
+        | (*data.offset(1i32 as isize) as c_int & 0xfi32) << 8i32) as u16;
+    (*stick_data).y.neutral = (*data.offset(1i32 as isize) as c_int >> 4i32) as u16;
+    (*stick_data).y.neutral = ((*stick_data).y.neutral as c_int
+        | (*data.offset(2i32 as isize) as c_int) << 4i32) as u16;
+    (*stick_data).x.max = *data.offset(3i32 as isize) as u16;
+    (*stick_data).x.max = ((*stick_data).x.max as c_int
+        | (*data.offset(4i32 as isize) as c_int & 0xfi32) << 8i32) as u16;
+    (*stick_data).y.max = (*data.offset(4i32 as isize) as c_int >> 4i32) as u16;
+    (*stick_data).y.max = ((*stick_data).y.max as c_int
+        | (*data.offset(5i32 as isize) as c_int) << 4i32) as u16;
+    (*stick_data).x.min = *data.offset(6i32 as isize) as u16;
+    (*stick_data).x.min = ((*stick_data).x.min as c_int
+        | (*data.offset(7i32 as isize) as c_int & 0xfi32) << 8i32) as u16;
+    (*stick_data).y.min = (*data.offset(7i32 as isize) as c_int >> 4i32) as u16;
+    (*stick_data).y.min = ((*stick_data).y.min as c_int
+        | (*data.offset(8i32 as isize) as c_int) << 4i32) as u16;
+}
+unsafe extern "C" fn SendBulkData(
+    *mut SDL_DriverSwitch2_Context ctx,
+    *const u8 data,
+    c_uint size,
+) -> c_int {
+    let mut transferred: c_int = 0;
+    let res: c_int = (*(*ctx).libusb)
+        .bulk_transfer
+        .unwrap_or_else(|| abort_process())(
+        (*ctx).device_handle,
+        (*ctx).out_endpoint as c_uchar,
+        data as *mut c_uchar,
+        size as c_int,
+        &raw mut transferred,
+        1000u32,
+    );
+    if res < 0i32 {
+        return res;
+    }
+    return transferred;
+}
+unsafe extern "C" fn RecvBulkData(
+    *mut SDL_DriverSwitch2_Context ctx,
+    mut *mut u8 data,
+    mut c_uint size,
+) -> c_int {
+    let mut transferred: c_int = 0;
+    let mut total_transferred: c_int = 0i32;
+    let mut res: c_int = 0;
+    while size > 0u32 {
+        let mut current_read: c_uint = size;
+        if current_read > 64u32 {
+            current_read = 64u32;
+        }
+        res = (*(*ctx).libusb)
+            .bulk_transfer
+            .unwrap_or_else(|| abort_process())(
+            (*ctx).device_handle,
+            (*ctx).in_endpoint as c_uchar,
+            data as *mut c_uchar,
+            current_read as c_int,
+            &raw mut transferred,
+            100u32,
+        );
+        if res < 0i32 {
+            return res;
+        }
+        total_transferred += transferred;
+        size = size.wrapping_sub(transferred as c_uint);
+        data = data.offset(current_read as isize);
+        if (transferred as c_uint) < current_read {
+            break;
+        }
+    }
+    return total_transferred;
+}
+unsafe extern "C" fn MapJoystickAxis(
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    u8 axis,
+    *const Switch2_AxisCalibration calib,
+    mut c_float value,
+    bool invert,
+) {
+    let mut mapped_value: i16 = 0;
+    if !calib.is_null() && (*calib).neutral as c_int != 0 && (*calib).min as c_int != 0
+        && (*calib).max as c_int != 0
+    {
+        value -= (*calib).neutral as c_int as c_float;
+        if value < 0i32 as c_float {
+            value /= (*calib).min as c_int as c_float;
+        } else {
+            value /= (*calib).max as c_int as c_float;
+        }
+        mapped_value = (if (value * 0x7fffi32 as i16 as c_int as c_float)
+            < !(0x7fffi32) as i16 as c_int as c_float
+        {
+            !(0x7fffi32) as i16 as c_int as c_float
+        } else if value * 0x7fffi32 as i16 as c_int as c_float
+            > 0x7fffi32 as i16 as c_int as c_float
+        {
+            0x7fffi32 as i16 as c_int as c_float
+        } else {
+            value * 0x7fffi32 as i16 as c_int as c_float
+        }) as i16;
+    } else {
+        mapped_value = HIDAPI_RemapVal(
+            value,
+            0i32 as c_float,
+            4096i32 as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16;
+    }
+    if invert {
+        mapped_value = !(mapped_value as c_int) as i16;
+    }
+    SDL_SendJoystickAxis(timestamp, joystick, axis, mapped_value);
+}
+unsafe extern "C" fn MapTriggerAxis(
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    u8 axis,
+    u8 max,
+    c_float value,
+) {
+    let mapped_value: i16 = HIDAPI_RemapVal(
+        if (value - max as c_int as c_float) / (232.0f32 - max as c_int as c_float)
+            < 0i32 as c_float
+        {
+            0i32 as c_float
+        } else if (value - max as c_int as c_float)
+            / (232.0f32 - max as c_int as c_float) > 1i32 as c_float
+        {
+            1i32 as c_float
+        } else {
+            (value - max as c_int as c_float) / (232.0f32 - max as c_int as c_float)
+        },
+        0i32 as c_float,
+        1i32 as c_float,
+        SDL_MIN_SINT16 as c_float,
+        SDL_MAX_SINT16 as c_float,
+    ) as i16;
+    SDL_SendJoystickAxis(timestamp, joystick, axis, mapped_value);
+}
+unsafe extern "C" fn UpdateSlotLED(*mut SDL_DriverSwitch2_Context ctx) -> bool {
+    let mut set_led_data: [u8; 16] = [
+        0x9i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x7i32 as u8,
+        0i32 as u8,
+        0x8i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut reply: [u8; 8] = [0i32 as u8, 0, 0, 0, 0, 0, 0, 0];
+    let player_pattern: [u8; 8] = [
+        0x1i32 as u8,
+        0x3i32 as u8,
+        0x7i32 as u8,
+        0xfi32 as u8,
+        0x9i32 as u8,
+        0x5i32 as u8,
+        0xdi32 as u8,
+        0x6i32 as u8,
+    ];
+    if (*ctx).player_lights as c_int != 0 && (*ctx).player_index >= 0i32 {
+        set_led_data[8i32 as usize] = player_pattern[((*ctx).player_index % 8i32)
+            as usize];
+    }
+    let res: c_int = SendBulkData(
+        ctx,
+        &raw mut set_led_data as *mut u8,
+        core::mem::size_of::<[u8; 16]>() as c_uint,
+    );
+    if res < 0i32 {
+        return SDL_SetError_REAL(
+            b"Couldn't set LED data: %d\n\0" as *const u8 as *const c_char,
+            res,
+        );
+    }
+    return RecvBulkData(
+        ctx,
+        &raw mut reply as *mut u8,
+        core::mem::size_of::<[u8; 8]>() as c_uint,
+    ) > 0i32;
+}
+unsafe extern "C" fn ReadFlashBlock(
+    *mut SDL_DriverSwitch2_Context ctx,
+    u32 address,
+    *mut u8 out,
+) -> c_int {
+    let mut flash_read_command: [u8; 16] = [
+        0x2i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x1i32 as u8,
+        0i32 as u8,
+        0x8i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut buffer: [u8; 80] = [
+        0i32 as u8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut res: c_int = 0;
+    flash_read_command[12i32 as usize] = address as u8;
+    flash_read_command[13i32 as usize] = (address >> 8i32) as u8;
+    flash_read_command[14i32 as usize] = (address >> 16i32) as u8;
+    flash_read_command[15i32 as usize] = (address >> 24i32) as u8;
+    res = SendBulkData(
+        ctx,
+        &raw mut flash_read_command as *mut u8,
+        core::mem::size_of::<[u8; 16]>() as c_uint,
+    );
+    if res < 0i32 {
+        return res;
+    }
+    res = RecvBulkData(
+        ctx,
+        &raw mut buffer as *mut u8,
+        core::mem::size_of::<[u8; 80]>() as c_uint,
+    );
+    if res < 0i32 {
+        return res;
+    }
+    memcpy(
+        out as *mut c_void,
+        (&raw mut buffer as *mut u8).offset(0x10i32 as isize) as *mut u8
+            as *const c_void,
+        0x40usize,
+    );
+    return 0i32;
+}
+unsafe extern "C" fn SDL_PlayerLEDHintChanged(
+    *mut c_void userdata,
+    *const c_char name,
+    *const c_char oldValue,
+    *const c_char hint,
+) {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = userdata
+        as *mut SDL_DriverSwitch2_Context;
+    let mut player_lights: bool = SDL_GetStringBoolean(hint, true);
+    if player_lights as c_int != (*ctx).player_lights as c_int {
+        (*ctx).player_lights = player_lights;
+        UpdateSlotLED(ctx);
+        HIDAPI_UpdateDeviceProperties((*ctx).device);
+    }
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_RegisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_AddHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_SWITCH2.as_ptr(),
+        callback,
+        userdata,
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_UnregisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_RemoveHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_SWITCH2.as_ptr(),
+        callback,
+        userdata,
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_IsEnabled() -> bool {
+    return SDL_GetHintBoolean_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_SWITCH2.as_ptr(),
+        SDL_GetHintBoolean_REAL(
+            SDL_HINT_JOYSTICK_HIDAPI.as_ptr(),
+            SDL_HIDAPI_DEFAULT != 0,
+        ),
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_IsSupportedDevice(
+    *mut SDL_HIDAPI_Device device,
+    *const c_char name,
+    SDL_GamepadType r#type,
+    u16 vendor_id,
+    u16 product_id,
+    u16 version,
+    c_int interface_number,
+    c_int interface_class,
+    c_int interface_subclass,
+    c_int interface_protocol,
+) -> bool {
+    if vendor_id as c_int == USB_VENDOR_NINTENDO {
+        match product_id as c_int {
+            USB_PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER
+            | USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT
+            | USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT
+            | USB_PRODUCT_NINTENDO_SWITCH2_PRO => return true,
+            _ => {}
+        }
+    }
+    return false;
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_InitBluetooth(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    return SDL_SetError_REAL(
+        c"Nintendo Switch2 controllers not supported over Bluetooth".as_ptr(),
+    );
+}
+unsafe extern "C" fn FindBulkEndpoints(
+    *mut SDL_LibUSBContext libusb,
+    *mut libusb_device_handle handle,
+    mut *mut u8 bInterfaceNumber,
+    mut *mut u8 out_endpoint,
+    mut *mut u8 in_endpoint,
+) -> bool {
+    let mut config: *mut libusb_config_descriptor = core::ptr::null_mut::<
+        libusb_config_descriptor,
+    >();
+    let mut found: c_int = 0i32;
+    if (*libusb)
+        .get_config_descriptor
+        .unwrap_or_else(|| abort_process())(
+        (*libusb).get_device.unwrap_or_else(|| abort_process())(handle),
+        0u8,
+        &raw mut config,
+    ) != 0i32
+    {
+        return false;
+    }
+    let mut i: c_int = 0i32;
+    while i < (*config).bNumInterfaces as c_int {
+        let iface: *const libusb_interface = (*config).interface.offset(i as isize)
+            as *const libusb_interface;
+        let mut j: c_int = 0i32;
+        while j < (*iface).num_altsetting {
+            let altsetting: *const libusb_interface_descriptor = (*iface)
+                .altsetting
+                .offset(j as isize) as *const libusb_interface_descriptor;
+            if (*altsetting).bInterfaceNumber as c_int == 1i32 {
+                let mut k: c_int = 0i32;
+                while k < (*altsetting).bNumEndpoints as c_int {
+                    let ep: *const libusb_endpoint_descriptor = (*altsetting)
+                        .endpoint
+                        .offset(k as isize) as *const libusb_endpoint_descriptor;
+                    if (*ep).bmAttributes as c_int & LIBUSB_TRANSFER_TYPE_MASK
+                        == LIBUSB_TRANSFER_TYPE_BULK as c_int
+                    {
+                        *bInterfaceNumber = (*altsetting).bInterfaceNumber as u8;
+                        if (*ep).bEndpointAddress as c_int & LIBUSB_ENDPOINT_DIR_MASK
+                            == LIBUSB_ENDPOINT_OUT as c_int
+                        {
+                            *out_endpoint = (*ep).bEndpointAddress as u8;
+                            found |= 1i32;
+                        }
+                        if (*ep).bEndpointAddress as c_int & LIBUSB_ENDPOINT_DIR_MASK
+                            == LIBUSB_ENDPOINT_IN as c_int
+                        {
+                            *in_endpoint = (*ep).bEndpointAddress as u8;
+                            found |= 2i32;
+                        }
+                        if found == 3i32 {
+                            (*libusb)
+                                .free_config_descriptor
+                                .unwrap_or_else(|| abort_process())(config);
+                            return true;
+                        }
+                    }
+                    k += 1;
+                }
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    (*libusb).free_config_descriptor.unwrap_or_else(|| abort_process())(config);
+    return false;
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_InitUSB(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    if !SDL_InitLibUSB(&raw mut (*ctx).libusb) {
+        return false;
+    }
+    (*ctx).device_handle = SDL_GetPointerProperty_REAL(
+        SDL_hid_get_properties_REAL((*device).dev),
+        SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER.as_ptr(),
+        NULL,
+    ) as *mut libusb_device_handle;
+    if (*ctx).device_handle.is_null() {
+        return SDL_SetError_REAL(c"Couldn't get libusb device handle".as_ptr());
+    }
+    if !FindBulkEndpoints(
+        (*ctx).libusb,
+        (*ctx).device_handle,
+        &raw mut (*ctx).interface_number,
+        &raw mut (*ctx).out_endpoint,
+        &raw mut (*ctx).in_endpoint,
+    ) {
+        return SDL_SetError_REAL(c"Couldn't find bulk endpoints".as_ptr());
+    }
+    (*(*ctx).libusb)
+        .set_auto_detach_kernel_driver
+        .unwrap_or_else(|| abort_process())((*ctx).device_handle, true_0);
+    let mut res: c_int = (*(*ctx).libusb)
+        .claim_interface
+        .unwrap_or_else(|| abort_process())(
+        (*ctx).device_handle,
+        (*ctx).interface_number as c_int,
+    );
+    if res < 0i32 {
+        return SDL_SetError_REAL(
+            b"Couldn't claim interface %d: %d\n\0" as *const u8 as *const c_char,
+            (*ctx).interface_number as c_int,
+            res,
+        );
+    }
+    (*ctx).interface_claimed = true;
+    let mut fresh0: [u8; 8] = [
+        0x7i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x1i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh1: [u8; 12] = [
+        0xci32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x2i32 as u8,
+        0i32 as u8,
+        0x4i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0x27i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh2: [u8; 8] = [
+        0x11i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x1i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh3: [u8; 28] = [
+        0xai32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x8i32 as u8,
+        0i32 as u8,
+        0x14i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0x1i32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0x35i32 as u8,
+        0i32 as u8,
+        0x46i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh4: [u8; 12] = [
+        0xci32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x4i32 as u8,
+        0i32 as u8,
+        0x4i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0x27i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh5: [u8; 8] = [
+        0x1i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0xci32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh6: [u8; 8] = [
+        0x1i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x1i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh7: [u8; 12] = [
+        0x8i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0x2i32 as u8,
+        0i32 as u8,
+        0x4i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0x1i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh8: [u8; 12] = [
+        0x3i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0xai32 as u8,
+        0i32 as u8,
+        0x4i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0x5i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+    ];
+    let mut fresh9: [u8; 16] = [
+        0x3i32 as u8,
+        0x91i32 as u8,
+        0i32 as u8,
+        0xdi32 as u8,
+        0i32 as u8,
+        0x8i32 as u8,
+        0i32 as u8,
+        0i32 as u8,
+        0x1i32 as u8,
+        0i32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+        0xffi32 as u8,
+    ];
+    let init_sequence: [*const u8; 11] = [
+        &raw mut fresh0 as *mut u8 as *const u8,
+        &raw mut fresh1 as *mut u8 as *const u8,
+        &raw mut fresh2 as *mut u8 as *const u8,
+        &raw mut fresh3 as *mut u8 as *const u8,
+        &raw mut fresh4 as *mut u8 as *const u8,
+        &raw mut fresh5 as *mut u8 as *const u8,
+        &raw mut fresh6 as *mut u8 as *const u8,
+        &raw mut fresh7 as *mut u8 as *const u8,
+        &raw mut fresh8 as *mut u8 as *const u8,
+        &raw mut fresh9 as *mut u8 as *const u8,
+        core::ptr::null::<u8>(),
+    ];
+    let mut calibration_data: [c_uchar; 64] = [
+        0i32 as c_uchar,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    res = ReadFlashBlock(ctx, 0x13000u32, &raw mut calibration_data as *mut u8);
+    if res < 0i32 {
+        SDL_LogWarn_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c"Couldn't read serial number: %d".as_ptr(),
+            res,
+        );
+    } else {
+        let mut serial: [c_char; 17] = [
+            0i32 as c_char,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        SDL_strlcpy_REAL(
+            &raw mut serial as *mut c_char,
+            (&raw mut calibration_data as *mut c_uchar).offset(2i32 as isize)
+                as *mut c_uchar as *mut c_char,
+            core::mem::size_of::<[c_char; 17]>() as usize,
+        );
+        HIDAPI_SetDeviceSerial(device, &raw mut serial as *mut c_char);
+    }
+    res = ReadFlashBlock(ctx, 0x13040u32, &raw mut calibration_data as *mut u8);
+    if res < 0i32 {
+        SDL_LogWarn_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c"Couldn't read factory calibration data: %d".as_ptr(),
+            res,
+        );
+    } else {
+        (*ctx).gyro_bias_x = *((&raw mut calibration_data as *mut c_uchar)
+            .offset(4i32 as isize) as *mut c_uchar as *mut c_float);
+        (*ctx).gyro_bias_y = *((&raw mut calibration_data as *mut c_uchar)
+            .offset(8i32 as isize) as *mut c_uchar as *mut c_float);
+        (*ctx).gyro_bias_z = *((&raw mut calibration_data as *mut c_uchar)
+            .offset(12i32 as isize) as *mut c_uchar as *mut c_float);
+    }
+    res = ReadFlashBlock(ctx, 0x13080u32, &raw mut calibration_data as *mut u8);
+    if res < 0i32 {
+        SDL_LogWarn_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c"Couldn't read factory calibration data: %d".as_ptr(),
+            res,
+        );
+    } else {
+        ParseStickCalibration(
+            &raw mut (*ctx).left_stick,
+            (&raw mut calibration_data as *mut c_uchar).offset(0x28i32 as isize)
+                as *mut c_uchar,
+        );
+    }
+    res = ReadFlashBlock(ctx, 0x130c0u32, &raw mut calibration_data as *mut u8);
+    if res < 0i32 {
+        SDL_LogWarn_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c"Couldn't read factory calibration data: %d".as_ptr(),
+            res,
+        );
+    } else {
+        ParseStickCalibration(
+            &raw mut (*ctx).right_stick,
+            (&raw mut calibration_data as *mut c_uchar).offset(0x28i32 as isize)
+                as *mut c_uchar,
+        );
+    }
+    res = ReadFlashBlock(ctx, 0x13100u32, &raw mut calibration_data as *mut u8);
+    if res < 0i32 {
+        SDL_LogWarn_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c"Couldn't read factory calibration data: %d".as_ptr(),
+            res,
+        );
+    } else {
+        (*ctx).accel_bias_x = *((&raw mut calibration_data as *mut c_uchar)
+            .offset(12i32 as isize) as *mut c_uchar as *mut c_float);
+        (*ctx).accel_bias_y = *((&raw mut calibration_data as *mut c_uchar)
+            .offset(16i32 as isize) as *mut c_uchar as *mut c_float);
+        (*ctx).accel_bias_z = *((&raw mut calibration_data as *mut c_uchar)
+            .offset(20i32 as isize) as *mut c_uchar as *mut c_float);
+    }
+    if (*device).product_id as c_int == USB_PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER
+    {
+        res = ReadFlashBlock(ctx, 0x13140u32, &raw mut calibration_data as *mut u8);
+        if res < 0i32 {
+            SDL_LogWarn_REAL(
+                SDL_LOG_CATEGORY_INPUT as c_int,
+                c"Couldn't read factory calibration data: %d".as_ptr(),
+                res,
+            );
+        } else {
+            (*ctx).left_trigger_zero = calibration_data[0i32 as usize] as u8;
+            (*ctx).right_trigger_zero = calibration_data[1i32 as usize] as u8;
+        }
+    }
+    res = ReadFlashBlock(ctx, 0x1fc040u32, &raw mut calibration_data as *mut u8);
+    if res < 0i32 {
+        SDL_LogWarn_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c"Couldn't read user calibration data: %d".as_ptr(),
+            res,
+        );
+    } else if calibration_data[0i32 as usize] as c_int == 0xb2i32
+        && calibration_data[1i32 as usize] as c_int == 0xa1i32
+    {
+        ParseStickCalibration(
+            &raw mut (*ctx).left_stick,
+            (&raw mut calibration_data as *mut c_uchar).offset(2i32 as isize)
+                as *mut c_uchar,
+        );
+    }
+    res = ReadFlashBlock(ctx, 0x1fc080u32, &raw mut calibration_data as *mut u8);
+    if res < 0i32 {
+        SDL_LogWarn_REAL(
+            SDL_LOG_CATEGORY_INPUT as c_int,
+            c"Couldn't read user calibration data: %d".as_ptr(),
+            res,
+        );
+    } else if calibration_data[0i32 as usize] as c_int == 0xb2i32
+        && calibration_data[1i32 as usize] as c_int == 0xa1i32
+    {
+        ParseStickCalibration(
+            &raw mut (*ctx).right_stick,
+            (&raw mut calibration_data as *mut c_uchar).offset(2i32 as isize)
+                as *mut c_uchar,
+        );
+    }
+    let mut i: c_int = 0i32;
+    while !init_sequence[i as usize].is_null() {
+        res = SendBulkData(
+            ctx,
+            init_sequence[i as usize],
+            (*init_sequence[i as usize].offset(5i32 as isize) as c_int + 8i32) as c_uint,
+        );
+        if res < 0i32 {
+            return SDL_SetError_REAL(
+                b"Couldn't send initialization data: %d\n\0" as *const u8
+                    as *const c_char,
+                res,
+            );
+        }
+        RecvBulkData(ctx, &raw mut calibration_data as *mut u8, 0x40u32);
+        i += 1;
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_InitDevice(
+    mut *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_DriverSwitch2_Context>() as usize,
+    ) as *mut SDL_DriverSwitch2_Context;
+    if ctx.is_null() {
+        return false;
+    }
+    (*ctx).device = device;
+    (*device).context = ctx as *mut c_void;
+    if (*device).is_bluetooth {
+        if !HIDAPI_DriverSwitch2_InitBluetooth(device) {
+            return false;
+        }
+    } else if !HIDAPI_DriverSwitch2_InitUSB(device) {
+        return false
+    }
+    (*ctx).sensor_ts_coeff = 10000u64;
+    (*ctx).gyro_coeff = 34.8f32;
+    match (*device).product_id as c_int {
+        USB_PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER => {
+            HIDAPI_SetDeviceName(device, c"Nintendo GameCube Controller".as_ptr());
+        }
+        USB_PRODUCT_NINTENDO_SWITCH2_PRO => {
+            HIDAPI_SetDeviceName(device, c"Nintendo Switch Pro Controller".as_ptr());
+        }
+        _ => {}
+    }
+    return HIDAPI_JoystickConnected(device, core::ptr::null_mut::<SDL_JoystickID>());
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_GetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+) -> c_int {
+    return -(1i32);
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_SetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+    mut c_int player_index,
+) {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    if (*ctx).joystick.is_null() {
+        return;
+    }
+    (*ctx).player_index = player_index;
+    UpdateSlotLED(ctx);
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_OpenJoystick(
+    *mut SDL_HIDAPI_Device device,
+    mut *mut SDL_Joystick joystick,
+) -> bool {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    (*ctx).joystick = joystick;
+    (*ctx).player_index = SDL_GetJoystickPlayerIndex_REAL(joystick);
+    (*ctx).player_lights = SDL_GetHintBoolean_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_SWITCH_PLAYER_LED.as_ptr(),
+        true,
+    );
+    UpdateSlotLED(ctx);
+    SDL_AddHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_SWITCH_PLAYER_LED.as_ptr(),
+        some(
+            SDL_PlayerLEDHintChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        ctx as *mut c_void,
+    );
+    if (*(*ctx).device).parent.is_null() {
+        SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO, 250.0f32);
+        SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_ACCEL, 250.0f32);
+    }
+    match (*device).product_id as c_int {
+        USB_PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER => {
+            (*joystick).nbuttons = SDL_GAMEPAD_NUM_SWITCH2_GAMECUBE_BUTTONS as c_int;
+        }
+        USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT => {
+            if !(*(*ctx).device).parent.is_null() {
+                SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO_L, 250.0f32);
+                SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_ACCEL_L, 250.0f32);
+            }
+            (*joystick).nbuttons = SDL_GAMEPAD_NUM_SWITCH2_JOYCON_BUTTONS as c_int;
+        }
+        USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT => {
+            if !(*(*ctx).device).parent.is_null() {
+                SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO, 250.0f32);
+                SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_ACCEL, 250.0f32);
+                SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO_R, 250.0f32);
+                SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_ACCEL_R, 250.0f32);
+            }
+            (*joystick).nbuttons = SDL_GAMEPAD_NUM_SWITCH2_JOYCON_BUTTONS as c_int;
+        }
+        USB_PRODUCT_NINTENDO_SWITCH2_PRO => {
+            (*joystick).nbuttons = SDL_GAMEPAD_NUM_SWITCH2_PRO_BUTTONS as c_int;
+        }
+        _ => {}
+    }
+    (*joystick).naxes = SDL_GAMEPAD_AXIS_COUNT as c_int;
+    (*joystick).nhats = 1i32;
+    (*ctx).rumble_hi_freq = 0x187u16;
+    (*ctx).rumble_lo_freq = 0x112u16;
+    (*ctx).vertical_mode = SDL_GetHintBoolean_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS.as_ptr(),
+        false,
+    );
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_RumbleJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    if low_frequency_rumble as c_int != (*ctx).rumble_lo_amp as c_int
+        || high_frequency_rumble as c_int != (*ctx).rumble_hi_amp as c_int
+    {
+        (*ctx).rumble_lo_amp = low_frequency_rumble;
+        (*ctx).rumble_hi_amp = high_frequency_rumble;
+        (*ctx).rumble_updated = true;
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_RumbleJoystickTriggers(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 left_rumble,
+    u16 right_rumble,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_GetJoystickCapabilities(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) -> u32 {
+    let ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    let mut result: u32 = SDL_JOYSTICK_CAP_RUMBLE as u32;
+    if (*ctx).player_lights {
+        result |= SDL_JOYSTICK_CAP_PLAYER_LED as u32;
+    }
+    return result;
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_SetJoystickLED(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u8 red,
+    u8 green,
+    u8 blue,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_SendJoystickEffect(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    *const c_void data,
+    c_int size,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_SetJoystickSensorsEnabled(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    bool enabled,
+) -> bool {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    if (*ctx).sensors_ready {
+        let mut data: [u8; 12] = [
+            0xci32 as u8,
+            0x91i32 as u8,
+            0i32 as u8,
+            0x4i32 as u8,
+            0i32 as u8,
+            0x4i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+            0x23i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+        ];
+        let mut reply: [c_uchar; 12] = [
+            0i32 as c_uchar,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        if enabled {
+            data[8i32 as usize] = (data[8i32 as usize] as c_int | 4i32) as u8;
+        }
+        let res: c_int = SendBulkData(
+            ctx,
+            &raw mut data as *mut u8,
+            core::mem::size_of::<[u8; 12]>() as c_uint,
+        );
+        if res < 0i32 {
+            return SDL_SetError_REAL(
+                b"Couldn't set sensors enabled: %d\n\0" as *const u8 as *const c_char,
+                res,
+            );
+        }
+        RecvBulkData(
+            ctx,
+            &raw mut reply as *mut u8,
+            core::mem::size_of::<[c_uchar; 12]>() as c_uint,
+        );
+    }
+    (*ctx).sensors_enabled = true;
+    return true;
+}
+unsafe extern "C" fn HandleGameCubeState(
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_DriverSwitch2_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    if *data.offset(5i32 as isize) as c_int != (*ctx).last_state[5i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_RIGHT_TRIGGER as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_RIGHT_SHOULDER as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x80i32 != 0i32,
+        );
+    }
+    if *data.offset(6i32 as isize) as c_int != (*ctx).last_state[6i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_START as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_GUIDE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_SHARE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_C as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+    }
+    if *data.offset(7i32 as isize) as c_int != (*ctx).last_state[7i32 as usize] as c_int
+    {
+        let mut hat: u8 = 0u8;
+        if *data.offset(7i32 as isize) as c_int & 0x1i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_DOWN) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x2i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_UP) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x4i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_RIGHT) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x8i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_LEFT) as u8;
+        }
+        SDL_SendJoystickHat(timestamp, joystick, 0u8, hat);
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_LEFT_TRIGGER as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_GAMECUBE_LEFT_SHOULDER as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x80i32 != 0i32,
+        );
+    }
+    MapTriggerAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFT_TRIGGER as c_int as u8,
+        (*ctx).left_trigger_zero,
+        *data.offset(61i32 as isize) as c_float,
+    );
+    MapTriggerAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHT_TRIGGER as c_int as u8,
+        (*ctx).right_trigger_zero,
+        *data.offset(62i32 as isize) as c_float,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        &raw mut (*ctx).left_stick.x,
+        (*data.offset(11i32 as isize) as c_int
+            | (*data.offset(12i32 as isize) as c_int & 0xfi32) << 8i32) as c_float,
+        false,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        &raw mut (*ctx).left_stick.y,
+        (*data.offset(12i32 as isize) as c_int >> 4i32
+            | (*data.offset(13i32 as isize) as c_int) << 4i32) as c_float,
+        true,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+        &raw mut (*ctx).right_stick.x,
+        (*data.offset(14i32 as isize) as c_int
+            | (*data.offset(15i32 as isize) as c_int & 0xfi32) << 8i32) as c_float,
+        false,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+        &raw mut (*ctx).right_stick.y,
+        (*data.offset(15i32 as isize) as c_int >> 4i32
+            | (*data.offset(16i32 as isize) as c_int) << 4i32) as c_float,
+        true,
+    );
+}
+unsafe extern "C" fn HandleCombinedControllerStateL(
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_DriverSwitch2_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    if *data.offset(6i32 as isize) as c_int != (*ctx).last_state[6i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_BACK as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_SHARE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+    }
+    if *data.offset(7i32 as isize) as c_int != (*ctx).last_state[7i32 as usize] as c_int
+    {
+        let mut hat: u8 = 0u8;
+        if *data.offset(7i32 as isize) as c_int & 0x1i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_DOWN) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x2i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_UP) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x4i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_RIGHT) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x8i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_LEFT) as u8;
+        }
+        SDL_SendJoystickHat(timestamp, joystick, 0u8, hat);
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+    }
+    if *data.offset(8i32 as isize) as c_int != (*ctx).last_state[8i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_LEFT_PADDLE1 as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+    }
+    let axis: i16 = (if *data.offset(7i32 as isize) as c_int & 0x80i32 != 0 {
+        32767i32
+    } else {
+        -(32768i32)
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFT_TRIGGER as c_int as u8,
+        axis,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        &raw mut (*ctx).left_stick.x,
+        (*data.offset(11i32 as isize) as c_int
+            | (*data.offset(12i32 as isize) as c_int & 0xfi32) << 8i32) as c_float,
+        false,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        &raw mut (*ctx).left_stick.y,
+        (*data.offset(12i32 as isize) as c_int >> 4i32
+            | (*data.offset(13i32 as isize) as c_int) << 4i32) as c_float,
+        true,
+    );
+}
+unsafe extern "C" fn HandleMiniControllerStateL(
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_DriverSwitch2_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    if *data.offset(6i32 as isize) as c_int != (*ctx).last_state[6i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_START as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_GUIDE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_SHARE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+    }
+    if *data.offset(7i32 as isize) as c_int != (*ctx).last_state[7i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_LEFT_PADDLE1 as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_LEFT_PADDLE2 as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x80i32 != 0i32,
+        );
+    }
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        &raw mut (*ctx).left_stick.y,
+        (*data.offset(12i32 as isize) as c_int >> 4i32
+            | (*data.offset(13i32 as isize) as c_int) << 4i32) as c_float,
+        true,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        &raw mut (*ctx).left_stick.x,
+        (*data.offset(11i32 as isize) as c_int
+            | (*data.offset(12i32 as isize) as c_int & 0xfi32) << 8i32) as c_float,
+        true,
+    );
+}
+unsafe extern "C" fn HandleCombinedControllerStateR(
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_DriverSwitch2_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    if *data.offset(5i32 as isize) as c_int != (*ctx).last_state[5i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+    }
+    if *data.offset(6i32 as isize) as c_int != (*ctx).last_state[6i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_START as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_STICK as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_GUIDE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_C as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+    }
+    if *data.offset(8i32 as isize) as c_int != (*ctx).last_state[8i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_RIGHT_PADDLE1 as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+    }
+    let axis: i16 = (if *data.offset(5i32 as isize) as c_int & 0x80i32 != 0 {
+        32767i32
+    } else {
+        -(32768i32)
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHT_TRIGGER as c_int as u8,
+        axis,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+        &raw mut (*ctx).left_stick.x,
+        (*data.offset(14i32 as isize) as c_int
+            | (*data.offset(15i32 as isize) as c_int & 0xfi32) << 8i32) as c_float,
+        false,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+        &raw mut (*ctx).left_stick.y,
+        (*data.offset(15i32 as isize) as c_int >> 4i32
+            | (*data.offset(16i32 as isize) as c_int) << 4i32) as c_float,
+        true,
+    );
+}
+unsafe extern "C" fn HandleMiniControllerStateR(
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_DriverSwitch2_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    if *data.offset(5i32 as isize) as c_int != (*ctx).last_state[5i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_RIGHT_PADDLE1 as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_RIGHT_PADDLE2 as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x80i32 != 0i32,
+        );
+    }
+    if *data.offset(6i32 as isize) as c_int != (*ctx).last_state[6i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_START as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_GUIDE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_JOYCON_C as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+    }
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        &raw mut (*ctx).left_stick.y,
+        (*data.offset(15i32 as isize) as c_int >> 4i32
+            | (*data.offset(16i32 as isize) as c_int) << 4i32) as c_float,
+        false,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        &raw mut (*ctx).left_stick.x,
+        (*data.offset(14i32 as isize) as c_int
+            | (*data.offset(15i32 as isize) as c_int & 0xfi32) << 8i32) as c_float,
+        false,
+    );
+}
+unsafe extern "C" fn HandleSwitchProState(
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_DriverSwitch2_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    let mut axis: i16 = 0;
+    if *data.offset(5i32 as isize) as c_int != (*ctx).last_state[5i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            *data.offset(5i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+    }
+    if *data.offset(6i32 as isize) as c_int != (*ctx).last_state[6i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_BACK as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_START as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_STICK as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_GUIDE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_PRO_SHARE as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_PRO_C as c_int as u8,
+            *data.offset(6i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+    }
+    if *data.offset(7i32 as isize) as c_int != (*ctx).last_state[7i32 as usize] as c_int
+    {
+        let mut hat: u8 = 0u8;
+        if *data.offset(7i32 as isize) as c_int & 0x1i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_DOWN) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x2i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_UP) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x4i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_RIGHT) as u8;
+        }
+        if *data.offset(7i32 as isize) as c_int & 0x8i32 != 0 {
+            hat = (hat as c_uint | SDL_HAT_LEFT) as u8;
+        }
+        SDL_SendJoystickHat(timestamp, joystick, 0u8, hat);
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int as u8,
+            *data.offset(7i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+    }
+    if *data.offset(8i32 as isize) as c_int != (*ctx).last_state[8i32 as usize] as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_PRO_RIGHT_PADDLE as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SWITCH2_PRO_LEFT_PADDLE as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+    }
+    axis = (if *data.offset(5i32 as isize) as c_int & 0x80i32 != 0 {
+        32767i32
+    } else {
+        -(32768i32)
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHT_TRIGGER as c_int as u8,
+        axis,
+    );
+    axis = (if *data.offset(7i32 as isize) as c_int & 0x80i32 != 0 {
+        32767i32
+    } else {
+        -(32768i32)
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFT_TRIGGER as c_int as u8,
+        axis,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        &raw mut (*ctx).left_stick.x,
+        (*data.offset(11i32 as isize) as c_int
+            | (*data.offset(12i32 as isize) as c_int & 0xfi32) << 8i32) as c_float,
+        false,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        &raw mut (*ctx).left_stick.y,
+        (*data.offset(12i32 as isize) as c_int >> 4i32
+            | (*data.offset(13i32 as isize) as c_int) << 4i32) as c_float,
+        true,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+        &raw mut (*ctx).right_stick.x,
+        (*data.offset(14i32 as isize) as c_int
+            | (*data.offset(15i32 as isize) as c_int & 0xfi32) << 8i32) as c_float,
+        false,
+    );
+    MapJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+        &raw mut (*ctx).right_stick.y,
+        (*data.offset(15i32 as isize) as c_int >> 4i32
+            | (*data.offset(16i32 as isize) as c_int) << 4i32) as c_float,
+        true,
+    );
+}
+unsafe extern "C" fn EncodeHDRumble(
+    u16 high_freq,
+    u16 high_amp,
+    u16 low_freq,
+    u16 low_amp,
+    mut *mut u8 rumble_data,
+) {
+    *rumble_data.offset(0i32 as isize) = (high_freq as c_int & 0xffi32) as u8;
+    *rumble_data.offset(1i32 as isize) = (high_amp as c_int >> 4i32 & 0xfci32
+        | high_freq as c_int >> 8i32 & 0x3i32) as u8;
+    *rumble_data.offset(2i32 as isize) = (high_amp as c_int >> 12i32
+        | (low_freq as c_int) << 4i32) as u8;
+    *rumble_data.offset(3i32 as isize) = (low_amp as c_int & 0xc0i32
+        | low_freq as c_int >> 4i32 & 0x3fi32) as u8;
+    *rumble_data.offset(4i32 as isize) = (low_amp as c_int >> 8i32) as u8;
+}
+unsafe extern "C" fn UpdateRumble(mut *mut SDL_DriverSwitch2_Context ctx) -> bool {
+    if !(*ctx).rumble_updated && (*ctx).rumble_lo_amp == 0 && (*ctx).rumble_hi_amp == 0 {
+        return true;
+    }
+    let timestamp: int = SDL_GetTicks_REAL();
+    let mut interval: int = RUMBLE_INTERVAL as int;
+    if timestamp < (*ctx).rumble_timestamp {
+        return true;
+    }
+    if !SDL_HIDAPI_LockRumble() {
+        return false;
+    }
+    let mut rumble_data: [c_uchar; 64] = [
+        0i32 as c_uchar,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    if (*(*ctx).device).product_id as c_int
+        == USB_PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER
+    {
+        let rumble_max: u16 = (if (*ctx).rumble_lo_amp as c_int
+            > (*ctx).rumble_hi_amp as c_int
+        {
+            (*ctx).rumble_lo_amp as c_int
+        } else {
+            (*ctx).rumble_hi_amp as c_int
+        }) as u16;
+        rumble_data[0i32 as usize] = 0x3u8;
+        rumble_data[1i32 as usize] = (0x50u32 | (*ctx).rumble_seq & 0xfu32) as c_uchar;
+        if rumble_max as c_int == 0i32 {
+            rumble_data[2i32 as usize] = 2u8;
+            (*ctx).rumble_error = 0u32;
+        } else if (*ctx).rumble_error < rumble_max as u32 {
+            rumble_data[2i32 as usize] = 1u8;
+            (*ctx).rumble_error = (*ctx)
+                .rumble_error
+                .wrapping_add((UINT16_MAX - rumble_max as c_int) as u32);
+        } else {
+            rumble_data[2i32 as usize] = 0u8;
+            (*ctx).rumble_error = (*ctx).rumble_error.wrapping_sub(rumble_max as u32);
+        }
+    } else {
+        let low_amp: u16 = ((*ctx).rumble_lo_amp as c_int * RUMBLE_MAX / UINT16_MAX)
+            as u16;
+        let high_amp: u16 = ((*ctx).rumble_hi_amp as c_int * RUMBLE_MAX / UINT16_MAX)
+            as u16;
+        rumble_data[0x1i32 as usize] = (0x50u32 | (*ctx).rumble_seq & 0xfu32) as c_uchar;
+        EncodeHDRumble(
+            (*ctx).rumble_hi_freq,
+            high_amp,
+            (*ctx).rumble_lo_freq,
+            low_amp,
+            (&raw mut rumble_data as *mut c_uchar).offset(0x2i32 as isize) as *mut u8,
+        );
+        match (*(*ctx).device).product_id as c_int {
+            USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT
+            | USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT => {
+                if !(*(*ctx).device).parent.is_null() {
+                    interval = interval.wrapping_mul(2u64);
+                }
+                rumble_data[0i32 as usize] = 0x1u8;
+            }
+            USB_PRODUCT_NINTENDO_SWITCH2_PRO => {
+                rumble_data[0i32 as usize] = 0x2u8;
+                memcpy(
+                    (&raw mut rumble_data as *mut c_uchar).offset(0x11i32 as isize)
+                        as *mut c_uchar as *mut c_void,
+                    (&raw mut rumble_data as *mut c_uchar).offset(0x1i32 as isize)
+                        as *mut c_uchar as *const c_void,
+                    6usize,
+                );
+            }
+            _ => {}
+        }
+    }
+    (*ctx).rumble_seq = (*ctx).rumble_seq.wrapping_add(1);
+    (*ctx).rumble_updated = false;
+    if (*ctx).rumble_lo_amp == 0 && (*ctx).rumble_hi_amp == 0 {
+        (*ctx).rumble_timestamp = 0u64;
+    } else {
+        if (*ctx).rumble_timestamp == 0 {
+            (*ctx).rumble_timestamp = timestamp;
+        }
+        (*ctx).rumble_timestamp = (*ctx).rumble_timestamp.wrapping_add(interval);
+    }
+    if SDL_HIDAPI_SendRumbleAndUnlock(
+        (*ctx).device,
+        &raw mut rumble_data as *mut c_uchar,
+        core::mem::size_of::<[c_uchar; 64]>() as c_int,
+    ) as usize != core::mem::size_of::<[c_uchar; 64]>() as usize
+    {
+        return SDL_SetError_REAL(c"Couldn't send rumble packet".as_ptr());
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_HandleStatePacket(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_DriverSwitch2_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    if size < 64i32 {
+        return;
+    }
+    match (*device).product_id as c_int {
+        USB_PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER => {
+            HandleGameCubeState(timestamp, joystick, ctx, data, size);
+        }
+        USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT => {
+            if !(*device).parent.is_null() || (*ctx).vertical_mode as c_int != 0 {
+                HandleCombinedControllerStateL(timestamp, joystick, ctx, data, size);
+            } else {
+                HandleMiniControllerStateL(timestamp, joystick, ctx, data, size);
+            }
+        }
+        USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT => {
+            if !(*device).parent.is_null() || (*ctx).vertical_mode as c_int != 0 {
+                HandleCombinedControllerStateR(timestamp, joystick, ctx, data, size);
+            } else {
+                HandleMiniControllerStateR(timestamp, joystick, ctx, data, size);
+            }
+        }
+        USB_PRODUCT_NINTENDO_SWITCH2_PRO => {
+            HandleSwitchProState(timestamp, joystick, ctx, data, size);
+        }
+        _ => {}
+    }
+    let mut sensor_timestamp: int = (*data.offset(0x2bi32 as isize) as c_int
+        | (*data.offset(0x2ci32 as isize) as c_int) << 8u32
+        | (*data.offset(0x2di32 as isize) as c_int) << 16u32
+        | (*data.offset(0x2ei32 as isize) as c_int) << 24u32) as u32 as int;
+    if sensor_timestamp != 0 && !(*ctx).sensors_ready {
+        (*ctx).sample_count += 1;
+        if (*ctx).sample_count >= 5i32 && (*ctx).first_sensor_timestamp == 0 {
+            (*ctx).first_sensor_timestamp = sensor_timestamp;
+            (*ctx).sample_count = 0i32;
+        } else if (*ctx).sample_count == 100i32 {
+            let coeff: int = (1000u64)
+                .wrapping_mul(
+                    sensor_timestamp.wrapping_sub((*ctx).first_sensor_timestamp),
+                )
+                .wrapping_div(((*ctx).sample_count * 4i32) as int);
+            if coeff.wrapping_add(100000u64).wrapping_div(200000u64) == 5u64 {
+                (*ctx).sensor_ts_coeff = 10000u64;
+                (*ctx).gyro_coeff = 34.8f32;
+                (*ctx).sensors_ready = true;
+            } else if coeff != 0u64 {
+                (*ctx).sensor_ts_coeff = (10000000000u64).wrapping_div(coeff);
+                (*ctx).gyro_coeff = 40.0f32;
+                (*ctx).sensors_ready = true;
+            } else {
+                (*ctx).first_sensor_timestamp = 0u64;
+                (*ctx).sample_count = 0i32;
+            }
+            if (*ctx).sensors_ready as c_int != 0 && !(*ctx).sensors_enabled {
+                let mut set_features: [u8; 12] = [
+                    0xci32 as u8,
+                    0x91i32 as u8,
+                    0i32 as u8,
+                    0x4i32 as u8,
+                    0i32 as u8,
+                    0x4i32 as u8,
+                    0i32 as u8,
+                    0i32 as u8,
+                    0x23i32 as u8,
+                    0i32 as u8,
+                    0i32 as u8,
+                    0i32 as u8,
+                ];
+                let mut reply: [c_uchar; 12] = [
+                    0i32 as c_uchar,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ];
+                SendBulkData(
+                    ctx,
+                    &raw mut set_features as *mut u8,
+                    core::mem::size_of::<[u8; 12]>() as c_uint,
+                );
+                RecvBulkData(
+                    ctx,
+                    &raw mut reply as *mut u8,
+                    core::mem::size_of::<[c_uchar; 12]>() as c_uint,
+                );
+            }
+        }
+    }
+    if (*ctx).sensors_enabled as c_int != 0 && sensor_timestamp != 0
+        && (*ctx).sensors_ready as c_int != 0
+    {
+        sensor_timestamp = sensor_timestamp
+            .wrapping_mul((*ctx).sensor_ts_coeff)
+            .wrapping_div(10u64);
+        let mut accel_data: [c_float; 3] = [0.; 3];
+        let mut gyro_data: [c_float; 3] = [0.; 3];
+        let g: c_float = 9.80665f32;
+        let accel_scale: c_float = g * 8.0f32 / INT16_MAX as c_float;
+        accel_data[0i32 as usize] = (*data.offset(0x31i32 as isize) as c_int
+            | (*data.offset(0x32i32 as isize) as c_int) << 8i32) as i16 as c_int
+            as c_float * accel_scale;
+        accel_data[1i32 as usize] = (*data.offset(0x35i32 as isize) as c_int
+            | (*data.offset(0x36i32 as isize) as c_int) << 8i32) as i16 as c_int
+            as c_float * accel_scale;
+        accel_data[2i32 as usize] = (*data.offset(0x33i32 as isize) as c_int
+            | (*data.offset(0x34i32 as isize) as c_int) << 8i32) as i16 as c_int
+            as c_float * -accel_scale;
+        gyro_data[0i32 as usize] = (*data.offset(0x37i32 as isize) as c_int
+            | (*data.offset(0x38i32 as isize) as c_int) << 8i32) as i16 as c_int
+            as c_float * (*ctx).gyro_coeff / INT16_MAX as c_float - (*ctx).gyro_bias_x;
+        gyro_data[1i32 as usize] = (*data.offset(0x3bi32 as isize) as c_int
+            | (*data.offset(0x3ci32 as isize) as c_int) << 8i32) as i16 as c_int
+            as c_float * (*ctx).gyro_coeff / INT16_MAX as c_float - (*ctx).gyro_bias_z;
+        gyro_data[2i32 as usize] = (*data.offset(0x39i32 as isize) as c_int
+            | (*data.offset(0x3ai32 as isize) as c_int) << 8i32) as i16 as c_int
+            as c_float * -(*ctx).gyro_coeff / INT16_MAX as c_float + (*ctx).gyro_bias_y;
+        match (*(*ctx).device).product_id as c_int {
+            USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT => {
+                if !(*(*ctx).device).parent.is_null() {
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_GYRO_L,
+                        sensor_timestamp,
+                        &raw mut gyro_data as *mut c_float,
+                        3i32,
+                    );
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_ACCEL_L,
+                        sensor_timestamp,
+                        &raw mut accel_data as *mut c_float,
+                        3i32,
+                    );
+                } else {
+                    let mut tmp: c_float = -accel_data[0i32 as usize];
+                    accel_data[0i32 as usize] = accel_data[2i32 as usize];
+                    accel_data[2i32 as usize] = tmp;
+                    tmp = -gyro_data[0i32 as usize];
+                    gyro_data[0i32 as usize] = gyro_data[2i32 as usize];
+                    gyro_data[2i32 as usize] = tmp;
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_GYRO,
+                        sensor_timestamp,
+                        &raw mut gyro_data as *mut c_float,
+                        3i32,
+                    );
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_ACCEL,
+                        sensor_timestamp,
+                        &raw mut accel_data as *mut c_float,
+                        3i32,
+                    );
+                }
+            }
+            USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT => {
+                if !(*(*ctx).device).parent.is_null() {
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_GYRO,
+                        sensor_timestamp,
+                        &raw mut gyro_data as *mut c_float,
+                        3i32,
+                    );
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_ACCEL,
+                        sensor_timestamp,
+                        &raw mut accel_data as *mut c_float,
+                        3i32,
+                    );
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_GYRO_R,
+                        sensor_timestamp,
+                        &raw mut gyro_data as *mut c_float,
+                        3i32,
+                    );
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_ACCEL_R,
+                        sensor_timestamp,
+                        &raw mut accel_data as *mut c_float,
+                        3i32,
+                    );
+                } else {
+                    let mut tmp_0: c_float = accel_data[0i32 as usize];
+                    accel_data[0i32 as usize] = -accel_data[2i32 as usize];
+                    accel_data[2i32 as usize] = tmp_0;
+                    tmp_0 = gyro_data[0i32 as usize];
+                    gyro_data[0i32 as usize] = -gyro_data[2i32 as usize];
+                    gyro_data[2i32 as usize] = tmp_0;
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_GYRO,
+                        sensor_timestamp,
+                        &raw mut gyro_data as *mut c_float,
+                        3i32,
+                    );
+                    SDL_SendJoystickSensor(
+                        timestamp,
+                        joystick,
+                        SDL_SENSOR_ACCEL,
+                        sensor_timestamp,
+                        &raw mut accel_data as *mut c_float,
+                        3i32,
+                    );
+                }
+            }
+            _ => {
+                SDL_SendJoystickSensor(
+                    timestamp,
+                    joystick,
+                    SDL_SENSOR_GYRO,
+                    sensor_timestamp,
+                    &raw mut gyro_data as *mut c_float,
+                    3i32,
+                );
+                SDL_SendJoystickSensor(
+                    timestamp,
+                    joystick,
+                    SDL_SENSOR_ACCEL,
+                    sensor_timestamp,
+                    &raw mut accel_data as *mut c_float,
+                    3i32,
+                );
+            }
+        }
+    }
+    memcpy(
+        &raw mut (*ctx).last_state as *mut u8 as *mut c_void,
+        data as *const c_void,
+        if (size as usize) < core::mem::size_of::<[u8; 64]>() as usize {
+            size as usize
+        } else {
+            core::mem::size_of::<[u8; 64]>() as usize
+        },
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_UpdateDevice(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    let mut joystick: *mut SDL_Joystick = core::ptr::null_mut::<SDL_Joystick>();
+    let mut data: [u8; 64] = [0; 64];
+    let mut size: c_int = 0i32;
+    if (*device).num_joysticks > 0i32 {
+        joystick = SDL_GetJoystickFromID_REAL(
+            *(*device).joysticks.offset(0i32 as isize),
+        );
+    } else {
+        return false
+    }
+    loop {
+        size = SDL_hid_read_timeout_REAL(
+            (*device).dev,
+            &raw mut data as *mut c_uchar,
+            core::mem::size_of::<[u8; 64]>() as usize,
+            0i32,
+        );
+        if !(size > 0i32) {
+            break;
+        }
+        if joystick.is_null() {
+            continue;
+        }
+        HIDAPI_DriverSwitch2_HandleStatePacket(
+            device,
+            joystick,
+            ctx,
+            &raw mut data as *mut u8,
+            size,
+        );
+        UpdateRumble(ctx);
+    }
+    if size < 0i32 {
+        HIDAPI_JoystickDisconnected(device, *(*device).joysticks.offset(0i32 as isize));
+    }
+    return size >= 0i32;
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_CloseJoystick(
+    *mut SDL_HIDAPI_Device device,
+    mut *mut SDL_Joystick joystick,
+) {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    SDL_RemoveHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_SWITCH_PLAYER_LED.as_ptr(),
+        some(
+            SDL_PlayerLEDHintChanged
+                as unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                ),
+        ),
+        ctx as *mut c_void,
+    );
+    (*ctx).joystick = core::ptr::null_mut::<SDL_Joystick>();
+}
+unsafe extern "C" fn HIDAPI_DriverSwitch2_FreeDevice(*mut SDL_HIDAPI_Device device) {
+    let mut ctx: *mut SDL_DriverSwitch2_Context = (*device).context
+        as *mut SDL_DriverSwitch2_Context;
+    if !ctx.is_null() {
+        if (*ctx).interface_claimed {
+            (*(*ctx).libusb)
+                .release_interface
+                .unwrap_or_else(|| abort_process())(
+                (*ctx).device_handle,
+                (*ctx).interface_number as c_int,
+            );
+            (*ctx).interface_claimed = false;
+        }
+        if !(*ctx).libusb.is_null() {
+            SDL_QuitLibUSB();
+            (*ctx).libusb = core::ptr::null_mut::<SDL_LibUSBContext>();
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub static mut SDL_HIDAPI_DriverSwitch2: SDL_HIDAPI_DeviceDriver = unsafe {
+    SDL_HIDAPI_DeviceDriver {
+        name: SDL_HINT_JOYSTICK_HIDAPI_SWITCH2.as_ptr(),
+        enabled: true,
+        RegisterHints: some(
+            HIDAPI_DriverSwitch2_RegisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        UnregisterHints: some(
+            HIDAPI_DriverSwitch2_UnregisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        IsEnabled: some(
+            HIDAPI_DriverSwitch2_IsEnabled as unsafe extern "C" fn() -> bool,
+        ),
+        IsSupportedDevice: some(
+            HIDAPI_DriverSwitch2_IsSupportedDevice
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *const c_char,
+                    SDL_GamepadType,
+                    u16,
+                    u16,
+                    u16,
+                    c_int,
+                    c_int,
+                    c_int,
+                    c_int,
+                ) -> bool,
+        ),
+        InitDevice: some(
+            HIDAPI_DriverSwitch2_InitDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        GetDevicePlayerIndex: some(
+            HIDAPI_DriverSwitch2_GetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+        ),
+        SetDevicePlayerIndex: some(
+            HIDAPI_DriverSwitch2_SetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+        ),
+        UpdateDevice: some(
+            HIDAPI_DriverSwitch2_UpdateDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        OpenJoystick: some(
+            HIDAPI_DriverSwitch2_OpenJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                ) -> bool,
+        ),
+        RumbleJoystick: some(
+            HIDAPI_DriverSwitch2_RumbleJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        RumbleJoystickTriggers: some(
+            HIDAPI_DriverSwitch2_RumbleJoystickTriggers
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        GetJoystickCapabilities: some(
+            HIDAPI_DriverSwitch2_GetJoystickCapabilities
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+        ),
+        SetJoystickLED: some(
+            HIDAPI_DriverSwitch2_SetJoystickLED
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u8,
+                    u8,
+                    u8,
+                ) -> bool,
+        ),
+        SendJoystickEffect: some(
+            HIDAPI_DriverSwitch2_SendJoystickEffect
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    *const c_void,
+                    c_int,
+                ) -> bool,
+        ),
+        SetJoystickSensorsEnabled: some(
+            HIDAPI_DriverSwitch2_SetJoystickSensorsEnabled
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    bool,
+                ) -> bool,
+        ),
+        CloseJoystick: some(
+            HIDAPI_DriverSwitch2_CloseJoystick
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+        ),
+        FreeDevice: some(
+            HIDAPI_DriverSwitch2_FreeDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device),
+        ),
+    }
+};
+pub const USB_PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER: c_int = 8307;
+pub const USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT: c_int = 8295;
+pub const USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT: c_int = 8294;
+pub const USB_PRODUCT_NINTENDO_SWITCH2_PRO: c_int = 8297;

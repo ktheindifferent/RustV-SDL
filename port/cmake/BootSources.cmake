@@ -1,0 +1,5 @@
+# The Boot RustV compilation unit provides these SDL implementations.
+rustv_linux_source(SDL.c 20ee2ffdd011eacb5f30a11ff11c9746519c6818b097d1404cdf4d871e9d8476)
+rustv_linux_source(haptic/SDL_haptic.c 2045f66f9cc90f08218aab028e693516746326723b7aa8c1ef7105be8ee8aa90)
+rustv_linux_source(haptic/linux/SDL_syshaptic.c 5365dfec37e91c4842b0ea30f7bea88e755b0dacdef5b57daae7eb9763459e4c)
+rustv_linux_source(power/SDL_power.c 12ba7bd5a7d8a3cbbb41012e67104bb391d27821384a030770e2792663aac88d)

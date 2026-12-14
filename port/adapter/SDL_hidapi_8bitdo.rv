@@ -1,0 +1,1320 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_hidapi_8bitdo.c (Linux x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
+    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_snprintf_REAL(
+        *mut c_char text,
+        usize maxlen,
+        *const c_char fmt,
+        ...
+    ) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetJoystickFromID_REAL(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
+    fn SDL_AssertJoysticksLocked();
+    fn SDL_PrivateJoystickAddSensor(
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        c_float rate,
+    );
+    fn SDL_SendJoystickAxis(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 axis,
+        i16 value,
+    );
+    fn SDL_SendJoystickHat(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 hat,
+        u8 value,
+    );
+    fn SDL_SendJoystickButton(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 button,
+        bool down,
+    );
+    fn SDL_SendJoystickSensor(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        SDL_SensorType r#type,
+        int sensor_timestamp,
+        *const c_float data,
+        c_int num_values,
+    );
+    fn SDL_SendJoystickPowerInfo(
+        *mut SDL_Joystick joystick,
+        SDL_PowerState state,
+        c_int percent,
+    );
+    fn SDL_hid_read_timeout_REAL(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+        c_int milliseconds,
+    ) -> c_int;
+    fn SDL_hid_get_feature_report_REAL(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+    ) -> c_int;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_AddHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_Delay_REAL(u32 ms);
+    fn HIDAPI_SetDeviceName(*mut SDL_HIDAPI_Device device, *const c_char name);
+    fn HIDAPI_SetDeviceSerial(*mut SDL_HIDAPI_Device device, *const c_char serial);
+    fn HIDAPI_JoystickConnected(
+        *mut SDL_HIDAPI_Device device,
+        *mut SDL_JoystickID pJoystickID,
+    ) -> bool;
+    fn HIDAPI_JoystickDisconnected(
+        *mut SDL_HIDAPI_Device device,
+        SDL_JoystickID joystickID,
+    );
+    fn HIDAPI_RemapVal(
+        c_float val,
+        c_float val_min,
+        c_float val_max,
+        c_float output_min,
+        c_float output_max,
+    ) -> c_float;
+    fn SDL_HIDAPI_SendRumble(
+        *mut SDL_HIDAPI_Device device,
+        *const u8 data,
+        c_int size,
+    ) -> c_int;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Driver8BitDo_Context {
+    pub bool sensors_supported,
+    pub bool sensors_enabled,
+    pub bool touchpad_01_supported,
+    pub bool touchpad_02_supported,
+    pub bool rumble_supported,
+    pub bool trigger_rumble_supported,
+    pub bool rumble_type,
+    pub bool rgb_supported,
+    pub bool player_led_supported,
+    pub bool powerstate_supported,
+    pub bool sensor_timestamp_supported,
+    pub [u8; 6] serial,
+    pub u16 version,
+    pub u16 version_beta,
+    pub c_float accelScale,
+    pub c_float gyroScale,
+    pub [u8; 64] last_state,
+    pub int sensor_timestamp,
+    pub int sensor_timestamp_interval,
+    pub u8 rumble_left_value,
+    pub u8 rumble_right_value,
+    pub u8 trigger_rumble_left_value,
+    pub u8 trigger_rumble_right_value,
+    pub u32 last_tick,
+}
+pub const SDL_GAMEPAD_NUM_8BITDO_ULTIMATE3_BUTTONS: SDL_hidapi_8bitdo_Layout_0 = 16;
+pub const SDL_GAMEPAD_NUM_8BITDO_BUTTONS: SDL_hidapi_8bitdo_Layout = 15;
+#[derive(Copy, Clone)]
+#[repr(C, packed)]
+pub struct ABITDO_SENSORS {
+    pub c_short sAccelX,
+    pub c_short sAccelY,
+    pub c_short sAccelZ,
+    pub c_short sGyroX,
+    pub c_short sGyroY,
+    pub c_short sGyroZ,
+}
+pub const SDL_GAMEPAD_BUTTON_8BITDO_R4: SDL_hidapi_8bitdo_Layout = 12;
+pub const SDL_GAMEPAD_BUTTON_8BITDO_L4: SDL_hidapi_8bitdo_Layout = 11;
+pub const SDL_GAMEPAD_BUTTON_8BITDO_SHARE: SDL_hidapi_8bitdo_Layout_0 = 15;
+pub const SDL_GAMEPAD_BUTTON_8BITDO_PR: SDL_hidapi_8bitdo_Layout = 14;
+pub const SDL_GAMEPAD_BUTTON_8BITDO_PL: SDL_hidapi_8bitdo_Layout = 13;
+pub type SDL_hidapi_8bitdo_Layout = c_uint;
+pub type SDL_hidapi_8bitdo_Layout_0 = c_uint;
+pub const SDL_HINT_JOYSTICK_HIDAPI_8BITDO: [c_char; 27] = unsafe {
+    core::mem::transmute::<[u8; 27], [c_char; 27]>(*b"SDL_JOYSTICK_HIDAPI_8BITDO\0")
+};
+pub const SDL_8BITDO_FEATURE_REPORTID: c_int = 0x30i32;
+pub const SDL_8BITDO_FEATURE_REPORTID_ENABLE_SDL_REPORTID: c_int = 0x6i32;
+pub const SDL_8BITDO_REPORTID_SDL_REPORTID: c_int = 4;
+pub const SDL_8BITDO_REPORTID_NOT_SUPPORTED_SDL_REPORTID: c_int = 3;
+pub const SDL_8BITDO_BT_REPORTID_SDL_REPORTID: c_int = 1;
+pub const SDL_8BITDO_SENSOR_TIMESTAMP_ENABLE: c_int = 0xaai32;
+pub const ABITDO_ACCEL_SCALE: c_float = 4096.0f32;
+unsafe extern "C" fn HIDAPI_Driver8BitDo_RegisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_AddHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_8BITDO.as_ptr(),
+        callback,
+        userdata,
+    );
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_UnregisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_RemoveHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_8BITDO.as_ptr(),
+        callback,
+        userdata,
+    );
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_IsEnabled() -> bool {
+    return SDL_GetHintBoolean_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_8BITDO.as_ptr(),
+        SDL_GetHintBoolean_REAL(
+            SDL_HINT_JOYSTICK_HIDAPI.as_ptr(),
+            SDL_HIDAPI_DEFAULT != 0,
+        ),
+    );
+}
+unsafe extern "C" fn ReadFeatureReport(
+    *mut SDL_hid_device dev,
+    u8 report_id,
+    mut *mut u8 report,
+    usize length,
+) -> c_int {
+    memset(report as *mut c_void, 0i32, length);
+    *report.offset(0i32 as isize) = report_id;
+    return SDL_hid_get_feature_report_REAL(dev, report as *mut c_uchar, length);
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_IsSupportedDevice(
+    *mut SDL_HIDAPI_Device device,
+    *const c_char name,
+    SDL_GamepadType r#type,
+    u16 vendor_id,
+    u16 product_id,
+    u16 version,
+    c_int interface_number,
+    c_int interface_class,
+    c_int interface_subclass,
+    c_int interface_protocol,
+) -> bool {
+    if vendor_id as c_int == USB_VENDOR_8BITDO {
+        match product_id as c_int {
+            USB_PRODUCT_8BITDO_SF30_PRO
+            | USB_PRODUCT_8BITDO_SF30_PRO_BT
+            | USB_PRODUCT_8BITDO_SN30_PRO
+            | USB_PRODUCT_8BITDO_SN30_PRO_BT
+            | USB_PRODUCT_8BITDO_PRO_2
+            | USB_PRODUCT_8BITDO_PRO_2_BT
+            | USB_PRODUCT_8BITDO_PRO_3
+            | USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS
+            | USB_PRODUCT_8BITDO_ULTIMATE3 => return true,
+            _ => {}
+        }
+    }
+    return false;
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_InitDevice(
+    mut *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut ctx: *mut SDL_Driver8BitDo_Context = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<SDL_Driver8BitDo_Context>() as usize,
+    ) as *mut SDL_Driver8BitDo_Context;
+    if ctx.is_null() {
+        return false;
+    }
+    (*device).context = ctx as *mut c_void;
+    if (*device).product_id as c_int == USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS {
+        let ULTIMATE2_WIRELESS_V103_REPORT_SIZE: c_int = 34i32;
+        let MAX_ATTEMPTS: c_int = 3i32;
+        let mut attempt: c_int = 0i32;
+        while attempt < MAX_ATTEMPTS {
+            let mut data: [u8; 64] = [0; 64];
+            let size: c_int = SDL_hid_read_timeout_REAL(
+                (*device).dev,
+                &raw mut data as *mut c_uchar,
+                core::mem::size_of::<[u8; 64]>() as usize,
+                80i32,
+            );
+            if size == 0i32 {
+                attempt += 1;
+            } else {
+                if size >= ULTIMATE2_WIRELESS_V103_REPORT_SIZE {
+                    (*ctx).sensors_supported = true;
+                    (*ctx).rumble_supported = true;
+                    (*ctx).powerstate_supported = true;
+                }
+                break;
+            }
+        }
+    } else if (*device).product_id as c_int == USB_PRODUCT_8BITDO_ULTIMATE3 {
+        (*ctx).sensors_supported = true;
+        (*ctx).rumble_supported = true;
+        (*ctx).powerstate_supported = true;
+        (*ctx).sensor_timestamp_supported = true;
+        let mut data_0: [u8; 64] = [0; 64];
+        let MAX_ATTEMPTS_0: c_int = 5i32;
+        let mut attempt_0: c_int = 0i32;
+        while attempt_0 < MAX_ATTEMPTS_0 {
+            let size_0: c_int = ReadFeatureReport(
+                (*device).dev,
+                SDL_8BITDO_FEATURE_REPORTID as u8,
+                &raw mut data_0 as *mut u8,
+                core::mem::size_of::<[u8; 64]>() as usize,
+            );
+            if size_0 > 0i32 {
+                if data_0[3i32 as usize] as c_int == 0i32 {
+                    (*ctx).rumble_supported = false;
+                    (*ctx).trigger_rumble_supported = false;
+                }
+                if data_0[3i32 as usize] as c_int & 0x2i32 != 0 {
+                    (*ctx).trigger_rumble_supported = true;
+                }
+                if data_0[4i32 as usize] as c_int == 0i32 {
+                    (*ctx).sensors_supported = false;
+                    (*ctx).sensor_timestamp_supported = false;
+                }
+                if size_0 >= 17i32 && data_0[11i32 as usize] as c_int != 0i32 {
+                    let mut serial: [c_char; 18] = [0; 18];
+                    SDL_snprintf_REAL(
+                        &raw mut serial as *mut c_char,
+                        core::mem::size_of::<[c_char; 18]>() as usize,
+                        c"%.2x-%.2x-%.2x-%.2x-%.2x-%.2x".as_ptr(),
+                        data_0[16i32 as usize] as c_int,
+                        data_0[15i32 as usize] as c_int,
+                        data_0[14i32 as usize] as c_int,
+                        data_0[13i32 as usize] as c_int,
+                        data_0[12i32 as usize] as c_int,
+                        data_0[11i32 as usize] as c_int,
+                    );
+                    HIDAPI_SetDeviceSerial(device, &raw mut serial as *mut c_char);
+                }
+                break;
+            } else {
+                SDL_Delay_REAL(10u32);
+                attempt_0 += 1;
+            }
+        }
+    } else {
+        let mut data_1: [u8; 64] = [0; 64];
+        let MAX_ATTEMPTS_1: c_int = 5i32;
+        let mut attempt_1: c_int = 0i32;
+        while attempt_1 < MAX_ATTEMPTS_1 {
+            let size_1: c_int = ReadFeatureReport(
+                (*device).dev,
+                SDL_8BITDO_FEATURE_REPORTID_ENABLE_SDL_REPORTID as u8,
+                &raw mut data_1 as *mut u8,
+                core::mem::size_of::<[u8; 64]>() as usize,
+            );
+            if size_1 > 0i32 {
+                (*ctx).sensors_supported = true;
+                (*ctx).rumble_supported = true;
+                (*ctx).powerstate_supported = true;
+                if size_1 >= 14i32
+                    && data_1[13i32 as usize] as c_int
+                        == SDL_8BITDO_SENSOR_TIMESTAMP_ENABLE
+                {
+                    (*ctx).sensor_timestamp_supported = true;
+                }
+                if size_1 >= 12i32 && data_1[10i32 as usize] as c_int != 0i32 {
+                    let mut serial_0: [c_char; 18] = [0; 18];
+                    SDL_snprintf_REAL(
+                        &raw mut serial_0 as *mut c_char,
+                        core::mem::size_of::<[c_char; 18]>() as usize,
+                        c"%.2x-%.2x-%.2x-%.2x-%.2x-%.2x".as_ptr(),
+                        data_1[10i32 as usize] as c_int,
+                        data_1[9i32 as usize] as c_int,
+                        data_1[8i32 as usize] as c_int,
+                        data_1[7i32 as usize] as c_int,
+                        data_1[6i32 as usize] as c_int,
+                        data_1[5i32 as usize] as c_int,
+                    );
+                    HIDAPI_SetDeviceSerial(device, &raw mut serial_0 as *mut c_char);
+                }
+                break;
+            } else {
+                SDL_Delay_REAL(10u32);
+                attempt_1 += 1;
+            }
+        }
+    }
+    if (*device).product_id as c_int == USB_PRODUCT_8BITDO_SF30_PRO
+        || (*device).product_id as c_int == USB_PRODUCT_8BITDO_SF30_PRO_BT
+    {
+        HIDAPI_SetDeviceName(device, c"8BitDo SF30 Pro".as_ptr());
+    } else if (*device).product_id as c_int == USB_PRODUCT_8BITDO_SN30_PRO
+        || (*device).product_id as c_int == USB_PRODUCT_8BITDO_SN30_PRO_BT
+    {
+        HIDAPI_SetDeviceName(device, c"8BitDo SN30 Pro".as_ptr());
+    } else if (*device).product_id as c_int == USB_PRODUCT_8BITDO_PRO_2
+        || (*device).product_id as c_int == USB_PRODUCT_8BITDO_PRO_2_BT
+    {
+        HIDAPI_SetDeviceName(device, c"8BitDo Pro 2".as_ptr());
+    } else if (*device).product_id as c_int == USB_PRODUCT_8BITDO_PRO_3 {
+        HIDAPI_SetDeviceName(device, c"8BitDo Pro 3".as_ptr());
+    }
+    return HIDAPI_JoystickConnected(device, core::ptr::null_mut::<SDL_JoystickID>());
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_GetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+) -> c_int {
+    return -(1i32);
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_SetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+    c_int player_index,
+) {}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_GetIMURateForProductID(
+    *mut SDL_HIDAPI_Device device,
+) -> int {
+    let ctx: *mut SDL_Driver8BitDo_Context = (*device).context
+        as *mut SDL_Driver8BitDo_Context;
+    match (*device).product_id as c_int {
+        USB_PRODUCT_8BITDO_SF30_PRO
+        | USB_PRODUCT_8BITDO_SF30_PRO_BT
+        | USB_PRODUCT_8BITDO_SN30_PRO
+        | USB_PRODUCT_8BITDO_SN30_PRO_BT => {
+            if (*device).is_bluetooth {
+                return 70u64
+            } else if (*ctx).sensor_timestamp_supported {
+                return 200u64
+            } else {
+                return 100u64
+            }
+        }
+        USB_PRODUCT_8BITDO_PRO_2
+        | USB_PRODUCT_8BITDO_PRO_2_BT
+        | USB_PRODUCT_8BITDO_PRO_3 => {
+            if (*device).is_bluetooth {
+                return 85u64
+            } else if (*ctx).sensor_timestamp_supported {
+                return 200u64
+            } else {
+                return 100u64
+            }
+        }
+        USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS => {
+            if (*device).is_bluetooth { return 120u64 } else { return 1000u64 }
+        }
+        USB_PRODUCT_8BITDO_ULTIMATE3 => return 120u64,
+        _ => return 120u64,
+    };
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_OpenJoystick(
+    *mut SDL_HIDAPI_Device device,
+    mut *mut SDL_Joystick joystick,
+) -> bool {
+    let mut ctx: *mut SDL_Driver8BitDo_Context = (*device).context
+        as *mut SDL_Driver8BitDo_Context;
+    SDL_AssertJoysticksLocked();
+    memset(
+        &raw mut (*ctx).last_state as *mut u8 as *mut c_void,
+        0i32,
+        core::mem::size_of::<[u8; 64]>() as usize,
+    );
+    if (*device).product_id as c_int == USB_PRODUCT_8BITDO_PRO_2
+        || (*device).product_id as c_int == USB_PRODUCT_8BITDO_PRO_2_BT
+        || (*device).product_id as c_int == USB_PRODUCT_8BITDO_PRO_3
+        || (*device).product_id as c_int == USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS
+    {
+        (*joystick).nbuttons = SDL_GAMEPAD_NUM_8BITDO_BUTTONS as c_int;
+    } else if (*device).product_id as c_int == USB_PRODUCT_8BITDO_ULTIMATE3 {
+        (*joystick).nbuttons = SDL_GAMEPAD_NUM_8BITDO_ULTIMATE3_BUTTONS as c_int;
+    } else {
+        (*joystick).nbuttons = 11i32;
+    }
+    (*joystick).naxes = SDL_GAMEPAD_AXIS_COUNT as c_int;
+    (*joystick).nhats = 1i32;
+    if (*ctx).sensors_supported {
+        let imu_polling_rate: int = HIDAPI_Driver8BitDo_GetIMURateForProductID(device)
+            as int;
+        (*ctx).sensor_timestamp_interval = (SDL_NS_PER_SECOND as c_ulonglong)
+            .wrapping_div(imu_polling_rate as c_ulonglong) as int;
+        SDL_PrivateJoystickAddSensor(
+            joystick,
+            SDL_SENSOR_GYRO,
+            imu_polling_rate as c_float,
+        );
+        SDL_PrivateJoystickAddSensor(
+            joystick,
+            SDL_SENSOR_ACCEL,
+            imu_polling_rate as c_float,
+        );
+        (*ctx).accelScale = SDL_STANDARD_GRAVITY / ABITDO_ACCEL_SCALE;
+        (*ctx).gyroScale = 2000.0f32 * (SDL_PI_F / 180.0f32) / INT16_MAX as c_float;
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_RumbleJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    let mut ctx: *mut SDL_Driver8BitDo_Context = (*device).context
+        as *mut SDL_Driver8BitDo_Context;
+    if (*ctx).rumble_supported {
+        let mut rumble_packet: [u8; 5] = [
+            0x5i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+        ];
+        rumble_packet[1i32 as usize] = (low_frequency_rumble as c_int >> 8i32) as u8;
+        rumble_packet[2i32 as usize] = (high_frequency_rumble as c_int >> 8i32) as u8;
+        if (*ctx).trigger_rumble_supported {
+            rumble_packet[3i32 as usize] = (*ctx).trigger_rumble_left_value;
+            rumble_packet[4i32 as usize] = (*ctx).trigger_rumble_right_value;
+            (*ctx).rumble_left_value = rumble_packet[1i32 as usize];
+            (*ctx).rumble_right_value = rumble_packet[2i32 as usize];
+        }
+        if SDL_HIDAPI_SendRumble(
+            device,
+            &raw mut rumble_packet as *mut u8,
+            core::mem::size_of::<[u8; 5]>() as c_int,
+        ) as usize != core::mem::size_of::<[u8; 5]>() as usize
+        {
+            return SDL_SetError_REAL(c"Couldn't send rumble packet".as_ptr());
+        }
+        return true;
+    } else {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr())
+    };
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_RumbleJoystickTriggers(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 left_rumble,
+    u16 right_rumble,
+) -> bool {
+    let mut ctx: *mut SDL_Driver8BitDo_Context = (*device).context
+        as *mut SDL_Driver8BitDo_Context;
+    if (*ctx).trigger_rumble_supported {
+        let mut rumble_packet: [u8; 5] = [
+            0x5i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+            0i32 as u8,
+        ];
+        rumble_packet[3i32 as usize] = (left_rumble as c_int >> 8i32) as u8;
+        rumble_packet[4i32 as usize] = (right_rumble as c_int >> 8i32) as u8;
+        if (*ctx).rumble_supported {
+            rumble_packet[1i32 as usize] = (*ctx).rumble_left_value;
+            rumble_packet[2i32 as usize] = (*ctx).rumble_right_value;
+            (*ctx).trigger_rumble_left_value = rumble_packet[3i32 as usize];
+            (*ctx).trigger_rumble_right_value = rumble_packet[4i32 as usize];
+        }
+        if SDL_HIDAPI_SendRumble(
+            device,
+            &raw mut rumble_packet as *mut u8,
+            core::mem::size_of::<[u8; 5]>() as c_int,
+        ) as usize != core::mem::size_of::<[u8; 5]>() as usize
+        {
+            return SDL_SetError_REAL(c"Couldn't send rumble packet".as_ptr());
+        }
+        return true;
+    } else {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr())
+    };
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_GetJoystickCapabilities(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) -> u32 {
+    let ctx: *mut SDL_Driver8BitDo_Context = (*device).context
+        as *mut SDL_Driver8BitDo_Context;
+    let mut caps: u32 = 0u32;
+    if (*ctx).rumble_supported {
+        caps |= SDL_JOYSTICK_CAP_RUMBLE as u32;
+    }
+    if (*ctx).rgb_supported {
+        caps |= SDL_JOYSTICK_CAP_RGB_LED as u32;
+    }
+    return caps;
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_SetJoystickLED(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u8 red,
+    u8 green,
+    u8 blue,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_SendJoystickEffect(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    *const c_void data,
+    c_int size,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_SetJoystickSensorsEnabled(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    bool enabled,
+) -> bool {
+    let mut ctx: *mut SDL_Driver8BitDo_Context = (*device).context
+        as *mut SDL_Driver8BitDo_Context;
+    if (*ctx).sensors_supported {
+        (*ctx).sensors_enabled = enabled;
+        return true;
+    }
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_HandleOldStatePacket(
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_Driver8BitDo_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    let mut axis: i16 = 0;
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    if (*ctx).last_state[2i32 as usize] as c_int != *data.offset(2i32 as isize) as c_int
+    {
+        let mut hat: u8 = 0;
+        match *data.offset(2i32 as isize) as c_int {
+            0 => {
+                hat = SDL_HAT_UP as u8;
+            }
+            1 => {
+                hat = SDL_HAT_RIGHTUP as u8;
+            }
+            2 => {
+                hat = SDL_HAT_RIGHT as u8;
+            }
+            3 => {
+                hat = SDL_HAT_RIGHTDOWN as u8;
+            }
+            4 => {
+                hat = SDL_HAT_DOWN as u8;
+            }
+            5 => {
+                hat = SDL_HAT_LEFTDOWN as u8;
+            }
+            6 => {
+                hat = SDL_HAT_LEFT as u8;
+            }
+            7 => {
+                hat = SDL_HAT_LEFTUP as u8;
+            }
+            _ => {
+                hat = SDL_HAT_CENTERED as u8;
+            }
+        }
+        SDL_SendJoystickHat(timestamp, joystick, 0u8, hat);
+    }
+    if (*ctx).last_state[0i32 as usize] as c_int != *data.offset(0i32 as isize) as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            *data.offset(0i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            *data.offset(0i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            *data.offset(0i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            *data.offset(0i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int as u8,
+            *data.offset(0i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            *data.offset(0i32 as isize) as c_int & 0x80i32 != 0i32,
+        );
+    }
+    if (*ctx).last_state[1i32 as usize] as c_int != *data.offset(1i32 as isize) as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_GUIDE as c_int as u8,
+            *data.offset(1i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_BACK as c_int as u8,
+            *data.offset(1i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_START as c_int as u8,
+            *data.offset(1i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int as u8,
+            *data.offset(1i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_STICK as c_int as u8,
+            *data.offset(1i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+        SDL_SendJoystickAxis(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_AXIS_LEFT_TRIGGER as c_int as u8,
+            (if *data.offset(1i32 as isize) as c_int & 0x1i32 != 0 {
+                SDL_MAX_SINT16 as c_int
+            } else {
+                SDL_MIN_SINT16 as c_int
+            }) as i16,
+        );
+        SDL_SendJoystickAxis(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_AXIS_RIGHT_TRIGGER as c_int as u8,
+            (if *data.offset(1i32 as isize) as c_int & 0x2i32 != 0 {
+                SDL_MAX_SINT16 as c_int
+            } else {
+                SDL_MIN_SINT16 as c_int
+            }) as i16,
+        );
+    }
+    axis = (if *data.offset(3i32 as isize) as c_int == 0x7fi32 {
+        0i32
+    } else {
+        HIDAPI_RemapVal(
+            (*data.offset(3i32 as isize) as c_int - 0x7fi32) as c_float,
+            -(0x7fi32) as c_float,
+            (0xffi32 - 0x7fi32) as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16 as c_int
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        axis,
+    );
+    axis = (if *data.offset(4i32 as isize) as c_int == 0x7fi32 {
+        0i32
+    } else {
+        HIDAPI_RemapVal(
+            (*data.offset(4i32 as isize) as c_int - 0x7fi32) as c_float,
+            -(0x7fi32) as c_float,
+            (0xffi32 - 0x7fi32) as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16 as c_int
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        axis,
+    );
+    axis = (if *data.offset(5i32 as isize) as c_int == 0x7fi32 {
+        0i32
+    } else {
+        HIDAPI_RemapVal(
+            (*data.offset(5i32 as isize) as c_int - 0x7fi32) as c_float,
+            -(0x7fi32) as c_float,
+            (0xffi32 - 0x7fi32) as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16 as c_int
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+        axis,
+    );
+    axis = (if *data.offset(6i32 as isize) as c_int == 0x7fi32 {
+        0i32
+    } else {
+        HIDAPI_RemapVal(
+            (*data.offset(6i32 as isize) as c_int - 0x7fi32) as c_float,
+            -(0x7fi32) as c_float,
+            (0xffi32 - 0x7fi32) as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16 as c_int
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+        axis,
+    );
+    memcpy(
+        &raw mut (*ctx).last_state as *mut u8 as *mut c_void,
+        data as *const c_void,
+        if (size as usize) < core::mem::size_of::<[u8; 64]>() as usize {
+            size as usize
+        } else {
+            core::mem::size_of::<[u8; 64]>() as usize
+        },
+    );
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_HandleStatePacket(
+    *mut SDL_Joystick joystick,
+    mut *mut SDL_Driver8BitDo_Context ctx,
+    *mut u8 data,
+    c_int size,
+) {
+    let mut axis: i16 = 0;
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    match *data.offset(0i32 as isize) as c_int {
+        SDL_8BITDO_REPORTID_NOT_SUPPORTED_SDL_REPORTID
+        | SDL_8BITDO_REPORTID_SDL_REPORTID
+        | SDL_8BITDO_BT_REPORTID_SDL_REPORTID => {}
+        _ => return,
+    }
+    if (*ctx).last_state[1i32 as usize] as c_int != *data.offset(1i32 as isize) as c_int
+    {
+        let mut hat: u8 = 0;
+        match *data.offset(1i32 as isize) as c_int {
+            0 => {
+                hat = SDL_HAT_UP as u8;
+            }
+            1 => {
+                hat = SDL_HAT_RIGHTUP as u8;
+            }
+            2 => {
+                hat = SDL_HAT_RIGHT as u8;
+            }
+            3 => {
+                hat = SDL_HAT_RIGHTDOWN as u8;
+            }
+            4 => {
+                hat = SDL_HAT_DOWN as u8;
+            }
+            5 => {
+                hat = SDL_HAT_LEFTDOWN as u8;
+            }
+            6 => {
+                hat = SDL_HAT_LEFT as u8;
+            }
+            7 => {
+                hat = SDL_HAT_LEFTUP as u8;
+            }
+            _ => {
+                hat = SDL_HAT_CENTERED as u8;
+            }
+        }
+        SDL_SendJoystickHat(timestamp, joystick, 0u8, hat);
+    }
+    if (*ctx).last_state[8i32 as usize] as c_int != *data.offset(8i32 as isize) as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_SOUTH as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_EAST as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_WEST as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_NORTH as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x80i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_8BITDO_PL as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_8BITDO_PR as c_int as u8,
+            *data.offset(8i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+    }
+    if (*ctx).last_state[9i32 as usize] as c_int != *data.offset(9i32 as isize) as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_GUIDE as c_int as u8,
+            *data.offset(9i32 as isize) as c_int & 0x10i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_BACK as c_int as u8,
+            *data.offset(9i32 as isize) as c_int & 0x4i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_START as c_int as u8,
+            *data.offset(9i32 as isize) as c_int & 0x8i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK as c_int as u8,
+            *data.offset(9i32 as isize) as c_int & 0x20i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_RIGHT_STICK as c_int as u8,
+            *data.offset(9i32 as isize) as c_int & 0x40i32 != 0i32,
+        );
+        if (*joystick).nbuttons >= SDL_GAMEPAD_NUM_8BITDO_ULTIMATE3_BUTTONS as c_int {
+            SDL_SendJoystickButton(
+                timestamp,
+                joystick,
+                SDL_GAMEPAD_BUTTON_8BITDO_SHARE as c_int as u8,
+                *data.offset(9i32 as isize) as c_int & 0x80i32 != 0i32,
+            );
+        }
+    }
+    if size > 10i32
+        && (*ctx).last_state[10i32 as usize] as c_int
+            != *data.offset(10i32 as isize) as c_int
+    {
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_8BITDO_L4 as c_int as u8,
+            *data.offset(10i32 as isize) as c_int & 0x1i32 != 0i32,
+        );
+        SDL_SendJoystickButton(
+            timestamp,
+            joystick,
+            SDL_GAMEPAD_BUTTON_8BITDO_R4 as c_int as u8,
+            *data.offset(10i32 as isize) as c_int & 0x2i32 != 0i32,
+        );
+    }
+    axis = (if *data.offset(2i32 as isize) as c_int == 0x7fi32 {
+        0i32
+    } else {
+        HIDAPI_RemapVal(
+            (*data.offset(2i32 as isize) as c_int - 0x7fi32) as c_float,
+            -(0x7fi32) as c_float,
+            (0xffi32 - 0x7fi32) as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16 as c_int
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+        axis,
+    );
+    axis = (if *data.offset(3i32 as isize) as c_int == 0x7fi32 {
+        0i32
+    } else {
+        HIDAPI_RemapVal(
+            (*data.offset(3i32 as isize) as c_int - 0x7fi32) as c_float,
+            -(0x7fi32) as c_float,
+            (0xffi32 - 0x7fi32) as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16 as c_int
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+        axis,
+    );
+    axis = (if *data.offset(4i32 as isize) as c_int == 0x7fi32 {
+        0i32
+    } else {
+        HIDAPI_RemapVal(
+            (*data.offset(4i32 as isize) as c_int - 0x7fi32) as c_float,
+            -(0x7fi32) as c_float,
+            (0xffi32 - 0x7fi32) as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16 as c_int
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+        axis,
+    );
+    axis = (if *data.offset(5i32 as isize) as c_int == 0x7fi32 {
+        0i32
+    } else {
+        HIDAPI_RemapVal(
+            (*data.offset(5i32 as isize) as c_int - 0x7fi32) as c_float,
+            -(0x7fi32) as c_float,
+            (0xffi32 - 0x7fi32) as c_float,
+            SDL_MIN_SINT16 as c_float,
+            SDL_MAX_SINT16 as c_float,
+        ) as i16 as c_int
+    }) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+        axis,
+    );
+    axis = (*data.offset(7i32 as isize) as c_int * 257i32 - 32768i32) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_LEFT_TRIGGER as c_int as u8,
+        axis,
+    );
+    axis = (*data.offset(6i32 as isize) as c_int * 257i32 - 32768i32) as i16;
+    SDL_SendJoystickAxis(
+        timestamp,
+        joystick,
+        SDL_GAMEPAD_AXIS_RIGHT_TRIGGER as c_int as u8,
+        axis,
+    );
+    if (*ctx).powerstate_supported {
+        let mut state: SDL_PowerState = SDL_POWERSTATE_UNKNOWN;
+        let mut percent: c_int = 0;
+        let mut status: u8 = (*data.offset(14i32 as isize) as c_int >> 7i32) as u8;
+        let level: u8 = (*data.offset(14i32 as isize) as c_int & 0x7fi32) as u8;
+        if level as c_int == 100i32 {
+            status = 2u8;
+        }
+        match status as c_int {
+            0 => {
+                state = SDL_POWERSTATE_ON_BATTERY;
+                percent = level as c_int;
+            }
+            1 => {
+                state = SDL_POWERSTATE_CHARGING;
+                percent = level as c_int;
+            }
+            2 => {
+                state = SDL_POWERSTATE_CHARGED;
+                percent = 100i32;
+            }
+            _ => {
+                state = SDL_POWERSTATE_UNKNOWN;
+                percent = 0i32;
+            }
+        }
+        SDL_SendJoystickPowerInfo(joystick, state, percent);
+    }
+    if (*ctx).sensors_enabled {
+        let mut sensor_timestamp: int = 0;
+        let mut values: [c_float; 3] = [0.; 3];
+        let sensors: *mut ABITDO_SENSORS = data.offset(15i32 as isize) as *mut u8
+            as *mut ABITDO_SENSORS;
+        if (*ctx).sensor_timestamp_supported {
+            let mut delta: u32 = 0;
+            let tick: u32 = (*data.offset(27i32 as isize) as u32) << 0i32
+                | (*data.offset(28i32 as isize) as u32) << 8i32
+                | (*data.offset(29i32 as isize) as u32) << 16i32
+                | (*data.offset(30i32 as isize) as u32) << 24i32;
+            if (*ctx).last_tick != 0 {
+                if (*ctx).last_tick <= tick {
+                    delta = tick.wrapping_sub((*ctx).last_tick);
+                } else {
+                    delta = SDL_MAX_UINT32
+                        .wrapping_sub((*ctx).last_tick)
+                        .wrapping_add(tick)
+                        .wrapping_add(1u32);
+                }
+                if delta < 100000u32 {
+                    (*ctx).sensor_timestamp_interval = (delta as int)
+                        .wrapping_mul(SDL_NS_PER_US as int);
+                }
+            }
+            (*ctx).last_tick = tick;
+        }
+        sensor_timestamp = (*ctx).sensor_timestamp;
+        (*ctx).sensor_timestamp = (*ctx)
+            .sensor_timestamp
+            .wrapping_add((*ctx).sensor_timestamp_interval);
+        values[0i32 as usize] = -((*sensors).sGyroY as c_int) as c_float
+            * (*ctx).gyroScale;
+        values[1i32 as usize] = (*sensors).sGyroZ as c_int as c_float * (*ctx).gyroScale;
+        values[2i32 as usize] = -((*sensors).sGyroX as c_int) as c_float
+            * (*ctx).gyroScale;
+        SDL_SendJoystickSensor(
+            timestamp,
+            joystick,
+            SDL_SENSOR_GYRO,
+            sensor_timestamp,
+            &raw mut values as *mut c_float,
+            3i32,
+        );
+        values[0i32 as usize] = -((*sensors).sAccelY as c_int) as c_float
+            * (*ctx).accelScale;
+        values[1i32 as usize] = (*sensors).sAccelZ as c_int as c_float
+            * (*ctx).accelScale;
+        values[2i32 as usize] = -((*sensors).sAccelX as c_int) as c_float
+            * (*ctx).accelScale;
+        SDL_SendJoystickSensor(
+            timestamp,
+            joystick,
+            SDL_SENSOR_ACCEL,
+            sensor_timestamp,
+            &raw mut values as *mut c_float,
+            3i32,
+        );
+    }
+    memcpy(
+        &raw mut (*ctx).last_state as *mut u8 as *mut c_void,
+        data as *const c_void,
+        if (size as usize) < core::mem::size_of::<[u8; 64]>() as usize {
+            size as usize
+        } else {
+            core::mem::size_of::<[u8; 64]>() as usize
+        },
+    );
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_UpdateDevice(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let ctx: *mut SDL_Driver8BitDo_Context = (*device).context
+        as *mut SDL_Driver8BitDo_Context;
+    let mut joystick: *mut SDL_Joystick = core::ptr::null_mut::<SDL_Joystick>();
+    let mut data: [u8; 64] = [0; 64];
+    let mut size: c_int = 0i32;
+    if (*device).num_joysticks > 0i32 {
+        joystick = SDL_GetJoystickFromID_REAL(
+            *(*device).joysticks.offset(0i32 as isize),
+        );
+    } else {
+        return false
+    }
+    loop {
+        size = SDL_hid_read_timeout_REAL(
+            (*device).dev,
+            &raw mut data as *mut c_uchar,
+            core::mem::size_of::<[u8; 64]>() as usize,
+            0i32,
+        );
+        if !(size > 0i32) {
+            break;
+        }
+        if joystick.is_null() {
+            continue;
+        }
+        if size == 9i32 {
+            HIDAPI_Driver8BitDo_HandleOldStatePacket(
+                joystick,
+                ctx,
+                &raw mut data as *mut u8,
+                size,
+            );
+        } else {
+            HIDAPI_Driver8BitDo_HandleStatePacket(
+                joystick,
+                ctx,
+                &raw mut data as *mut u8,
+                size,
+            );
+        }
+    }
+    if size < 0i32 {
+        HIDAPI_JoystickDisconnected(device, *(*device).joysticks.offset(0i32 as isize));
+    }
+    return size >= 0i32;
+}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_CloseJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) {}
+unsafe extern "C" fn HIDAPI_Driver8BitDo_FreeDevice(*mut SDL_HIDAPI_Device device) {}
+#[unsafe(no_mangle)]
+pub static mut SDL_HIDAPI_Driver8BitDo: SDL_HIDAPI_DeviceDriver = unsafe {
+    SDL_HIDAPI_DeviceDriver {
+        name: SDL_HINT_JOYSTICK_HIDAPI_8BITDO.as_ptr(),
+        enabled: true,
+        RegisterHints: some(
+            HIDAPI_Driver8BitDo_RegisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        UnregisterHints: some(
+            HIDAPI_Driver8BitDo_UnregisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        IsEnabled: some(HIDAPI_Driver8BitDo_IsEnabled as unsafe extern "C" fn() -> bool),
+        IsSupportedDevice: some(
+            HIDAPI_Driver8BitDo_IsSupportedDevice
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *const c_char,
+                    SDL_GamepadType,
+                    u16,
+                    u16,
+                    u16,
+                    c_int,
+                    c_int,
+                    c_int,
+                    c_int,
+                ) -> bool,
+        ),
+        InitDevice: some(
+            HIDAPI_Driver8BitDo_InitDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        GetDevicePlayerIndex: some(
+            HIDAPI_Driver8BitDo_GetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+        ),
+        SetDevicePlayerIndex: some(
+            HIDAPI_Driver8BitDo_SetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+        ),
+        UpdateDevice: some(
+            HIDAPI_Driver8BitDo_UpdateDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        OpenJoystick: some(
+            HIDAPI_Driver8BitDo_OpenJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                ) -> bool,
+        ),
+        RumbleJoystick: some(
+            HIDAPI_Driver8BitDo_RumbleJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        RumbleJoystickTriggers: some(
+            HIDAPI_Driver8BitDo_RumbleJoystickTriggers
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        GetJoystickCapabilities: some(
+            HIDAPI_Driver8BitDo_GetJoystickCapabilities
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+        ),
+        SetJoystickLED: some(
+            HIDAPI_Driver8BitDo_SetJoystickLED
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u8,
+                    u8,
+                    u8,
+                ) -> bool,
+        ),
+        SendJoystickEffect: some(
+            HIDAPI_Driver8BitDo_SendJoystickEffect
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    *const c_void,
+                    c_int,
+                ) -> bool,
+        ),
+        SetJoystickSensorsEnabled: some(
+            HIDAPI_Driver8BitDo_SetJoystickSensorsEnabled
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    bool,
+                ) -> bool,
+        ),
+        CloseJoystick: some(
+            HIDAPI_Driver8BitDo_CloseJoystick
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+        ),
+        FreeDevice: some(
+            HIDAPI_Driver8BitDo_FreeDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device),
+        ),
+    }
+};
+pub const USB_VENDOR_8BITDO: c_int = 0x2dc8i32;
+pub const USB_PRODUCT_8BITDO_SF30_PRO: c_int = 24576;
+pub const USB_PRODUCT_8BITDO_SF30_PRO_BT: c_int = 24832;
+pub const USB_PRODUCT_8BITDO_SN30_PRO: c_int = 24577;
+pub const USB_PRODUCT_8BITDO_SN30_PRO_BT: c_int = 24833;
+pub const USB_PRODUCT_8BITDO_PRO_2: c_int = 24579;
+pub const USB_PRODUCT_8BITDO_PRO_2_BT: c_int = 24582;
+pub const USB_PRODUCT_8BITDO_PRO_3: c_int = 24585;
+pub const USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS: c_int = 24594;
+pub const USB_PRODUCT_8BITDO_ULTIMATE3: c_int = 8239;

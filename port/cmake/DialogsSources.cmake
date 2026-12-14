@@ -1,0 +1,10 @@
+# The Dialogs RustV compilation unit provides these SDL implementations.
+rustv_linux_source(tray/SDL_tray_utils.c cc4ad167db886356b33a8755512ac75526c5767bf6a470798d922df500594e57)
+if(NOT rv_minimal)
+    rustv_linux_source(dialog/SDL_dialog.c cb5bb7e005e46982075571aa0a672c0b43a9b2a1de238cdfcd0f488ff4f98b70)
+    rustv_linux_source(dialog/SDL_dialog_utils.c 6f495cba8f4433b751b1184d6a81f5234416e2f66ed82186b3ee6d06a2c7e695)
+    rustv_linux_source(dialog/unix/SDL_portaldialog.c 43e62ef2746761144c6ac181bb39cccb2dcfe201a6c24b8db5bdfecc65c8050d)
+    rustv_linux_source(dialog/unix/SDL_unixdialog.c bd3d42c9dea59b820f182791e3a88eb95f56ed272e347f2aae365c70e6b6f245)
+    rustv_linux_source(dialog/unix/SDL_zenitydialog.c 87a33cbc2907ab4b9a63ce4c2da82e4894fa198c9c40d77e6a11a087da671021)
+    rustv_linux_source(tray/unix/SDL_tray.c 67dd1c88b80c5b1c2bf6f390e2605780981f244e70f3d0ead824738bf4a7b33a)
+endif()
