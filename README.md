@@ -22,8 +22,9 @@ Use `build/port/upstream/libSDL3.a` or `libSDL3.so` with the usual SDL3 headers.
 For a native-only SDL implementation, configure with `-DRUSTV_SDL_VARIADIC=ON` and add `--require-rustv` to the [native ABI test](tests/native_abi.py) or [Cargo binding check](tests/binding.py). CMake tries a small program with the selected compiler by default. `OFF` selects C variadic entry points for compatibility testing. The strict check rejects both leftover SDL implementations and code in the header-check objects. This check covers SDL itself. The application still calls platform libraries such as glibc.
 
 For Emscripten and MinGW-w64, use the [cross-build guide](docs/cross.md).
-The Win64 engine configuration uses six RustV objects for the entire SDL3
-library and the single-threaded browser configurations use eight. The build
+Both Win64 configurations use six RustV objects for the entire SDL3
+library and the single-threaded browser configurations use eight. Use
+`--all-devices` to include the optional SDL device drivers on either target. The build
 helper verifies the archive members. The guide covers the Cargo binding,
 the Windows DLL and comparisons against upstream SDL on each target.
 
@@ -62,6 +63,7 @@ Run the [native ABI probe](tests/native_abi.c) through CTest. After building the
 python3 tests/native_abi.py build/reference build/port/upstream
 python3 tests/pipewire.py build/port/upstream
 python3 tests/bus.py build/reference build/port/upstream
+python3 tests/reports.py build/reference build/port/upstream
 cmake --build build/port --target testatomic
 build/port/upstream/test/testatomic
 ```

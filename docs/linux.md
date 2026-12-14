@@ -51,6 +51,14 @@ The PipeWire audio and camera modules build their format records directly from t
 
 The [D-Bus and HID probe](../tests/bus.py) runs each SDL library under `dbus-run-session` with the system bus disconnected. It registers, checks and releases names only on those private buses. The same probe checks global and device-specific HID error paths without opening hardware.
 
+The [report descriptor parser](../port/adapter/SDL_report_descriptor.rv) is
+shared by the Linux and Win64 HID drivers. It reads little-endian values at
+arbitrary bit offsets and handles repeated usages without expanding an entire
+usage range. The [report tests](../tests/reports.py) compare 536 reports
+with the original library, then exercise packed values and invalid lengths.
+Run `python3 tests/reports.py build/reference build/port/upstream` with the
+full static libraries.
+
 ## Device selection
 
 A full Linux desktop build selects [controller drivers](../port/adapter/controllers.rv), [Linux joystick discovery](../port/adapter/SDL_sysjoystick.rv), [HID](../port/adapter/hid.rv), [virtual devices](../port/adapter/virtual.rv), [camera support](../port/adapter/cameras.rv), [power reporting](../port/adapter/power.rv), [dialogs and trays](../port/adapter/dialogs.rv). HIDAPI source notices remain in [SDL_hidapi.rv](../port/adapter/SDL_hidapi.rv) with the original distribution under [upstream](../upstream/src/hidapi).

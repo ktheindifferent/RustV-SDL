@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_report_descriptor.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_report_descriptor.c (Linux x86-64 and Win64).
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -21,14 +21,17 @@ use rust native;
   3. This notice may not be removed or altered from any source distribution.
 */
 
-use super::layout::*;
+use core::ffi::{c_char, c_int, c_void};
+use core::mem::size_of;
+use core::ptr::null_mut;
+
 unsafe extern "C" {
-    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
     fn SDL_malloc_REAL(usize size) -> *mut c_void;
-    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
-    fn SDL_free_REAL(*mut c_void mem);
-    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_realloc_REAL(*mut c_void memory, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void memory);
+    fn SDL_SetError_REAL(*const c_char format, ...) -> bool;
 }
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct DescriptorInputField {
@@ -37,502 +40,234 @@ pub struct DescriptorInputField {
     pub c_int bit_offset,
     pub c_int bit_size,
 }
-#[derive(Copy, Clone)]
+
 #[repr(C)]
 pub struct SDL_ReportDescriptor {
     pub c_int field_count,
     pub *mut DescriptorInputField fields,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DescriptorContext {
-    pub c_int collection_depth,
-    pub DescriptorGlobalState global,
-    pub DescriptorLocalState local,
-    pub c_int field_maxcount,
-    pub c_int field_count,
-    pub c_int field_offset,
-    pub *mut DescriptorInputField fields,
+
+const _: [(); 16] = [(); size_of::<DescriptorInputField>()];
+const _: [(); 4] = [(); core::mem::offset_of!(DescriptorInputField, usage)];
+const _: [(); 8] = [(); core::mem::offset_of!(DescriptorInputField, bit_offset)];
+const _: [(); 12] = [(); core::mem::offset_of!(DescriptorInputField, bit_size)];
+
+// Input fields survive the parser. Local usages only apply to the next
+// main item. Use SDL's allocator for both so the caller can replace it.
+#[derive(Default)]
+struct Parser {
+    u32 page,
+    u32 width,
+    u32 count,
+    u8 id,
+    u32 offset,
+    u32 first,
+    u32 last,
+    usize used,
+    usize capacity,
+    *mut u32 usages,
+    usize fields_used,
+    usize fields_capacity,
+    *mut DescriptorInputField fields,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DescriptorLocalState {
-    pub u32 usage_minimum,
-    pub u32 usage_maximum,
-    pub c_int usage_maxcount,
-    pub c_int usage_count,
-    pub *mut u32 usages,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DescriptorGlobalState {
-    pub u32 usage_page,
-    pub u32 report_size,
-    pub u32 report_count,
-    pub u32 report_id,
-}
-unsafe extern "C" fn DebugDescriptor(
-    *mut DescriptorContext ctx,
-    *const c_char fmt,
-    args: ...
-) {}
-unsafe extern "C" fn DebugMainTag(
-    *mut DescriptorContext ctx,
-    *const c_char tag,
-    u32 flags,
-) {}
-unsafe extern "C" fn ReadValue(mut *const u8 data, mut c_int size) -> u32 {
-    let mut value: u32 = 0u32;
-    let mut shift: c_int = 0i32;
-    loop {
-        let fresh1 = size;
-        size = size - 1;
-        if !(fresh1 != 0) {
-            break;
+
+impl Drop for Parser {
+    fn drop(&mut self) {
+        unsafe {
+            SDL_free_REAL(self.usages.cast());
+            SDL_free_REAL(self.fields.cast());
         }
-        let fresh2 = data;
-        data = data.offset(1);
-        value |= (*fresh2 as u32) << shift;
-        shift += 8i32;
     }
-    return value;
 }
-unsafe extern "C" fn ResetLocalState(mut *mut DescriptorContext ctx) {
-    (*ctx).local.usage_minimum = 0u32;
-    (*ctx).local.usage_maximum = 0u32;
-    (*ctx).local.usage_count = 0i32;
+
+unsafe fn invalid() -> bool {
+    SDL_SetError_REAL(c"Invalid descriptor".as_ptr())
 }
-unsafe extern "C" fn AddUsage(mut *mut DescriptorContext ctx, mut u32 usage) -> bool {
-    if (*ctx).local.usage_count == (*ctx).local.usage_maxcount {
-        let mut usage_maxcount: c_int = (*ctx).local.usage_maxcount + 4i32;
-        let mut usages: *mut u32 = SDL_realloc_REAL(
-            (*ctx).local.usages as *mut c_void,
-            (usage_maxcount as usize).wrapping_mul(core::mem::size_of::<u32>() as usize),
-        ) as *mut u32;
-        if usages.is_null() {
-            return false;
-        }
-        (*ctx).local.usages = usages;
-        (*ctx).local.usage_maxcount = usage_maxcount;
+
+impl Parser {
+    fn qualify(&self, u32 usage) -> u32 {
+        if usage <= 0xffff { (self.page << 16) | usage } else { usage }
     }
-    if usage <= 0xffffu32 {
-        usage |= (*ctx).global.usage_page << 16i32;
-    }
-    let fresh3 = (*ctx).local.usage_count;
-    (*ctx).local.usage_count = (*ctx).local.usage_count + 1;
-    *(*ctx).local.usages.offset(fresh3 as isize) = usage;
-    return true;
-}
-unsafe extern "C" fn AddInputField(
-    mut *mut DescriptorContext ctx,
-    mut u32 usage,
-    mut c_int bit_size,
-) -> bool {
-    if (*ctx).field_count == (*ctx).field_maxcount {
-        let mut field_maxcount: c_int = (*ctx).field_maxcount + 4i32;
-        let mut fields: *mut DescriptorInputField = SDL_realloc_REAL(
-            (*ctx).fields as *mut c_void,
-            (field_maxcount as usize)
-                .wrapping_mul(core::mem::size_of::<DescriptorInputField>() as usize),
-        ) as *mut DescriptorInputField;
-        if fields.is_null() {
-            return false;
-        }
-        (*ctx).fields = fields;
-        (*ctx).field_maxcount = field_maxcount;
-    }
-    let fresh4 = (*ctx).field_count;
-    (*ctx).field_count = (*ctx).field_count + 1;
-    let mut field: *mut DescriptorInputField = (*ctx).fields.offset(fresh4 as isize)
-        as *mut DescriptorInputField;
-    (*field).report_id = (*ctx).global.report_id as u8;
-    (*field).usage = usage;
-    (*field).bit_offset = (*ctx).field_offset;
-    (*field).bit_size = bit_size;
-    DebugDescriptor(
-        ctx,
-        c"Adding report %d field 0x%.8x size %d bits at bit offset %d".as_ptr(),
-        (*field).report_id as c_int,
-        (*field).usage,
-        (*field).bit_size,
-        (*field).bit_offset,
-    );
-    return true;
-}
-unsafe extern "C" fn AddInputFields(mut *mut DescriptorContext ctx) -> bool {
-    let mut usage: u32 = 0u32;
-    if (*ctx).global.report_count == 0u32 || (*ctx).global.report_size == 0u32 {
-        return true;
-    }
-    if (*ctx).local.usage_count == 0i32 && (*ctx).local.usage_minimum > 0u32
-        && (*ctx).local.usage_maximum >= (*ctx).local.usage_minimum
-    {
-        usage = (*ctx).local.usage_minimum;
-        while usage <= (*ctx).local.usage_maximum {
-            if !AddUsage(ctx, usage) {
+
+    unsafe fn add_usage(&mut self, u32 usage) -> bool {
+        if self.used == self.capacity {
+            let capacity = self.capacity.max(2) * 2;
+            let data = SDL_realloc_REAL(self.usages.cast(), capacity * size_of::<u32>());
+            if data.is_null() {
                 return false;
             }
-            usage = usage.wrapping_add(1);
+            self.usages = data.cast();
+            self.capacity = capacity;
         }
+        self.usages.add(self.used).write(self.qualify(usage));
+        self.used += 1;
+        true
     }
-    let mut usage_index: c_int = 0i32;
-    let mut i: u32 = 0u32;
-    while i < (*ctx).global.report_count {
-        if usage_index < (*ctx).local.usage_count {
-            usage = *(*ctx).local.usages.offset(usage_index as isize);
-            if usage_index < (*ctx).local.usage_count - 1i32 {
-                usage_index += 1;
-            }
+
+    unsafe fn input(&mut self) -> bool {
+        if self.width == 0 || self.count == 0 {
+            return true;
         }
-        let size: c_int = (*ctx).global.report_size as c_int;
-        if usage > 0u32 {
-            if !AddInputField(ctx, usage, size) {
+        let end = self.offset as u64 + self.width as u64 * self.count as u64;
+        if end > c_int::MAX as u64 {
+            return invalid();
+        }
+        let range = self.first > 0 && self.last >= self.first;
+        if self.used == 0 && !range {
+            // Padding still advances the field position.
+            self.offset = end as u32;
+            return true;
+        }
+        let needed = self.fields_used + self.count as usize;
+        if needed > c_int::MAX as usize {
+            return invalid();
+        }
+        if needed > self.fields_capacity {
+            let capacity = needed.max(self.fields_capacity.max(2) * 2);
+            let data = SDL_realloc_REAL(self.fields.cast(), capacity * size_of::<DescriptorInputField>());
+            if data.is_null() {
                 return false;
             }
+            self.fields = data.cast();
+            self.fields_capacity = capacity;
         }
-        (*ctx).field_offset += size;
-        i = i.wrapping_add(1);
+
+        // Repeat the final usage when there are more fields than usages.
+        // Evaluate a range on demand, including when it ends at UINT32_MAX.
+        for index in 0..self.count {
+            let usage = if self.used > 0 {
+                *self.usages.add((index as usize).min(self.used - 1))
+            } else {
+                self.qualify(self.first.saturating_add(index).min(self.last))
+            };
+            if usage != 0 {
+                self.fields.add(self.fields_used).write(DescriptorInputField {
+                    report_id: self.id,
+                    usage,
+                    bit_offset: self.offset as c_int,
+                    bit_size: self.width as c_int,
+                });
+                self.fields_used += 1;
+            }
+            self.offset += self.width;
+        }
+        true
     }
-    return true;
-}
-unsafe extern "C" fn ParseMainItem(
-    mut *mut DescriptorContext ctx,
-    c_int tag,
-    c_int size,
-    *const u8 data,
-) -> bool {
-    let mut flags: u32 = 0;
-    match tag {
-        8 => {
-            flags = ReadValue(data, size);
-            DebugMainTag(ctx, c"MainTagInput".as_ptr(), flags);
-            AddInputFields(ctx);
-        }
-        9 => {
-            flags = ReadValue(data, size);
-            DebugMainTag(ctx, c"MainTagOutput".as_ptr(), flags);
-        }
-        11 => {
-            flags = ReadValue(data, size);
-            DebugMainTag(ctx, c"MainTagFeature".as_ptr(), flags);
-        }
-        10 => {
-            DebugDescriptor(ctx, c"MainTagCollection".as_ptr());
-            match *data as c_int {
+
+    unsafe fn parse(&mut self, mut &[u8] bytes) -> bool {
+        while !bytes.is_empty() {
+            let prefix = bytes[0];
+            let size = [0, 1, 2, 4][(prefix & 3) as usize];
+            bytes = &bytes[1..];
+            if bytes.len() < size {
+                return invalid();
+            }
+            let mut buffer = [0u8; 4];
+            buffer[..size].copy_from_slice(&bytes[..size]);
+            let value = u32::from_le_bytes(buffer);
+            bytes = &bytes[size..];
+            let tag = prefix >> 4;
+            match (prefix >> 2) & 3 {
                 0 => {
-                    DebugDescriptor(ctx, c"Physical".as_ptr());
+                    if tag == 8 && !self.input() {
+                        return false;
+                    }
+                    self.first = 0;
+                    self.last = 0;
+                    self.used = 0;
                 }
-                1 => {
-                    DebugDescriptor(ctx, c"Application".as_ptr());
-                }
-                2 => {
-                    DebugDescriptor(ctx, c"Logical".as_ptr());
-                }
-                3 => {
-                    DebugDescriptor(ctx, c"Report".as_ptr());
-                }
-                4 => {
-                    DebugDescriptor(ctx, c"Named Array".as_ptr());
-                }
-                5 => {
-                    DebugDescriptor(ctx, c"Usage Switch".as_ptr());
-                }
-                6 => {
-                    DebugDescriptor(ctx, c"Usage Modifier".as_ptr());
-                }
-                _ => {}
+                1 => match tag {
+                    0 => self.page = value,
+                    7 => self.width = value,
+                    8 => {
+                        self.id = value as u8;
+                        self.offset = 0;
+                    }
+                    9 => self.count = value,
+                    _ => {}
+                },
+                2 => match tag {
+                    0 => if !self.add_usage(value) { return false; },
+                    1 => self.first = value,
+                    2 => self.last = value,
+                    _ => {}
+                },
+                _ => return SDL_SetError_REAL(c"That operation is not supported".as_ptr()),
             }
-            (*ctx).collection_depth += 1;
         }
-        12 => {
-            if (*ctx).collection_depth > 0i32 {
-                (*ctx).collection_depth -= 1;
-            }
-            DebugDescriptor(ctx, c"MainTagEndCollection".as_ptr());
-        }
-        _ => {
-            DebugDescriptor(ctx, c"Unknown main tag: %d".as_ptr(), tag);
-        }
+        true
     }
-    ResetLocalState(ctx);
-    return true;
 }
-unsafe extern "C" fn ParseGlobalItem(
-    mut *mut DescriptorContext ctx,
-    c_int tag,
-    c_int size,
-    *const u8 data,
-) -> bool {
-    let mut value: u32 = 0;
-    match tag {
-        0 => {
-            (*ctx).global.usage_page = ReadValue(data, size);
-            DebugDescriptor(
-                ctx,
-                c"GlobalTagUsagePage: 0x%.4x".as_ptr(),
-                (*ctx).global.usage_page,
-            );
-        }
-        1 => {
-            value = ReadValue(data, size);
-            DebugDescriptor(ctx, c"GlobalTagLogicalMinimum: %u".as_ptr(), value);
-        }
-        2 => {
-            value = ReadValue(data, size);
-            DebugDescriptor(ctx, c"GlobalTagLogicalMaximum: %u".as_ptr(), value);
-        }
-        3 => {
-            value = ReadValue(data, size);
-            DebugDescriptor(ctx, c"GlobalTagPhysicalMinimum: %u".as_ptr(), value);
-        }
-        4 => {
-            value = ReadValue(data, size);
-            DebugDescriptor(ctx, c"GlobalTagPhysicalMaximum: %u".as_ptr(), value);
-        }
-        5 => {
-            DebugDescriptor(ctx, c"GlobalTagUnitExponent".as_ptr());
-        }
-        6 => {
-            DebugDescriptor(ctx, c"GlobalTagUnit".as_ptr());
-        }
-        7 => {
-            (*ctx).global.report_size = ReadValue(data, size);
-            DebugDescriptor(
-                ctx,
-                c"GlobalTagReportSize: %u".as_ptr(),
-                (*ctx).global.report_size,
-            );
-        }
-        8 => {
-            (*ctx).global.report_id = ReadValue(data, size);
-            (*ctx).field_offset = 0i32;
-            DebugDescriptor(
-                ctx,
-                c"GlobalTagReportID: %u".as_ptr(),
-                (*ctx).global.report_id,
-            );
-        }
-        9 => {
-            (*ctx).global.report_count = ReadValue(data, size);
-            DebugDescriptor(
-                ctx,
-                c"GlobalTagReportCount: %u".as_ptr(),
-                (*ctx).global.report_count,
-            );
-        }
-        10 => {
-            DebugDescriptor(ctx, c"GlobalTagPush".as_ptr());
-        }
-        11 => {
-            DebugDescriptor(ctx, c"GlobalTagPop".as_ptr());
-        }
-        _ => {
-            DebugDescriptor(ctx, c"Unknown global tag".as_ptr());
-        }
-    }
-    return true;
-}
-unsafe extern "C" fn ParseLocalItem(
-    mut *mut DescriptorContext ctx,
-    c_int tag,
-    c_int size,
-    *const u8 data,
-) -> bool {
-    let mut value: u32 = 0;
-    match tag {
-        0 => {
-            value = ReadValue(data, size);
-            AddUsage(ctx, value);
-            DebugDescriptor(ctx, c"LocalTagUsage: 0x%.4x".as_ptr(), value);
-        }
-        1 => {
-            (*ctx).local.usage_minimum = ReadValue(data, size);
-            DebugDescriptor(
-                ctx,
-                c"LocalTagUsageMinimum: 0x%.4x".as_ptr(),
-                (*ctx).local.usage_minimum,
-            );
-        }
-        2 => {
-            (*ctx).local.usage_maximum = ReadValue(data, size);
-            DebugDescriptor(
-                ctx,
-                c"LocalTagUsageMaximum: 0x%.4x".as_ptr(),
-                (*ctx).local.usage_maximum,
-            );
-        }
-        3 => {
-            DebugDescriptor(ctx, c"LocalTagDesignatorIndex".as_ptr());
-        }
-        4 => {
-            DebugDescriptor(ctx, c"LocalTagDesignatorMinimum".as_ptr());
-        }
-        5 => {
-            DebugDescriptor(ctx, c"LocalTagDesignatorMaximum".as_ptr());
-        }
-        7 => {
-            DebugDescriptor(ctx, c"LocalTagStringIndex".as_ptr());
-        }
-        8 => {
-            DebugDescriptor(ctx, c"LocalTagStringMinimum".as_ptr());
-        }
-        9 => {
-            DebugDescriptor(ctx, c"LocalTagStringMaximum".as_ptr());
-        }
-        10 => {
-            DebugDescriptor(ctx, c"LocalTagDelimiter".as_ptr());
-        }
-        _ => {
-            DebugDescriptor(ctx, c"Unknown local tag".as_ptr());
-        }
-    }
-    return true;
-}
-unsafe extern "C" fn ParseDescriptor(
-    *mut DescriptorContext ctx,
-    *const u8 descriptor,
-    c_int descriptor_size,
-) -> bool {
-    memset(ctx as *mut c_void, 0i32, core::mem::size_of::<DescriptorContext>() as usize);
-    let mut here: *const u8 = descriptor;
-    while here < descriptor.offset(descriptor_size as isize) {
-        static mut sizes: [c_int; 4] = [0i32, 1i32, 2i32, 4i32];
-        let fresh0 = here;
-        here = here.offset(1);
-        let data: u8 = *fresh0;
-        let size: c_int = sizes[(data as c_int & 0x3i32) as usize];
-        let r#type: c_int = data as c_int >> 2i32 & 0x3i32;
-        let tag: c_int = data as c_int >> 4i32;
-        if here.offset(size as isize) > descriptor.offset(descriptor_size as isize) {
-            return SDL_SetError_REAL(c"Invalid descriptor".as_ptr());
-        }
-        match r#type {
-            0 => {
-                if !ParseMainItem(ctx, tag, size, here) {
-                    return false;
-                }
-            }
-            1 => {
-                if !ParseGlobalItem(ctx, tag, size, here) {
-                    return false;
-                }
-            }
-            2 => {
-                if !ParseLocalItem(ctx, tag, size, here) {
-                    return false;
-                }
-            }
-            3 => {
-                return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
-            }
-            _ => {}
-        }
-        here = here.offset(size as isize);
-    }
-    return true;
-}
-unsafe extern "C" fn CleanupContext(*mut DescriptorContext ctx) {
-    SDL_free_REAL((*ctx).local.usages as *mut c_void);
-    SDL_free_REAL((*ctx).fields as *mut c_void);
-}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_ParseReportDescriptor(
-    *const u8 descriptor,
-    c_int descriptor_size,
+    *const u8 descriptor, c_int descriptor_size,
 ) -> *mut SDL_ReportDescriptor {
-    let mut result: *mut SDL_ReportDescriptor = core::ptr::null_mut::<
-        SDL_ReportDescriptor,
-    >();
-    let mut ctx: DescriptorContext = DescriptorContext {
-        collection_depth: 0,
-        global: DescriptorGlobalState {
-            usage_page: 0,
-            report_size: 0,
-            report_count: 0,
-            report_id: 0,
-        },
-        local: DescriptorLocalState {
-            usage_minimum: 0,
-            usage_maximum: 0,
-            usage_maxcount: 0,
-            usage_count: 0,
-            usages: core::ptr::null_mut::<u32>(),
-        },
-        field_maxcount: 0,
-        field_count: 0,
-        field_offset: 0,
-        fields: core::ptr::null_mut::<DescriptorInputField>(),
-    };
-    if ParseDescriptor(&raw mut ctx, descriptor, descriptor_size) {
-        result = SDL_malloc_REAL(core::mem::size_of::<SDL_ReportDescriptor>() as usize)
-            as *mut SDL_ReportDescriptor;
-        if !result.is_null() {
-            (*result).field_count = ctx.field_count;
-            (*result).fields = ctx.fields;
-            ctx.fields = core::ptr::null_mut::<DescriptorInputField>();
-        }
+    if descriptor_size < 0 || (descriptor.is_null() && descriptor_size != 0) {
+        invalid();
+        return null_mut();
     }
-    CleanupContext(&raw mut ctx);
-    return result;
+    let mut parser = Parser::default();
+    if descriptor_size > 0 && !parser.parse(core::slice::from_raw_parts(descriptor, descriptor_size as usize)) {
+        return null_mut();
+    }
+    let result = SDL_malloc_REAL(size_of::<SDL_ReportDescriptor>()).cast::<SDL_ReportDescriptor>();
+    if !result.is_null() {
+        result.write(SDL_ReportDescriptor {
+            field_count: parser.fields_used as c_int,
+            fields: core::mem::replace(&mut parser.fields, null_mut()),
+        });
+    }
+    result
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_DescriptorHasUsage(
-    *mut SDL_ReportDescriptor descriptor,
-    u16 usage_page,
-    u16 usage,
+    *mut SDL_ReportDescriptor descriptor, u16 usage_page, u16 usage,
 ) -> bool {
     if descriptor.is_null() {
         return false;
     }
-    let full_usage: u32 = (usage_page as u32) << 16i32 | usage as u32;
-    let mut i: c_int = 0i32;
-    while i < (*descriptor).field_count {
-        if (*(*descriptor).fields.offset(i as isize)).usage == full_usage {
+    let target = ((usage_page as u32) << 16) | usage as u32;
+    for index in 0..(*descriptor).field_count {
+        if (*(*descriptor).fields.add(index as usize)).usage == target {
             return true;
         }
-        i += 1;
     }
-    return false;
+    false
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_DestroyDescriptor(*mut SDL_ReportDescriptor descriptor) {
     if !descriptor.is_null() {
-        SDL_free_REAL((*descriptor).fields as *mut c_void);
-        SDL_free_REAL(descriptor as *mut c_void);
+        SDL_free_REAL((*descriptor).fields.cast());
+        SDL_free_REAL(descriptor.cast());
     }
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_ReadReportData(
-    *const u8 data,
-    c_int size,
-    c_int bit_offset,
-    c_int bit_size,
-    mut *mut u32 value,
+    *const u8 data, c_int size, c_int bit_offset, c_int bit_size, *mut u32 value,
 ) -> bool {
-    let offset: c_int = bit_offset / 8i32;
-    if offset >= size {
-        *value = 0u32;
+    if value.is_null() {
+        return SDL_SetError_REAL(c"Parameter 'value' is invalid".as_ptr());
+    }
+    if data.is_null() || size <= 0 || bit_offset < 0 || !(0..=32).contains(&bit_size)
+        || bit_offset / 8 >= size || bit_offset as i64 + bit_size as i64 > size as i64 * 8
+    {
+        *value = 0;
         return SDL_SetError_REAL(c"Out of bounds reading report data".as_ptr());
     }
-    *value = ReadValue(data.offset(offset as isize), (bit_size + 7i32) / 8i32);
-    let shift: c_int = bit_offset % 8i32;
-    if shift > 0i32 {
-        *value >>= shift;
+
+    // An unaligned 32-bit field can span five bytes. Read only those
+    // covered by the field so the final report byte may be unpadded.
+    let first = (bit_offset / 8) as usize;
+    let shift = bit_offset % 8;
+    let count = ((shift + bit_size + 7) / 8) as usize;
+    let mut bits = 0u64;
+    for index in 0..count {
+        bits |= (*data.add(first + index) as u64) << (8 * index);
     }
-    match bit_size {
-        1 => {
-            *value &= 0x1u32;
-        }
-        4 => {
-            *value &= 0xfu32;
-        }
-        10 => {
-            *value &= 0x3ffu32;
-        }
-        15 => {
-            *value &= 0x7fffu32;
-        }
-        _ => {}
-    }
-    return true;
+    *value = ((bits >> shift) & ((1u64 << bit_size) - 1)) as u32;
+    true
 }

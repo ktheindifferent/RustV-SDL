@@ -27,15 +27,18 @@ use super::abort_process;
 pub struct SDL_Window {
     [u8; 0] _private,
 }
+#[cfg(not(rv_win_devices))]
 unsafe extern "C" {
     fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
 }
+#[cfg(not(rv_win_devices))]
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct SDL_DialogFileFilter {
     pub *const c_char name,
     pub *const c_char pattern,
 }
+#[cfg(not(rv_win_devices))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_ShowFileDialogWithProperties_REAL(
     SDL_FileDialogType r#type,
@@ -54,6 +57,7 @@ pub unsafe extern "C" fn SDL_ShowFileDialogWithProperties_REAL(
         -(1i32),
     );
 }
+#[cfg(not(rv_win_devices))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_ShowOpenFileDialog_REAL(
     SDL_DialogFileCallback callback,
@@ -75,6 +79,7 @@ pub unsafe extern "C" fn SDL_ShowOpenFileDialog_REAL(
         -(1i32),
     );
 }
+#[cfg(not(rv_win_devices))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_ShowSaveFileDialog_REAL(
     SDL_DialogFileCallback callback,
@@ -95,6 +100,7 @@ pub unsafe extern "C" fn SDL_ShowSaveFileDialog_REAL(
         -(1i32),
     );
 }
+#[cfg(not(rv_win_devices))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_ShowOpenFolderDialog_REAL(
     SDL_DialogFileCallback callback,
@@ -113,4 +119,230 @@ pub unsafe extern "C" fn SDL_ShowOpenFolderDialog_REAL(
         core::ptr::null::<*const c_char>(),
         -(1i32),
     );
+}
+#[cfg(rv_win_devices)]
+unsafe extern "C" {
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_CreateProperties_REAL() -> SDL_PropertiesID;
+    fn SDL_SetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void value,
+    ) -> bool;
+    fn SDL_SetStringProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *const c_char value,
+    ) -> bool;
+    fn SDL_SetNumberProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 value,
+    ) -> bool;
+    fn SDL_SetBooleanProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        bool value,
+    ) -> bool;
+    fn SDL_GetPointerProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        *mut c_void default_value,
+    ) -> *mut c_void;
+    fn SDL_GetNumberProperty_REAL(
+        SDL_PropertiesID props,
+        *const c_char name,
+        i64 default_value,
+    ) -> i64;
+    fn SDL_DestroyProperties_REAL(SDL_PropertiesID props);
+    fn SDL_SYS_ShowFileDialogWithProperties(
+        SDL_FileDialogType r#type,
+        SDL_DialogFileCallback callback,
+        *mut c_void userdata,
+        SDL_PropertiesID props,
+    );
+    fn validate_filters(
+        *const SDL_DialogFileFilter filters,
+        c_int nfilters,
+    ) -> *const c_char;
+}
+#[cfg(rv_win_devices)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ShowFileDialogWithProperties_REAL(
+    SDL_FileDialogType r#type,
+    SDL_DialogFileCallback callback,
+    *mut c_void userdata,
+    SDL_PropertiesID props,
+) {
+    if is_none(callback) {
+        return;
+    }
+    let filters: *mut SDL_DialogFileFilter = SDL_GetPointerProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_FILTERS_POINTER.as_ptr(),
+        NULL,
+    ) as *mut SDL_DialogFileFilter;
+    let nfilters: c_int = SDL_GetNumberProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER.as_ptr(),
+        -(1i32) as i64,
+    ) as c_int;
+    if !filters.is_null() && nfilters == -(1i32) {
+        SDL_SetError_REAL(
+            c"Set filter pointers, but didn't set number of filters (SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER)"
+                .as_ptr(),
+        );
+        callback
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            core::ptr::null::<*const c_char>(),
+            -(1i32),
+        );
+        return;
+    }
+    let msg: *const c_char = validate_filters(filters, nfilters);
+    if !msg.is_null() {
+        SDL_SetError_REAL(c"Invalid dialog file filters: %s".as_ptr(), msg);
+        callback
+            .unwrap_or_else(|| abort_process())(
+            userdata,
+            core::ptr::null::<*const c_char>(),
+            -(1i32),
+        );
+        return;
+    }
+    match r#type as c_uint {
+        0 | 1 | 2 => {
+            SDL_SYS_ShowFileDialogWithProperties(r#type, callback, userdata, props);
+        }
+        _ => {
+            SDL_SetError_REAL(
+                c"Unsupported file dialog type: %d".as_ptr(),
+                r#type as c_int,
+            );
+            callback
+                .unwrap_or_else(|| abort_process())(
+                userdata,
+                core::ptr::null::<*const c_char>(),
+                -(1i32),
+            );
+        }
+    };
+}
+#[cfg(rv_win_devices)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ShowOpenFileDialog_REAL(
+    SDL_DialogFileCallback callback,
+    *mut c_void userdata,
+    *mut SDL_Window window,
+    *const SDL_DialogFileFilter filters,
+    c_int nfilters,
+    *const c_char default_location,
+    bool allow_many,
+) {
+    let props: SDL_PropertiesID = SDL_CreateProperties_REAL();
+    SDL_SetPointerProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_FILTERS_POINTER.as_ptr(),
+        filters as *mut c_void,
+    );
+    SDL_SetNumberProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER.as_ptr(),
+        nfilters as i64,
+    );
+    SDL_SetPointerProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_WINDOW_POINTER.as_ptr(),
+        window as *mut c_void,
+    );
+    SDL_SetStringProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_LOCATION_STRING.as_ptr(),
+        default_location,
+    );
+    SDL_SetBooleanProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_MANY_BOOLEAN.as_ptr(),
+        allow_many,
+    );
+    SDL_ShowFileDialogWithProperties_REAL(
+        SDL_FILEDIALOG_OPENFILE,
+        callback,
+        userdata,
+        props,
+    );
+    SDL_DestroyProperties_REAL(props);
+}
+#[cfg(rv_win_devices)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ShowSaveFileDialog_REAL(
+    SDL_DialogFileCallback callback,
+    *mut c_void userdata,
+    *mut SDL_Window window,
+    *const SDL_DialogFileFilter filters,
+    c_int nfilters,
+    *const c_char default_location,
+) {
+    let props: SDL_PropertiesID = SDL_CreateProperties_REAL();
+    SDL_SetPointerProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_FILTERS_POINTER.as_ptr(),
+        filters as *mut c_void,
+    );
+    SDL_SetNumberProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER.as_ptr(),
+        nfilters as i64,
+    );
+    SDL_SetPointerProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_WINDOW_POINTER.as_ptr(),
+        window as *mut c_void,
+    );
+    SDL_SetStringProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_LOCATION_STRING.as_ptr(),
+        default_location,
+    );
+    SDL_ShowFileDialogWithProperties_REAL(
+        SDL_FILEDIALOG_SAVEFILE,
+        callback,
+        userdata,
+        props,
+    );
+    SDL_DestroyProperties_REAL(props);
+}
+#[cfg(rv_win_devices)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ShowOpenFolderDialog_REAL(
+    SDL_DialogFileCallback callback,
+    *mut c_void userdata,
+    *mut SDL_Window window,
+    *const c_char default_location,
+    bool allow_many,
+) {
+    let props: SDL_PropertiesID = SDL_CreateProperties_REAL();
+    SDL_SetPointerProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_WINDOW_POINTER.as_ptr(),
+        window as *mut c_void,
+    );
+    SDL_SetStringProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_LOCATION_STRING.as_ptr(),
+        default_location,
+    );
+    SDL_SetBooleanProperty_REAL(
+        props,
+        SDL_PROP_FILE_DIALOG_MANY_BOOLEAN.as_ptr(),
+        allow_many,
+    );
+    SDL_ShowFileDialogWithProperties_REAL(
+        SDL_FILEDIALOG_OPENFOLDER,
+        callback,
+        userdata,
+        props,
+    );
+    SDL_DestroyProperties_REAL(props);
 }

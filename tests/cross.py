@@ -236,13 +236,17 @@ def wasm_probes(reference, port):
         compare_math(work / "old", work / "new")
 
 
-def windows_probes(reference, port, runner):
-    # A private working directory holds the program and its binary transcript.
-    # The runner may also be a wrapper for a dedicated Wine prefix.
-    libraries = ["-l" + name for name in (
+def windows_libraries():
+    return ["-l" + name for name in (
         "kernel32", "user32", "gdi32", "winmm", "imm32", "ole32", "oleaut32", "version",
         "uuid", "advapi32", "setupapi", "shell32", "dinput8", "stdc++",
     )]
+
+
+def windows_probes(reference, port, runner):
+    # A private working directory holds the program and its binary transcript.
+    # The runner may also be a wrapper for a dedicated Wine prefix.
+    libraries = windows_libraries()
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
 

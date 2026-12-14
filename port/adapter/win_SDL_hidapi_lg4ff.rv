@@ -1,0 +1,1597 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_hidapi_lg4ff.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 2025 Simon Wood <simon@mungewell.org>
+  Copyright (C) 2025 Michal Malý <madcatxster@devoid-pointer.net>
+  Copyright (C) 2025 Katharine Chui <katharine.chui@gmail.com>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+#[repr(C)]
+pub struct joystick_hwdata {
+    [u8; 0] _private,
+}
+unsafe extern "C" {
+    fn memcpy(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn SDL_malloc_REAL(usize size) -> *mut c_void;
+    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
+    fn SDL_atoi_REAL(*const c_char str) -> c_int;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_OutOfMemory_REAL() -> bool;
+    fn SDL_GetJoystickFromID_REAL(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
+    fn SDL_hid_write_REAL(
+        *mut SDL_hid_device dev,
+        *const c_uchar data,
+        usize length,
+    ) -> c_int;
+    fn SDL_hid_read_REAL(
+        *mut SDL_hid_device dev,
+        *mut c_uchar data,
+        usize length,
+    ) -> c_int;
+    fn SDL_hid_set_nonblocking_REAL(*mut SDL_hid_device dev, c_int nonblock) -> c_int;
+    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
+    fn SDL_AddHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    ) -> bool;
+    fn SDL_RemoveHintCallback_REAL(
+        *const c_char name,
+        SDL_HintCallback callback,
+        *mut c_void userdata,
+    );
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_AssertJoysticksLocked();
+    fn SDL_SendJoystickAxis(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 axis,
+        i16 value,
+    );
+    fn SDL_SendJoystickHat(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 hat,
+        u8 value,
+    );
+    fn SDL_SendJoystickButton(
+        int timestamp,
+        *mut SDL_Joystick joystick,
+        u8 button,
+        bool down,
+    );
+    fn HIDAPI_SetDeviceName(*mut SDL_HIDAPI_Device device, *const c_char name);
+    fn HIDAPI_JoystickConnected(
+        *mut SDL_HIDAPI_Device device,
+        *mut SDL_JoystickID pJoystickID,
+    ) -> bool;
+    fn HIDAPI_JoystickDisconnected(
+        *mut SDL_HIDAPI_Device device,
+        SDL_JoystickID joystickID,
+    );
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Joystick {
+    pub SDL_JoystickID instance_id,
+    pub *mut c_char name,
+    pub *mut c_char path,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub u16 firmware_version,
+    pub int steam_handle,
+    pub bool swap_face_buttons,
+    pub bool is_virtual,
+    pub c_int naxes,
+    pub *mut SDL_JoystickAxisInfo axes,
+    pub c_int nballs,
+    pub *mut SDL_JoystickBallData balls,
+    pub c_int nhats,
+    pub *mut u8 hats,
+    pub c_int nbuttons,
+    pub *mut bool buttons,
+    pub c_int ntouchpads,
+    pub *mut SDL_JoystickTouchpadInfo touchpads,
+    pub c_int nsensors,
+    pub c_int nsensors_enabled,
+    pub *mut SDL_JoystickSensorInfo sensors,
+    pub u16 low_frequency_rumble,
+    pub u16 high_frequency_rumble,
+    pub int rumble_expiration,
+    pub int rumble_resend,
+    pub u16 left_trigger_rumble,
+    pub u16 right_trigger_rumble,
+    pub int trigger_rumble_expiration,
+    pub int trigger_rumble_resend,
+    pub u8 led_red,
+    pub u8 led_green,
+    pub u8 led_blue,
+    pub int led_expiration,
+    pub bool attached,
+    pub SDL_JoystickConnectionState connection_state,
+    pub SDL_PowerState battery_state,
+    pub c_int battery_percent,
+    pub bool delayed_guide_button,
+    pub SDL_SensorID accel_sensor,
+    pub *mut SDL_Sensor accel,
+    pub SDL_SensorID gyro_sensor,
+    pub *mut SDL_Sensor gyro,
+    pub [[c_float; 3]; 3] sensor_transform,
+    pub int update_complete,
+    pub *mut SDL_JoystickDriver driver,
+    pub *mut joystick_hwdata hwdata,
+    pub SDL_PropertiesID props,
+    pub c_int ref_count,
+    pub *mut SDL_Joystick next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_JoystickDriver {
+    pub option<unsafe extern "C" fn() -> bool> Init,
+    pub option<unsafe extern "C" fn() -> c_int> GetCount,
+    pub option<unsafe extern "C" fn()> Detect,
+    pub option<
+        unsafe extern "C" fn(u16, u16, u16, *const c_char) -> bool,
+    > IsDevicePresent,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDeviceName,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDevicePath,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDeviceSteamVirtualGamepadSlot,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int, c_int)> SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_GUID> GetDeviceGUID,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_JoystickID> GetDeviceInstanceID,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, c_int) -> bool> Open,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool> Rumble,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleTriggers,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u8, u8, u8) -> bool> SetLED,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, *const c_void, c_int) -> bool,
+    > SendEffect,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, bool) -> bool> SetSensorsEnabled,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Update,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Close,
+    pub option<unsafe extern "C" fn()> Quit,
+    pub option<
+        unsafe extern "C" fn(c_int, *mut SDL_GamepadMapping) -> bool,
+    > GetGamepadMapping,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_HIDAPI_DeviceDriver {
+    pub *const c_char name,
+    pub bool enabled,
+    pub option<unsafe extern "C" fn(SDL_HintCallback, *mut c_void)> RegisterHints,
+    pub option<unsafe extern "C" fn(SDL_HintCallback, *mut c_void)> UnregisterHints,
+    pub option<unsafe extern "C" fn() -> bool> IsEnabled,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *const c_char,
+            SDL_GamepadType,
+            u16,
+            u16,
+            u16,
+            c_int,
+            c_int,
+            c_int,
+            c_int,
+        ) -> bool,
+    > IsSupportedDevice,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool> InitDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+    > GetDevicePlayerIndex,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+    > SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool> UpdateDevice,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> bool,
+    > OpenJoystick,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleJoystick,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleJoystickTriggers,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+    > GetJoystickCapabilities,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *mut SDL_Joystick,
+            u8,
+            u8,
+            u8,
+        ) -> bool,
+    > SetJoystickLED,
+    pub option<
+        unsafe extern "C" fn(
+            *mut SDL_HIDAPI_Device,
+            *mut SDL_Joystick,
+            *const c_void,
+            c_int,
+        ) -> bool,
+    > SendJoystickEffect,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick, bool) -> bool,
+    > SetJoystickSensorsEnabled,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+    > CloseJoystick,
+    pub option<unsafe extern "C" fn(*mut SDL_HIDAPI_Device)> FreeDevice,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_HIDAPI_Device {
+    pub *mut c_char name,
+    pub *mut c_char manufacturer_string,
+    pub *mut c_char product_string,
+    pub *mut c_char path,
+    pub u16 vendor_id,
+    pub u16 product_id,
+    pub u16 version,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub c_int interface_number,
+    pub c_int interface_class,
+    pub c_int interface_subclass,
+    pub c_int interface_protocol,
+    pub u16 usage_page,
+    pub u16 usage,
+    pub bool is_bluetooth,
+    pub SDL_JoystickType joystick_type,
+    pub SDL_GamepadType r#type,
+    pub c_int steam_virtual_gamepad_slot,
+    pub *mut SDL_HIDAPI_DeviceDriver driver,
+    pub *mut c_void context,
+    pub *mut SDL_Mutex dev_lock,
+    pub *mut SDL_hid_device dev,
+    pub SDL_AtomicInt rumble_pending,
+    pub c_int num_joysticks,
+    pub *mut SDL_JoystickID joysticks,
+    pub bool seen,
+    pub bool updating,
+    pub bool broken,
+    pub *mut SDL_HIDAPI_Device parent,
+    pub c_int num_children,
+    pub *mut *mut SDL_HIDAPI_Device children,
+    pub *mut SDL_HIDAPI_Device next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_DriverLg4ff_Context {
+    pub [u8; 32] last_report_buf,
+    pub bool initialized,
+    pub bool is_ffex,
+    pub u16 range,
+}
+pub const SDL_HINT_JOYSTICK_HIDAPI_LG4FF: [c_char; 26] = unsafe {
+    core::mem::transmute::<[u8; 26], [c_char; 26]>(*b"SDL_JOYSTICK_HIDAPI_LG4FF\0")
+};
+pub const USB_DEVICE_ID_LOGITECH_G25_WHEEL: c_int = 49817;
+pub const USB_DEVICE_ID_LOGITECH_DFGT_WHEEL: c_int = 49818;
+pub const USB_DEVICE_ID_LOGITECH_DFP_WHEEL: c_int = 49816;
+pub const USB_DEVICE_ID_LOGITECH_WHEEL: c_int = 49812;
+static mut supported_device_ids: [u32; 6] = [
+    USB_DEVICE_ID_LOGITECH_G29_WHEEL as u32,
+    USB_DEVICE_ID_LOGITECH_G27_WHEEL as u32,
+    USB_DEVICE_ID_LOGITECH_G25_WHEEL as u32,
+    USB_DEVICE_ID_LOGITECH_DFGT_WHEEL as u32,
+    USB_DEVICE_ID_LOGITECH_DFP_WHEEL as u32,
+    USB_DEVICE_ID_LOGITECH_WHEEL as u32,
+];
+static mut supported_device_names: [*const c_char; 6] = [
+    c"Logitech G29".as_ptr(),
+    c"Logitech G27".as_ptr(),
+    c"Logitech G25".as_ptr(),
+    c"Logitech Driving Force GT".as_ptr(),
+    c"Logitech Driving Force Pro".as_ptr(),
+    c"Driving Force EX".as_ptr(),
+];
+unsafe extern "C" fn HIDAPI_DriverLg4ff_GetDeviceName(u32 device_id) -> *const c_char {
+    let mut i: c_int = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[u32; 6]>() as usize)
+            .wrapping_div(core::mem::size_of::<u32>() as usize)
+    {
+        if supported_device_ids[i as usize] == device_id {
+            return supported_device_names[i as usize];
+        }
+        i += 1;
+    }
+    return c"".as_ptr();
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_GetNumberOfButtons(u32 device_id) -> c_int {
+    match device_id {
+        49743 => return 25i32,
+        49819 => return 23i32,
+        49817 => return 19i32,
+        49818 => return 21i32,
+        49816 => return 14i32,
+        49812 => return 13i32,
+        _ => return 0i32,
+    };
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_RegisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_AddHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_LG4FF.as_ptr(),
+        callback,
+        userdata,
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_UnregisterHints(
+    SDL_HintCallback callback,
+    *mut c_void userdata,
+) {
+    SDL_RemoveHintCallback_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_LG4FF.as_ptr(),
+        callback,
+        userdata,
+    );
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_IsEnabled() -> bool {
+    let hint_default: bool = false;
+    let enabled: bool = SDL_GetHintBoolean_REAL(
+        SDL_HINT_JOYSTICK_HIDAPI_LG4FF.as_ptr(),
+        hint_default,
+    );
+    return enabled;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_IdentifyWheel(
+    u16 device_id,
+    u16 release_number,
+) -> u16 {
+    match device_id as c_int {
+        USB_DEVICE_ID_LOGITECH_DFP_WHEEL | USB_DEVICE_ID_LOGITECH_WHEEL => {
+            if release_number as c_int & 0xfff8i32 == 0x1350i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x8900i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xfff0i32 == 0x1230i32 {
+                return 0xc29bu16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x1200i32 {
+                return 0xc299u16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x1300i32 {
+                return 0xc29au16;
+            }
+            if release_number as c_int & 0xf000i32 == 0x1000i32 {
+                return 0xc298u16;
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_DFGT_WHEEL => {
+            if release_number as c_int & 0xfff8i32 == 0x1350i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x8900i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x1300i32 {
+                return 0xc29au16;
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_G25_WHEEL => {
+            if release_number as c_int & 0xfff8i32 == 0x1350i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x8900i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xfff0i32 == 0x1230i32 {
+                return 0xc29bu16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x1200i32 {
+                return 0xc299u16;
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_G27_WHEEL => {
+            if release_number as c_int & 0xfff8i32 == 0x1350i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x8900i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xfff0i32 == 0x1230i32 {
+                return 0xc29bu16;
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL => {
+            if release_number as c_int & 0xfff8i32 == 0x1350i32 {
+                return 0xc24fu16;
+            }
+            if release_number as c_int & 0xff00i32 == 0x8900i32 {
+                return 0xc24fu16;
+            }
+        }
+        _ => {}
+    }
+    return 0u16;
+}
+unsafe extern "C" fn SDL_HIDAPI_DriverLg4ff_GetEnvInt(
+    *const c_char env_name,
+    c_int min,
+    c_int max,
+    c_int def,
+) -> c_int {
+    let env: *const c_char = SDL_getenv_REAL(env_name);
+    let mut value: c_int = 0i32;
+    if env.is_null() {
+        return def;
+    }
+    value = SDL_atoi_REAL(env);
+    if value < min {
+        value = min;
+    }
+    if value > max {
+        value = max;
+    }
+    return value;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_SwitchMode(
+    *mut SDL_HIDAPI_Device device,
+    u16 target_product_id,
+) -> bool {
+    let mut ret: c_int = 0i32;
+    match target_product_id as c_int {
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL => {
+            let mut cmd: [u8; 7] = [
+                0xf8i32 as u8,
+                0x9i32 as u8,
+                0x5i32 as u8,
+                0x1i32 as u8,
+                0x1i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+            ];
+            ret = SDL_hid_write_REAL(
+                (*device).dev,
+                &raw mut cmd as *mut u8,
+                core::mem::size_of::<[u8; 7]>() as usize,
+            );
+        }
+        USB_DEVICE_ID_LOGITECH_G27_WHEEL => {
+            let mut cmd_0: [u8; 7] = [
+                0xf8i32 as u8,
+                0x9i32 as u8,
+                0x4i32 as u8,
+                0x1i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+            ];
+            ret = SDL_hid_write_REAL(
+                (*device).dev,
+                &raw mut cmd_0 as *mut u8,
+                core::mem::size_of::<[u8; 7]>() as usize,
+            );
+        }
+        USB_DEVICE_ID_LOGITECH_G25_WHEEL => {
+            let mut cmd_1: [u8; 7] = [
+                0xf8i32 as u8,
+                0x10i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+            ];
+            ret = SDL_hid_write_REAL(
+                (*device).dev,
+                &raw mut cmd_1 as *mut u8,
+                core::mem::size_of::<[u8; 7]>() as usize,
+            );
+        }
+        USB_DEVICE_ID_LOGITECH_DFGT_WHEEL => {
+            let mut cmd_2: [u8; 7] = [
+                0xf8i32 as u8,
+                0x9i32 as u8,
+                0x3i32 as u8,
+                0x1i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+            ];
+            ret = SDL_hid_write_REAL(
+                (*device).dev,
+                &raw mut cmd_2 as *mut u8,
+                core::mem::size_of::<[u8; 7]>() as usize,
+            );
+        }
+        USB_DEVICE_ID_LOGITECH_DFP_WHEEL => {
+            let mut cmd_3: [u8; 7] = [
+                0xf8i32 as u8,
+                0x1i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+            ];
+            ret = SDL_hid_write_REAL(
+                (*device).dev,
+                &raw mut cmd_3 as *mut u8,
+                core::mem::size_of::<[u8; 7]>() as usize,
+            );
+        }
+        USB_DEVICE_ID_LOGITECH_WHEEL => {
+            let mut cmd_4: [u8; 7] = [
+                0xf8i32 as u8,
+                0x9i32 as u8,
+                0i32 as u8,
+                0x1i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+                0i32 as u8,
+            ];
+            ret = SDL_hid_write_REAL(
+                (*device).dev,
+                &raw mut cmd_4 as *mut u8,
+                core::mem::size_of::<[u8; 7]>() as usize,
+            );
+        }
+        _ => {}
+    }
+    if ret == -(1i32) {
+        return false;
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_IsSupportedDevice(
+    *mut SDL_HIDAPI_Device device,
+    *const c_char name,
+    SDL_GamepadType r#type,
+    u16 vendor_id,
+    u16 product_id,
+    u16 version,
+    c_int interface_number,
+    c_int interface_class,
+    c_int interface_subclass,
+    c_int interface_protocol,
+) -> bool {
+    let mut i: c_int = 0;
+    if vendor_id as c_int != USB_VENDOR_ID_LOGITECH {
+        return false;
+    }
+    i = 0i32;
+    while (i as usize)
+        < (core::mem::size_of::<[u32; 6]>() as usize)
+            .wrapping_div(core::mem::size_of::<u32>() as usize)
+    {
+        if supported_device_ids[i as usize] == product_id as u32 {
+            break;
+        }
+        i += 1;
+    }
+    if i as usize
+        == (core::mem::size_of::<[u32; 6]>() as usize)
+            .wrapping_div(core::mem::size_of::<u32>() as usize)
+    {
+        return false;
+    }
+    let real_id: u16 = HIDAPI_DriverLg4ff_IdentifyWheel(product_id, version);
+    if real_id as c_int == product_id as c_int || real_id as c_int == 0i32 {
+        return true;
+    }
+    if !device.is_null()
+        && SDL_HIDAPI_DriverLg4ff_GetEnvInt(
+            c"SDL_HIDAPI_LG4FF_NO_MODE_SWITCH".as_ptr(),
+            0i32,
+            1i32,
+            0i32,
+        ) == 0i32
+    {
+        HIDAPI_DriverLg4ff_SwitchMode(device, real_id);
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_SetRange(
+    *mut SDL_HIDAPI_Device device,
+    mut c_int range,
+) -> bool {
+    let mut cmd: [u8; 7] = [0i32 as u8, 0, 0, 0, 0, 0, 0];
+    let mut ret: c_int = 0i32;
+    let mut ctx: *mut SDL_DriverLg4ff_Context = (*device).context
+        as *mut SDL_DriverLg4ff_Context;
+    if range < 40i32 {
+        range = 40i32;
+    }
+    if range > 900i32 {
+        range = 900i32;
+    }
+    (*ctx).range = range as u16;
+    match (*device).product_id as c_int {
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL
+        | USB_DEVICE_ID_LOGITECH_G27_WHEEL
+        | USB_DEVICE_ID_LOGITECH_G25_WHEEL
+        | USB_DEVICE_ID_LOGITECH_DFGT_WHEEL => {
+            cmd[0i32 as usize] = 0xf8u8;
+            cmd[1i32 as usize] = 0x81u8;
+            cmd[2i32 as usize] = (range & 0xffi32) as u8;
+            cmd[3i32 as usize] = ((range & 0xff00i32) >> 8i32) as u8;
+            ret = SDL_hid_write_REAL(
+                (*device).dev,
+                &raw mut cmd as *mut u8,
+                core::mem::size_of::<[u8; 7]>() as usize,
+            );
+            if ret == -(1i32) {
+                return false;
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_DFP_WHEEL => {
+            let mut start_left: c_int = 0;
+            let mut start_right: c_int = 0;
+            let mut full_range: c_int = 0;
+            cmd[0i32 as usize] = 0xf8u8;
+            cmd[1i32 as usize] = 0u8;
+            cmd[2i32 as usize] = 0u8;
+            cmd[3i32 as usize] = 0u8;
+            cmd[4i32 as usize] = 0u8;
+            cmd[5i32 as usize] = 0u8;
+            cmd[6i32 as usize] = 0u8;
+            if range > 200i32 {
+                cmd[1i32 as usize] = 0x3u8;
+                full_range = 900i32;
+            } else {
+                cmd[1i32 as usize] = 0x2u8;
+                full_range = 200i32;
+            }
+            ret = SDL_hid_write_REAL((*device).dev, &raw mut cmd as *mut u8, 7usize);
+            if ret == -(1i32) {
+                return false;
+            }
+            cmd[0i32 as usize] = 0x81u8;
+            cmd[1i32 as usize] = 0xbu8;
+            cmd[2i32 as usize] = 0u8;
+            cmd[3i32 as usize] = 0u8;
+            cmd[4i32 as usize] = 0u8;
+            cmd[5i32 as usize] = 0u8;
+            cmd[6i32 as usize] = 0u8;
+            if range != 200i32 && range != 900i32 {
+                start_left = (full_range - range + 1i32) * 2047i32 / full_range;
+                start_right = 0xfffi32 - start_left;
+                cmd[2i32 as usize] = (start_left >> 4i32) as u8;
+                cmd[3i32 as usize] = (start_right >> 4i32) as u8;
+                cmd[4i32 as usize] = 0xffu8;
+                cmd[5i32 as usize] = ((start_right & 0xei32) << 4i32
+                    | start_left & 0xei32) as u8;
+                cmd[6i32 as usize] = 0xffu8;
+            }
+            ret = SDL_hid_write_REAL((*device).dev, &raw mut cmd as *mut u8, 7usize);
+            if ret == -(1i32) {
+                return false;
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_WHEEL | _ => {}
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_SetAutoCenter(
+    *mut SDL_HIDAPI_Device device,
+    mut c_int magnitude,
+) -> bool {
+    let ctx: *mut SDL_DriverLg4ff_Context = (*device).context
+        as *mut SDL_DriverLg4ff_Context;
+    let mut cmd: [u8; 7] = [0i32 as u8, 0, 0, 0, 0, 0, 0];
+    let mut ret: c_int = 0;
+    if magnitude < 0i32 {
+        magnitude = 0i32;
+    }
+    if magnitude > 65535i32 {
+        magnitude = 65535i32;
+    }
+    if (*ctx).is_ffex {
+        magnitude = magnitude * 90i32 / 65535i32;
+        cmd[0i32 as usize] = 0xfeu8;
+        cmd[1i32 as usize] = 0x3u8;
+        cmd[2i32 as usize] = (magnitude as u16 as c_int >> 14i32) as u8;
+        cmd[3i32 as usize] = (magnitude as u16 as c_int >> 14i32) as u8;
+        cmd[4i32 as usize] = magnitude as u8;
+        ret = SDL_hid_write_REAL(
+            (*device).dev,
+            &raw mut cmd as *mut u8,
+            core::mem::size_of::<[u8; 7]>() as usize,
+        );
+        if ret == -(1i32) {
+            return false;
+        }
+    } else {
+        let mut expand_a: u32 = 0;
+        let mut expand_b: u32 = 0;
+        cmd[0i32 as usize] = 0xf5u8;
+        ret = SDL_hid_write_REAL(
+            (*device).dev,
+            &raw mut cmd as *mut u8,
+            core::mem::size_of::<[u8; 7]>() as usize,
+        );
+        if ret == -(1i32) {
+            return false;
+        }
+        if magnitude == 0i32 {
+            return true;
+        }
+        if magnitude <= 0xaaaai32 {
+            expand_a = (0xci32 * magnitude) as u32;
+            expand_b = (0x80i32 * magnitude) as u32;
+        } else {
+            expand_a = (0xci32 * 0xaaaai32 + 0x6i32 * (magnitude - 0xaaaai32)) as u32;
+            expand_b = (0x80i32 * 0xaaaai32 + 0xffi32 * (magnitude - 0xaaaai32)) as u32;
+        }
+        expand_a = expand_a >> 1i32;
+        memset(
+            &raw mut cmd as *mut u8 as *mut c_void,
+            0i32,
+            core::mem::size_of::<[u8; 7]>() as usize,
+        );
+        cmd[0i32 as usize] = 0xfeu8;
+        cmd[1i32 as usize] = 0xdu8;
+        cmd[2i32 as usize] = expand_a.wrapping_div(0xaaaau32) as u8;
+        cmd[3i32 as usize] = expand_a.wrapping_div(0xaaaau32) as u8;
+        cmd[4i32 as usize] = expand_b.wrapping_div(0xaaaau32) as u8;
+        ret = SDL_hid_write_REAL(
+            (*device).dev,
+            &raw mut cmd as *mut u8,
+            core::mem::size_of::<[u8; 7]>() as usize,
+        );
+        if ret == -(1i32) {
+            return false;
+        }
+        memset(
+            &raw mut cmd as *mut u8 as *mut c_void,
+            0i32,
+            core::mem::size_of::<[u8; 7]>() as usize,
+        );
+        cmd[0i32 as usize] = 0x14u8;
+        ret = SDL_hid_write_REAL(
+            (*device).dev,
+            &raw mut cmd as *mut u8,
+            core::mem::size_of::<[u8; 7]>() as usize,
+        );
+        if ret == -(1i32) {
+            return false;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_InitDevice(
+    mut *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut ctx: *mut SDL_DriverLg4ff_Context = SDL_malloc_REAL(
+        core::mem::size_of::<SDL_DriverLg4ff_Context>() as usize,
+    ) as *mut SDL_DriverLg4ff_Context;
+    if ctx.is_null() {
+        SDL_OutOfMemory_REAL();
+        return false;
+    }
+    memset(
+        ctx as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_DriverLg4ff_Context>() as usize,
+    );
+    (*device).context = ctx as *mut c_void;
+    (*device).joystick_type = SDL_JOYSTICK_TYPE_WHEEL;
+    HIDAPI_SetDeviceName(
+        device,
+        HIDAPI_DriverLg4ff_GetDeviceName((*device).product_id as u32),
+    );
+    if SDL_hid_set_nonblocking_REAL((*device).dev, 1i32) != 0i32 {
+        return false;
+    }
+    if !HIDAPI_DriverLg4ff_SetAutoCenter(device, 0i32) {
+        return false;
+    }
+    if (*device).product_id as c_int == USB_DEVICE_ID_LOGITECH_WHEEL
+        && (*device).version as c_int >> 8i32 == 0x21i32
+        && (*device).version as c_int & 0xffi32 == 0i32
+    {
+        (*ctx).is_ffex = true;
+    } else {
+        (*ctx).is_ffex = false;
+    }
+    (*ctx).range = 900u16;
+    return HIDAPI_JoystickConnected(device, core::ptr::null_mut::<SDL_JoystickID>());
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_GetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+) -> c_int {
+    return -(1i32);
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_SetDevicePlayerIndex(
+    *mut SDL_HIDAPI_Device device,
+    SDL_JoystickID instance_id,
+    c_int player_index,
+) {}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_GetBit(
+    *const u8 buf,
+    c_int bit_num,
+    usize buf_len,
+) -> bool {
+    let byte_offset: c_int = bit_num / 8i32;
+    let local_bit: c_int = bit_num % 8i32;
+    let mask: u8 = ((1i32) << local_bit) as u8;
+    return if *buf.offset(byte_offset as isize) as c_int & mask as c_int != 0 {
+        true_0
+    } else {
+        false_0
+    } != 0;
+}
+unsafe extern "C" fn lg4ff_adjust_dfp_x_axis(u16 value, u16 range) -> u16 {
+    let mut max_range: u16 = 0;
+    let mut new_value: i32 = 0;
+    if range as c_int == 900i32 {
+        return value
+    } else if range as c_int == 200i32 {
+        return value
+    } else if (range as c_int) < 200i32 {
+        max_range = 200u16;
+    } else {
+        max_range = 900u16;
+    }
+    new_value = (8192i32
+        + (value as c_int - 8192i32) * max_range as c_int / range as c_int) as i32;
+    if new_value < 0i32 {
+        return 0u16
+    } else if new_value > 16383i32 {
+        return 16383u16
+    } else {
+        return new_value as u16
+    };
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_HandleState(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    *mut u8 report_buf,
+    usize report_size,
+) -> bool {
+    let mut ctx: *mut SDL_DriverLg4ff_Context = (*device).context
+        as *mut SDL_DriverLg4ff_Context;
+    let mut hat: u8 = 0u8;
+    let mut last_hat: u8 = 0u8;
+    let mut num_buttons: c_int = HIDAPI_DriverLg4ff_GetNumberOfButtons(
+        (*device).product_id as u32,
+    );
+    let mut bit_offset: c_int = 0i32;
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    let mut state_changed: bool = false;
+    match (*device).product_id as c_int {
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL
+        | USB_DEVICE_ID_LOGITECH_G27_WHEEL
+        | USB_DEVICE_ID_LOGITECH_G25_WHEEL
+        | USB_DEVICE_ID_LOGITECH_DFGT_WHEEL => {
+            hat = (*report_buf.offset(0i32 as isize) as c_int & 0xfi32) as u8;
+            last_hat = ((*ctx).last_report_buf[0i32 as usize] as c_int & 0xfi32) as u8;
+        }
+        USB_DEVICE_ID_LOGITECH_DFP_WHEEL => {
+            hat = (*report_buf.offset(3i32 as isize) as c_int >> 4i32) as u8;
+            last_hat = ((*ctx).last_report_buf[3i32 as usize] as c_int >> 4i32) as u8;
+        }
+        USB_DEVICE_ID_LOGITECH_WHEEL => {
+            hat = (*report_buf.offset(2i32 as isize) as c_int & 0xfi32) as u8;
+            last_hat = ((*ctx).last_report_buf[2i32 as usize] as c_int & 0xfi32) as u8;
+        }
+        _ => {}
+    }
+    if hat as c_int != last_hat as c_int {
+        let mut sdl_hat: u8 = 0u8;
+        state_changed = true;
+        match hat as c_int {
+            0 => {
+                sdl_hat = SDL_HAT_UP as u8;
+            }
+            1 => {
+                sdl_hat = SDL_HAT_RIGHTUP as u8;
+            }
+            2 => {
+                sdl_hat = SDL_HAT_RIGHT as u8;
+            }
+            3 => {
+                sdl_hat = SDL_HAT_RIGHTDOWN as u8;
+            }
+            4 => {
+                sdl_hat = SDL_HAT_DOWN as u8;
+            }
+            5 => {
+                sdl_hat = SDL_HAT_LEFTDOWN as u8;
+            }
+            6 => {
+                sdl_hat = SDL_HAT_LEFT as u8;
+            }
+            7 => {
+                sdl_hat = SDL_HAT_LEFTUP as u8;
+            }
+            8 => {
+                sdl_hat = SDL_HAT_CENTERED as u8;
+            }
+            _ => {}
+        }
+        SDL_SendJoystickHat(timestamp, joystick, 0u8, sdl_hat);
+    }
+    match (*device).product_id as c_int {
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL
+        | USB_DEVICE_ID_LOGITECH_G27_WHEEL
+        | USB_DEVICE_ID_LOGITECH_G25_WHEEL
+        | USB_DEVICE_ID_LOGITECH_DFGT_WHEEL => {
+            bit_offset = 4i32;
+        }
+        USB_DEVICE_ID_LOGITECH_DFP_WHEEL => {
+            bit_offset = 14i32;
+        }
+        USB_DEVICE_ID_LOGITECH_WHEEL => {
+            bit_offset = 0i32;
+        }
+        _ => {}
+    }
+    if (*device).product_id as c_int == USB_DEVICE_ID_LOGITECH_G27_WHEEL {
+        num_buttons -= 1;
+        let button_on: bool = HIDAPI_DriverLg4ff_GetBit(report_buf, 80i32, report_size);
+        let button_was_on: bool = HIDAPI_DriverLg4ff_GetBit(
+            &raw mut (*ctx).last_report_buf as *mut u8,
+            80i32,
+            report_size,
+        );
+        if button_on as c_int != button_was_on as c_int {
+            state_changed = true;
+            SDL_SendJoystickButton(
+                timestamp,
+                joystick,
+                (SDL_GAMEPAD_BUTTON_SOUTH as c_int + num_buttons) as u8,
+                button_on,
+            );
+        }
+    }
+    let mut i: c_int = 0i32;
+    while i < num_buttons {
+        let bit_num: c_int = bit_offset + i;
+        let button_on_0: bool = HIDAPI_DriverLg4ff_GetBit(
+            report_buf,
+            bit_num,
+            report_size,
+        );
+        let button_was_on_0: bool = HIDAPI_DriverLg4ff_GetBit(
+            &raw mut (*ctx).last_report_buf as *mut u8,
+            bit_num,
+            report_size,
+        );
+        if button_on_0 as c_int != button_was_on_0 as c_int {
+            state_changed = true;
+            SDL_SendJoystickButton(
+                timestamp,
+                joystick,
+                (SDL_GAMEPAD_BUTTON_SOUTH as c_int + i) as u8,
+                button_on_0,
+            );
+        }
+        i += 1;
+    }
+    match (*device).product_id as c_int {
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL => {
+            let x: u16 = *(report_buf.offset(4i32 as isize) as *mut u8 as *mut u16);
+            let last_x: u16 = *((&raw mut (*ctx).last_report_buf as *mut u8)
+                .offset(4i32 as isize) as *mut u8 as *mut u16);
+            if x as c_int != last_x as c_int {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+                    (x as c_int - 32768i32) as i16,
+                );
+            }
+            if *report_buf.offset(6i32 as isize) as c_int
+                != (*ctx).last_report_buf[6i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+                    (*report_buf.offset(6i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(7i32 as isize) as c_int
+                != (*ctx).last_report_buf[7i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+                    (*report_buf.offset(7i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(8i32 as isize) as c_int
+                != (*ctx).last_report_buf[8i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+                    (*report_buf.offset(8i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_G27_WHEEL | USB_DEVICE_ID_LOGITECH_G25_WHEEL => {
+            let mut x_0: u16 = ((*report_buf.offset(4i32 as isize) as c_int) << 6i32)
+                as u16;
+            let mut last_x_0: u16 = (((*ctx).last_report_buf[4i32 as usize] as c_int)
+                << 6i32) as u16;
+            x_0 = (x_0 as c_int | *report_buf.offset(3i32 as isize) as c_int >> 2i32)
+                as u16;
+            last_x_0 = (last_x_0 as c_int
+                | (*ctx).last_report_buf[3i32 as usize] as c_int >> 2i32) as u16;
+            if x_0 as c_int != last_x_0 as c_int {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+                    (x_0 as c_int * 4i32 - 32768i32) as i16,
+                );
+            }
+            if *report_buf.offset(5i32 as isize) as c_int
+                != (*ctx).last_report_buf[5i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+                    (*report_buf.offset(5i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(6i32 as isize) as c_int
+                != (*ctx).last_report_buf[6i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+                    (*report_buf.offset(6i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(7i32 as isize) as c_int
+                != (*ctx).last_report_buf[7i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+                    (*report_buf.offset(7i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_DFGT_WHEEL => {
+            let mut x_1: u16 = *report_buf.offset(4i32 as isize) as u16;
+            let mut last_x_1: u16 = (*ctx).last_report_buf[4i32 as usize] as u16;
+            x_1 = (x_1 as c_int
+                | (*report_buf.offset(5i32 as isize) as c_int & 0x3fi32) << 8i32) as u16;
+            last_x_1 = (last_x_1 as c_int
+                | ((*ctx).last_report_buf[5i32 as usize] as c_int & 0x3fi32) << 8i32)
+                as u16;
+            if x_1 as c_int != last_x_1 as c_int {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+                    (x_1 as c_int * 4i32 - 32768i32) as i16,
+                );
+            }
+            if *report_buf.offset(6i32 as isize) as c_int
+                != (*ctx).last_report_buf[6i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+                    (*report_buf.offset(6i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(7i32 as isize) as c_int
+                != (*ctx).last_report_buf[7i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+                    (*report_buf.offset(7i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_DFP_WHEEL => {
+            let mut x_2: u16 = *report_buf.offset(0i32 as isize) as u16;
+            let mut last_x_2: u16 = (*ctx).last_report_buf[0i32 as usize] as u16;
+            x_2 = (x_2 as c_int
+                | (*report_buf.offset(1i32 as isize) as c_int & 0x3fi32) << 8i32) as u16;
+            last_x_2 = (last_x_2 as c_int
+                | ((*ctx).last_report_buf[1i32 as usize] as c_int & 0x3fi32) << 8i32)
+                as u16;
+            if x_2 as c_int != last_x_2 as c_int {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+                    (lg4ff_adjust_dfp_x_axis(x_2, (*ctx).range) as c_int * 4i32
+                        - 32768i32) as i16,
+                );
+            }
+            if *report_buf.offset(5i32 as isize) as c_int
+                != (*ctx).last_report_buf[5i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+                    (*report_buf.offset(5i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(6i32 as isize) as c_int
+                != (*ctx).last_report_buf[6i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+                    (*report_buf.offset(6i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+        }
+        USB_DEVICE_ID_LOGITECH_WHEEL => {
+            if *report_buf.offset(3i32 as isize) as c_int
+                != (*ctx).last_report_buf[3i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTX as c_int as u8,
+                    (*report_buf.offset(3i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(4i32 as isize) as c_int
+                != (*ctx).last_report_buf[4i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_LEFTY as c_int as u8,
+                    (*report_buf.offset(4i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(5i32 as isize) as c_int
+                != (*ctx).last_report_buf[5i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_RIGHTX as c_int as u8,
+                    (*report_buf.offset(5i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+            if *report_buf.offset(6i32 as isize) as c_int
+                != (*ctx).last_report_buf[6i32 as usize] as c_int
+            {
+                state_changed = true;
+                SDL_SendJoystickAxis(
+                    timestamp,
+                    joystick,
+                    SDL_GAMEPAD_AXIS_RIGHTY as c_int as u8,
+                    (*report_buf.offset(7i32 as isize) as c_int * 257i32 - 32768i32)
+                        as i16,
+                );
+            }
+        }
+        _ => {}
+    }
+    memcpy(
+        &raw mut (*ctx).last_report_buf as *mut u8 as *mut c_void,
+        report_buf as *const c_void,
+        report_size,
+    );
+    return state_changed;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_UpdateDevice(
+    *mut SDL_HIDAPI_Device device,
+) -> bool {
+    let mut joystick: *mut SDL_Joystick = core::ptr::null_mut::<SDL_Joystick>();
+    let mut r: c_int = 0;
+    let mut report_buf: [u8; 32] = [
+        0i32 as u8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut report_size: usize = 0usize;
+    let mut ctx: *mut SDL_DriverLg4ff_Context = (*device).context
+        as *mut SDL_DriverLg4ff_Context;
+    if (*device).num_joysticks > 0i32 {
+        joystick = SDL_GetJoystickFromID_REAL(
+            *(*device).joysticks.offset(0i32 as isize),
+        );
+        if joystick.is_null() {
+            return false;
+        }
+    } else {
+        return false
+    }
+    match (*device).product_id as c_int {
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL => {
+            report_size = 12usize;
+        }
+        USB_DEVICE_ID_LOGITECH_G27_WHEEL | USB_DEVICE_ID_LOGITECH_G25_WHEEL => {
+            report_size = 11usize;
+        }
+        USB_DEVICE_ID_LOGITECH_DFGT_WHEEL | USB_DEVICE_ID_LOGITECH_DFP_WHEEL => {
+            report_size = 8usize;
+        }
+        USB_DEVICE_ID_LOGITECH_WHEEL => {
+            report_size = 27usize;
+        }
+        _ => {}
+    }
+    loop {
+        r = SDL_hid_read_REAL(
+            (*device).dev,
+            &raw mut report_buf as *mut c_uchar,
+            report_size,
+        );
+        if r < 0i32 {
+            HIDAPI_JoystickDisconnected(
+                device,
+                *(*device).joysticks.offset(0i32 as isize),
+            );
+            return false;
+        } else if r as usize == report_size {
+            let state_changed: bool = HIDAPI_DriverLg4ff_HandleState(
+                device,
+                joystick,
+                &raw mut report_buf as *mut u8,
+                report_size,
+            );
+            if state_changed as c_int != 0 && !(*ctx).initialized {
+                (*ctx).initialized = true;
+                HIDAPI_DriverLg4ff_SetRange(
+                    device,
+                    SDL_HIDAPI_DriverLg4ff_GetEnvInt(
+                        c"SDL_HIDAPI_LG4FF_RANGE".as_ptr(),
+                        40i32,
+                        900i32,
+                        900i32,
+                    ),
+                );
+                HIDAPI_DriverLg4ff_SetAutoCenter(device, 0i32);
+            }
+        }
+        if !(r > 0i32) {
+            break;
+        }
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_OpenJoystick(
+    *mut SDL_HIDAPI_Device device,
+    mut *mut SDL_Joystick joystick,
+) -> bool {
+    SDL_AssertJoysticksLocked();
+    (*joystick).nhats = 1i32;
+    (*joystick).nbuttons = HIDAPI_DriverLg4ff_GetNumberOfButtons(
+        (*device).product_id as u32,
+    );
+    match (*device).product_id as c_int {
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL
+        | USB_DEVICE_ID_LOGITECH_G27_WHEEL
+        | USB_DEVICE_ID_LOGITECH_G25_WHEEL
+        | USB_DEVICE_ID_LOGITECH_WHEEL => {
+            (*joystick).naxes = 4i32;
+        }
+        USB_DEVICE_ID_LOGITECH_DFGT_WHEEL => {
+            (*joystick).naxes = 3i32;
+        }
+        USB_DEVICE_ID_LOGITECH_DFP_WHEEL => {
+            (*joystick).naxes = 3i32;
+        }
+        _ => {}
+    }
+    return true;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_RumbleJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 low_frequency_rumble,
+    u16 high_frequency_rumble,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_RumbleJoystickTriggers(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u16 left_rumble,
+    u16 right_rumble,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_GetJoystickCapabilities(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) -> u32 {
+    match (*device).product_id as c_int {
+        USB_DEVICE_ID_LOGITECH_G29_WHEEL | USB_DEVICE_ID_LOGITECH_G27_WHEEL => {
+            return SDL_JOYSTICK_CAP_MONO_LED as u32;
+        }
+        _ => return 0u32,
+    };
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_SendLedCommand(
+    *mut SDL_HIDAPI_Device device,
+    u8 state,
+) -> bool {
+    let mut cmd: [u8; 7] = [0; 7];
+    let mut led_state: u8 = 0u8;
+    match state as c_int {
+        0 => {
+            led_state = 0u8;
+        }
+        1 => {
+            led_state = 1u8;
+        }
+        2 => {
+            led_state = 3u8;
+        }
+        3 => {
+            led_state = 7u8;
+        }
+        4 => {
+            led_state = 15u8;
+        }
+        5 => {
+            led_state = 31u8;
+        }
+        _ => {}
+    }
+    cmd[0i32 as usize] = 0xf8u8;
+    cmd[1i32 as usize] = 0x12u8;
+    cmd[2i32 as usize] = led_state;
+    cmd[3i32 as usize] = 0u8;
+    cmd[4i32 as usize] = 0u8;
+    cmd[5i32 as usize] = 0u8;
+    cmd[6i32 as usize] = 0u8;
+    return SDL_hid_write_REAL(
+        (*device).dev,
+        &raw mut cmd as *mut u8,
+        core::mem::size_of::<[u8; 7]>() as usize,
+    ) as usize == core::mem::size_of::<[u8; 7]>() as usize;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_SetJoystickLED(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    u8 red,
+    u8 green,
+    u8 blue,
+) -> bool {
+    let mut max_led: c_int = red as c_int;
+    if (*device).product_id as c_int != USB_DEVICE_ID_LOGITECH_G29_WHEEL
+        && (*device).product_id as c_int != USB_DEVICE_ID_LOGITECH_G27_WHEEL
+    {
+        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    }
+    if green as c_int > max_led {
+        max_led = green as c_int;
+    }
+    if blue as c_int > max_led {
+        max_led = blue as c_int;
+    }
+    return HIDAPI_DriverLg4ff_SendLedCommand(device, (5i32 * max_led / 255i32) as u8);
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_SendJoystickEffect(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    *const c_void data,
+    c_int size,
+) -> bool {
+    return SDL_hid_write_REAL((*device).dev, data as *const c_uchar, size as usize)
+        == size;
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_SetSensorsEnabled(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+    bool enabled,
+) -> bool {
+    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_CloseJoystick(
+    *mut SDL_HIDAPI_Device device,
+    *mut SDL_Joystick joystick,
+) {
+    HIDAPI_DriverLg4ff_SetJoystickLED(device, joystick, 0u8, 0u8, 0u8);
+}
+unsafe extern "C" fn HIDAPI_DriverLg4ff_FreeDevice(*mut SDL_HIDAPI_Device device) {}
+#[unsafe(no_mangle)]
+pub static mut SDL_HIDAPI_DriverLg4ff: SDL_HIDAPI_DeviceDriver = unsafe {
+    SDL_HIDAPI_DeviceDriver {
+        name: SDL_HINT_JOYSTICK_HIDAPI_LG4FF.as_ptr(),
+        enabled: true,
+        RegisterHints: some(
+            HIDAPI_DriverLg4ff_RegisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        UnregisterHints: some(
+            HIDAPI_DriverLg4ff_UnregisterHints
+                as unsafe extern "C" fn(SDL_HintCallback, *mut c_void),
+        ),
+        IsEnabled: some(HIDAPI_DriverLg4ff_IsEnabled as unsafe extern "C" fn() -> bool),
+        IsSupportedDevice: some(
+            HIDAPI_DriverLg4ff_IsSupportedDevice
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *const c_char,
+                    SDL_GamepadType,
+                    u16,
+                    u16,
+                    u16,
+                    c_int,
+                    c_int,
+                    c_int,
+                    c_int,
+                ) -> bool,
+        ),
+        InitDevice: some(
+            HIDAPI_DriverLg4ff_InitDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        GetDevicePlayerIndex: some(
+            HIDAPI_DriverLg4ff_GetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID) -> c_int,
+        ),
+        SetDevicePlayerIndex: some(
+            HIDAPI_DriverLg4ff_SetDevicePlayerIndex
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, SDL_JoystickID, c_int),
+        ),
+        UpdateDevice: some(
+            HIDAPI_DriverLg4ff_UpdateDevice
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device) -> bool,
+        ),
+        OpenJoystick: some(
+            HIDAPI_DriverLg4ff_OpenJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                ) -> bool,
+        ),
+        RumbleJoystick: some(
+            HIDAPI_DriverLg4ff_RumbleJoystick
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        RumbleJoystickTriggers: some(
+            HIDAPI_DriverLg4ff_RumbleJoystickTriggers
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u16,
+                    u16,
+                ) -> bool,
+        ),
+        GetJoystickCapabilities: some(
+            HIDAPI_DriverLg4ff_GetJoystickCapabilities
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick) -> u32,
+        ),
+        SetJoystickLED: some(
+            HIDAPI_DriverLg4ff_SetJoystickLED
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    u8,
+                    u8,
+                    u8,
+                ) -> bool,
+        ),
+        SendJoystickEffect: some(
+            HIDAPI_DriverLg4ff_SendJoystickEffect
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    *const c_void,
+                    c_int,
+                ) -> bool,
+        ),
+        SetJoystickSensorsEnabled: some(
+            HIDAPI_DriverLg4ff_SetSensorsEnabled
+                as unsafe extern "C" fn(
+                    *mut SDL_HIDAPI_Device,
+                    *mut SDL_Joystick,
+                    bool,
+                ) -> bool,
+        ),
+        CloseJoystick: some(
+            HIDAPI_DriverLg4ff_CloseJoystick
+                as unsafe extern "C" fn(*mut SDL_HIDAPI_Device, *mut SDL_Joystick),
+        ),
+        FreeDevice: some(
+            HIDAPI_DriverLg4ff_FreeDevice as unsafe extern "C" fn(*mut SDL_HIDAPI_Device),
+        ),
+    }
+};

@@ -1,0 +1,2587 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/sensor/windows/SDL_windowssensor.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use super::abort_process;
+unsafe extern "C" {
+    fn memset(*mut c_void _Dst, c_int _Val, usize _Size) -> *mut c_void;
+    fn memmove(*mut c_void _Dst, *const c_void _Src, usize _Size) -> *mut c_void;
+    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    fn SDL_wcslen_REAL(*const wchar_t wstr) -> usize;
+    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
+    fn SDL_iconv_string_REAL(
+        *const c_char tocode,
+        *const c_char fromcode,
+        *const c_char inbuf,
+        usize inbytesleft,
+    ) -> *mut c_char;
+    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    fn SDL_GetTicksNS_REAL() -> int;
+    fn SDL_GetNextObjectID() -> u32;
+    fn SDL_LockSensors();
+    fn SDL_UnlockSensors();
+    fn SDL_SendSensorUpdate(
+        int timestamp,
+        *mut SDL_Sensor sensor,
+        int sensor_timestamp,
+        *mut c_float data,
+        c_int num_values,
+    );
+    fn SystemTimeToFileTime(
+        *const SYSTEMTIME lpSystemTime,
+        LPFILETIME lpFileTime,
+    ) -> WINBOOL;
+    fn WIN_SetErrorFromHRESULT(*const c_char prefix, HRESULT hr) -> bool;
+    fn WIN_CoInitialize() -> HRESULT;
+    fn WIN_CoUninitialize();
+    fn WIN_IsEqualIID(*const IID a, *const IID b) -> BOOL;
+    fn CoCreateInstance(
+        *const IID rclsid,
+        LPUNKNOWN pUnkOuter,
+        DWORD dwClsContext,
+        *const IID riid,
+        *mut LPVOID ppv,
+    ) -> HRESULT;
+    fn SysFreeString(BSTR _);
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorManager {
+    pub *mut ISensorManagerVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorManagerVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorManager,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ISensorManager) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ISensorManager) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorManager,
+            REFSENSOR_CATEGORY_ID,
+            *mut *mut ISensorCollection,
+        ) -> HRESULT,
+    > GetSensorsByCategory,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorManager,
+            REFSENSOR_TYPE_ID,
+            *mut *mut ISensorCollection,
+        ) -> HRESULT,
+    > GetSensorsByType,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorManager,
+            REFSENSOR_ID,
+            *mut *mut ISensor,
+        ) -> HRESULT,
+    > GetSensorByID,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorManager, *mut ISensorManagerEvents) -> HRESULT,
+    > SetEventSink,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorManager,
+            HWND,
+            *mut ISensorCollection,
+            WINBOOL,
+        ) -> HRESULT,
+    > RequestPermissions,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorCollection {
+    pub *mut ISensorCollectionVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorCollectionVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorCollection,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ISensorCollection) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ISensorCollection) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorCollection, ULONG, *mut *mut ISensor) -> HRESULT,
+    > GetAt,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorCollection, *mut ULONG) -> HRESULT,
+    > GetCount,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorCollection, *mut ISensor) -> HRESULT,
+    > Add,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorCollection, *mut ISensor) -> HRESULT,
+    > Remove,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorCollection, REFSENSOR_ID) -> HRESULT,
+    > RemoveByID,
+    pub option<unsafe extern "C" fn(*mut ISensorCollection) -> HRESULT> Clear,
+}
+pub type REFSENSOR_ID = *const GUID;
+pub type GUID = _GUID;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensor {
+    pub *mut ISensorVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ISensor) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ISensor) -> ULONG> Release,
+    pub option<unsafe extern "C" fn(*mut ISensor, *mut SENSOR_ID) -> HRESULT> GetID,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *mut SENSOR_CATEGORY_ID) -> HRESULT,
+    > GetCategory,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *mut SENSOR_TYPE_ID) -> HRESULT,
+    > GetType,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *mut BSTR) -> HRESULT,
+    > GetFriendlyName,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensor,
+            *const PROPERTYKEY,
+            *mut PROPVARIANT,
+        ) -> HRESULT,
+    > GetProperty,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensor,
+            *mut IPortableDeviceKeyCollection,
+            *mut *mut IPortableDeviceValues,
+        ) -> HRESULT,
+    > GetProperties,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensor,
+            *mut *mut IPortableDeviceKeyCollection,
+        ) -> HRESULT,
+    > GetSupportedDataFields,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensor,
+            *mut IPortableDeviceValues,
+            *mut *mut IPortableDeviceValues,
+        ) -> HRESULT,
+    > SetProperties,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensor,
+            *const PROPERTYKEY,
+            *mut VARIANT_BOOL,
+        ) -> HRESULT,
+    > SupportsDataField,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *mut SensorState) -> HRESULT,
+    > GetState,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *mut *mut ISensorDataReport) -> HRESULT,
+    > GetData,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *const GUID, *mut VARIANT_BOOL) -> HRESULT,
+    > SupportsEvent,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *mut *mut GUID, *mut ULONG) -> HRESULT,
+    > GetEventInterest,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *mut GUID, ULONG) -> HRESULT,
+    > SetEventInterest,
+    pub option<
+        unsafe extern "C" fn(*mut ISensor, *mut ISensorEvents) -> HRESULT,
+    > SetEventSink,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorEvents {
+    pub *mut ISensorEventsVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorEventsVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut ISensorEvents, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ISensorEvents) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ISensorEvents) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorEvents, *mut ISensor, SensorState) -> HRESULT,
+    > OnStateChanged,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorEvents,
+            *mut ISensor,
+            *mut ISensorDataReport,
+        ) -> HRESULT,
+    > OnDataUpdated,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorEvents,
+            *mut ISensor,
+            *const GUID,
+            *mut IPortableDeviceValues,
+        ) -> HRESULT,
+    > OnEvent,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorEvents, REFSENSOR_ID) -> HRESULT,
+    > OnLeave,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPortableDeviceValues {
+    pub *mut IPortableDeviceValuesVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPortableDeviceValuesVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IPortableDeviceValues) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IPortableDeviceValues) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValues, *mut DWORD) -> HRESULT,
+    > GetCount,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            DWORD,
+            *mut PROPERTYKEY,
+            *mut PROPVARIANT,
+        ) -> HRESULT,
+    > GetAt,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *const PROPVARIANT,
+        ) -> HRESULT,
+    > SetValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut PROPVARIANT,
+        ) -> HRESULT,
+    > GetValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            LPCWSTR,
+        ) -> HRESULT,
+    > SetStringValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut LPWSTR,
+        ) -> HRESULT,
+    > GetStringValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            ULONG,
+        ) -> HRESULT,
+    > SetUnsignedIntegerValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut ULONG,
+        ) -> HRESULT,
+    > GetUnsignedIntegerValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            LONG,
+        ) -> HRESULT,
+    > SetSignedIntegerValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut LONG,
+        ) -> HRESULT,
+    > GetSignedIntegerValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            ULONGLONG,
+        ) -> HRESULT,
+    > SetUnsignedLargeIntegerValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut ULONGLONG,
+        ) -> HRESULT,
+    > GetUnsignedLargeIntegerValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            LONGLONG,
+        ) -> HRESULT,
+    > SetSignedLargeIntegerValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut LONGLONG,
+        ) -> HRESULT,
+    > GetSignedLargeIntegerValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            FLOAT,
+        ) -> HRESULT,
+    > SetFloatValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut FLOAT,
+        ) -> HRESULT,
+    > GetFloatValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            HRESULT,
+        ) -> HRESULT,
+    > SetErrorValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut HRESULT,
+        ) -> HRESULT,
+    > GetErrorValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *const PROPERTYKEY,
+        ) -> HRESULT,
+    > SetKeyValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut PROPERTYKEY,
+        ) -> HRESULT,
+    > GetKeyValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            WINBOOL,
+        ) -> HRESULT,
+    > SetBoolValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut WINBOOL,
+        ) -> HRESULT,
+    > GetBoolValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut IUnknown,
+        ) -> HRESULT,
+    > SetIUnknownValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut *mut IUnknown,
+        ) -> HRESULT,
+    > GetIUnknownValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *const GUID,
+        ) -> HRESULT,
+    > SetGuidValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut GUID,
+        ) -> HRESULT,
+    > GetGuidValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut BYTE,
+            DWORD,
+        ) -> HRESULT,
+    > SetBufferValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut *mut BYTE,
+            *mut DWORD,
+        ) -> HRESULT,
+    > GetBufferValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut IPortableDeviceValues,
+        ) -> HRESULT,
+    > SetIPortableDeviceValuesValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut *mut IPortableDeviceValues,
+        ) -> HRESULT,
+    > GetIPortableDeviceValuesValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut IPortableDevicePropVariantCollection,
+        ) -> HRESULT,
+    > SetIPortableDevicePropVariantCollectionValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut *mut IPortableDevicePropVariantCollection,
+        ) -> HRESULT,
+    > GetIPortableDevicePropVariantCollectionValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut IPortableDeviceKeyCollection,
+        ) -> HRESULT,
+    > SetIPortableDeviceKeyCollectionValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut *mut IPortableDeviceKeyCollection,
+        ) -> HRESULT,
+    > GetIPortableDeviceKeyCollectionValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut IPortableDeviceValuesCollection,
+        ) -> HRESULT,
+    > SetIPortableDeviceValuesCollectionValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValues,
+            *const PROPERTYKEY,
+            *mut *mut IPortableDeviceValuesCollection,
+        ) -> HRESULT,
+    > GetIPortableDeviceValuesCollectionValue,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValues, *const PROPERTYKEY) -> HRESULT,
+    > RemoveValue,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValues, *mut IPropertyStore) -> HRESULT,
+    > CopyValuesFromPropertyStore,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValues, *mut IPropertyStore) -> HRESULT,
+    > CopyValuesToPropertyStore,
+    pub option<unsafe extern "C" fn(*mut IPortableDeviceValues) -> HRESULT> Clear,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPropertyStore {
+    pub *mut IPropertyStoreVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPropertyStoreVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPropertyStore,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IPropertyStore) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IPropertyStore) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IPropertyStore, *mut DWORD) -> HRESULT,
+    > GetCount,
+    pub option<
+        unsafe extern "C" fn(*mut IPropertyStore, DWORD, *mut PROPERTYKEY) -> HRESULT,
+    > GetAt,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPropertyStore,
+            *const PROPERTYKEY,
+            *mut PROPVARIANT,
+        ) -> HRESULT,
+    > GetValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPropertyStore,
+            *const PROPERTYKEY,
+            *const PROPVARIANT,
+        ) -> HRESULT,
+    > SetValue,
+    pub option<unsafe extern "C" fn(*mut IPropertyStore) -> HRESULT> Commit,
+}
+pub type PROPVARIANT = tagPROPVARIANT;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct tagPROPVARIANT {
+    pub tagPROPVARIANT_C2rustUnnamed c2rust_unnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union tagPROPVARIANT_C2rustUnnamed {
+    pub c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed,
+    pub decVal: DECIMAL,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed {
+    pub VARTYPE vt,
+    pub PROPVAR_PAD1 wReserved1,
+    pub PROPVAR_PAD2 wReserved2,
+    pub PROPVAR_PAD3 wReserved3,
+    pub tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed c2rust_unnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed {
+    pub cVal: CHAR,
+    pub bVal: UCHAR,
+    pub iVal: SHORT,
+    pub uiVal: USHORT,
+    pub lVal: LONG,
+    pub ulVal: ULONG,
+    pub intVal: INT,
+    pub uintVal: UINT,
+    pub hVal: LARGE_INTEGER,
+    pub uhVal: ULARGE_INTEGER,
+    pub fltVal: FLOAT,
+    pub dblVal: DOUBLE,
+    pub boolVal: VARIANT_BOOL,
+    pub scode: SCODE,
+    pub cyVal: CY,
+    pub date: DATE,
+    pub filetime: FILETIME,
+    pub puuid: *mut CLSID,
+    pub pclipdata: *mut CLIPDATA,
+    pub bstrVal: BSTR,
+    pub bstrblobVal: BSTRBLOB,
+    pub blob: BLOB,
+    pub pszVal: LPSTR,
+    pub pwszVal: LPWSTR,
+    pub punkVal: *mut IUnknown,
+    pub pdispVal: *mut IDispatch,
+    pub pStream: *mut IStream,
+    pub pStorage: *mut IStorage,
+    pub pVersionedStream: LPVERSIONEDSTREAM,
+    pub parray: LPSAFEARRAY,
+    pub cac: CAC,
+    pub caub: CAUB,
+    pub cai: CAI,
+    pub caui: CAUI,
+    pub cal: CAL,
+    pub caul: CAUL,
+    pub cah: CAH,
+    pub cauh: CAUH,
+    pub caflt: CAFLT,
+    pub cadbl: CADBL,
+    pub cabool: CABOOL,
+    pub cascode: CASCODE,
+    pub cacy: CACY,
+    pub cadate: CADATE,
+    pub cafiletime: CAFILETIME,
+    pub cauuid: CACLSID,
+    pub caclipdata: CACLIPDATA,
+    pub cabstr: CABSTR,
+    pub cabstrblob: CABSTRBLOB,
+    pub calpstr: CALPSTR,
+    pub calpwstr: CALPWSTR,
+    pub capropvar: CAPROPVARIANT,
+    pub pcVal: *mut CHAR,
+    pub pbVal: *mut UCHAR,
+    pub piVal: *mut SHORT,
+    pub puiVal: *mut USHORT,
+    pub plVal: *mut LONG,
+    pub pulVal: *mut ULONG,
+    pub pintVal: *mut INT,
+    pub puintVal: *mut UINT,
+    pub pfltVal: *mut FLOAT,
+    pub pdblVal: *mut DOUBLE,
+    pub pboolVal: *mut VARIANT_BOOL,
+    pub pdecVal: *mut DECIMAL,
+    pub pscode: *mut SCODE,
+    pub pcyVal: *mut CY,
+    pub pdate: *mut DATE,
+    pub pbstrVal: *mut BSTR,
+    pub ppunkVal: *mut *mut IUnknown,
+    pub ppdispVal: *mut *mut IDispatch,
+    pub pparray: *mut LPSAFEARRAY,
+    pub pvarVal: *mut PROPVARIANT,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDispatch {
+    pub *mut IDispatchVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IDispatchVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IDispatch, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IDispatch) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IDispatch) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IDispatch, *mut UINT) -> HRESULT,
+    > GetTypeInfoCount,
+    pub option<
+        unsafe extern "C" fn(*mut IDispatch, UINT, LCID, *mut *mut ITypeInfo) -> HRESULT,
+    > GetTypeInfo,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDispatch,
+            *const IID,
+            *mut LPOLESTR,
+            UINT,
+            LCID,
+            *mut DISPID,
+        ) -> HRESULT,
+    > GetIDsOfNames,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDispatch,
+            DISPID,
+            *const IID,
+            LCID,
+            WORD,
+            *mut DISPPARAMS,
+            *mut VARIANT,
+            *mut EXCEPINFO,
+            *mut UINT,
+        ) -> HRESULT,
+    > Invoke,
+}
+pub type VARIANT = tagVARIANT;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct tagVARIANT {
+    pub tagVARIANT_C2rustUnnamed c2rust_unnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union tagVARIANT_C2rustUnnamed {
+    pub c2rust_unnamed: tagVARIANT_C2rustUnnamed_C2rustUnnamed,
+    pub decVal: DECIMAL,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagVARIANT_C2rustUnnamed_C2rustUnnamed {
+    pub VARTYPE vt,
+    pub WORD wReserved1,
+    pub WORD wReserved2,
+    pub WORD wReserved3,
+    pub tagVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed c2rust_unnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union tagVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed {
+    pub llVal: LONGLONG,
+    pub lVal: LONG,
+    pub bVal: BYTE,
+    pub iVal: SHORT,
+    pub fltVal: FLOAT,
+    pub dblVal: DOUBLE,
+    pub boolVal: VARIANT_BOOL,
+    pub scode: SCODE,
+    pub cyVal: CY,
+    pub date: DATE,
+    pub bstrVal: BSTR,
+    pub punkVal: *mut IUnknown,
+    pub pdispVal: *mut IDispatch,
+    pub parray: *mut SAFEARRAY,
+    pub pbVal: *mut BYTE,
+    pub piVal: *mut SHORT,
+    pub plVal: *mut LONG,
+    pub pllVal: *mut LONGLONG,
+    pub pfltVal: *mut FLOAT,
+    pub pdblVal: *mut DOUBLE,
+    pub pboolVal: *mut VARIANT_BOOL,
+    pub pscode: *mut SCODE,
+    pub pcyVal: *mut CY,
+    pub pdate: *mut DATE,
+    pub pbstrVal: *mut BSTR,
+    pub ppunkVal: *mut *mut IUnknown,
+    pub ppdispVal: *mut *mut IDispatch,
+    pub pparray: *mut *mut SAFEARRAY,
+    pub pvarVal: *mut VARIANT,
+    pub byref: PVOID,
+    pub cVal: CHAR,
+    pub uiVal: USHORT,
+    pub ulVal: ULONG,
+    pub ullVal: ULONGLONG,
+    pub intVal: INT,
+    pub uintVal: UINT,
+    pub pdecVal: *mut DECIMAL,
+    pub pcVal: *mut CHAR,
+    pub puiVal: *mut USHORT,
+    pub pulVal: *mut ULONG,
+    pub pullVal: *mut ULONGLONG,
+    pub pintVal: *mut INT,
+    pub puintVal: *mut UINT,
+    pub c2rust_unnamed: tagVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed {
+    pub PVOID pvRecord,
+    pub *mut IRecordInfo pRecInfo,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IRecordInfo {
+    pub *mut IRecordInfoVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IRecordInfoVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IRecordInfo, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo) -> ULONG> Release,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo, PVOID) -> HRESULT> RecordInit,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo, PVOID) -> HRESULT> RecordClear,
+    pub option<
+        unsafe extern "C" fn(*mut IRecordInfo, PVOID, PVOID) -> HRESULT,
+    > RecordCopy,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo, *mut GUID) -> HRESULT> GetGuid,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo, *mut BSTR) -> HRESULT> GetName,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo, *mut ULONG) -> HRESULT> GetSize,
+    pub option<
+        unsafe extern "C" fn(*mut IRecordInfo, *mut *mut ITypeInfo) -> HRESULT,
+    > GetTypeInfo,
+    pub option<
+        unsafe extern "C" fn(*mut IRecordInfo, PVOID, LPCOLESTR, *mut VARIANT) -> HRESULT,
+    > GetField,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IRecordInfo,
+            PVOID,
+            LPCOLESTR,
+            *mut VARIANT,
+            *mut PVOID,
+        ) -> HRESULT,
+    > GetFieldNoCopy,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IRecordInfo,
+            ULONG,
+            PVOID,
+            LPCOLESTR,
+            *mut VARIANT,
+        ) -> HRESULT,
+    > PutField,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IRecordInfo,
+            ULONG,
+            PVOID,
+            LPCOLESTR,
+            *mut VARIANT,
+        ) -> HRESULT,
+    > PutFieldNoCopy,
+    pub option<
+        unsafe extern "C" fn(*mut IRecordInfo, *mut ULONG, *mut BSTR) -> HRESULT,
+    > GetFieldNames,
+    pub option<
+        unsafe extern "C" fn(*mut IRecordInfo, *mut IRecordInfo) -> WINBOOL,
+    > IsMatchingType,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo) -> PVOID> RecordCreate,
+    pub option<
+        unsafe extern "C" fn(*mut IRecordInfo, PVOID, *mut PVOID) -> HRESULT,
+    > RecordCreateCopy,
+    pub option<unsafe extern "C" fn(*mut IRecordInfo, PVOID) -> HRESULT> RecordDestroy,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ITypeInfo {
+    pub *mut ITypeInfoVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct ITypeInfoVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ITypeInfo) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ITypeInfo) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, *mut *mut TYPEATTR) -> HRESULT,
+    > GetTypeAttr,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, *mut *mut ITypeComp) -> HRESULT,
+    > GetTypeComp,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, UINT, *mut *mut FUNCDESC) -> HRESULT,
+    > GetFuncDesc,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, UINT, *mut *mut VARDESC) -> HRESULT,
+    > GetVarDesc,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeInfo,
+            MEMBERID,
+            *mut BSTR,
+            UINT,
+            *mut UINT,
+        ) -> HRESULT,
+    > GetNames,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, UINT, *mut HREFTYPE) -> HRESULT,
+    > GetRefTypeOfImplType,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, UINT, *mut INT) -> HRESULT,
+    > GetImplTypeFlags,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeInfo,
+            *mut LPOLESTR,
+            UINT,
+            *mut MEMBERID,
+        ) -> HRESULT,
+    > GetIDsOfNames,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeInfo,
+            PVOID,
+            MEMBERID,
+            WORD,
+            *mut DISPPARAMS,
+            *mut VARIANT,
+            *mut EXCEPINFO,
+            *mut UINT,
+        ) -> HRESULT,
+    > Invoke,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeInfo,
+            MEMBERID,
+            *mut BSTR,
+            *mut BSTR,
+            *mut DWORD,
+            *mut BSTR,
+        ) -> HRESULT,
+    > GetDocumentation,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeInfo,
+            MEMBERID,
+            INVOKEKIND,
+            *mut BSTR,
+            *mut BSTR,
+            *mut WORD,
+        ) -> HRESULT,
+    > GetDllEntry,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, HREFTYPE, *mut *mut ITypeInfo) -> HRESULT,
+    > GetRefTypeInfo,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, MEMBERID, INVOKEKIND, *mut PVOID) -> HRESULT,
+    > AddressOfMember,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeInfo,
+            *mut IUnknown,
+            *const IID,
+            *mut PVOID,
+        ) -> HRESULT,
+    > CreateInstance,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, MEMBERID, *mut BSTR) -> HRESULT,
+    > GetMops,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeInfo, *mut *mut ITypeLib, *mut UINT) -> HRESULT,
+    > GetContainingTypeLib,
+    pub option<unsafe extern "C" fn(*mut ITypeInfo, *mut TYPEATTR)> ReleaseTypeAttr,
+    pub option<unsafe extern "C" fn(*mut ITypeInfo, *mut FUNCDESC)> ReleaseFuncDesc,
+    pub option<unsafe extern "C" fn(*mut ITypeInfo, *mut VARDESC)> ReleaseVarDesc,
+}
+pub type VARDESC = tagVARDESC;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagVARDESC {
+    pub MEMBERID memid,
+    pub LPOLESTR lpstrSchema,
+    pub tagVARDESC_C2rustUnnamed c2rust_unnamed,
+    pub ELEMDESC elemdescVar,
+    pub WORD wVarFlags,
+    pub VARKIND varkind,
+}
+pub type ELEMDESC = tagELEMDESC;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagELEMDESC {
+    pub TYPEDESC tdesc,
+    pub tagELEMDESC_C2rustUnnamed c2rust_unnamed,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union tagELEMDESC_C2rustUnnamed {
+    pub idldesc: IDLDESC,
+    pub paramdesc: PARAMDESC,
+}
+pub type PARAMDESC = tagPARAMDESC;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagPARAMDESC {
+    pub LPPARAMDESCEX pparamdescex,
+    pub USHORT wParamFlags,
+}
+pub type LPPARAMDESCEX = *mut tagPARAMDESCEX;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagPARAMDESCEX {
+    pub ULONG cBytes,
+    pub VARIANTARG varDefaultValue,
+}
+pub type VARIANTARG = VARIANT;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union tagVARDESC_C2rustUnnamed {
+    pub oInst: ULONG,
+    pub lpvarValue: *mut VARIANT,
+}
+pub type FUNCDESC = tagFUNCDESC;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagFUNCDESC {
+    pub MEMBERID memid,
+    pub *mut SCODE lprgscode,
+    pub *mut ELEMDESC lprgelemdescParam,
+    pub FUNCKIND funckind,
+    pub INVOKEKIND invkind,
+    pub CALLCONV callconv,
+    pub SHORT cParams,
+    pub SHORT cParamsOpt,
+    pub SHORT oVft,
+    pub SHORT cScodes,
+    pub ELEMDESC elemdescFunc,
+    pub WORD wFuncFlags,
+}
+pub type TYPEATTR = tagTYPEATTR;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagTYPEATTR {
+    pub GUID guid,
+    pub LCID lcid,
+    pub DWORD dwReserved,
+    pub MEMBERID memidConstructor,
+    pub MEMBERID memidDestructor,
+    pub LPOLESTR lpstrSchema,
+    pub ULONG cbSizeInstance,
+    pub TYPEKIND typekind,
+    pub WORD cFuncs,
+    pub WORD cVars,
+    pub WORD cImplTypes,
+    pub WORD cbSizeVft,
+    pub WORD cbAlignment,
+    pub WORD wTypeFlags,
+    pub WORD wMajorVerNum,
+    pub WORD wMinorVerNum,
+    pub TYPEDESC tdescAlias,
+    pub IDLDESC idldescType,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ITypeLib {
+    pub *mut ITypeLibVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct ITypeLibVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut ITypeLib, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ITypeLib) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ITypeLib) -> ULONG> Release,
+    pub option<unsafe extern "C" fn(*mut ITypeLib) -> UINT> GetTypeInfoCount,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeLib, UINT, *mut *mut ITypeInfo) -> HRESULT,
+    > GetTypeInfo,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeLib, UINT, *mut TYPEKIND) -> HRESULT,
+    > GetTypeInfoType,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeLib, *const GUID, *mut *mut ITypeInfo) -> HRESULT,
+    > GetTypeInfoOfGuid,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeLib, *mut *mut TLIBATTR) -> HRESULT,
+    > GetLibAttr,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeLib, *mut *mut ITypeComp) -> HRESULT,
+    > GetTypeComp,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeLib,
+            INT,
+            *mut BSTR,
+            *mut BSTR,
+            *mut DWORD,
+            *mut BSTR,
+        ) -> HRESULT,
+    > GetDocumentation,
+    pub option<
+        unsafe extern "C" fn(*mut ITypeLib, LPOLESTR, ULONG, *mut WINBOOL) -> HRESULT,
+    > IsName,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeLib,
+            LPOLESTR,
+            ULONG,
+            *mut *mut ITypeInfo,
+            *mut MEMBERID,
+            *mut USHORT,
+        ) -> HRESULT,
+    > FindName,
+    pub option<unsafe extern "C" fn(*mut ITypeLib, *mut TLIBATTR)> ReleaseTLibAttr,
+}
+pub type TLIBATTR = tagTLIBATTR;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagTLIBATTR {
+    pub GUID guid,
+    pub LCID lcid,
+    pub SYSKIND syskind,
+    pub WORD wMajorVerNum,
+    pub WORD wMinorVerNum,
+    pub WORD wLibFlags,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ITypeComp {
+    pub *mut ITypeCompVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct ITypeCompVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut ITypeComp, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ITypeComp) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ITypeComp) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeComp,
+            LPOLESTR,
+            ULONG,
+            WORD,
+            *mut *mut ITypeInfo,
+            *mut DESCKIND,
+            *mut BINDPTR,
+        ) -> HRESULT,
+    > Bind,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ITypeComp,
+            LPOLESTR,
+            ULONG,
+            *mut *mut ITypeInfo,
+            *mut *mut ITypeComp,
+        ) -> HRESULT,
+    > BindType,
+}
+pub type BINDPTR = tagBINDPTR;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub union tagBINDPTR {
+    pub lpfuncdesc: *mut FUNCDESC,
+    pub lpvardesc: *mut VARDESC,
+    pub lptcomp: *mut ITypeComp,
+}
+pub type IID = GUID;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IUnknown {
+    pub *mut IUnknownVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IUnknownVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IUnknown, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IUnknown) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IUnknown) -> ULONG> Release,
+}
+pub type DISPPARAMS = tagDISPPARAMS;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagDISPPARAMS {
+    pub *mut VARIANTARG rgvarg,
+    pub *mut DISPID rgdispidNamedArgs,
+    pub UINT cArgs,
+    pub UINT cNamedArgs,
+}
+pub type CAPROPVARIANT = tagCAPROPVARIANT;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagCAPROPVARIANT {
+    pub ULONG cElems,
+    pub *mut PROPVARIANT pElems,
+}
+pub type CACLSID = tagCACLSID;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagCACLSID {
+    pub ULONG cElems,
+    pub *mut CLSID pElems,
+}
+pub type CLSID = GUID;
+pub type LPVERSIONEDSTREAM = *mut tagVersionedStream;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagVersionedStream {
+    pub GUID guidVersion,
+    pub *mut IStream pStream,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IStream {
+    pub *mut IStreamVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IStreamVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IStream, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IStream) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IStream) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IStream, *mut c_void, ULONG, *mut ULONG) -> HRESULT,
+    > Read,
+    pub option<
+        unsafe extern "C" fn(*mut IStream, *const c_void, ULONG, *mut ULONG) -> HRESULT,
+    > Write,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStream,
+            LARGE_INTEGER,
+            DWORD,
+            *mut ULARGE_INTEGER,
+        ) -> HRESULT,
+    > Seek,
+    pub option<unsafe extern "C" fn(*mut IStream, ULARGE_INTEGER) -> HRESULT> SetSize,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStream,
+            *mut IStream,
+            ULARGE_INTEGER,
+            *mut ULARGE_INTEGER,
+            *mut ULARGE_INTEGER,
+        ) -> HRESULT,
+    > CopyTo,
+    pub option<unsafe extern "C" fn(*mut IStream, DWORD) -> HRESULT> Commit,
+    pub option<unsafe extern "C" fn(*mut IStream) -> HRESULT> Revert,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStream,
+            ULARGE_INTEGER,
+            ULARGE_INTEGER,
+            DWORD,
+        ) -> HRESULT,
+    > LockRegion,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStream,
+            ULARGE_INTEGER,
+            ULARGE_INTEGER,
+            DWORD,
+        ) -> HRESULT,
+    > UnlockRegion,
+    pub option<unsafe extern "C" fn(*mut IStream, *mut STATSTG, DWORD) -> HRESULT> Stat,
+    pub option<
+        unsafe extern "C" fn(*mut IStream, *mut *mut IStream) -> HRESULT,
+    > Clone_0,
+}
+pub type STATSTG = tagSTATSTG;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct tagSTATSTG {
+    pub LPOLESTR pwcsName,
+    pub DWORD r#type,
+    pub ULARGE_INTEGER cbSize,
+    pub FILETIME mtime,
+    pub FILETIME ctime,
+    pub FILETIME atime,
+    pub DWORD grfMode,
+    pub DWORD grfLocksSupported,
+    pub CLSID clsid,
+    pub DWORD grfStateBits,
+    pub DWORD reserved,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IStorage {
+    pub *mut IStorageVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IStorageVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IStorage, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IStorage) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IStorage) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStorage,
+            *const OLECHAR,
+            DWORD,
+            DWORD,
+            DWORD,
+            *mut *mut IStream,
+        ) -> HRESULT,
+    > CreateStream,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStorage,
+            *const OLECHAR,
+            *mut c_void,
+            DWORD,
+            DWORD,
+            *mut *mut IStream,
+        ) -> HRESULT,
+    > OpenStream,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStorage,
+            *const OLECHAR,
+            DWORD,
+            DWORD,
+            DWORD,
+            *mut *mut IStorage,
+        ) -> HRESULT,
+    > CreateStorage,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStorage,
+            *const OLECHAR,
+            *mut IStorage,
+            DWORD,
+            SNB,
+            DWORD,
+            *mut *mut IStorage,
+        ) -> HRESULT,
+    > OpenStorage,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStorage,
+            DWORD,
+            *const IID,
+            SNB,
+            *mut IStorage,
+        ) -> HRESULT,
+    > CopyTo,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStorage,
+            *const OLECHAR,
+            *mut IStorage,
+            *const OLECHAR,
+            DWORD,
+        ) -> HRESULT,
+    > MoveElementTo,
+    pub option<unsafe extern "C" fn(*mut IStorage, DWORD) -> HRESULT> Commit,
+    pub option<unsafe extern "C" fn(*mut IStorage) -> HRESULT> Revert,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStorage,
+            DWORD,
+            *mut c_void,
+            DWORD,
+            *mut *mut IEnumSTATSTG,
+        ) -> HRESULT,
+    > EnumElements,
+    pub option<
+        unsafe extern "C" fn(*mut IStorage, *const OLECHAR) -> HRESULT,
+    > DestroyElement,
+    pub option<
+        unsafe extern "C" fn(*mut IStorage, *const OLECHAR, *const OLECHAR) -> HRESULT,
+    > RenameElement,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IStorage,
+            *const OLECHAR,
+            *const FILETIME,
+            *const FILETIME,
+            *const FILETIME,
+        ) -> HRESULT,
+    > SetElementTimes,
+    pub option<unsafe extern "C" fn(*mut IStorage, *const IID) -> HRESULT> SetClass,
+    pub option<
+        unsafe extern "C" fn(*mut IStorage, DWORD, DWORD) -> HRESULT,
+    > SetStateBits,
+    pub option<
+        unsafe extern "C" fn(*mut IStorage, *mut STATSTG, DWORD) -> HRESULT,
+    > Stat,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IEnumSTATSTG {
+    pub *mut IEnumSTATSTGVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IEnumSTATSTGVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IEnumSTATSTG, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IEnumSTATSTG) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IEnumSTATSTG) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IEnumSTATSTG,
+            ULONG,
+            *mut STATSTG,
+            *mut ULONG,
+        ) -> HRESULT,
+    > Next,
+    pub option<unsafe extern "C" fn(*mut IEnumSTATSTG, ULONG) -> HRESULT> Skip,
+    pub option<unsafe extern "C" fn(*mut IEnumSTATSTG) -> HRESULT> Reset,
+    pub option<
+        unsafe extern "C" fn(*mut IEnumSTATSTG, *mut *mut IEnumSTATSTG) -> HRESULT,
+    > Clone_0,
+}
+pub type PROPERTYKEY = _tagpropertykey;
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct _tagpropertykey {
+    pub GUID fmtid,
+    pub DWORD pid,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPortableDeviceValuesCollection {
+    pub *mut IPortableDeviceValuesCollectionVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPortableDeviceValuesCollectionVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValuesCollection,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValuesCollection) -> ULONG,
+    > AddRef,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValuesCollection) -> ULONG,
+    > Release,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValuesCollection, *mut DWORD) -> HRESULT,
+    > GetCount,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValuesCollection,
+            DWORD,
+            *mut *mut IPortableDeviceValues,
+        ) -> HRESULT,
+    > GetAt,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceValuesCollection,
+            *mut IPortableDeviceValues,
+        ) -> HRESULT,
+    > Add,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValuesCollection) -> HRESULT,
+    > Clear,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceValuesCollection, DWORD) -> HRESULT,
+    > RemoveAt,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPortableDeviceKeyCollection {
+    pub *mut IPortableDeviceKeyCollectionVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPortableDeviceKeyCollectionVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceKeyCollection,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IPortableDeviceKeyCollection) -> ULONG> AddRef,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceKeyCollection) -> ULONG,
+    > Release,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceKeyCollection, *mut DWORD) -> HRESULT,
+    > GetCount,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceKeyCollection,
+            DWORD,
+            *mut PROPERTYKEY,
+        ) -> HRESULT,
+    > GetAt,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDeviceKeyCollection,
+            *const PROPERTYKEY,
+        ) -> HRESULT,
+    > Add,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceKeyCollection) -> HRESULT,
+    > Clear,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDeviceKeyCollection, DWORD) -> HRESULT,
+    > RemoveAt,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPortableDevicePropVariantCollection {
+    pub *mut IPortableDevicePropVariantCollectionVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IPortableDevicePropVariantCollectionVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDevicePropVariantCollection,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDevicePropVariantCollection) -> ULONG,
+    > AddRef,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDevicePropVariantCollection) -> ULONG,
+    > Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDevicePropVariantCollection,
+            *mut DWORD,
+        ) -> HRESULT,
+    > GetCount,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDevicePropVariantCollection,
+            DWORD,
+            *mut PROPVARIANT,
+        ) -> HRESULT,
+    > GetAt,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDevicePropVariantCollection,
+            *const PROPVARIANT,
+        ) -> HRESULT,
+    > Add,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDevicePropVariantCollection,
+            *mut VARTYPE,
+        ) -> HRESULT,
+    > GetType,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IPortableDevicePropVariantCollection,
+            VARTYPE,
+        ) -> HRESULT,
+    > ChangeType,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDevicePropVariantCollection) -> HRESULT,
+    > Clear,
+    pub option<
+        unsafe extern "C" fn(*mut IPortableDevicePropVariantCollection, DWORD) -> HRESULT,
+    > RemoveAt,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorDataReport {
+    pub *mut ISensorDataReportVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorDataReportVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorDataReport,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ISensorDataReport) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ISensorDataReport) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut ISensorDataReport, *mut SYSTEMTIME) -> HRESULT,
+    > GetTimestamp,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorDataReport,
+            *const PROPERTYKEY,
+            *mut PROPVARIANT,
+        ) -> HRESULT,
+    > GetSensorValue,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorDataReport,
+            *mut IPortableDeviceKeyCollection,
+            *mut *mut IPortableDeviceValues,
+        ) -> HRESULT,
+    > GetSensorValues,
+}
+pub type SensorState = __WIDL_sensorsapi_generated_name_00000020;
+pub type __WIDL_sensorsapi_generated_name_00000020 = c_uint;
+pub const SENSOR_STATE_MIN: __WIDL_sensorsapi_generated_name_00000020 = 0;
+pub type SENSOR_TYPE_ID = GUID;
+pub type SENSOR_CATEGORY_ID = GUID;
+pub type SENSOR_ID = GUID;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorManagerEvents {
+    pub *mut ISensorManagerEventsVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct ISensorManagerEventsVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorManagerEvents,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut ISensorManagerEvents) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut ISensorManagerEvents) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut ISensorManagerEvents,
+            *mut ISensor,
+            SensorState,
+        ) -> HRESULT,
+    > OnSensorEnter,
+}
+pub type REFSENSOR_TYPE_ID = *const GUID;
+pub type REFSENSOR_CATEGORY_ID = *const GUID;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Windows_Sensor {
+    pub SDL_SensorID id,
+    pub *mut ISensor sensor,
+    pub SENSOR_ID sensor_id,
+    pub *mut c_char name,
+    pub SDL_SensorType r#type,
+    pub *mut SDL_Sensor sensor_opened,
+}
+pub const VT_R8: VARENUM = 5;
+pub type LPUNKNOWN = *mut IUnknown;
+pub type VARENUM = c_uint;
+// Use the Windows SDK definitions from libuuid.
+unsafe extern "C" {
+    static IID_IUnknown: GUID;
+}
+#[unsafe(no_mangle)]
+pub static mut SENSOR_CATEGORY_ALL: GUID = _GUID {
+    Data1: 0xc317c286u32,
+    Data2: 0xc468u16,
+    Data3: 0x4288u16,
+    Data4: [
+        0x99i32 as c_uchar,
+        0x75i32 as c_uchar,
+        0xd4i32 as c_uchar,
+        0xc4i32 as c_uchar,
+        0x58i32 as c_uchar,
+        0x7ci32 as c_uchar,
+        0x44i32 as c_uchar,
+        0x2ci32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SENSOR_TYPE_ACCELEROMETER_3D: GUID = _GUID {
+    Data1: 0xc2fb0f5fu32,
+    Data2: 0xe2d2u16,
+    Data3: 0x4c78u16,
+    Data4: [
+        0xbci32 as c_uchar,
+        0xd0i32 as c_uchar,
+        0x35i32 as c_uchar,
+        0x2ai32 as c_uchar,
+        0x95i32 as c_uchar,
+        0x82i32 as c_uchar,
+        0x81i32 as c_uchar,
+        0x9di32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SENSOR_TYPE_GYROMETER_3D: GUID = _GUID {
+    Data1: 0x9485f5au32,
+    Data2: 0x759eu16,
+    Data3: 0x42c2u16,
+    Data4: [
+        0xbdi32 as c_uchar,
+        0x4bi32 as c_uchar,
+        0xa3i32 as c_uchar,
+        0x49i32 as c_uchar,
+        0xb7i32 as c_uchar,
+        0x5ci32 as c_uchar,
+        0x86i32 as c_uchar,
+        0x43i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SENSOR_DATA_TYPE_ACCELERATION_X_G: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0x3f8a69a2u32,
+        Data2: 0x7c5u16,
+        Data3: 0x4e48u16,
+        Data4: [
+            0xa9i32 as c_uchar,
+            0x65i32 as c_uchar,
+            0xcdi32 as c_uchar,
+            0x79i32 as c_uchar,
+            0x7ai32 as c_uchar,
+            0xabi32 as c_uchar,
+            0x56i32 as c_uchar,
+            0xd5i32 as c_uchar,
+        ],
+    },
+    pid: 2 as DWORD,
+};
+#[unsafe(no_mangle)]
+pub static mut SENSOR_DATA_TYPE_ACCELERATION_Y_G: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0x3f8a69a2u32,
+        Data2: 0x7c5u16,
+        Data3: 0x4e48u16,
+        Data4: [
+            0xa9i32 as c_uchar,
+            0x65i32 as c_uchar,
+            0xcdi32 as c_uchar,
+            0x79i32 as c_uchar,
+            0x7ai32 as c_uchar,
+            0xabi32 as c_uchar,
+            0x56i32 as c_uchar,
+            0xd5i32 as c_uchar,
+        ],
+    },
+    pid: 3 as DWORD,
+};
+#[unsafe(no_mangle)]
+pub static mut SENSOR_DATA_TYPE_ACCELERATION_Z_G: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0x3f8a69a2u32,
+        Data2: 0x7c5u16,
+        Data3: 0x4e48u16,
+        Data4: [
+            0xa9i32 as c_uchar,
+            0x65i32 as c_uchar,
+            0xcdi32 as c_uchar,
+            0x79i32 as c_uchar,
+            0x7ai32 as c_uchar,
+            0xabi32 as c_uchar,
+            0x56i32 as c_uchar,
+            0xd5i32 as c_uchar,
+        ],
+    },
+    pid: 4 as DWORD,
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_CLSID_SensorManager: GUID = _GUID {
+    Data1: 0x77a1c827u32,
+    Data2: 0xfcd2u16,
+    Data3: 0x4689u16,
+    Data4: [
+        0x89i32 as c_uchar,
+        0x15i32 as c_uchar,
+        0x9di32 as c_uchar,
+        0x61i32 as c_uchar,
+        0x3ci32 as c_uchar,
+        0xc5i32 as c_uchar,
+        0xfai32 as c_uchar,
+        0x3ei32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_IID_SensorManager: GUID = _GUID {
+    Data1: 0xbd77db67u32,
+    Data2: 0x45a8u16,
+    Data3: 0x42dcu16,
+    Data4: [
+        0x8di32 as c_uchar,
+        0i32 as c_uchar,
+        0x6di32 as c_uchar,
+        0xcfi32 as c_uchar,
+        0x15i32 as c_uchar,
+        0xf8i32 as c_uchar,
+        0x37i32 as c_uchar,
+        0x7ai32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_IID_SensorManagerEvents: GUID = _GUID {
+    Data1: 0x9b3b0b86u32,
+    Data2: 0x266au16,
+    Data3: 0x4aadu16,
+    Data4: [
+        0xb2i32 as c_uchar,
+        0x1fi32 as c_uchar,
+        0xfdi32 as c_uchar,
+        0xe5i32 as c_uchar,
+        0x50i32 as c_uchar,
+        0x10i32 as c_uchar,
+        0x1i32 as c_uchar,
+        0xb7i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_IID_SensorEvents: GUID = _GUID {
+    Data1: 0x5d8dcc91u32,
+    Data2: 0x4641u16,
+    Data3: 0x47e7u16,
+    Data4: [
+        0xb7i32 as c_uchar,
+        0xc3i32 as c_uchar,
+        0xb7i32 as c_uchar,
+        0x4fi32 as c_uchar,
+        0x48i32 as c_uchar,
+        0xa6i32 as c_uchar,
+        0xc3i32 as c_uchar,
+        0x91i32 as c_uchar,
+    ],
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_SENSOR_DATA_TYPE_ANGULAR_VELOCITY_X_DEGREES_PER_SECOND: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0x3f8a69a2u32,
+        Data2: 0x7c5u16,
+        Data3: 0x4e48u16,
+        Data4: [
+            0xa9i32 as c_uchar,
+            0x65i32 as c_uchar,
+            0xcdi32 as c_uchar,
+            0x79i32 as c_uchar,
+            0x7ai32 as c_uchar,
+            0xabi32 as c_uchar,
+            0x56i32 as c_uchar,
+            0xd5i32 as c_uchar,
+        ],
+    },
+    pid: 10 as DWORD,
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_SENSOR_DATA_TYPE_ANGULAR_VELOCITY_Y_DEGREES_PER_SECOND: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0x3f8a69a2u32,
+        Data2: 0x7c5u16,
+        Data3: 0x4e48u16,
+        Data4: [
+            0xa9i32 as c_uchar,
+            0x65i32 as c_uchar,
+            0xcdi32 as c_uchar,
+            0x79i32 as c_uchar,
+            0x7ai32 as c_uchar,
+            0xabi32 as c_uchar,
+            0x56i32 as c_uchar,
+            0xd5i32 as c_uchar,
+        ],
+    },
+    pid: 11 as DWORD,
+};
+#[unsafe(no_mangle)]
+pub static mut SDL_SENSOR_DATA_TYPE_ANGULAR_VELOCITY_Z_DEGREES_PER_SECOND: PROPERTYKEY = _tagpropertykey {
+    fmtid: _GUID {
+        Data1: 0x3f8a69a2u32,
+        Data2: 0x7c5u16,
+        Data3: 0x4e48u16,
+        Data4: [
+            0xa9i32 as c_uchar,
+            0x65i32 as c_uchar,
+            0xcdi32 as c_uchar,
+            0x79i32 as c_uchar,
+            0x7ai32 as c_uchar,
+            0xabi32 as c_uchar,
+            0x56i32 as c_uchar,
+            0xd5i32 as c_uchar,
+        ],
+    },
+    pid: 12 as DWORD,
+};
+static mut SDL_windowscoinit: bool = false;
+static mut SDL_sensor_manager: *mut ISensorManager = core::ptr::null::<ISensorManager>()
+    as *mut ISensorManager;
+static mut SDL_num_sensors: c_int = 0;
+static mut SDL_sensors: *mut SDL_Windows_Sensor = core::ptr::null::<SDL_Windows_Sensor>()
+    as *mut SDL_Windows_Sensor;
+unsafe extern "C" fn ISensorManagerEventsVtbl_QueryInterface(
+    *mut ISensorManagerEvents This,
+    *const IID riid,
+    mut *mut *mut c_void ppvObject,
+) -> HRESULT {
+    if ppvObject.is_null() {
+        return E_INVALIDARG;
+    }
+    *ppvObject = NULL;
+    if WIN_IsEqualIID(riid, &raw const IID_IUnknown) != 0
+        || WIN_IsEqualIID(riid, &raw const SDL_IID_SensorManagerEvents) != 0
+    {
+        *ppvObject = This as *mut c_void;
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+unsafe extern "C" fn ISensorManagerEventsVtbl_AddRef(
+    *mut ISensorManagerEvents This,
+) -> ULONG {
+    return 1 as ULONG;
+}
+unsafe extern "C" fn ISensorManagerEventsVtbl_Release(
+    *mut ISensorManagerEvents This,
+) -> ULONG {
+    return 1 as ULONG;
+}
+unsafe extern "C" fn ISensorManagerEventsVtbl_OnSensorEnter(
+    *mut ISensorManagerEvents This,
+    *mut ISensor pSensor,
+    SensorState state,
+) -> HRESULT {
+    ConnectSensor(pSensor);
+    return S_OK;
+}
+static mut sensor_manager_events_vtbl: ISensorManagerEventsVtbl = unsafe {
+    ISensorManagerEventsVtbl {
+        QueryInterface: some(
+            ISensorManagerEventsVtbl_QueryInterface
+                as unsafe extern "C" fn(
+                    *mut ISensorManagerEvents,
+                    *const IID,
+                    *mut *mut c_void,
+                ) -> HRESULT,
+        ),
+        AddRef: some(
+            ISensorManagerEventsVtbl_AddRef
+                as unsafe extern "C" fn(*mut ISensorManagerEvents) -> ULONG,
+        ),
+        Release: some(
+            ISensorManagerEventsVtbl_Release
+                as unsafe extern "C" fn(*mut ISensorManagerEvents) -> ULONG,
+        ),
+        OnSensorEnter: some(
+            ISensorManagerEventsVtbl_OnSensorEnter
+                as unsafe extern "C" fn(
+                    *mut ISensorManagerEvents,
+                    *mut ISensor,
+                    SensorState,
+                ) -> HRESULT,
+        ),
+    }
+};
+static mut sensor_manager_events: ISensorManagerEvents = unsafe {
+    ISensorManagerEvents {
+        lpVtbl: &raw const sensor_manager_events_vtbl as *mut ISensorManagerEventsVtbl,
+    }
+};
+unsafe extern "C" fn ISensorEventsVtbl_QueryInterface(
+    *mut ISensorEvents This,
+    *const IID riid,
+    mut *mut *mut c_void ppvObject,
+) -> HRESULT {
+    if ppvObject.is_null() {
+        return E_INVALIDARG;
+    }
+    *ppvObject = NULL;
+    if WIN_IsEqualIID(riid, &raw const IID_IUnknown) != 0
+        || WIN_IsEqualIID(riid, &raw const SDL_IID_SensorEvents) != 0
+    {
+        *ppvObject = This as *mut c_void;
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+unsafe extern "C" fn ISensorEventsVtbl_AddRef(*mut ISensorEvents This) -> ULONG {
+    return 1 as ULONG;
+}
+unsafe extern "C" fn ISensorEventsVtbl_Release(*mut ISensorEvents This) -> ULONG {
+    return 1 as ULONG;
+}
+unsafe extern "C" fn ISensorEventsVtbl_OnStateChanged(
+    *mut ISensorEvents This,
+    *mut ISensor pSensor,
+    SensorState state,
+) -> HRESULT {
+    return S_OK;
+}
+unsafe extern "C" fn ISensorEventsVtbl_OnDataUpdated(
+    *mut ISensorEvents This,
+    *mut ISensor pSensor,
+    *mut ISensorDataReport pNewData,
+) -> HRESULT {
+    let mut i: c_int = 0;
+    let timestamp: int = SDL_GetTicksNS_REAL();
+    SDL_LockSensors();
+    i = 0i32;
+    while i < SDL_num_sensors {
+        if pSensor == (*SDL_sensors.offset(i as isize)).sensor {
+            if !{ (*SDL_sensors.offset(i as isize)).sensor_opened }.is_null() {
+                let mut hrX: HRESULT = 0;
+                let mut hrY: HRESULT = 0;
+                let mut hrZ: HRESULT = 0;
+                let mut valueX: PROPVARIANT = tagPROPVARIANT {
+                    c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed {
+                        c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed {
+                            vt: 0 as VARTYPE,
+                            wReserved1: 0,
+                            wReserved2: 0,
+                            wReserved3: 0,
+                            c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed {
+                                cVal: 0,
+                            },
+                        },
+                    },
+                };
+                let mut valueY: PROPVARIANT = tagPROPVARIANT {
+                    c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed {
+                        c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed {
+                            vt: 0 as VARTYPE,
+                            wReserved1: 0,
+                            wReserved2: 0,
+                            wReserved3: 0,
+                            c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed {
+                                cVal: 0,
+                            },
+                        },
+                    },
+                };
+                let mut valueZ: PROPVARIANT = tagPROPVARIANT {
+                    c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed {
+                        c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed {
+                            vt: 0 as VARTYPE,
+                            wReserved1: 0,
+                            wReserved2: 0,
+                            wReserved3: 0,
+                            c2rust_unnamed: tagPROPVARIANT_C2rustUnnamed_C2rustUnnamed_C2rustUnnamed {
+                                cVal: 0,
+                            },
+                        },
+                    },
+                };
+                let mut sensor_systemtime: SYSTEMTIME = _SYSTEMTIME {
+                    wYear: 0,
+                    wMonth: 0,
+                    wDayOfWeek: 0,
+                    wDay: 0,
+                    wHour: 0,
+                    wMinute: 0,
+                    wSecond: 0,
+                    wMilliseconds: 0,
+                };
+                let mut sensor_filetime: FILETIME = _FILETIME {
+                    dwLowDateTime: 0,
+                    dwHighDateTime: 0,
+                };
+                let mut sensor_timestamp: int = 0;
+                if (*(*pNewData).lpVtbl)
+                    .GetTimestamp
+                    .unwrap_or_else(|| abort_process())(
+                    pNewData,
+                    &raw mut sensor_systemtime,
+                ) >= 0 as HRESULT
+                    && SystemTimeToFileTime(
+                        &raw mut sensor_systemtime,
+                        &raw mut sensor_filetime,
+                    ) != 0
+                {
+                    let mut sensor_time: ULARGE_INTEGER = _ULARGE_INTEGER {
+                        c2rust_unnamed: _ULARGE_INTEGER_C2rustUnnamed {
+                            LowPart: 0,
+                            HighPart: 0,
+                        },
+                    };
+                    sensor_time.u.HighPart = sensor_filetime.dwHighDateTime;
+                    sensor_time.u.LowPart = sensor_filetime.dwLowDateTime;
+                    sensor_timestamp = sensor_time
+                        .QuadPart
+                        .wrapping_mul(100 as ULONGLONG) as int;
+                } else {
+                    sensor_timestamp = timestamp;
+                }
+                match (*SDL_sensors.offset(i as isize)).r#type as c_int {
+                    1 => {
+                        hrX = (*(*pNewData).lpVtbl)
+                            .GetSensorValue
+                            .unwrap_or_else(|| abort_process())(
+                            pNewData,
+                            &raw const SENSOR_DATA_TYPE_ACCELERATION_X_G,
+                            &raw mut valueX,
+                        );
+                        hrY = (*(*pNewData).lpVtbl)
+                            .GetSensorValue
+                            .unwrap_or_else(|| abort_process())(
+                            pNewData,
+                            &raw const SENSOR_DATA_TYPE_ACCELERATION_Y_G,
+                            &raw mut valueY,
+                        );
+                        hrZ = (*(*pNewData).lpVtbl)
+                            .GetSensorValue
+                            .unwrap_or_else(|| abort_process())(
+                            pNewData,
+                            &raw const SENSOR_DATA_TYPE_ACCELERATION_Z_G,
+                            &raw mut valueZ,
+                        );
+                        if hrX >= 0 as HRESULT && hrY >= 0 as HRESULT
+                            && hrZ >= 0 as HRESULT
+                            && valueX.c2rust_unnamed.c2rust_unnamed.vt as c_int
+                                == VT_R8 as c_int
+                            && valueY.c2rust_unnamed.c2rust_unnamed.vt as c_int
+                                == VT_R8 as c_int
+                            && valueZ.c2rust_unnamed.c2rust_unnamed.vt as c_int
+                                == VT_R8 as c_int
+                        {
+                            let mut values: [c_float; 3] = [0.; 3];
+                            values[0i32 as usize] = valueX
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .dblVal as c_float * SDL_STANDARD_GRAVITY;
+                            values[1i32 as usize] = valueY
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .dblVal as c_float * SDL_STANDARD_GRAVITY;
+                            values[2i32 as usize] = valueZ
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .dblVal as c_float * SDL_STANDARD_GRAVITY;
+                            SDL_SendSensorUpdate(
+                                timestamp,
+                                (*SDL_sensors.offset(i as isize)).sensor_opened,
+                                sensor_timestamp,
+                                &raw mut values as *mut c_float,
+                                3i32,
+                            );
+                        }
+                    }
+                    2 => {
+                        hrX = (*(*pNewData).lpVtbl)
+                            .GetSensorValue
+                            .unwrap_or_else(|| abort_process())(
+                            pNewData,
+                            &raw const SDL_SENSOR_DATA_TYPE_ANGULAR_VELOCITY_X_DEGREES_PER_SECOND,
+                            &raw mut valueX,
+                        );
+                        hrY = (*(*pNewData).lpVtbl)
+                            .GetSensorValue
+                            .unwrap_or_else(|| abort_process())(
+                            pNewData,
+                            &raw const SDL_SENSOR_DATA_TYPE_ANGULAR_VELOCITY_Y_DEGREES_PER_SECOND,
+                            &raw mut valueY,
+                        );
+                        hrZ = (*(*pNewData).lpVtbl)
+                            .GetSensorValue
+                            .unwrap_or_else(|| abort_process())(
+                            pNewData,
+                            &raw const SDL_SENSOR_DATA_TYPE_ANGULAR_VELOCITY_Z_DEGREES_PER_SECOND,
+                            &raw mut valueZ,
+                        );
+                        if hrX >= 0 as HRESULT && hrY >= 0 as HRESULT
+                            && hrZ >= 0 as HRESULT
+                            && valueX.c2rust_unnamed.c2rust_unnamed.vt as c_int
+                                == VT_R8 as c_int
+                            && valueY.c2rust_unnamed.c2rust_unnamed.vt as c_int
+                                == VT_R8 as c_int
+                            && valueZ.c2rust_unnamed.c2rust_unnamed.vt as c_int
+                                == VT_R8 as c_int
+                        {
+                            let DEGREES_TO_RADIANS: c_float = SDL_PI_F / 180.0f32;
+                            let mut values_0: [c_float; 3] = [0.; 3];
+                            values_0[0i32 as usize] = valueX
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .dblVal as c_float * DEGREES_TO_RADIANS;
+                            values_0[1i32 as usize] = valueY
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .dblVal as c_float * DEGREES_TO_RADIANS;
+                            values_0[2i32 as usize] = valueZ
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .c2rust_unnamed
+                                .dblVal as c_float * DEGREES_TO_RADIANS;
+                            SDL_SendSensorUpdate(
+                                timestamp,
+                                (*SDL_sensors.offset(i as isize)).sensor_opened,
+                                sensor_timestamp,
+                                &raw mut values_0 as *mut c_float,
+                                3i32,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            break;
+        } else {
+            i += 1;
+        }
+    }
+    SDL_UnlockSensors();
+    return S_OK;
+}
+unsafe extern "C" fn ISensorEventsVtbl_OnEvent(
+    *mut ISensorEvents This,
+    *mut ISensor pSensor,
+    *const GUID eventID,
+    *mut IPortableDeviceValues pEventData,
+) -> HRESULT {
+    return S_OK;
+}
+unsafe extern "C" fn ISensorEventsVtbl_OnLeave(
+    *mut ISensorEvents This,
+    REFSENSOR_ID ID,
+) -> HRESULT {
+    let mut i: c_int = 0;
+    SDL_LockSensors();
+    i = 0i32;
+    while i < SDL_num_sensors {
+        if WIN_IsEqualIID(
+            ID as *const IID,
+            &raw mut (*SDL_sensors.offset(i as isize)).sensor_id,
+        ) != 0
+        {
+            DisconnectSensor((*SDL_sensors.offset(i as isize)).sensor);
+        }
+        i += 1;
+    }
+    SDL_UnlockSensors();
+    return S_OK;
+}
+static mut sensor_events_vtbl: ISensorEventsVtbl = unsafe {
+    ISensorEventsVtbl {
+        QueryInterface: some(
+            ISensorEventsVtbl_QueryInterface
+                as unsafe extern "C" fn(
+                    *mut ISensorEvents,
+                    *const IID,
+                    *mut *mut c_void,
+                ) -> HRESULT,
+        ),
+        AddRef: some(
+            ISensorEventsVtbl_AddRef as unsafe extern "C" fn(*mut ISensorEvents) -> ULONG,
+        ),
+        Release: some(
+            ISensorEventsVtbl_Release
+                as unsafe extern "C" fn(*mut ISensorEvents) -> ULONG,
+        ),
+        OnStateChanged: some(
+            ISensorEventsVtbl_OnStateChanged
+                as unsafe extern "C" fn(
+                    *mut ISensorEvents,
+                    *mut ISensor,
+                    SensorState,
+                ) -> HRESULT,
+        ),
+        OnDataUpdated: some(
+            ISensorEventsVtbl_OnDataUpdated
+                as unsafe extern "C" fn(
+                    *mut ISensorEvents,
+                    *mut ISensor,
+                    *mut ISensorDataReport,
+                ) -> HRESULT,
+        ),
+        OnEvent: some(
+            ISensorEventsVtbl_OnEvent
+                as unsafe extern "C" fn(
+                    *mut ISensorEvents,
+                    *mut ISensor,
+                    *const GUID,
+                    *mut IPortableDeviceValues,
+                ) -> HRESULT,
+        ),
+        OnLeave: some(
+            ISensorEventsVtbl_OnLeave
+                as unsafe extern "C" fn(*mut ISensorEvents, REFSENSOR_ID) -> HRESULT,
+        ),
+    }
+};
+static mut sensor_events: ISensorEvents = unsafe {
+    ISensorEvents {
+        lpVtbl: &raw const sensor_events_vtbl as *mut ISensorEventsVtbl,
+    }
+};
+unsafe extern "C" fn ConnectSensor(mut *mut ISensor sensor) -> bool {
+    let mut new_sensor: *mut SDL_Windows_Sensor = core::ptr::null_mut::<
+        SDL_Windows_Sensor,
+    >();
+    let mut new_sensors: *mut SDL_Windows_Sensor = core::ptr::null_mut::<
+        SDL_Windows_Sensor,
+    >();
+    let mut hr: HRESULT = 0;
+    let mut sensor_id: SENSOR_ID = _GUID {
+        Data1: 0,
+        Data2: 0,
+        Data3: 0,
+        Data4: [0; 8],
+    };
+    let mut type_id: SENSOR_TYPE_ID = _GUID {
+        Data1: 0,
+        Data2: 0,
+        Data3: 0,
+        Data4: [0; 8],
+    };
+    let mut r#type: SDL_SensorType = SDL_SENSOR_UNKNOWN;
+    let mut bstr_name: BSTR = core::ptr::null_mut::<OLECHAR>();
+    let mut name: *mut c_char = core::ptr::null_mut::<c_char>();
+    hr = (*(*sensor).lpVtbl)
+        .GetID
+        .unwrap_or_else(|| abort_process())(sensor, &raw mut sensor_id);
+    if hr < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(c"Couldn't get sensor ID".as_ptr(), hr);
+    }
+    hr = (*(*sensor).lpVtbl)
+        .GetType
+        .unwrap_or_else(|| abort_process())(sensor, &raw mut type_id);
+    if hr < 0 as HRESULT {
+        return WIN_SetErrorFromHRESULT(c"Couldn't get sensor type".as_ptr(), hr);
+    }
+    if WIN_IsEqualIID(&raw mut type_id, &raw const SENSOR_TYPE_ACCELEROMETER_3D) != 0 {
+        r#type = SDL_SENSOR_ACCEL;
+    } else if WIN_IsEqualIID(&raw mut type_id, &raw const SENSOR_TYPE_GYROMETER_3D) != 0
+    {
+        r#type = SDL_SENSOR_GYRO;
+    } else {
+        return SDL_SetError_REAL(c"Unknown sensor type".as_ptr())
+    }
+    hr = (*(*sensor).lpVtbl)
+        .GetFriendlyName
+        .unwrap_or_else(|| abort_process())(sensor, &raw mut bstr_name);
+    if hr >= 0 as HRESULT && !bstr_name.is_null() {
+        name = SDL_iconv_string_REAL(
+            c"UTF-8".as_ptr(),
+            c"UTF-16LE".as_ptr(),
+            bstr_name as *const c_char,
+            SDL_wcslen_REAL(bstr_name as *const wchar_t)
+                .wrapping_add(1usize)
+                .wrapping_mul(core::mem::size_of::<WCHAR>() as usize),
+        );
+    } else {
+        name = SDL_strdup_REAL(c"Unknown Sensor".as_ptr());
+    }
+    if !bstr_name.is_null() {
+        SysFreeString(bstr_name);
+    }
+    if name.is_null() {
+        return false;
+    }
+    SDL_LockSensors();
+    new_sensors = SDL_realloc_REAL(
+        SDL_sensors as *mut c_void,
+        ((SDL_num_sensors + 1i32) as usize)
+            .wrapping_mul(core::mem::size_of::<SDL_Windows_Sensor>() as usize),
+    ) as *mut SDL_Windows_Sensor;
+    if new_sensors.is_null() {
+        SDL_UnlockSensors();
+        SDL_free_REAL(name as *mut c_void);
+        return false;
+    }
+    (*(*sensor).lpVtbl).AddRef.unwrap_or_else(|| abort_process())(sensor);
+    (*(*sensor).lpVtbl)
+        .SetEventSink
+        .unwrap_or_else(|| abort_process())(sensor, &raw mut sensor_events);
+    SDL_sensors = new_sensors;
+    new_sensor = SDL_sensors.offset(SDL_num_sensors as isize) as *mut SDL_Windows_Sensor;
+    SDL_num_sensors += 1;
+    memset(
+        new_sensor as *mut c_void,
+        0i32,
+        core::mem::size_of::<SDL_Windows_Sensor>() as usize,
+    );
+    (*new_sensor).id = SDL_GetNextObjectID() as SDL_SensorID;
+    (*new_sensor).sensor = sensor;
+    (*new_sensor).r#type = r#type;
+    (*new_sensor).name = name;
+    SDL_UnlockSensors();
+    return true;
+}
+unsafe extern "C" fn DisconnectSensor(*mut ISensor sensor) -> bool {
+    let mut old_sensor: *mut SDL_Windows_Sensor = core::ptr::null_mut::<
+        SDL_Windows_Sensor,
+    >();
+    let mut i: c_int = 0;
+    SDL_LockSensors();
+    i = 0i32;
+    while i < SDL_num_sensors {
+        old_sensor = SDL_sensors.offset(i as isize) as *mut SDL_Windows_Sensor;
+        if sensor == (*old_sensor).sensor {
+            (*(*sensor).lpVtbl).Release.unwrap_or_else(|| abort_process())(sensor);
+            SDL_free_REAL((*old_sensor).name as *mut c_void);
+            SDL_num_sensors -= 1;
+            if i < SDL_num_sensors {
+                memmove(
+                    SDL_sensors.offset(i as isize) as *mut SDL_Windows_Sensor
+                        as *mut c_void,
+                    SDL_sensors.offset((i + 1i32) as isize) as *mut SDL_Windows_Sensor
+                        as *const c_void,
+                    ((SDL_num_sensors - i) as usize)
+                        .wrapping_mul(
+                            core::mem::size_of::<SDL_Windows_Sensor>() as usize,
+                        ),
+                );
+            }
+            break;
+        } else {
+            i += 1;
+        }
+    }
+    SDL_UnlockSensors();
+    return true;
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorInit() -> bool {
+    let mut hr: HRESULT = 0;
+    let mut sensor_collection: *mut ISensorCollection = core::ptr::null_mut::<
+        ISensorCollection,
+    >();
+    if WIN_CoInitialize() == S_OK {
+        SDL_windowscoinit = true;
+    }
+    hr = CoCreateInstance(
+        &raw const SDL_CLSID_SensorManager,
+        core::ptr::null_mut::<IUnknown>(),
+        CLSCTX_INPROC_SERVER as c_int as DWORD,
+        &raw const SDL_IID_SensorManager,
+        &raw mut SDL_sensor_manager as *mut LPVOID,
+    );
+    if hr < 0 as HRESULT {
+        return true;
+    }
+    hr = (*(*SDL_sensor_manager).lpVtbl)
+        .SetEventSink
+        .unwrap_or_else(|| abort_process())(
+        SDL_sensor_manager,
+        &raw mut sensor_manager_events,
+    );
+    if hr < 0 as HRESULT {
+        (*(*SDL_sensor_manager).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(SDL_sensor_manager);
+        SDL_sensor_manager = core::ptr::null_mut::<ISensorManager>();
+        return WIN_SetErrorFromHRESULT(
+            c"Couldn't set the sensor manager event sink".as_ptr(),
+            hr,
+        );
+    }
+    hr = (*(*SDL_sensor_manager).lpVtbl)
+        .GetSensorsByCategory
+        .unwrap_or_else(|| abort_process())(
+        SDL_sensor_manager,
+        &raw const SENSOR_CATEGORY_ALL,
+        &raw mut sensor_collection,
+    );
+    if hr >= 0 as HRESULT {
+        let mut i: ULONG = 0;
+        let mut count: ULONG = 0;
+        hr = (*(*sensor_collection).lpVtbl)
+            .GetCount
+            .unwrap_or_else(|| abort_process())(sensor_collection, &raw mut count);
+        if hr >= 0 as HRESULT {
+            i = 0 as ULONG;
+            while i < count {
+                let mut sensor: *mut ISensor = core::ptr::null_mut::<ISensor>();
+                hr = (*(*sensor_collection).lpVtbl)
+                    .GetAt
+                    .unwrap_or_else(|| abort_process())(
+                    sensor_collection,
+                    i,
+                    &raw mut sensor,
+                );
+                if hr >= 0 as HRESULT {
+                    let mut state: SensorState = SENSOR_STATE_MIN;
+                    hr = (*(*sensor).lpVtbl)
+                        .GetState
+                        .unwrap_or_else(|| abort_process())(sensor, &raw mut state);
+                    if hr >= 0 as HRESULT {
+                        ISensorManagerEventsVtbl_OnSensorEnter(
+                            &raw mut sensor_manager_events,
+                            sensor,
+                            state,
+                        );
+                    }
+                    (*(*sensor).lpVtbl)
+                        .Release
+                        .unwrap_or_else(|| abort_process())(sensor);
+                }
+                i = i.wrapping_add(1);
+            }
+        }
+        (*(*sensor_collection).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(sensor_collection);
+    }
+    return true;
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorGetCount() -> c_int {
+    return SDL_num_sensors;
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorDetect() {}
+unsafe extern "C" fn SDL_WINDOWS_SensorGetDeviceName(
+    c_int device_index,
+) -> *const c_char {
+    return (*SDL_sensors.offset(device_index as isize)).name;
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorGetDeviceType(
+    c_int device_index,
+) -> SDL_SensorType {
+    return (*SDL_sensors.offset(device_index as isize)).r#type;
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorGetDeviceNonPortableType(
+    c_int device_index,
+) -> c_int {
+    return -(1i32);
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorGetDeviceInstanceID(
+    c_int device_index,
+) -> SDL_SensorID {
+    return (*SDL_sensors.offset(device_index as isize)).id;
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorOpen(
+    *mut SDL_Sensor sensor,
+    c_int device_index,
+) -> bool {
+    let ref mut fresh1 = (*SDL_sensors.offset(device_index as isize)).sensor_opened;
+    *fresh1 = sensor;
+    return true;
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorUpdate(*mut SDL_Sensor sensor) {}
+unsafe extern "C" fn SDL_WINDOWS_SensorClose(*mut SDL_Sensor sensor) {
+    let mut i: c_int = 0i32;
+    while i < SDL_num_sensors {
+        if sensor == (*SDL_sensors.offset(i as isize)).sensor_opened {
+            let ref mut fresh0 = (*SDL_sensors.offset(i as isize)).sensor_opened;
+            *fresh0 = core::ptr::null_mut::<SDL_Sensor>();
+            break;
+        } else {
+            i += 1;
+        }
+    }
+}
+unsafe extern "C" fn SDL_WINDOWS_SensorQuit() {
+    while SDL_num_sensors > 0i32 {
+        DisconnectSensor((*SDL_sensors.offset(0i32 as isize)).sensor);
+    }
+    if !{ SDL_sensor_manager }.is_null() {
+        (*(*SDL_sensor_manager).lpVtbl)
+            .SetEventSink
+            .unwrap_or_else(|| abort_process())(
+            SDL_sensor_manager,
+            core::ptr::null_mut::<ISensorManagerEvents>(),
+        );
+        (*(*SDL_sensor_manager).lpVtbl)
+            .Release
+            .unwrap_or_else(|| abort_process())(SDL_sensor_manager);
+        SDL_sensor_manager = core::ptr::null_mut::<ISensorManager>();
+    }
+    if SDL_windowscoinit {
+        WIN_CoUninitialize();
+    }
+}
+#[unsafe(no_mangle)]
+pub static mut SDL_WINDOWS_SensorDriver: SDL_SensorDriver = unsafe {
+    SDL_SensorDriver {
+        Init: some(SDL_WINDOWS_SensorInit as unsafe extern "C" fn() -> bool),
+        GetCount: some(SDL_WINDOWS_SensorGetCount as unsafe extern "C" fn() -> c_int),
+        Detect: some(SDL_WINDOWS_SensorDetect as unsafe extern "C" fn()),
+        GetDeviceName: some(
+            SDL_WINDOWS_SensorGetDeviceName
+                as unsafe extern "C" fn(c_int) -> *const c_char,
+        ),
+        GetDeviceType: some(
+            SDL_WINDOWS_SensorGetDeviceType
+                as unsafe extern "C" fn(c_int) -> SDL_SensorType,
+        ),
+        GetDeviceNonPortableType: some(
+            SDL_WINDOWS_SensorGetDeviceNonPortableType
+                as unsafe extern "C" fn(c_int) -> c_int,
+        ),
+        GetDeviceInstanceID: some(
+            SDL_WINDOWS_SensorGetDeviceInstanceID
+                as unsafe extern "C" fn(c_int) -> SDL_SensorID,
+        ),
+        Open: some(
+            SDL_WINDOWS_SensorOpen
+                as unsafe extern "C" fn(*mut SDL_Sensor, c_int) -> bool,
+        ),
+        Update: some(SDL_WINDOWS_SensorUpdate as unsafe extern "C" fn(*mut SDL_Sensor)),
+        Close: some(SDL_WINDOWS_SensorClose as unsafe extern "C" fn(*mut SDL_Sensor)),
+        Quit: some(SDL_WINDOWS_SensorQuit as unsafe extern "C" fn()),
+    }
+};

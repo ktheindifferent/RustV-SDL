@@ -1,0 +1,84 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/power/windows/SDL_syspower.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn GetSystemPowerStatus(LPSYSTEM_POWER_STATUS lpSystemPowerStatus) -> WINBOOL;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _SYSTEM_POWER_STATUS {
+    pub BYTE ACLineStatus,
+    pub BYTE BatteryFlag,
+    pub BYTE BatteryLifePercent,
+    pub BYTE SystemStatusFlag,
+    pub DWORD BatteryLifeTime,
+    pub DWORD BatteryFullLifeTime,
+}
+pub type SYSTEM_POWER_STATUS = _SYSTEM_POWER_STATUS;
+pub type LPSYSTEM_POWER_STATUS = *mut _SYSTEM_POWER_STATUS;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_GetPowerInfo_Windows(
+    mut *mut SDL_PowerState state,
+    mut *mut c_int seconds,
+    mut *mut c_int percent,
+) -> bool {
+    let mut status: SYSTEM_POWER_STATUS = _SYSTEM_POWER_STATUS {
+        ACLineStatus: 0,
+        BatteryFlag: 0,
+        BatteryLifePercent: 0,
+        SystemStatusFlag: 0,
+        BatteryLifeTime: 0,
+        BatteryFullLifeTime: 0,
+    };
+    let mut need_details: bool = false;
+    if GetSystemPowerStatus(&raw mut status) == 0 {
+        *state = SDL_POWERSTATE_UNKNOWN;
+    } else if status.BatteryFlag as c_int == 0xffi32 {
+        *state = SDL_POWERSTATE_UNKNOWN;
+    } else if status.BatteryFlag as c_int & (1i32) << 7i32 != 0 {
+        *state = SDL_POWERSTATE_NO_BATTERY;
+    } else if status.BatteryFlag as c_int & (1i32) << 3i32 != 0 {
+        *state = SDL_POWERSTATE_CHARGING;
+        need_details = true;
+    } else if status.ACLineStatus as c_int == 1i32 {
+        *state = SDL_POWERSTATE_CHARGED;
+        need_details = true;
+    } else {
+        *state = SDL_POWERSTATE_ON_BATTERY;
+        need_details = true;
+    }
+    *percent = -(1i32);
+    *seconds = -(1i32);
+    if need_details {
+        let pct: c_int = status.BatteryLifePercent as c_int;
+        let secs: c_int = status.BatteryLifeTime as c_int;
+        if pct != 255i32 {
+            *percent = if pct > 100i32 { 100i32 } else { pct };
+        }
+        if secs as c_uint != 0xffffffffu32 {
+            *seconds = secs;
+        }
+    }
+    return true;
+}

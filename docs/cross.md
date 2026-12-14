@@ -92,6 +92,29 @@ the checks to the archive, any binding and Windows DLL exports. The execution ch
 728,024 math results bit for bit, including both signed zeros, infinities,
 subnormal values and the selected NaN payload.
 
+### Optional Win64 devices and automation
+
+Use the same toolchain and two new build directories for these checks.
+
+```sh
+tools/cross.sh windows build/windows-devices --all-devices
+tools/cross.sh windows build/windows-devices-original --all-devices --reference
+python3 tests/cross.py windows build/windows-devices-original/libSDL3.a build/windows-devices/libSDL3.a
+python3 tests/windows.py build/windows-devices
+python3 tests/reports.py build/windows-devices-original build/windows-devices --runner wine
+```
+
+The [Windows runner](../tests/windows.py) links SDL's automation suites
+against the DLL and runs with dummy video and audio. It expects all 376
+results with at least 370 passes and no failures. It also checks the static
+library against 24 pairs of HID device records and expected descriptors
+from SDL. Use `--only dll` or `--only reports` to isolate either check.
+
+The [parser test](../tests/reports.py) links both static libraries. It
+compares input fields in the fixture descriptors and 512 generated reports,
+then tests packed bit reads and short inputs. Both runners accept
+`--runner /path/to/wine-wrapper`. No physical controller is required.
+
 ## Port coverage
 
 Both builds use the [portable kernels](../port/src), [native ABI](../port/adapter/abi.rv),
@@ -143,7 +166,7 @@ two device sets and run the checks above after changing the toolchain.
 
 ### Desktop library
 
-The Win64 engine build has six RustV archive members. The four common
+Both Win64 builds have six RustV archive members. The four common
 objects above are joined by [the Win64 runtime](../port/adapter/win_runtime.rv)
 and [dynamic dispatch](../port/adapter/SDL_dynapi.rv). The DLL uses the same
 objects, the upstream version resource and a module definition generated
@@ -155,9 +178,11 @@ concurrent startup and loads the original DLL as an external SDL provider.
 The [Windows configuration](../port/cmake/Windows.cmake) selects Win32,
 DirectInput, Raw Input, Windows Gaming Input, XInput, DirectSound and WASAPI.
 It includes the software, Direct3D, OpenGL, GLES, Vulkan and GPU renderers.
-The engine configuration disables the optional camera, sensor, power, HID,
-haptics, dialog and tray features. There is no dependency on a GameInput
-SDK. The [Win64 variadic entries](../port/adapter/win_args.rv) use the
+The default engine configuration disables the optional camera, sensor,
+power, HID, haptics, dialog and tray features. The `--all-devices` build
+includes Media Foundation cameras, Windows sensors and power reporting,
+native Windows HID, virtual joysticks, DirectInput haptics, dialogs and
+tray icons. Neither preset needs GameInput or libusb. The [Win64 variadic entries](../port/adapter/win_args.rv) use the
 caller's register home slots and pass the resulting argument list to SDL's
 V functions. Check these with the included integer, floating point,
 wide string, logging and rendered text probes.
@@ -174,7 +199,7 @@ either cross preset. In a custom CMake build, unrecognized configurations
 retain the matching subset of RustV-SDL and upstream drivers. The
 [Linux driver groups](linux.md) have their own ABI checks and selection rules.
 
-The [build helper](../tools/cross.sh) selects the engine's joystick-enabled
+The [build helper](../tools/cross.sh) defaults to the engine's joystick-enabled
 device set. `SDL3_SOURCE_DIR` can point to another clean SDL 3.4.14 source
 tree. A reference and a port each need a separate build directory.
 [Cross.cmake](../port/cmake/Cross.cmake) checks the Rust target library

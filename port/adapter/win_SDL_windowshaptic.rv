@@ -1,0 +1,883 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/haptic/windows/SDL_windowshaptic.c (Windows x86-64).
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+unsafe extern "C" {
+    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
+    fn SDL_free_REAL(*mut c_void mem);
+    static mut SDL_WINDOWS_JoystickDriver: SDL_JoystickDriver;
+    static mut SYS_Joystick: *mut JoyStick_DeviceData;
+    fn SDL_DINPUT_HapticInit() -> bool;
+    fn SDL_DINPUT_HapticMaybeAddDevice(*const DIDEVICEINSTANCE pdidInstance) -> bool;
+    fn SDL_DINPUT_HapticOpen(
+        *mut SDL_Haptic haptic,
+        *mut SDL_hapticlist_item item,
+    ) -> bool;
+    fn SDL_DINPUT_JoystickSameHaptic(
+        *mut SDL_Haptic haptic,
+        *mut SDL_Joystick joystick,
+    ) -> bool;
+    fn SDL_DINPUT_HapticOpenFromJoystick(
+        *mut SDL_Haptic haptic,
+        *mut SDL_Joystick joystick,
+    ) -> bool;
+    fn SDL_DINPUT_HapticClose(*mut SDL_Haptic haptic);
+    fn SDL_DINPUT_HapticQuit();
+    fn SDL_DINPUT_HapticNewEffect(
+        *mut SDL_Haptic haptic,
+        *mut haptic_effect effect,
+        *const SDL_HapticEffect base,
+    ) -> bool;
+    fn SDL_DINPUT_HapticUpdateEffect(
+        *mut SDL_Haptic haptic,
+        *mut haptic_effect effect,
+        *const SDL_HapticEffect data,
+    ) -> bool;
+    fn SDL_DINPUT_HapticRunEffect(
+        *mut SDL_Haptic haptic,
+        *mut haptic_effect effect,
+        u32 iterations,
+    ) -> bool;
+    fn SDL_DINPUT_HapticStopEffect(
+        *mut SDL_Haptic haptic,
+        *mut haptic_effect effect,
+    ) -> bool;
+    fn SDL_DINPUT_HapticDestroyEffect(
+        *mut SDL_Haptic haptic,
+        *mut haptic_effect effect,
+    );
+    fn SDL_DINPUT_HapticGetEffectStatus(
+        *mut SDL_Haptic haptic,
+        *mut haptic_effect effect,
+    ) -> c_int;
+    fn SDL_DINPUT_HapticSetGain(*mut SDL_Haptic haptic, c_int gain) -> bool;
+    fn SDL_DINPUT_HapticSetAutocenter(
+        *mut SDL_Haptic haptic,
+        c_int autocenter,
+    ) -> bool;
+    fn SDL_DINPUT_HapticPause(*mut SDL_Haptic haptic) -> bool;
+    fn SDL_DINPUT_HapticResume(*mut SDL_Haptic haptic) -> bool;
+    fn SDL_DINPUT_HapticStopAll(*mut SDL_Haptic haptic) -> bool;
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Joystick {
+    pub SDL_JoystickID instance_id,
+    pub *mut c_char name,
+    pub *mut c_char path,
+    pub *mut c_char serial,
+    pub SDL_GUID guid,
+    pub u16 firmware_version,
+    pub int steam_handle,
+    pub bool swap_face_buttons,
+    pub bool is_virtual,
+    pub c_int naxes,
+    pub *mut SDL_JoystickAxisInfo axes,
+    pub c_int nballs,
+    pub *mut SDL_JoystickBallData balls,
+    pub c_int nhats,
+    pub *mut u8 hats,
+    pub c_int nbuttons,
+    pub *mut bool buttons,
+    pub c_int ntouchpads,
+    pub *mut SDL_JoystickTouchpadInfo touchpads,
+    pub c_int nsensors,
+    pub c_int nsensors_enabled,
+    pub *mut SDL_JoystickSensorInfo sensors,
+    pub u16 low_frequency_rumble,
+    pub u16 high_frequency_rumble,
+    pub int rumble_expiration,
+    pub int rumble_resend,
+    pub u16 left_trigger_rumble,
+    pub u16 right_trigger_rumble,
+    pub int trigger_rumble_expiration,
+    pub int trigger_rumble_resend,
+    pub u8 led_red,
+    pub u8 led_green,
+    pub u8 led_blue,
+    pub int led_expiration,
+    pub bool attached,
+    pub SDL_JoystickConnectionState connection_state,
+    pub SDL_PowerState battery_state,
+    pub c_int battery_percent,
+    pub bool delayed_guide_button,
+    pub SDL_SensorID accel_sensor,
+    pub *mut SDL_Sensor accel,
+    pub SDL_SensorID gyro_sensor,
+    pub *mut SDL_Sensor gyro,
+    pub [[c_float; 3]; 3] sensor_transform,
+    pub int update_complete,
+    pub *mut SDL_JoystickDriver driver,
+    pub *mut joystick_hwdata hwdata,
+    pub SDL_PropertiesID props,
+    pub c_int ref_count,
+    pub *mut SDL_Joystick next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct joystick_hwdata {
+    pub SDL_GUID guid,
+    pub LPDIRECTINPUTDEVICE8 InputDevice,
+    pub DIDEVCAPS Capabilities,
+    pub bool buffered,
+    pub bool first_update,
+    pub [input_t; 256] Inputs,
+    pub c_int NumInputs,
+    pub c_int NumSliders,
+    pub bool ff_initialized,
+    pub *mut DIEFFECT ffeffect,
+    pub LPDIRECTINPUTEFFECT ffeffect_ref,
+    pub bool bXInputDevice,
+    pub bool bXInputHaptic,
+    pub u8 userid,
+    pub DWORD dwPacketNumber,
+}
+pub type LPDIRECTINPUTEFFECT = *mut IDirectInputEffect;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDirectInputEffect {
+    pub *mut IDirectInputEffectVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDirectInputEffectVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputEffect,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IDirectInputEffect) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IDirectInputEffect) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputEffect,
+            HINSTANCE,
+            DWORD,
+            *const GUID,
+        ) -> HRESULT,
+    > Initialize,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputEffect, LPGUID) -> HRESULT,
+    > GetEffectGuid,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputEffect, LPDIEFFECT, DWORD) -> HRESULT,
+    > GetParameters,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputEffect, LPCDIEFFECT, DWORD) -> HRESULT,
+    > SetParameters,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputEffect, DWORD, DWORD) -> HRESULT,
+    > Start,
+    pub option<unsafe extern "C" fn(*mut IDirectInputEffect) -> HRESULT> Stop,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputEffect, LPDWORD) -> HRESULT,
+    > GetEffectStatus,
+    pub option<unsafe extern "C" fn(*mut IDirectInputEffect) -> HRESULT> Download,
+    pub option<unsafe extern "C" fn(*mut IDirectInputEffect) -> HRESULT> Unload,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputEffect, LPDIEFFESCAPE) -> HRESULT,
+    > Escape,
+}
+pub type LPGUID = *mut GUID;
+pub type GUID = _GUID;
+pub type IID = GUID;
+pub type LPDIRECTINPUTDEVICE8 = LPDIRECTINPUTDEVICE8W;
+pub type LPDIRECTINPUTDEVICE8W = *mut IDirectInputDevice8W;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDirectInputDevice8W {
+    pub *mut IDirectInputDevice8WVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IDirectInputDevice8WVtbl {
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            *const IID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IDirectInputDevice8W) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IDirectInputDevice8W) -> ULONG> Release,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, LPDIDEVCAPS) -> HRESULT,
+    > GetCapabilities,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPDIENUMDEVICEOBJECTSCALLBACKW,
+            LPVOID,
+            DWORD,
+        ) -> HRESULT,
+    > EnumObjects,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            *const GUID,
+            LPDIPROPHEADER,
+        ) -> HRESULT,
+    > GetProperty,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            *const GUID,
+            LPCDIPROPHEADER,
+        ) -> HRESULT,
+    > SetProperty,
+    pub option<unsafe extern "C" fn(*mut IDirectInputDevice8W) -> HRESULT> Acquire,
+    pub option<unsafe extern "C" fn(*mut IDirectInputDevice8W) -> HRESULT> Unacquire,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, DWORD, LPVOID) -> HRESULT,
+    > GetDeviceState,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            DWORD,
+            LPDIDEVICEOBJECTDATA,
+            LPDWORD,
+            DWORD,
+        ) -> HRESULT,
+    > GetDeviceData,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, LPCDIDATAFORMAT) -> HRESULT,
+    > SetDataFormat,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, HANDLE) -> HRESULT,
+    > SetEventNotification,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, HWND, DWORD) -> HRESULT,
+    > SetCooperativeLevel,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPDIDEVICEOBJECTINSTANCEW,
+            DWORD,
+            DWORD,
+        ) -> HRESULT,
+    > GetObjectInfo,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, LPDIDEVICEINSTANCEW) -> HRESULT,
+    > GetDeviceInfo,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, HWND, DWORD) -> HRESULT,
+    > RunControlPanel,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            HINSTANCE,
+            DWORD,
+            *const GUID,
+        ) -> HRESULT,
+    > Initialize,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            *const GUID,
+            LPCDIEFFECT,
+            *mut LPDIRECTINPUTEFFECT,
+            LPUNKNOWN,
+        ) -> HRESULT,
+    > CreateEffect,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPDIENUMEFFECTSCALLBACKW,
+            LPVOID,
+            DWORD,
+        ) -> HRESULT,
+    > EnumEffects,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPDIEFFECTINFOW,
+            *const GUID,
+        ) -> HRESULT,
+    > GetEffectInfo,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, LPDWORD) -> HRESULT,
+    > GetForceFeedbackState,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, DWORD) -> HRESULT,
+    > SendForceFeedbackCommand,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPDIENUMCREATEDEFFECTOBJECTSCALLBACK,
+            LPVOID,
+            DWORD,
+        ) -> HRESULT,
+    > EnumCreatedEffectObjects,
+    pub option<
+        unsafe extern "C" fn(*mut IDirectInputDevice8W, LPDIEFFESCAPE) -> HRESULT,
+    > Escape,
+    pub option<unsafe extern "C" fn(*mut IDirectInputDevice8W) -> HRESULT> Poll,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            DWORD,
+            LPCDIDEVICEOBJECTDATA,
+            LPDWORD,
+            DWORD,
+        ) -> HRESULT,
+    > SendDeviceData,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPCWSTR,
+            LPDIENUMEFFECTSINFILECALLBACK,
+            LPVOID,
+            DWORD,
+        ) -> HRESULT,
+    > EnumEffectsInFile,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPCWSTR,
+            DWORD,
+            LPDIFILEEFFECT,
+            DWORD,
+        ) -> HRESULT,
+    > WriteEffectToFile,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPDIACTIONFORMATW,
+            LPCWSTR,
+            DWORD,
+        ) -> HRESULT,
+    > BuildActionMap,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPDIACTIONFORMATW,
+            LPCWSTR,
+            DWORD,
+        ) -> HRESULT,
+    > SetActionMap,
+    pub option<
+        unsafe extern "C" fn(
+            *mut IDirectInputDevice8W,
+            LPDIDEVICEIMAGEINFOHEADERW,
+        ) -> HRESULT,
+    > GetImageInfo,
+}
+pub type LPDIACTIONFORMATW = *mut _DIACTIONFORMATW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _DIACTIONFORMATW {
+    pub DWORD dwSize,
+    pub DWORD dwActionSize,
+    pub DWORD dwDataSize,
+    pub DWORD dwNumActions,
+    pub LPDIACTIONW rgoAction,
+    pub GUID guidActionMap,
+    pub DWORD dwGenre,
+    pub DWORD dwBufferSize,
+    pub LONG lAxisMin,
+    pub LONG lAxisMax,
+    pub HINSTANCE hInstString,
+    pub FILETIME ftTimeStamp,
+    pub DWORD dwCRC,
+    pub [WCHAR; 260] tszActionMap,
+}
+pub type LPDIACTIONW = *mut _DIACTIONW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _DIACTIONW {
+    pub UINT_PTR uAppData,
+    pub DWORD dwSemantic,
+    pub DWORD dwFlags,
+    pub _DIACTIONW_C2rustUnnamed c2rust_unnamed,
+    pub GUID guidInstance,
+    pub DWORD dwObjID,
+    pub DWORD dwHow,
+}
+pub type LPDIFILEEFFECT = *mut DIFILEEFFECT;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIFILEEFFECT {
+    pub DWORD dwSize,
+    pub GUID GuidEffect,
+    pub LPCDIEFFECT lpDiEffect,
+    pub [CHAR; 260] szFriendlyName,
+}
+pub type LPDIENUMEFFECTSINFILECALLBACK = option<
+    unsafe extern "C" fn(LPCDIFILEEFFECT, LPVOID) -> WINBOOL,
+>;
+pub type LPCDIFILEEFFECT = *const DIFILEEFFECT;
+pub type LPDIENUMCREATEDEFFECTOBJECTSCALLBACK = option<
+    unsafe extern "C" fn(LPDIRECTINPUTEFFECT, LPVOID) -> WINBOOL,
+>;
+pub type LPDIEFFECTINFOW = *mut DIEFFECTINFOW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIEFFECTINFOW {
+    pub DWORD dwSize,
+    pub GUID guid,
+    pub DWORD dwEffType,
+    pub DWORD dwStaticParams,
+    pub DWORD dwDynamicParams,
+    pub [WCHAR; 260] tszName,
+}
+pub type LPDIENUMEFFECTSCALLBACKW = option<
+    unsafe extern "C" fn(LPCDIEFFECTINFOW, LPVOID) -> WINBOOL,
+>;
+pub type LPCDIEFFECTINFOW = *const DIEFFECTINFOW;
+pub type LPUNKNOWN = *mut IUnknown;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct IUnknown {
+    pub *mut IUnknownVtbl lpVtbl,
+}
+#[derive(Copy, Clone)]
+#[repr(C, packed(8))]
+pub struct IUnknownVtbl {
+    pub option<
+        unsafe extern "C" fn(*mut IUnknown, *const IID, *mut *mut c_void) -> HRESULT,
+    > QueryInterface,
+    pub option<unsafe extern "C" fn(*mut IUnknown) -> ULONG> AddRef,
+    pub option<unsafe extern "C" fn(*mut IUnknown) -> ULONG> Release,
+}
+pub type LPDIDEVICEINSTANCEW = *mut DIDEVICEINSTANCEW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIDEVICEINSTANCEW {
+    pub DWORD dwSize,
+    pub GUID guidInstance,
+    pub GUID guidProduct,
+    pub DWORD dwDevType,
+    pub [WCHAR; 260] tszInstanceName,
+    pub [WCHAR; 260] tszProductName,
+    pub GUID guidFFDriver,
+    pub WORD wUsagePage,
+    pub WORD wUsage,
+}
+pub type LPDIDEVICEOBJECTINSTANCEW = *mut DIDEVICEOBJECTINSTANCEW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct DIDEVICEOBJECTINSTANCEW {
+    pub DWORD dwSize,
+    pub GUID guidType,
+    pub DWORD dwOfs,
+    pub DWORD dwType,
+    pub DWORD dwFlags,
+    pub [WCHAR; 260] tszName,
+    pub DWORD dwFFMaxForce,
+    pub DWORD dwFFForceResolution,
+    pub WORD wCollectionNumber,
+    pub WORD wDesignatorIndex,
+    pub WORD wUsagePage,
+    pub WORD wUsage,
+    pub DWORD dwDimension,
+    pub WORD wExponent,
+    pub WORD wReportId,
+}
+pub type LPCDIDATAFORMAT = *const DIDATAFORMAT;
+pub type DIDATAFORMAT = _DIDATAFORMAT;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _DIDATAFORMAT {
+    pub DWORD dwSize,
+    pub DWORD dwObjSize,
+    pub DWORD dwFlags,
+    pub DWORD dwDataSize,
+    pub DWORD dwNumObjs,
+    pub LPDIOBJECTDATAFORMAT rgodf,
+}
+pub type LPDIOBJECTDATAFORMAT = *mut _DIOBJECTDATAFORMAT;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct _DIOBJECTDATAFORMAT {
+    pub *const GUID pguid,
+    pub DWORD dwOfs,
+    pub DWORD dwType,
+    pub DWORD dwFlags,
+}
+pub type LPDIENUMDEVICEOBJECTSCALLBACKW = option<
+    unsafe extern "C" fn(LPCDIDEVICEOBJECTINSTANCEW, LPVOID) -> WINBOOL,
+>;
+pub type LPCDIDEVICEOBJECTINSTANCEW = *const DIDEVICEOBJECTINSTANCEW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_JoystickDriver {
+    pub option<unsafe extern "C" fn() -> bool> Init,
+    pub option<unsafe extern "C" fn() -> c_int> GetCount,
+    pub option<unsafe extern "C" fn()> Detect,
+    pub option<
+        unsafe extern "C" fn(u16, u16, u16, *const c_char) -> bool,
+    > IsDevicePresent,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDeviceName,
+    pub option<unsafe extern "C" fn(c_int) -> *const c_char> GetDevicePath,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDeviceSteamVirtualGamepadSlot,
+    pub option<unsafe extern "C" fn(c_int) -> c_int> GetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int, c_int)> SetDevicePlayerIndex,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_GUID> GetDeviceGUID,
+    pub option<unsafe extern "C" fn(c_int) -> SDL_JoystickID> GetDeviceInstanceID,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, c_int) -> bool> Open,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool> Rumble,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, u16, u16) -> bool,
+    > RumbleTriggers,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, u8, u8, u8) -> bool> SetLED,
+    pub option<
+        unsafe extern "C" fn(*mut SDL_Joystick, *const c_void, c_int) -> bool,
+    > SendEffect,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick, bool) -> bool> SetSensorsEnabled,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Update,
+    pub option<unsafe extern "C" fn(*mut SDL_Joystick)> Close,
+    pub option<unsafe extern "C" fn()> Quit,
+    pub option<
+        unsafe extern "C" fn(c_int, *mut SDL_GamepadMapping) -> bool,
+    > GetGamepadMapping,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_Haptic {
+    pub SDL_HapticID instance_id,
+    pub *mut c_char name,
+    pub *mut haptic_effect effects,
+    pub c_int neffects,
+    pub c_int nplaying,
+    pub u32 supported,
+    pub c_int naxes,
+    pub *mut haptic_hwdata hwdata,
+    pub c_int ref_count,
+    pub SDL_HapticEffectID rumble_id,
+    pub SDL_HapticEffect rumble_effect,
+    pub *mut SDL_Haptic next,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct haptic_hwdata {
+    pub LPDIRECTINPUTDEVICE8 device,
+    pub [DWORD; 3] axes,
+    pub bool is_joystick,
+    pub *mut SDL_Thread thread,
+    pub *mut SDL_Mutex mutex,
+    pub int stopTicks,
+    pub SDL_AtomicInt stopThread,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct haptic_effect {
+    pub SDL_HapticEffect effect,
+    pub *mut haptic_hweffect hweffect,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct haptic_hweffect {
+    pub DIEFFECT effect,
+    pub LPDIRECTINPUTEFFECT ref_0,
+}
+pub type DIDEVICEINSTANCE = DIDEVICEINSTANCEW;
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct JoyStick_DeviceData {
+    pub SDL_GUID guid,
+    pub *mut c_char joystickname,
+    pub u8 send_add_event,
+    pub SDL_JoystickID nInstanceID,
+    pub bool bXInputDevice,
+    pub BYTE SubType,
+    pub u8 XInputUserId,
+    pub DIDEVICEINSTANCE dxdevice,
+    pub [c_char; 260] path,
+    pub c_int steam_virtual_gamepad_slot,
+    pub *mut JoyStick_DeviceData pNext,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_hapticlist_item {
+    pub SDL_HapticID instance_id,
+    pub *mut c_char name,
+    pub *mut SDL_Haptic haptic,
+    pub DIDEVICEINSTANCE instance,
+    pub DIDEVCAPS capabilities,
+    pub *mut SDL_hapticlist_item next,
+}
+pub const DI8DEVCLASS_POINTER: c_int = 2i32;
+#[unsafe(no_mangle)]
+pub static mut SDL_hapticlist: *mut SDL_hapticlist_item = core::ptr::null::<
+    SDL_hapticlist_item,
+>() as *mut SDL_hapticlist_item;
+static mut SDL_hapticlist_tail: *mut SDL_hapticlist_item = core::ptr::null::<
+    SDL_hapticlist_item,
+>() as *mut SDL_hapticlist_item;
+static mut numhaptics: c_int = 0i32;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticInit() -> bool {
+    let mut device: *mut JoyStick_DeviceData = core::ptr::null_mut::<
+        JoyStick_DeviceData,
+    >();
+    if !SDL_DINPUT_HapticInit() {
+        return false;
+    }
+    device = SYS_Joystick;
+    while !device.is_null() {
+        SDL_DINPUT_HapticMaybeAddDevice(&raw mut (*device).dxdevice);
+        device = (*device).pNext as *mut JoyStick_DeviceData;
+    }
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_AddHapticDevice(
+    *mut SDL_hapticlist_item item,
+) -> bool {
+    if { SDL_hapticlist_tail }.is_null() {
+        SDL_hapticlist_tail = item;
+        SDL_hapticlist = SDL_hapticlist_tail;
+    } else {
+        (*SDL_hapticlist_tail).next = item as *mut SDL_hapticlist_item;
+        SDL_hapticlist_tail = item;
+    }
+    numhaptics += 1;
+    return true;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_RemoveHapticDevice(
+    mut *mut SDL_hapticlist_item prev,
+    *mut SDL_hapticlist_item item,
+) -> bool {
+    let result: bool = if !(*item).haptic.is_null() { true_0 } else { false_0 } != 0;
+    if !prev.is_null() {
+        (*prev).next = (*item).next;
+    } else {
+        SDL_hapticlist = (*item).next as *mut SDL_hapticlist_item;
+    }
+    if item == SDL_hapticlist_tail {
+        SDL_hapticlist_tail = prev;
+    }
+    numhaptics -= 1;
+    SDL_free_REAL(item as *mut c_void);
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_NumHaptics() -> c_int {
+    return numhaptics;
+}
+unsafe extern "C" fn HapticByDevIndex(
+    mut c_int device_index,
+) -> *mut SDL_hapticlist_item {
+    let mut item: *mut SDL_hapticlist_item = SDL_hapticlist;
+    if device_index < 0i32 || device_index >= numhaptics {
+        return core::ptr::null_mut::<SDL_hapticlist_item>();
+    }
+    while device_index > 0i32 {
+        device_index -= 1;
+        item = (*item).next as *mut SDL_hapticlist_item;
+    }
+    return item;
+}
+unsafe extern "C" fn HapticByInstanceID(
+    SDL_HapticID instance_id,
+) -> *mut SDL_hapticlist_item {
+    let mut item: *mut SDL_hapticlist_item = SDL_hapticlist;
+    while !item.is_null() {
+        if instance_id == (*item).instance_id {
+            return item;
+        }
+        item = (*item).next as *mut SDL_hapticlist_item;
+    }
+    return core::ptr::null_mut::<SDL_hapticlist_item>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticInstanceID(c_int index) -> SDL_HapticID {
+    let item: *mut SDL_hapticlist_item = HapticByDevIndex(index);
+    if !item.is_null() {
+        return (*item).instance_id;
+    }
+    return 0 as SDL_HapticID;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticName(c_int index) -> *const c_char {
+    let item: *mut SDL_hapticlist_item = HapticByDevIndex(index);
+    return (*item).name;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticOpen(*mut SDL_Haptic haptic) -> bool {
+    let item: *mut SDL_hapticlist_item = HapticByInstanceID((*haptic).instance_id);
+    return SDL_DINPUT_HapticOpen(haptic, item);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticMouse() -> c_int {
+    let mut item: *mut SDL_hapticlist_item = core::ptr::null_mut::<
+        SDL_hapticlist_item,
+    >();
+    let mut index: c_int = 0i32;
+    item = SDL_hapticlist;
+    while !item.is_null() {
+        if (*item).capabilities.dwDevType == DI8DEVCLASS_POINTER as DWORD {
+            return index;
+        }
+        index += 1;
+        item = (*item).next as *mut SDL_hapticlist_item;
+    }
+    return -(1i32);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_JoystickIsHaptic(*mut SDL_Joystick joystick) -> bool {
+    if (*joystick).driver != &raw mut SDL_WINDOWS_JoystickDriver {
+        return false;
+    }
+    if (*(*joystick).hwdata).Capabilities.dwFlags & DIDC_FORCEFEEDBACK as DWORD != 0 {
+        return true;
+    }
+    return false;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_JoystickSameHaptic(
+    *mut SDL_Haptic haptic,
+    *mut SDL_Joystick joystick,
+) -> bool {
+    if (*joystick).driver != &raw mut SDL_WINDOWS_JoystickDriver {
+        return false;
+    }
+    return SDL_DINPUT_JoystickSameHaptic(haptic, joystick);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticOpenFromJoystick(
+    *mut SDL_Haptic haptic,
+    *mut SDL_Joystick joystick,
+) -> bool {
+    return SDL_DINPUT_HapticOpenFromJoystick(haptic, joystick);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticClose(mut *mut SDL_Haptic haptic) {
+    if !(*haptic).hwdata.is_null() {
+        SDL_free_REAL((*haptic).effects as *mut c_void);
+        (*haptic).effects = core::ptr::null_mut::<haptic_effect>();
+        (*haptic).neffects = 0i32;
+        SDL_DINPUT_HapticClose(haptic);
+        SDL_free_REAL((*haptic).hwdata as *mut c_void);
+        (*haptic).hwdata = core::ptr::null_mut::<haptic_hwdata>();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticQuit() {
+    let mut item: *mut SDL_hapticlist_item = core::ptr::null_mut::<
+        SDL_hapticlist_item,
+    >();
+    let mut next: *mut SDL_hapticlist_item = core::ptr::null_mut::<
+        SDL_hapticlist_item,
+    >();
+    item = SDL_hapticlist;
+    while !item.is_null() {
+        next = (*item).next as *mut SDL_hapticlist_item;
+        SDL_free_REAL((*item).name as *mut c_void);
+        SDL_free_REAL(item as *mut c_void);
+        item = next;
+    }
+    SDL_DINPUT_HapticQuit();
+    numhaptics = 0i32;
+    SDL_hapticlist = core::ptr::null_mut::<SDL_hapticlist_item>();
+    SDL_hapticlist_tail = core::ptr::null_mut::<SDL_hapticlist_item>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticNewEffect(
+    *mut SDL_Haptic haptic,
+    mut *mut haptic_effect effect,
+    *const SDL_HapticEffect base,
+) -> bool {
+    let mut result: bool = false;
+    (*effect).hweffect = SDL_calloc_REAL(
+        1usize,
+        core::mem::size_of::<haptic_hweffect>() as usize,
+    ) as *mut haptic_hweffect;
+    if (*effect).hweffect.is_null() {
+        return false;
+    }
+    result = SDL_DINPUT_HapticNewEffect(haptic, effect, base);
+    if !result {
+        SDL_free_REAL((*effect).hweffect as *mut c_void);
+        (*effect).hweffect = core::ptr::null_mut::<haptic_hweffect>();
+    }
+    return result;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticUpdateEffect(
+    *mut SDL_Haptic haptic,
+    *mut haptic_effect effect,
+    *const SDL_HapticEffect data,
+) -> bool {
+    return SDL_DINPUT_HapticUpdateEffect(haptic, effect, data);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticRunEffect(
+    *mut SDL_Haptic haptic,
+    *mut haptic_effect effect,
+    u32 iterations,
+) -> bool {
+    return SDL_DINPUT_HapticRunEffect(haptic, effect, iterations);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticStopEffect(
+    *mut SDL_Haptic haptic,
+    *mut haptic_effect effect,
+) -> bool {
+    return SDL_DINPUT_HapticStopEffect(haptic, effect);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticDestroyEffect(
+    *mut SDL_Haptic haptic,
+    mut *mut haptic_effect effect,
+) {
+    SDL_DINPUT_HapticDestroyEffect(haptic, effect);
+    SDL_free_REAL((*effect).hweffect as *mut c_void);
+    (*effect).hweffect = core::ptr::null_mut::<haptic_hweffect>();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticGetEffectStatus(
+    *mut SDL_Haptic haptic,
+    *mut haptic_effect effect,
+) -> c_int {
+    return SDL_DINPUT_HapticGetEffectStatus(haptic, effect);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticSetGain(
+    *mut SDL_Haptic haptic,
+    c_int gain,
+) -> bool {
+    return SDL_DINPUT_HapticSetGain(haptic, gain);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticSetAutocenter(
+    *mut SDL_Haptic haptic,
+    c_int autocenter,
+) -> bool {
+    return SDL_DINPUT_HapticSetAutocenter(haptic, autocenter);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticPause(*mut SDL_Haptic haptic) -> bool {
+    return SDL_DINPUT_HapticPause(haptic);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticResume(*mut SDL_Haptic haptic) -> bool {
+    return SDL_DINPUT_HapticResume(haptic);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_SYS_HapticStopAll(*mut SDL_Haptic haptic) -> bool {
+    return SDL_DINPUT_HapticStopAll(haptic);
+}

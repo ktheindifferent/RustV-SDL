@@ -5,7 +5,7 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 source_dir="${SDL3_SOURCE_DIR:-$root/upstream}"
 usage() {
-    echo "usage: $0 wasm|windows BUILD_DIR [--reference] [--all-devices (wasm only)]" >&2
+    echo "usage: $0 wasm|windows BUILD_DIR [--reference] [--all-devices]" >&2
     exit 2
 }
 test "$#" -ge 2 || usage
@@ -17,7 +17,7 @@ devices=OFF
 for option do
     case "$option" in
         --reference) reference=--reference ;;
-        --all-devices) test "$target" = wasm || usage; devices=ON ;;
+        --all-devices) devices=ON ;;
         *) usage ;;
     esac
 done
@@ -76,7 +76,11 @@ case "$target" in
         # choose a Unix libusb that is unusable by a Windows binary.
         "$@" "-DCMAKE_TOOLCHAIN_FILE=$root/port/cmake/Win64.cmake" \
             -DSDL_HIDAPI_LIBUSB=OFF -DSDL_SHARED=ON
-        cmake --build "$build" --target SDL3-static SDL3-shared ;;
+        set -- SDL3-static SDL3-shared
+        if test "$devices" = ON; then
+            set -- "$@" SDL3_test
+        fi
+        cmake --build "$build" --target "$@" ;;
     *)
         echo "Choose wasm or windows." >&2
         exit 2 ;;
