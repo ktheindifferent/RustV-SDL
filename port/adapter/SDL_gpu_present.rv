@@ -1,0 +1,220 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! RustV Vulkan presentation shared by the Linux, Win64 and Android drivers.
+use super::*;
+use core::ptr::{null, null_mut};
+#[cfg(target_os = "android")]
+use super::{SDL_realloc as resize, SDL_SetError as error};
+#[cfg(not(target_os = "android"))]
+use super::{SDL_realloc_REAL as resize, SDL_SetError_REAL as error};
+
+// Grow a driver-owned table without changing the pointer, capacity or length
+// on failure. A successful growth preserves all previously committed entries.
+pub(super) unsafe fn reserve<T>(&mut *mut T items, &mut u32 capacity, u32 count) -> bool {
+    if count < *capacity && !items.is_null() {
+        return true;
+    }
+    if count > *capacity || (count > 0 && items.is_null()) {
+        return error(c"Invalid Vulkan table length".as_ptr());
+    }
+    let Some(next) = capacity.checked_mul(2).map(|n| n.max(1)) else {
+        return error(c"Too many Vulkan entries".as_ptr());
+    };
+    let Some(bytes) = (next as usize).checked_mul(core::mem::size_of::<T>()) else {
+        return error(c"Vulkan table size overflow".as_ptr());
+    };
+    let storage = resize((*items).cast(), bytes);
+    if storage.is_null() {
+        return error(c"Out of memory".as_ptr());
+    }
+    *items = storage.cast();
+    *capacity = next;
+    true
+}
+
+unsafe fn can_acquire(*mut VulkanCommandBuffer cmd, *mut WindowData data) -> bool {
+    // The queue submission has exactly MAX_PRESENT_COUNT stage masks.
+    if (*cmd).presentDataCount >= MAX_PRESENT_COUNT as u32 {
+        return error(c"Too many swapchains on one Vulkan command buffer".as_ptr());
+    }
+    for i in 0..(*cmd).presentDataCount as usize {
+        if (*(*cmd).presentDatas.add(i)).windowData == data {
+            return error(c"This command buffer already acquired the window".as_ptr());
+        }
+    }
+    true
+}
+
+unsafe fn prepare(*mut VulkanCommandBuffer cmd) -> bool {
+    // Allocate all three slots before Vulkan signals an image semaphore.
+    // An error must still leave earlier acquisitions ready for submission.
+    reserve(&mut (*cmd).presentDatas, &mut (*cmd).presentDataCapacity, (*cmd).presentDataCount)
+        && reserve(&mut (*cmd).waitSemaphores, &mut (*cmd).waitSemaphoreCapacity, (*cmd).waitSemaphoreCount)
+        && reserve(&mut (*cmd).signalSemaphores, &mut (*cmd).signalSemaphoreCapacity, (*cmd).signalSemaphoreCount)
+}
+
+unsafe fn transition(
+    *mut VulkanRenderer renderer, *mut VulkanCommandBuffer cmd, VkImage image,
+) {
+    let barrier = VkImageMemoryBarrier {
+        sType: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        pNext: null(),
+        srcAccessMask: 0,
+        dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        oldLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+        newLayout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        srcQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED,
+        dstQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED,
+        image,
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            baseMipLevel: 0,
+            levelCount: 1,
+            baseArrayLayer: 0,
+            layerCount: 1,
+        },
+    };
+    let output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    (*renderer).vkCmdPipelineBarrier.unwrap_or_else(|| abort_process())(
+        (*cmd).commandBuffer, output, output, 0, 0, null(), 0, null(), 1, &barrier,
+    );
+}
+
+unsafe fn acquire(
+    bool block, *mut SDL_GPUCommandBuffer command, *mut SDL_Window window,
+    *mut *mut SDL_GPUTexture texture, *mut u32 width, *mut u32 height,
+) -> bool {
+    if texture.is_null() {
+        return error(c"Missing swapchain texture output".as_ptr());
+    }
+    *texture = null_mut();
+    if !width.is_null() { *width = 0; }
+    if !height.is_null() { *height = 0; }
+    let cmd = command.cast::<VulkanCommandBuffer>();
+    let renderer = (*cmd).renderer;
+    let data = windows::owned(renderer, window);
+    if data.is_null() {
+        return error(c"Cannot acquire a window not claimed by this device".as_ptr());
+    }
+    if !can_acquire(cmd, data) { return false; }
+    (*cmd).swapchainRequested = true;
+    if (*window).flags & 0x8 as SDL_WindowFlags != 0 {
+        return true;
+    }
+    if (*data).needsSwapchainRecreate {
+        match surface::recreate(renderer, data) {
+            0 => return false,
+            1 => {}
+            _ => return true,
+        }
+    }
+    let slot = (*data).frameCounter as usize;
+    let fence = (*data).inFlightFences[slot];
+    if !fence.is_null() {
+        if block {
+            if !VULKAN_WaitForFences(renderer.cast(), true, &fence, 1) {
+                return false;
+            }
+        } else if !VULKAN_QueryFence(renderer.cast(), fence) {
+            return true;
+        }
+        VULKAN_ReleaseFence(renderer.cast(), fence);
+        (*data).inFlightFences[slot] = null_mut();
+    }
+    if !prepare(cmd) { return false; }
+    let index = match swapchain::acquire(renderer, data, block) {
+        Ok(Some(index)) => index,
+        Ok(None) => return true,
+        Err(()) => return false,
+    };
+    let container = (*data).textureContainers.add(index as usize);
+    transition(renderer, cmd, (*(*container).activeTexture).image);
+    (*cmd).presentDatas.add((*cmd).presentDataCount as usize).write(VulkanPresentData {
+        windowData: data, swapchainImageIndex: index,
+    });
+    (*cmd).waitSemaphores.add((*cmd).waitSemaphoreCount as usize)
+        .write((*data).imageAvailableSemaphore[slot]);
+    (*cmd).signalSemaphores.add((*cmd).signalSemaphoreCount as usize)
+        .write(*(*data).renderFinishedSemaphore.add(index as usize));
+    (*cmd).presentDataCount += 1;
+    (*cmd).waitSemaphoreCount += 1;
+    (*cmd).signalSemaphoreCount += 1;
+    *texture = container.cast();
+    if !width.is_null() { *width = (*data).width; }
+    if !height.is_null() { *height = (*data).height; }
+    true
+}
+
+pub(super) unsafe extern "C" fn poll(
+    *mut SDL_GPUCommandBuffer command, *mut SDL_Window window,
+    *mut *mut SDL_GPUTexture texture, *mut u32 width, *mut u32 height,
+) -> bool {
+    acquire(false, command, window, texture, width, height)
+}
+
+pub(super) unsafe extern "C" fn wait(
+    *mut SDL_GPUCommandBuffer command, *mut SDL_Window window,
+    *mut *mut SDL_GPUTexture texture, *mut u32 width, *mut u32 height,
+) -> bool {
+    acquire(true, command, window, texture, width, height)
+}
+
+pub(super) unsafe extern "C" fn format(
+    *mut SDL_GPURenderer driver, *mut SDL_Window window,
+) -> SDL_GPUTextureFormat {
+    let data = windows::owned(driver.cast(), window);
+    if data.is_null() {
+        error(c"Cannot get the format of a window not claimed by this device".as_ptr());
+        return SDL_GPU_TEXTUREFORMAT_INVALID;
+    }
+    SwapchainCompositionToSDLFormat((*data).swapchainComposition, (*data).usingFallbackFormat)
+}
+
+pub(super) unsafe extern "C" fn configure(
+    *mut SDL_GPURenderer driver, *mut SDL_Window window,
+    SDL_GPUSwapchainComposition composition, SDL_GPUPresentMode mode,
+) -> bool {
+    let renderer = driver.cast::<VulkanRenderer>();
+    let data = windows::owned(renderer, window);
+    if data.is_null() {
+        return error(c"Cannot configure a window not claimed by this device".as_ptr());
+    }
+    if !swapchain::supports_composition(driver, window, composition) {
+        return error(c"Swapchain composition not supported".as_ptr());
+    }
+    if !swapchain::supports_present(driver, window, mode) {
+        return error(c"Present mode not supported".as_ptr());
+    }
+    let previous = ((*data).presentMode, (*data).swapchainComposition);
+    (*data).presentMode = mode;
+    (*data).swapchainComposition = composition;
+    if surface::recreate(renderer, data) == 0 {
+        // A failed replacement must leave a usable selection for the next
+        // acquisition, even if Vulkan already retired the previous chain.
+        ((*data).presentMode, (*data).swapchainComposition) = previous;
+        (*data).needsSwapchainRecreate = true;
+        return false;
+    }
+    true
+}
+
+pub(super) unsafe extern "C" fn set_frames(*mut SDL_GPURenderer driver, u32 count) -> bool {
+    if !(1..=3).contains(&count) {
+        return error(c"Vulkan supports one to three frames in flight".as_ptr());
+    }
+    let renderer = driver.cast::<VulkanRenderer>();
+    (*renderer).allowedFramesInFlight = count;
+    for i in 0..(*renderer).claimedWindowCount as usize {
+        let data = *(*renderer).claimedWindows.add(i);
+        (*data).needsSwapchainRecreate = true;
+    }
+    // Mark all windows first so a partial failure cannot leave other frame
+    // counters operating at the old limit.
+    for i in 0..(*renderer).claimedWindowCount as usize {
+        let data = *(*renderer).claimedWindows.add(i);
+        if surface::recreate(renderer, data) == 0 {
+            return false;
+        }
+    }
+    true
+}

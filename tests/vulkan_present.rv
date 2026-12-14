@@ -1,0 +1,121 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Fail each command-buffer growth while a previous window is still queued.
+use super::*;
+
+static BARRIERS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn barrier(
+    VkCommandBuffer _cmd, VkPipelineStageFlags src, VkPipelineStageFlags dst,
+    VkDependencyFlags _flags, u32 memory, *const VkMemoryBarrier _memory,
+    u32 buffers, *const VkBufferMemoryBarrier _buffers,
+    u32 images, *const VkImageMemoryBarrier image,
+) {
+    assert_eq!(src, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    assert_eq!(dst, src);
+    assert_eq!((memory, buffers, images), (0, 0, 1));
+    assert_eq!((*image).sType, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
+    assert_eq!((*image).oldLayout, VK_IMAGE_LAYOUT_UNDEFINED);
+    assert_eq!((*image).newLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    assert_eq!((*image).image.addr(), 57);
+    BARRIERS.fetch_add(1, SeqCst);
+}
+
+pub(super) unsafe fn run(
+    *mut VulkanRenderer renderer, *mut SDL_Window first, *mut SDL_Window second,
+) {
+    let driver = renderer.cast::<SDL_GPURenderer>();
+    assert!(!presentation::set_frames(driver, 0));
+    assert!(!presentation::set_frames(driver, 4));
+    assert!(presentation::set_frames(driver, 1));
+    assert!(presentation::set_frames(driver, 3));
+    assert!(presentation::set_frames(driver, 2));
+    let a = windows::owned(renderer, first);
+    let b = windows::owned(renderer, second);
+    assert!((*a).needsSwapchainRecreate && (*b).needsSwapchainRecreate);
+    assert!(!presentation::configure(driver, second, u32::MAX, SDL_GPU_PRESENTMODE_VSYNC));
+    assert!(!presentation::configure(driver, second, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, u32::MAX));
+
+    // Both support queries succeed, but replacement fails on re-query.
+    *SCRIPT.lock().unwrap() = Some(Scenario { fail: 13, status: -3, ..Scenario::default() });
+    assert!(!presentation::configure(
+        driver, second, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX,
+    ));
+    assert_eq!(SCRIPT.lock().unwrap().as_ref().unwrap().step, 13);
+    assert_eq!((*b).presentMode, SDL_GPU_PRESENTMODE_VSYNC);
+    assert!((*b).needsSwapchainRecreate);
+
+    // Use stack-backed image records for the two reserved surfaces. These
+    // never reach Vulkan and are detached before normal device shutdown.
+    *SCRIPT.lock().unwrap() = Some(Scenario::default());
+    (*renderer).vkCmdPipelineBarrier = Some(barrier);
+    let mut texture: VulkanTexture = core::mem::zeroed();
+    texture.image = without_provenance_mut(57);
+    let mut containers: [VulkanTextureContainer; 2] = core::mem::zeroed();
+    let mut signals: [VkSemaphore; 2] = [without_provenance_mut(41), without_provenance_mut(42)];
+    let flags = [(*first).flags, (*second).flags];
+    for (i, data) in [a, b].into_iter().enumerate() {
+        (*(*data).window).flags &= !8;
+        (*data).needsSwapchainRecreate = false;
+        (*data).swapchain = without_provenance_mut(3);
+        (*data).imageCount = 1;
+        (*data).imageAvailableSemaphore[0] = without_provenance_mut(21 + i);
+        (*data).renderFinishedSemaphore = &mut signals[i];
+        containers[i].activeTexture = &mut texture;
+        (*data).textureContainers = &mut containers[i];
+        (*data).width = 800;
+        (*data).height = 450;
+    }
+    let mut cmd: VulkanCommandBuffer = core::mem::zeroed();
+    cmd.renderer = renderer;
+    let raw = core::ptr::from_mut(&mut cmd).cast();
+    let mut out = null_mut();
+    let (mut width, mut height) = (0, 0);
+    assert!(presentation::poll(raw, first, &mut out, &mut width, &mut height));
+    assert_eq!((width, height), (800, 450));
+    assert_eq!(out, (*a).textureContainers.cast());
+    assert_eq!(BARRIERS.load(SeqCst), 1);
+    assert!(!presentation::poll(raw, first, &mut out, &mut width, &mut height));
+    assert!(out.is_null() && width == 0 && height == 0);
+
+    for i in 0..3 {
+        let target = match i {
+            0 => cmd.presentDatas.addr(),
+            1 => cmd.waitSemaphores.addr(),
+            _ => cmd.signalSemaphores.addr(),
+        };
+        assert_ne!(target, 0);
+        FAIL_TABLE.store(target, SeqCst);
+        assert!(!presentation::poll(raw, second, &mut out, &mut width, &mut height));
+        assert_eq!(FAIL_TABLE.load(SeqCst), 0);
+        assert!(out.is_null() && width == 0 && height == 0);
+        assert_eq!((cmd.presentDataCount, cmd.waitSemaphoreCount, cmd.signalSemaphoreCount), (1, 1, 1));
+        assert_eq!((*cmd.presentDatas).windowData, a);
+        assert_eq!((*cmd.waitSemaphores).addr(), 21);
+        assert_eq!((*cmd.signalSemaphores).addr(), 41);
+        assert_eq!(SCRIPT.lock().unwrap().as_ref().unwrap().requests, 1);
+    }
+    assert!(presentation::poll(raw, second, &mut out, null_mut(), null_mut()));
+    assert_eq!(out, (*b).textureContainers.cast());
+    assert_eq!(BARRIERS.load(SeqCst), 2);
+    assert_eq!((cmd.presentDataCount, cmd.waitSemaphoreCount, cmd.signalSemaphoreCount), (2, 2, 2));
+    assert_eq!((*cmd.presentDatas.add(1)).windowData, b);
+    assert_eq!((*cmd.waitSemaphores.add(1)).addr(), 22);
+    assert_eq!((*cmd.signalSemaphores.add(1)).addr(), 42);
+
+    cmd.presentDataCount = MAX_PRESENT_COUNT as u32;
+    assert!(!presentation::poll(raw, second, &mut out, null_mut(), null_mut()));
+    assert_eq!(SCRIPT.lock().unwrap().as_ref().unwrap().requests, 2);
+    SDL_free_REAL(cmd.presentDatas.cast());
+    SDL_free_REAL(cmd.waitSemaphores.cast());
+    SDL_free_REAL(cmd.signalSemaphores.cast());
+    for (i, data) in [a, b].into_iter().enumerate() {
+        (*(*data).window).flags = flags[i];
+        (*data).swapchain = null_mut();
+        (*data).imageCount = 0;
+        (*data).imageAvailableSemaphore[0] = null_mut();
+        (*data).renderFinishedSemaphore = null_mut();
+        (*data).textureContainers = null_mut();
+    }
+    println!("Vulkan command reservations, duplicate acquisition and two-window retry passed");
+}

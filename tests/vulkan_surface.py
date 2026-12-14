@@ -21,8 +21,8 @@ def main():
     flags = []
     if args.library:
         sources.extend(ADAPTER / f"{name}.rv" for name in
-                       ("vulkan_layout", "linux_assert", "SDL_gpu_vulkan", "SDL_gpu_images", "SDL_gpu_swapchain", "SDL_gpu_window"))
-        sources.extend(ROOT / f"tests/{name}.rv" for name in ("vulkan_images", "vulkan_swapchain", "vulkan_window"))
+                       ("vulkan_layout", "linux_assert", "SDL_gpu_vulkan", "SDL_gpu_images", "SDL_gpu_swapchain", "SDL_gpu_window", "SDL_gpu_present"))
+        sources.extend(ROOT / f"tests/{name}.rv" for name in ("vulkan_images", "vulkan_swapchain", "vulkan_window", "vulkan_present"))
         flags.extend(["--cfg", "vk_driver_tests", "-C", "opt-level=1",
                       "-C", f"link-arg={args.library.resolve(strict=True)}",
                       "-C", "link-arg=-Wl,--wrap=SDL_calloc_REAL,--wrap=SDL_free_REAL",

@@ -6,7 +6,7 @@ use super::*;
 use core::ptr::{null, null_mut};
 #[cfg(target_os = "android")]
 use super::{
-    SDL_calloc as allocate, SDL_realloc as grow, SDL_free as free_data,
+    SDL_calloc as allocate, SDL_free as free_data,
     SDL_SetError as error, SDL_SyncWindow as sync, SDL_GetWindowSizeInPixels as size,
     SDL_GetWindowID as window_id, SDL_GetWindowProperties as properties,
     SDL_GetPointerProperty as get, SDL_SetPointerProperty as set,
@@ -14,7 +14,7 @@ use super::{
 };
 #[cfg(not(target_os = "android"))]
 use super::{
-    SDL_calloc_REAL as allocate, SDL_realloc_REAL as grow, SDL_free_REAL as free_data,
+    SDL_calloc_REAL as allocate, SDL_free_REAL as free_data,
     SDL_SetError_REAL as error, SDL_SyncWindow_REAL as sync, SDL_GetWindowSizeInPixels_REAL as size,
     SDL_GetWindowID_REAL as window_id, SDL_GetWindowProperties_REAL as properties,
     SDL_GetPointerProperty_REAL as get, SDL_SetPointerProperty_REAL as set,
@@ -81,32 +81,13 @@ unsafe extern "C" fn resized(*mut c_void userdata, *mut SDL_Event event) -> bool
     true
 }
 
-// Grow with a temporary pointer. A failed allocation must leave previous
-// claims, their capacity and every registered resize callback intact.
-unsafe fn reserve(*mut VulkanRenderer renderer) -> bool {
-    let count = (*renderer).claimedWindowCount;
-    let capacity = (*renderer).claimedWindowCapacity;
-    if count < capacity {
-        return true;
-    }
-    let some(next) = capacity.checked_mul(2).map(|n| n.max(1)) else {
-        return error(c"Too many claimed Vulkan windows".as_ptr());
-    };
-    let some(bytes) = (next as usize).checked_mul(core::mem::size_of::<*mut WindowData>()) else {
-        return error(c"Vulkan window table size overflow".as_ptr());
-    };
-    let table = grow((*renderer).claimedWindows.cast(), bytes);
-    if table.is_null() {
-        return error(c"Out of memory".as_ptr());
-    }
-    (*renderer).claimedWindows = table.cast();
-    (*renderer).claimedWindowCapacity = next;
-    true
-}
-
 unsafe fn publish(*mut VulkanRenderer renderer, SDL_PropertiesID id, *mut WindowData data) -> bool {
     let _guard = WindowLock::new(renderer);
-    if !reserve(renderer) || !set(id, WINDOW_PROPERTY_DATA.as_ptr(), data.cast()) {
+    if !presentation::reserve(
+        &mut (*renderer).claimedWindows,
+        &mut (*renderer).claimedWindowCapacity,
+        (*renderer).claimedWindowCount,
+    ) || !set(id, WINDOW_PROPERTY_DATA.as_ptr(), data.cast()) {
         return false;
     }
     *(*renderer).claimedWindows.add((*renderer).claimedWindowCount as usize) = data;

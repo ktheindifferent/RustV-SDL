@@ -255,6 +255,7 @@ alongside the shared library for the checks above.
 
 Linux, Windows and Android share the RustV code for
 [window ownership](../port/adapter/SDL_gpu_window.rv),
+[command buffer acquisition](../port/adapter/SDL_gpu_present.rv),
 [surface replacement](../port/adapter/SDL_gpu_surface.rv),
 [swapchain negotiation](../port/adapter/SDL_gpu_swapchain.rv) and
 [image ownership](../port/adapter/SDL_gpu_images.rv).
@@ -298,12 +299,22 @@ The [ownership tests](../tests/vulkan_window.rv) use SDL's dummy video driver
 and two real SDL windows. Injected allocation and property failures leave the
 first claim usable. The tests check resize callbacks, claims on the wrong
 device, repeated claims and final cleanup during device destruction.
+The [acquisition tests](../tests/vulkan_present.rv) fail each of the three
+command buffer allocations for a second window. The first window stays
+queued, so the program can still submit it or retry the second acquisition.
+A command buffer accepts at most 16 distinct swapchains and rejects a
+second image request for a window it already holds.
 
 Use `--multi-window` for a live two-window run. This checks table growth,
 window switching, release out of order, several claims on the same window
 and reuse after replacing the device. It explicitly shows the next window
 because kiosk compositors can withhold presentation callbacks from covered
 surfaces.
+
+On a desktop where both windows can present at once, run `--paired`.
+Each command buffer acquires two images, clears both and submits one fence.
+The test alternates the order of the windows and presents eight pairs for
+each frame limit from one to three.
 
 Run the [GPU probe](../tests/gpu.c) with `--recreate` on a window system
 that permits a 512 by 288 drawable. It alternates between polling

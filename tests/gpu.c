@@ -162,12 +162,61 @@ static SDL_GPUDevice *windows(SDL_GPUDevice *device, SDL_Window *window)
     return device;
 }
 
+/* Use one command buffer and fence for two live swapchains. Run this on
+   a desktop compositor that presents both windows at the same time. */
+static void paired(SDL_GPUDevice *device, SDL_Window *first)
+{
+    SDL_Window *second = SDL_CreateWindow("RustV-SDL paired", 320, 240, 0);
+    CHECK(second);
+    SDL_Window *targets[] = { first, second };
+    for (int i = 0; i < 2; ++i) {
+        CHECK(SDL_ClaimWindowForGPUDevice(device, targets[i]));
+        CHECK(SDL_SetGPUSwapchainParameters(device, targets[i],
+            SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC));
+    }
+    for (Uint32 limit = 1; limit <= 3; ++limit) {
+        CHECK(SDL_SetGPUAllowedFramesInFlight(device, limit));
+        int paired = 0;
+        for (int attempt = 0; attempt < 48 && paired < 8; ++attempt) {
+            SDL_PumpEvents();
+            SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
+            CHECK(commands);
+            int count = 0;
+            for (int i = 0; i < 2; ++i) {
+                SDL_GPUTexture *image = NULL;
+                SDL_Window *window = targets[(attempt + i) % 2];
+                CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &image, NULL, NULL));
+                if (image) {
+                    clear(commands, image, attempt + i);
+                    ++count;
+                }
+            }
+            SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+            CHECK(fence);
+            CHECK(SDL_WaitForGPUFences(device, true, &fence, 1));
+            SDL_ReleaseGPUFence(device, fence);
+            if (count == 2) {
+                ++paired;
+            } else {
+                SDL_Delay(10);
+            }
+        }
+        CHECK(paired == 8);
+    }
+    CHECK(SDL_WaitForGPUIdle(device));
+    SDL_ReleaseWindowFromGPUDevice(device, first);
+    SDL_ReleaseWindowFromGPUDevice(device, second);
+    SDL_DestroyWindow(second);
+    printf("Presented 24 pairs on %s at three frame limits\n", SDL_GetCurrentVideoDriver());
+}
+
 int main(int argc, char **argv)
 {
     bool headless = argc == 2 && SDL_strcmp(argv[1], "--headless") == 0;
     bool recreate = argc == 2 && SDL_strcmp(argv[1], "--recreate") == 0;
     bool multiple = argc == 2 && SDL_strcmp(argv[1], "--multi-window") == 0;
-    CHECK(argc == 1 || headless || recreate || multiple);
+    bool pairs = argc == 2 && SDL_strcmp(argv[1], "--paired") == 0;
+    CHECK(argc == 1 || headless || recreate || multiple || pairs);
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
     CHECK(device);
@@ -178,7 +227,11 @@ int main(int argc, char **argv)
         if (multiple) {
             device = windows(device, window);
         }
-        present(device, window, recreate);
+        if (pairs) {
+            paired(device, window);
+        } else {
+            present(device, window, recreate);
+        }
         if (recreate) {
             present(device, window, false);
         }
