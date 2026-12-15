@@ -654,6 +654,22 @@ python3 tools/client.py build/browser tests/web_audio.rv -O -o build/browser/aud
 node tests/web_client.mjs build/browser/audio.html --audio
 ```
 
+The [camera test](../tests/web_camera.rv) needs the full device profile.
+It installs a [local canvas stream](../tests/web_camera.mjs) before SDL
+starts. It refuses to open a device without this fixture. The test closes
+a request before permission arrives, denies a second request and reopens
+twice. A 64 × 32 red stream exercises the requested 32 × 16 scale. A
+96 × 48 blue stream uses the video element's metadata. The checks cover
+the RGBA pixels, a fresh property ID and the final state of every track.
+
+```sh
+cmake -S port/cmake -B build/camera -G Ninja -DRUSTV_SDL_TARGET=wasm \
+    -DRUSTV_SDL_PROFILE=full -DRUSTV_SDL_BINDINGS=ON
+python3 tools/client.py build/camera tests/web_camera.rv -O -o build/camera/camera.html
+node tests/web_client.mjs build/camera/camera.html --camera
+SDL_BROWSER=firefox node tests/web_client.mjs build/camera/camera.html --camera
+```
+
 ## Build a local Android app
 
 The [palette example](../bindings/examples/palette.rv) runs on desktop, in a

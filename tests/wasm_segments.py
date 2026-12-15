@@ -133,6 +133,27 @@ def check_scripts(reference, port):
     if len(programs) != 6:
         raise AssertionError("Expected six Web Audio programs")
     expected.update((b"em_asm", program) for program in programs)
+    # Device-enabled builds also replace five browser camera programs.
+    # Keep initialization identical. Check both the stock input and the
+    # bytes emitted for each replacement, including callback registrations.
+    if any(b"SDLEmscriptenCameraPermissionOutcome" in code for _, code in original):
+        camera = {
+            "633a1ab20fd601016fbd6eb9e4485c18a45eae23e9c62ca9ac899db7fb1e106e",
+            "4cea9284ccde012a51aa4b67efed4df05c5a4e0683dfb2b8f7d91c4a1b61974f",
+            "06a78ea61c3d06b5e3295c3777fbb83688855e223b0755eafed65113aa25a6eb",
+            "96a31e351e691eee0097a99a338ff3a59cf3b4e5b9fc4a911d0dd1c3afa47f1d",
+            "90e3fed9c17fa725680a410fa8b2645e81d50f7ce97db3caaa9b3f09256fdf7f",
+        }
+        selected = Counter({key: count for key, count in expected.items()
+                            if key[0] == b"em_asm" and sha256(key[1]).hexdigest() in camera})
+        if len(selected) != 5 or sum(selected.values()) != 5:
+            raise AssertionError("Check the reference camera programs")
+        expected -= selected
+        programs = re.findall(rb'camera_script!\(__rustv_em_asm_[1-5], r#"(.*?)"#\)',
+                              path.with_name("web_SDL_camera_emscripten.rv").read_bytes(), re.DOTALL)
+        if len(programs) != 5:
+            raise AssertionError("Expected five camera programs")
+        expected.update((b"em_asm", program) for program in programs)
     if expected != current:
         for diff, label in ((expected - current, "Missing"), (current - expected, "Extra")):
             for (name, text), count in diff.items():

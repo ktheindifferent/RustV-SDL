@@ -564,8 +564,8 @@ The [comparison](../tests/wasm_segments.py) checks every snippet against the
 same SDL build. It accounts for three dummy audio timers replaced by typed
 Emscripten calls and checks one specific change to the pointer callback.
 That callback copies the pressure field before the pen-only axes. The test
-also pins the two upstream drag handlers and six Web Audio programs by
-digest. It compares their replacements with the RustV sources byte for
+also pins two upstream drag handlers, six Web Audio programs and the
+full profile's five camera scripts by digest. It compares their replacements with the RustV sources byte for
 byte, including whitespace. All other scripts and dependencies must match.
 
 The [Web Audio backend](../port/adapter/web_SDL_emscriptenaudio.rv)
@@ -575,6 +575,17 @@ buffers. While waiting for permission it records silence. A late stream
 is stopped if its registration has already closed, even when another
 device opened at the same address. Closing playback leaves a live capture
 running and vice versa. Closing the last device releases the context.
+
+The [browser camera](../port/adapter/web_SDL_camera_emscripten.rv) in the
+full profile reserves the device while the browser waits for permission.
+A second open fails until the first handle closes. Surface allocation
+waits for the actual video size, even if the application requests a
+particular output format. Missing track dimensions fall back to the video
+element and a missing frame rate defaults to 30 Hz. Close cancels the
+scheduled animation frame, detaches the video element and stops the
+tracks. A delayed permission result can only affect its original open.
+The [offline camera check](direct.md#run-the-same-app-in-a-browser)
+exercises this with generated video in a browser.
 
 The [RustV browser driver](../port/adapter/web_SDL_emscriptenevents.rv)
 passes finger pressure through to SDL. In the 3.4.14 snapshot this field is

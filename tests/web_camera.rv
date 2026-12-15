@@ -1,0 +1,155 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Offline camera lifecycle check. Never open a device without the fixture.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr::{null, null_mut};
+
+unsafe extern "C" {
+    fn emscripten_run_script_int(*const c_char source) -> i32;
+}
+
+fn script(&CStr code) -> bool {
+    unsafe { emscripten_run_script_int(code.as_ptr()) == 1 }
+}
+
+struct Camera(*mut SDL_Camera);
+
+impl Drop for Camera {
+    fn drop(&mut self) { unsafe { SDL_CloseCamera(self.0); } }
+}
+
+fn open(SDL_CameraID id, bool scaled) -> Camera {
+    let request = SDL_CameraSpec {
+        format: SDL_PIXELFORMAT_RGBA32, colorspace: SDL_COLORSPACE_SRGB,
+        width: 32, height: 16, framerate_numerator: 30, framerate_denominator: 1,
+    };
+    unsafe {
+        let camera = SDL_OpenCamera(id, if scaled { &request } else { null() });
+        assert!(!camera.is_null());
+        assert!(SDL_GetCameraPermissionState(camera) == SDL_CAMERA_PERMISSION_STATE_PENDING);
+        assert!(SDL_OpenCamera(id, null()).is_null());
+        Camera(camera)
+    }
+}
+
+struct Probe {
+    SDL_CameraID id,
+    option<Camera> device,
+    SDL_PropertiesID properties,
+    u32 step,
+}
+
+unsafe extern "C" fn start(
+    *mut *mut c_void state, i32 _argc, *mut *mut c_char _argv,
+) -> SDL_AppResult {
+    if !script(c"typeof cameraTest === 'function' && cameraTest('ready')") {
+        return SDL_APP_FAILURE;
+    }
+    unsafe {
+        assert!(SDL_SetHint(c"SDL_CAMERA_DRIVER".as_ptr(), c"emscripten".as_ptr()));
+        assert!(SDL_Init(SDL_INIT_CAMERA));
+        assert_eq!(CStr::from_ptr(SDL_GetCurrentCameraDriver()), c"emscripten");
+        let mut count = 0;
+        let devices = SDL_GetCameras(&mut count);
+        assert_eq!(count, 1);
+        let id = *devices;
+        SDL_free(devices.cast());
+        let first = open(id, false);
+        let properties = SDL_GetCameraProperties(first.0);
+        assert_ne!(properties.0, 0);
+        let probe = Probe { id, device: some(first), properties, step: 0 };
+        *state = Box::into_raw(Box::new(probe)).cast();
+    }
+    SDL_APP_CONTINUE
+}
+
+fn check_image(&Camera camera, bool scaled) -> bool {
+    unsafe {
+        let state = SDL_GetCameraPermissionState(camera.0);
+        if state == SDL_CAMERA_PERMISSION_STATE_PENDING { return false; }
+        assert!(state == SDL_CAMERA_PERMISSION_STATE_APPROVED);
+        let mut timestamp = 0;
+        let frame = SDL_AcquireCameraFrame(camera.0, &mut timestamp);
+        if frame.is_null() { return false; }
+        let (width, height) = if scaled { (32, 16) } else { (96, 48) };
+        assert_eq!(((*frame).w, (*frame).h), (width, height));
+        assert!((*frame).format == SDL_PIXELFORMAT_RGBA32);
+        assert!((*frame).pitch >= width * 4);
+        let offset = ((*frame).pitch * (height / 2) + 4 * (width / 2)) as usize;
+        let pixels = (*frame).pixels.cast::<u8>().add(offset);
+        let (red, blue) = (*pixels, *pixels.add(2));
+        assert_eq!(*pixels.add(3), 255);
+        // Canvas capture may round-trip through a YUV video frame.
+        if scaled { assert!(red > 210 && blue < 40); }
+        else { assert!(blue > 210 && red < 40); }
+        SDL_ReleaseCameraFrame(camera.0, frame);
+        true
+    }
+}
+
+unsafe extern "C" fn iterate(*mut c_void state) -> SDL_AppResult {
+    let probe = unsafe { &mut *state.cast::<Probe>() };
+    let camera = probe.device.as_ref().unwrap();
+    match probe.step {
+        0 => {
+            if !script(c"cameraTest('waiting')") { return SDL_APP_CONTINUE; }
+            drop(probe.device.take());
+            let next = open(probe.id, false);
+            let properties = unsafe { SDL_GetCameraProperties(next.0) };
+            assert_ne!(properties.0, 0);
+            assert!(properties != probe.properties);
+            probe.device = some(next);
+        }
+        1 => {
+            if !script(c"cameraTest('deny')") { return SDL_APP_CONTINUE; }
+        }
+        2 => {
+            let permission = unsafe { SDL_GetCameraPermissionState(camera.0) };
+            if permission == SDL_CAMERA_PERMISSION_STATE_PENDING { return SDL_APP_CONTINUE; }
+            assert!(permission == SDL_CAMERA_PERMISSION_STATE_DENIED);
+            assert!(script(c"cameraTest('lateClosed')"));
+            drop(probe.device.take());
+            probe.device = some(open(probe.id, true));
+        }
+        3 => {
+            if !script(c"cameraTest('red')") { return SDL_APP_CONTINUE; }
+        }
+        4 => {
+            if !check_image(camera, true) { return SDL_APP_CONTINUE; }
+            drop(probe.device.take());
+            assert!(script(c"cameraTest('redClosed')"));
+            probe.device = some(open(probe.id, false));
+        }
+        5 => {
+            if !script(c"cameraTest('blue')") { return SDL_APP_CONTINUE; }
+        }
+        _ => {
+            if check_image(camera, false) { return SDL_APP_SUCCESS; }
+            return SDL_APP_CONTINUE;
+        }
+    }
+    probe.step += 1;
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn event(*mut c_void _state, *mut SDL_Event _data) -> SDL_AppResult {
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn finish(*mut c_void state, SDL_AppResult status) {
+    if !state.is_null() {
+        unsafe { drop(Box::from_raw(state.cast::<Probe>())); }
+    }
+    if status == SDL_APP_SUCCESS {
+        assert!(script(c"cameraTest('closed')"));
+        println!("Browser camera devices passed");
+    }
+}
+
+fn main() {
+    let status = unsafe {
+        SDL_EnterAppMainCallbacks(0, null_mut(), some(start), some(iterate), some(event), some(finish))
+    };
+    assert_eq!(status, 0);
+}

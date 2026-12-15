@@ -45,186 +45,231 @@ unsafe extern "C" {
     ) -> c_int;
 }
 pub const SDL_LOG_CATEGORY_ERROR: SDL_LogCategory = 1;
-unsafe extern "C" fn EMSCRIPTENCAMERA_WaitDevice(*mut SDL_Camera device) -> bool {
-    return 0i32 != 0;
+// SDL checks hidden to reject duplicate opens and to call CloseDevice,
+// including while getUserMedia is still waiting for permission.
+#[derive(Clone, Copy)]
+struct FrameLayout {
+    c_int pitch,
+    usize bytes,
 }
+
+fn frame_layout(c_int width, c_int height) -> option<FrameLayout> {
+    if width <= 0 || height <= 0 { return none(); }
+    let pitch = width.checked_mul(4)?;
+    some(FrameLayout { pitch, bytes: pitch.checked_mul(height)? as usize })
+}
+
+macro_rules! camera_script {
+    ($name:ident, $body:literal) => {{
+        const SOURCE: &str = concat!($body, "\0");
+        static mut $name: [u8; SOURCE.len()] = *SOURCE.as_bytes().first_chunk().unwrap();
+        (&raw const $name).cast::<c_char>()
+    }};
+}
+
+unsafe extern "C" fn EMSCRIPTENCAMERA_WaitDevice(*mut SDL_Camera _device) -> bool {
+    false
+}
+
 unsafe extern "C" fn EMSCRIPTENCAMERA_AcquireFrame(
     *mut SDL_Camera device,
-    mut *mut SDL_Surface frame,
-    mut *mut int timestampNS,
-    *mut c_float rotation,
-) -> SDL_CameraFrameResult {
-    let rgba: *mut c_void = SDL_malloc(
-        ((*device).actual_spec.width * (*device).actual_spec.height * 4i32) as usize,
-    );
-    if rgba.is_null() {
-        return SDL_CAMERA_FRAME_ERROR;
-    }
-    *timestampNS = SDL_GetTicksNS();
-    let mut fresh2: [c_char; 4] = [
-        'i' as i32 as c_char,
-        'i' as i32 as c_char,
-        'p' as i32 as c_char,
-        '\0' as i32 as c_char,
-    ];
-    let rc: c_int = emscripten_asm_const_int_sync_on_main_thread(
-        ({
-            static mut __rustv_em_asm_1: [c_char; 378] = unsafe {
-                core::mem::transmute::<
-                    [u8; 378],
-                    [c_char; 378],
-                >(
-                    *b"{ const w = $0; const h = $1; const rgba = $2; const SDL3 = Module['SDL3']; if ((typeof(SDL3) === 'undefined') || (typeof(SDL3.camera) === 'undefined') || (typeof(SDL3.camera.ctx2d) === 'undefined')) { return 0; } SDL3.camera.ctx2d.drawImage(SDL3.camera.video, 0, 0, w, h); const imgrgba = SDL3.camera.ctx2d.getImageData(0, 0, w, h).data; HEAPU8.set(imgrgba, rgba); return 1; }\0",
-                )
-            };
-            &raw const __rustv_em_asm_1 as *const c_char
-        }),
-        &raw mut fresh2 as *mut c_char,
-        (*device).actual_spec.width,
-        (*device).actual_spec.height,
-        rgba,
-    ) as c_int;
-    if rc == 0 {
-        SDL_free(rgba);
-        return SDL_CAMERA_FRAME_ERROR;
-    }
-    (*frame).pixels = rgba;
-    (*frame).pitch = (*device).actual_spec.width * 4i32;
-    return SDL_CAMERA_FRAME_READY;
-}
-unsafe extern "C" fn EMSCRIPTENCAMERA_ReleaseFrame(
-    *mut SDL_Camera device,
     *mut SDL_Surface frame,
+    *mut int timestampNS,
+    *mut c_float _rotation,
+) -> SDL_CameraFrameResult {
+    let layout = *(*device).hidden.cast::<FrameLayout>();
+    let pixels = SDL_malloc(layout.bytes);
+    if pixels.is_null() { return SDL_CAMERA_FRAME_ERROR; }
+    *timestampNS = SDL_GetTicksNS();
+    let rc = emscripten_asm_const_int_sync_on_main_thread(
+        camera_script!(__rustv_em_asm_1, r#"{
+            const camera = Module['SDL3'].camera;
+            if (!camera || !camera.video || camera.video.readyState < 2) return 0;
+            try {
+                camera.ctx2d.drawImage(camera.video, 0, 0, $0, $1);
+                HEAPU8.set(camera.ctx2d.getImageData(0, 0, $0, $1).data, $2);
+                return 1;
+            } catch (_) {
+                return -1;
+            }
+        }"#),
+        c"iip".as_ptr(), (*device).actual_spec.width, (*device).actual_spec.height, pixels,
+    );
+    if rc != 1 {
+        SDL_free(pixels);
+        return if rc == 0 { SDL_CAMERA_FRAME_SKIP } else { SDL_CAMERA_FRAME_ERROR };
+    }
+    (*frame).pixels = pixels;
+    (*frame).pitch = layout.pitch;
+    SDL_CAMERA_FRAME_READY
+}
+
+unsafe extern "C" fn EMSCRIPTENCAMERA_ReleaseFrame(
+    *mut SDL_Camera _device, *mut SDL_Surface frame,
 ) {
     SDL_free((*frame).pixels);
+    (*frame).pixels = core::ptr::null_mut();
 }
-unsafe extern "C" fn EMSCRIPTENCAMERA_CloseDevice(mut *mut SDL_Camera device) {
-    if !device.is_null() {
-        let mut fresh3: [c_char; 1] = ['\0' as i32 as c_char];
-        emscripten_asm_const_int_sync_on_main_thread(
-            ({
-                static mut __rustv_em_asm_2: [c_char; 251] = unsafe {
-                    core::mem::transmute::<
-                        [u8; 251],
-                        [c_char; 251],
-                    >(
-                        *b"{ const SDL3 = Module['SDL3']; if ((typeof(SDL3) === 'undefined') || (typeof(SDL3.camera) === 'undefined') || (typeof(SDL3.camera.stream) === 'undefined')) { return; } SDL3.camera.stream.getTracks().forEach(track => track.stop()); SDL3.camera = {}; }\0",
-                    )
-                };
-                &raw const __rustv_em_asm_2 as *const c_char
-            }),
-            &raw mut fresh3 as *mut c_char,
-        );
-        SDL_free((*device).hidden as *mut c_void);
-        (*device).hidden = core::ptr::null_mut::<SDL_PrivateCameraData>();
-    }
+
+unsafe extern "C" fn EMSCRIPTENCAMERA_CloseDevice(*mut SDL_Camera device) {
+    emscripten_asm_const_int_sync_on_main_thread(
+        camera_script!(__rustv_em_asm_2, r#"{
+            const sdl = Module['SDL3'];
+            const camera = sdl.camera;
+            sdl.camera = {};
+            if (camera && camera.stop) camera.stop();
+        }"#),
+        c"".as_ptr(),
+    );
+    SDL_free((*device).hidden.cast());
+    (*device).hidden = core::ptr::null_mut();
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDLEmscriptenCameraPermissionOutcome(
-    mut *mut SDL_Camera device,
-    mut c_int approved,
-    c_int w,
-    c_int h,
-    c_int fps,
+    *mut SDL_Camera device, c_int approved, c_int w, c_int h, c_int fps,
 ) -> c_int {
-    if approved != 0 {
-        (*device).actual_spec.format = SDL_PIXELFORMAT_RGBA32;
-        (*device).actual_spec.width = w;
-        (*device).actual_spec.height = h;
-        (*device).actual_spec.framerate_numerator = fps;
-        (*device).actual_spec.framerate_denominator = 1i32;
-        if !SDL_PrepareCameraSurfaces(device) {
-            SDL_LogError(
-                SDL_LOG_CATEGORY_ERROR as c_int,
-                c"Camera could not prepare surfaces: %s ... revoking approval!".as_ptr(),
-                SDL_GetError(),
-            );
-            approved = 0i32;
+    if device.is_null() || (*device).hidden.is_null() { return 0; }
+    let mut ready = false;
+    if approved != 0 && fps > 0 && let some(layout) = frame_layout(w, h) {
+        (*device).hidden.cast::<FrameLayout>().write(layout);
+        let spec = &mut (*device).actual_spec;
+        spec.format = SDL_PIXELFORMAT_RGBA32;
+        spec.width = w;
+        spec.height = h;
+        spec.framerate_numerator = fps;
+        spec.framerate_denominator = 1;
+        ready = SDL_PrepareCameraSurfaces(device);
+        if !ready {
+            SDL_LogError(SDL_LOG_CATEGORY_ERROR as c_int,
+                c"Camera could not prepare surfaces: %s".as_ptr(), SDL_GetError());
         }
     }
-    SDL_CameraPermissionOutcome(
-        device,
-        if approved != 0 { true_0 } else { false_0 } != 0,
-    );
-    return approved;
+    SDL_CameraPermissionOutcome(device, ready);
+    c_int::from(ready)
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDLEmscriptenThreadIterate(*mut SDL_Camera device) -> bool {
-    return SDL_CameraThreadIterate(device);
+    SDL_CameraThreadIterate(device)
 }
+
 unsafe extern "C" fn EMSCRIPTENCAMERA_OpenDevice(
-    *mut SDL_Camera device,
-    *const SDL_CameraSpec spec,
+    *mut SDL_Camera device, *const SDL_CameraSpec spec,
 ) -> bool {
-    let mut fresh4: [c_char; 6] = [
-        'p' as i32 as c_char,
-        'i' as i32 as c_char,
-        'i' as i32 as c_char,
-        'i' as i32 as c_char,
-        'i' as i32 as c_char,
-        '\0' as i32 as c_char,
-    ];
+    let data = SDL_malloc(core::mem::size_of::<FrameLayout>());
+    if data.is_null() { return false; }
+    (*device).hidden = data.cast();
     emscripten_asm_const_int_sync_on_main_thread(
-        ({
-            static mut __rustv_em_asm_3: [c_char; 2306] = unsafe {
-                core::mem::transmute::<
-                    [u8; 2306],
-                    [c_char; 2306],
-                >(
-                    *b"{ const device = $0; const w = $1; const h = $2; const framerate_numerator = $3; const framerate_denominator = $4; const outcome = Module._SDLEmscriptenCameraPermissionOutcome; const iterate = Module._SDLEmscriptenThreadIterate; const constraints = {}; if ((w <= 0) || (h <= 0)) { constraints.video = true; } else { constraints.video = {}; constraints.video.width = w; constraints.video.height = h; } if ((framerate_numerator > 0) && (framerate_denominator > 0)) { var fps = framerate_numerator / framerate_denominator; constraints.video.frameRate = { ideal: fps }; } function grabNextCameraFrame() { const SDL3 = Module['SDL3']; if ((typeof(SDL3) === 'undefined') || (typeof(SDL3.camera) === 'undefined') || (typeof(SDL3.camera.stream) === 'undefined')) { return; } const nextframems = SDL3.camera.next_frame_time; const now = performance.now(); if (now >= nextframems) { iterate(device); while (SDL3.camera.next_frame_time < now) { SDL3.camera.next_frame_time += SDL3.camera.fpsincrms; } } requestAnimationFrame(grabNextCameraFrame); } navigator.mediaDevices.getUserMedia(constraints) .then((stream) => { const settings = stream.getVideoTracks()[0].getSettings(); const actualw = settings.width; const actualh = settings.height; const actualfps = settings.frameRate; console.log(\"Camera is opened! Actual spec: (\" + actualw + \"x\" + actualh + \"), fps=\" + actualfps); if (outcome(device, 1, actualw, actualh, actualfps)) { const video = document.createElement(\"video\"); video.width = actualw; video.height = actualh; video.style.display = 'none'; video.srcObject = stream; const canvas = document.createElement(\"canvas\"); canvas.width = actualw; canvas.height = actualh; canvas.style.display = 'none'; const ctx2d = canvas.getContext('2d'); const SDL3 = Module['SDL3']; SDL3.camera.width = actualw; SDL3.camera.height = actualh; SDL3.camera.fps = actualfps; SDL3.camera.fpsincrms = 1000.0 / actualfps; SDL3.camera.stream = stream; SDL3.camera.video = video; SDL3.camera.canvas = canvas; SDL3.camera.ctx2d = ctx2d; SDL3.camera.next_frame_time = performance.now(); video.play(); video.addEventListener('loadedmetadata', () => { grabNextCameraFrame(); }); } }) .catch((err) => { console.error(\"Tried to open camera but it threw an error! \" + err.name + \": \" + err.message); outcome(device, 0, 0, 0, 0); }); }\0",
-                )
+        camera_script!(__rustv_em_asm_3, r#"{
+            const device = $0;
+            const sdl = Module['SDL3'];
+            const camera = sdl.camera = {};
+            const active = () => sdl.camera === camera;
+            const outcome = Module._SDLEmscriptenCameraPermissionOutcome;
+            const iterate = Module._SDLEmscriptenThreadIterate;
+            const requested = {};
+            if ($1 > 0 && $2 > 0) {
+                requested.width = $1;
+                requested.height = $2;
+            }
+            if ($3 > 0 && $4 > 0) requested.frameRate = { ideal: $3 / $4 };
+            function stopTracks(stream) {
+                for (const track of stream.getTracks()) track.stop();
+            }
+            camera.stop = function() {
+                if (camera.frame !== undefined) cancelAnimationFrame(camera.frame);
+                if (camera.video) {
+                    camera.video.pause();
+                    camera.video.srcObject = null;
+                }
+                if (camera.stream) stopTracks(camera.stream);
+                camera.frame = camera.video = camera.stream = camera.ctx2d = undefined;
             };
-            &raw const __rustv_em_asm_3 as *const c_char
-        }),
-        &raw mut fresh4 as *mut c_char,
-        device,
-        (*spec).width,
-        (*spec).height,
-        (*spec).framerate_numerator,
-        (*spec).framerate_denominator,
+            function frame(now) {
+                if (!active() || !camera.stream) return;
+                if (now >= camera.next) {
+                    if (!iterate(device) || !active()) return;
+                    const elapsed = now - camera.next;
+                    camera.next += (Math.floor(elapsed / camera.period) + 1) * camera.period;
+                }
+                camera.frame = requestAnimationFrame(frame);
+            }
+            async function open() {
+                let accepted = false;
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ video: requested });
+                    if (!active()) {
+                        stopTracks(stream);
+                        return;
+                    }
+                    camera.stream = stream;
+                    const track = stream.getVideoTracks()[0];
+                    const settings = track.getSettings();
+                    const video = camera.video = document.createElement("video");
+                    video.muted = video.playsInline = true;
+                    video.srcObject = stream;
+                    await video.play();
+                    if (!active()) return;
+                    const width = settings.width || video.videoWidth;
+                    const height = settings.height || video.videoHeight;
+                    const rate = settings.frameRate;
+                    const fps = Number.isFinite(rate) && rate > 0 ? rate : 30;
+                    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+                        width <= 0 || height <= 0 || width * height > 0x1fffffff) {
+                        throw new Error("Invalid camera dimensions");
+                    }
+                    const canvas = document.createElement("canvas");
+                    canvas.width = width;
+                    canvas.height = height;
+                    camera.ctx2d = canvas.getContext("2d", { willReadFrequently: true });
+                    if (!camera.ctx2d) throw new Error("Missing camera canvas");
+                    accepted = true;
+                    if (!outcome(device, 1, width, height, Math.max(1, Math.round(fps)))) {
+                        camera.stop();
+                        return;
+                    }
+                    if (!active()) return;
+                    camera.period = 1000 / fps;
+                    camera.next = performance.now();
+                    camera.frame = requestAnimationFrame(frame);
+                } catch (_) {
+                    if (!active()) return;
+                    camera.stop();
+                    if (!accepted) outcome(device, 0, 0, 0, 0);
+                }
+            }
+            Promise.resolve().then(() => { if (active()) return open(); });
+        }"#),
+        c"piiii".as_ptr(), device, (*spec).width, (*spec).height,
+        (*spec).framerate_numerator, (*spec).framerate_denominator,
     );
-    return 1i32 != 0;
+    true
 }
-unsafe extern "C" fn EMSCRIPTENCAMERA_FreeDeviceHandle(*mut SDL_Camera device) {}
+
+unsafe extern "C" fn EMSCRIPTENCAMERA_FreeDeviceHandle(*mut SDL_Camera _device) {}
 unsafe extern "C" fn EMSCRIPTENCAMERA_Deinitialize() {
-    let mut fresh1: [c_char; 1] = ['\0' as i32 as c_char];
     emscripten_asm_const_int_sync_on_main_thread(
-        ({
-            static mut __rustv_em_asm_4: [c_char; 87] = unsafe {
-                core::mem::transmute::<
-                    [u8; 87],
-                    [c_char; 87],
-                >(
-                    *b"{ if (typeof(Module['SDL3']) !== 'undefined') { Module['SDL3'].camera = undefined; } }\0",
-                )
-            };
-            &raw const __rustv_em_asm_4 as *const c_char
-        }),
-        &raw mut fresh1 as *mut c_char,
+        camera_script!(__rustv_em_asm_4, r#"{
+            const sdl = Module['SDL3'];
+            const camera = sdl.camera;
+            sdl.camera = undefined;
+            if (camera && camera.stop) camera.stop();
+        }"#),
+        c"".as_ptr(),
     );
 }
+
 unsafe extern "C" fn EMSCRIPTENCAMERA_DetectDevices() {
-    let mut fresh5: [c_char; 1] = ['\0' as i32 as c_char];
-    let supported: c_int = emscripten_asm_const_int_sync_on_main_thread(
-        ({
-            static mut __rustv_em_asm_5: [c_char; 59] = unsafe {
-                core::mem::transmute::<
-                    [u8; 59],
-                    [c_char; 59],
-                >(*b"{ return (navigator.mediaDevices === undefined) ? 0 : 1; }\0")
-            };
-            &raw const __rustv_em_asm_5 as *const c_char
-        }),
-        &raw mut fresh5 as *mut c_char,
-    ) as c_int;
-    if supported != 0 {
-        SDL_AddCamera(
-            c"Web browser's camera".as_ptr(),
-            SDL_CAMERA_POSITION_UNKNOWN,
-            0i32,
-            core::ptr::null::<SDL_CameraSpec>(),
-            0x1i32 as usize as *mut c_void,
-        );
+    let available = emscripten_asm_const_int_sync_on_main_thread(
+        camera_script!(__rustv_em_asm_5, r#"{
+            return navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function" ? 1 : 0;
+        }"#),
+        c"".as_ptr(),
+    );
+    if available != 0 {
+        SDL_AddCamera(c"Web browser's camera".as_ptr(), SDL_CAMERA_POSITION_UNKNOWN, 0,
+            core::ptr::null(), 1usize as *mut c_void);
     }
 }
 unsafe extern "C" fn EMSCRIPTENCAMERA_Init(

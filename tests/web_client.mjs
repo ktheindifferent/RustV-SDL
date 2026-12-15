@@ -14,9 +14,10 @@ const failure = process.argv[3] === "--failure";
 const timers = process.argv[3] === "--timers";
 const recovery = process.argv[3] === "--recovery";
 const context = process.argv[3] === "--context";
+const camera = process.argv[3] === "--camera";
 const audio = process.argv[3] === "--audio";
-if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery || context || audio))) {
-  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery|--context|--audio]");
+if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery || context || audio || camera))) {
+  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery|--context|--audio|--camera]");
 }
 const stem = basename(html, extname(html));
 const origin = "https://sdl.test";
@@ -44,6 +45,10 @@ try {
   const problems = [];
   let ranProbe = false;
   const trace = [];
+  if (camera) {
+    const { installCameraFixture } = await import("./web_camera.mjs");
+    await page.addInitScript(installCameraFixture);
+  }
   if (audio) {
     const { installAudioFixture } = await import("./web_audio.mjs");
     await page.addInitScript(installAudioFixture);
@@ -109,6 +114,7 @@ try {
     if (contacts && /^(Contact |Pressure |Tilt |Pen )/.test(message.text())) trace.push(message.text());
     if (message.text() === "Relative mouse focus passed") ranProbe = true;
     if (message.text() === "Timer callbacks passed") ranProbe = true;
+    if (camera && message.text() === "Browser camera devices passed") ranProbe = true;
     if (audio && message.text() === "Web Audio devices passed") ranProbe = true;
     if (context && message.text() === "WebGL context options passed") ranProbe = true;
     if (message.type() === "error") problems.push(message.text());
@@ -303,7 +309,7 @@ try {
         window.dropOn("canvas", "second", "same.txt"),
       ];
     }), [false, true, true]);
-  } else if (!focus && !timers && !audio) {
+  } else if (!focus && !timers && !audio && !camera) {
     await check([48, 208, 191]);
     await canvas.click();
     await check([255, 168, 91]);
@@ -383,6 +389,9 @@ try {
       ["dragover", "drop", "dragend", "dragleave"].every(type =>
         canvas.dispatchEvent(new Event(type, { cancelable: true }))))), true);
     console.log("Four contexts, retained pixels, window-local files, late reads and shutdown passed");
+  } else if (camera) {
+    assert.equal(ranProbe, true, "Expected the camera lifecycle probe");
+    console.log("Camera denial, late tracks, scaling, two capture sizes and close passed");
   } else if (audio) {
     assert.equal(ranProbe, true, "Expected the audio device lifecycle probe");
     console.log("Stereo samples, denial, reopen, late callbacks and device shutdown passed");
