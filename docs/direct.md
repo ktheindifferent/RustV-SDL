@@ -753,6 +753,25 @@ event for that sample fills the unused positions with zeros. The two
 timestamps in the event report the SDL clock and the sensor clock.
 Two identical readings can represent separate observations.
 
+## Compare HID controller input
+
+The Linux, Windows and Android full profiles share the [device layout](../port/adapter/SDL_hidapi_layout.rv)
+and the input drivers for 8BitDo, combined devices, Flydigi, Logitech wheels,
+Luna, PlayStation 3 through 5, Shield, SInput, Stadia, Steam Hori, Steam Triton,
+Steam Deck, Switch, Xbox 360 wired and wireless, and Zuiki. The target still
+selects its own HID transport and default hints. For example, the Sixaxis
+driver remains opt-in on Windows and disabled elsewhere.
+
+Use two full Linux static builds to [compare driver behavior](../tests/hid_reports.rv).
+The probe checks the hint combinations and device matching of all 28 driver
+tables. It replays 16,384 synthetic reports through the Luna and Stadia
+update callbacks. Linker hooks supply input bytes and capture each axis,
+button, hat and battery event in order. No physical controller is opened.
+
+```sh
+python3 tests/hid_reports.py build/reference build/client --valgrind
+```
+
 ## Check haptic effects and gamepad motors
 
 The [shared haptic code](../port/adapter/SDL_haptic.rv) handles device

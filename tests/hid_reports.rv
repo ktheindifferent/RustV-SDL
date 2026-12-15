@@ -1,0 +1,264 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise the real HID driver tables without opening a joystick. The USB
+//! source and the event sinks are replaced at link time. Every driver still
+//! sees the same public hints and the same device identity fields.
+#![allow(non_snake_case, non_upper_case_globals, non_camel_case_types,
+         unused_imports, dead_code, unsafe_op_in_unsafe_fn)]
+#[path = "controllers_layout.rs"]
+mod layout;
+mod SDL_hidapi_layout;
+use layout::*;
+use std::cell::RefCell;
+use std::ptr::{null, null_mut};
+
+unsafe extern "C" {
+    fn SDL_SetHint_REAL(*const c_char key, *const c_char value) -> bool;
+    fn SDL_ResetHints_REAL();
+    fn SDL_Quit_REAL();
+    static SDL_HIDAPI_Driver8BitDo: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverCombined: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverFlydigi: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverGameCube: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverGIP: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverLg4ff: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverLuna: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverPS3: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverPS3SonySixaxis: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverPS3ThirdParty: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverPS4: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverPS5: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverShield: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverSInput: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverStadia: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverSteam: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverSteamDeck: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverSteamHori: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverSteamTriton: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverSwitch: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverJoyCons: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverNintendoClassic: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverSwitch2: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverWii: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverXbox360: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverXbox360W: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverXboxOne: SDL_HIDAPI_DeviceDriver;
+    static SDL_HIDAPI_DriverZUIKI: SDL_HIDAPI_DeviceDriver;
+}
+
+#[derive(Default)]
+struct Replay {
+    Vec<u8> packet,
+    Vec<(u8, u8, i32)> events,
+    *mut SDL_Joystick joystick,
+}
+
+thread_local! {
+    static STATE: RefCell<Replay> = RefCell::new(Replay::default());
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __wrap_SDL_hid_read_timeout_REAL(
+    *mut SDL_hid_device device, *mut u8 output, usize capacity, i32 timeout,
+) -> i32 {
+    assert!(device.is_null());
+    assert_eq!(timeout, 0);
+    STATE.with(|state| {
+        let packet = std::mem::take(&mut state.borrow_mut().packet);
+        assert!(packet.len() <= capacity);
+        std::ptr::copy_nonoverlapping(packet.as_ptr(), output, packet.len());
+        packet.len() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __wrap_SDL_GetJoystickFromID_REAL(u32 id) -> *mut SDL_Joystick {
+    assert_eq!(id, 42);
+    STATE.with(|state| state.borrow().joystick)
+}
+
+fn event(*mut SDL_Joystick joystick, u8 kind, u8 index, i32 value) {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        assert_eq!(joystick, state.joystick);
+        state.events.push((kind, index, value));
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __wrap_SDL_SendJoystickAxis(
+    int _, *mut SDL_Joystick joystick, u8 axis, i16 value,
+) {
+    event(joystick, 0, axis, value as i32);
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __wrap_SDL_SendJoystickButton(
+    int _, *mut SDL_Joystick joystick, u8 button, bool down,
+) {
+    event(joystick, 1, button, down as i32);
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __wrap_SDL_SendJoystickHat(
+    int _, *mut SDL_Joystick joystick, u8 hat, u8 value,
+) {
+    event(joystick, 2, hat, value as i32);
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __wrap_SDL_SendJoystickPowerInfo(
+    *mut SDL_Joystick joystick, SDL_PowerState state, i32 percent,
+) {
+    event(joystick, 3, state as u8, percent);
+}
+
+unsafe fn identities() {
+    let drivers = [
+        &SDL_HIDAPI_Driver8BitDo,
+        &SDL_HIDAPI_DriverCombined,
+        &SDL_HIDAPI_DriverFlydigi,
+        &SDL_HIDAPI_DriverGameCube,
+        &SDL_HIDAPI_DriverGIP,
+        &SDL_HIDAPI_DriverLg4ff,
+        &SDL_HIDAPI_DriverLuna,
+        &SDL_HIDAPI_DriverPS3,
+        &SDL_HIDAPI_DriverPS3SonySixaxis,
+        &SDL_HIDAPI_DriverPS3ThirdParty,
+        &SDL_HIDAPI_DriverPS4,
+        &SDL_HIDAPI_DriverPS5,
+        &SDL_HIDAPI_DriverShield,
+        &SDL_HIDAPI_DriverSInput,
+        &SDL_HIDAPI_DriverStadia,
+        &SDL_HIDAPI_DriverSteam,
+        &SDL_HIDAPI_DriverSteamDeck,
+        &SDL_HIDAPI_DriverSteamHori,
+        &SDL_HIDAPI_DriverSteamTriton,
+        &SDL_HIDAPI_DriverSwitch,
+        &SDL_HIDAPI_DriverJoyCons,
+        &SDL_HIDAPI_DriverNintendoClassic,
+        &SDL_HIDAPI_DriverSwitch2,
+        &SDL_HIDAPI_DriverWii,
+        &SDL_HIDAPI_DriverXbox360,
+        &SDL_HIDAPI_DriverXbox360W,
+        &SDL_HIDAPI_DriverXboxOne,
+        &SDL_HIDAPI_DriverZUIKI,
+    ];
+    let identities: [(u16, u16); 30] = [
+        (0, 0), (0xffff, 0xffff), (0x057e, 0x0337), (0x057e, 0x2006),
+        (0x057e, 0x2007), (0x057e, 0x2009), (0x057e, 0x0306), (0x057e, 0x2069),
+        (0x054c, 0x0268), (0x054c, 0x05c4), (0x054c, 0x0ce6), (0x045e, 0x028e),
+        (0x045e, 0x02ea), (0x045e, 0x0719), (0x18d1, 0x9400), (0x1949, 0x0419),
+        (0x1949, 0x041a), (0x28de, 0x1102), (0x28de, 0x1205), (0x28de, 0x1304),
+        (0x0f0d, 0x0196), (0x2dc8, 0x6001), (0x0955, 0x7210), (0x046d, 0xc29b),
+        (0x33dd, 0x0006), (0x9886, 0x0024), (0x046d, 0xc262), (0x2f24, 0x2401),
+        (0x2dc8, 0x201f), (0x20d6, 0xa711),
+    ];
+    let hints = [null(), c"0".as_ptr(), c"1".as_ptr()];
+    let mut device: SDL_HIDAPI_Device = std::mem::zeroed();
+    let path = c"usb-test".as_ptr();
+    device.path = path.cast_mut();
+    device.name = c"Controller".as_ptr().cast_mut();
+    for (index, driver) in drivers.iter().enumerate() {
+        let mut enabled = 0u32;
+        for &global in &hints {
+            for &value in &hints {
+                SDL_ResetHints_REAL();
+                if !global.is_null() {
+                    assert!(SDL_SetHint_REAL(c"SDL_JOYSTICK_HIDAPI".as_ptr(), global));
+                }
+                if !value.is_null() && !driver.name.is_null() {
+                    assert!(SDL_SetHint_REAL(driver.name, value));
+                }
+                enabled = enabled * 2 + driver.IsEnabled.unwrap()() as u32;
+            }
+        }
+        SDL_ResetHints_REAL();
+        let supported = driver.IsSupportedDevice.unwrap();
+        let mut matches = Vec::new();
+        for (vid, pid) in identities {
+            device.vendor_id = vid;
+            device.product_id = pid;
+            for state in 0..8u32 {
+                device.is_bluetooth = state & 1 != 0;
+                device.version = if state & 2 != 0 { 0x100 } else { 0 };
+                let protocol = if state & 4 != 0 { 208 } else { 1 };
+                device.interface_protocol = protocol;
+                device.interface_class = 255;
+                device.interface_subclass = 93;
+                for kind in 0..13u32 {
+                    device.r#type = kind;
+                    matches.push(supported(&raw mut device, device.name, kind, vid, pid,
+                                           device.version, 0, 255, 93, protocol) as u8);
+                }
+            }
+        }
+        println!("driver {index} {enabled} {matches:?}");
+    }
+}
+
+unsafe fn packets(&SDL_HIDAPI_DeviceDriver driver, bool stadia) {
+    let mut device: SDL_HIDAPI_Device = std::mem::zeroed();
+    let mut joystick: SDL_Joystick = std::mem::zeroed();
+    // The Stadia context is a flag then a 64-byte previous report. Luna
+    // only needs that report. No driver init or physical device is needed.
+    let mut context = [0u8; 65];
+    device.context = context.as_mut_ptr().cast();
+    let mut id = 42u32;
+    device.joysticks = &raw mut id;
+    device.num_joysticks = 1;
+    let update = driver.UpdateDevice.unwrap();
+    STATE.with(|state| state.borrow_mut().joystick = &raw mut joystick);
+    for case in 0..4096u32 {
+        let value = case as u8;
+        let mut data = [0u8; 64];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = value.wrapping_mul((2 * i + 1) as u8).wrapping_add(i as u8);
+        }
+        let size = if stadia {
+            data[0] = if case >= 3840 { 0 } else { 3 };
+            // Valid stick positions are 1..255 with 128 centered.
+            for b in &mut data[4..8] { *b = (*b).max(1); }
+            match case >> 8 {
+                0 => 10,
+                1 => 11,
+                2 => (value % 64 + 1) as usize,
+                _ => 64,
+            }
+        } else {
+            data[0] = match case >> 8 { 0 => 2, 1 => 4, 2 => 0, _ => 1 };
+            data[9..11].copy_from_slice(&(case as u16).to_le_bytes());
+            data[11..13].copy_from_slice(&(!(case as u16)).to_le_bytes());
+            match case >> 8 {
+                0 | 1 => 2,
+                2 | 3 => 10,
+                4 => (value % 64 + 1) as usize,
+                5..=8 => 17,
+                _ => 64,
+            }
+        };
+        // Repeat identical packets to catch changes in transition filtering.
+        for duplicate in 0..2 {
+            STATE.with(|state| state.borrow_mut().packet.extend_from_slice(&data[..size]));
+            assert!(update(&raw mut device));
+            STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                assert!(state.packet.is_empty());
+                let events = std::mem::take(&mut state.events);
+                if duplicate != 0 && size == 10 {
+                    assert_eq!(events.len(), if stadia && data[0] != 3 { 0 } else { 6 });
+                }
+                println!("{stadia} {case} {duplicate} {events:?}");
+            });
+        }
+    }
+    STATE.with(|state| state.borrow_mut().joystick = null_mut());
+    device.num_joysticks = 0;
+    assert!(!update(&raw mut device));
+}
+
+fn main() {
+    unsafe {
+        identities();
+        packets(&SDL_HIDAPI_DriverStadia, true);
+        packets(&SDL_HIDAPI_DriverLuna, false);
+        SDL_Quit_REAL();
+    }
+}

@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_hidapi_lg4ff.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/joystick/hidapi/SDL_hidapi_lg4ff.c (Linux, Windows and Android).
 /*
   Simple DirectMedia Layer
   Copyright (C) 2025 Simon Wood <simon@mungewell.org>
@@ -23,16 +23,22 @@ use rust native;
   3. This notice may not be removed or altered from any source distribution.
 */
 
-use super::layout::*;
+use super::SDL_hidapi_layout::*;
 unsafe extern "C" {
     fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
-    fn SDL_malloc_REAL(usize size) -> *mut c_void;
-    fn SDL_getenv_REAL(*const c_char name) -> *const c_char;
-    fn SDL_atoi_REAL(*const c_char str) -> c_int;
-    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
-    fn SDL_OutOfMemory_REAL() -> bool;
-    fn SDL_GetJoystickFromID_REAL(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
+    #[link_name = api_name!(SDL_malloc)]
+    fn SDL_malloc(usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_getenv)]
+    fn SDL_getenv(*const c_char name) -> *const c_char;
+    #[link_name = api_name!(SDL_atoi)]
+    fn SDL_atoi(*const c_char str) -> c_int;
+    #[link_name = api_name!(SDL_SetError)]
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    #[link_name = api_name!(SDL_OutOfMemory)]
+    fn SDL_OutOfMemory() -> bool;
+    #[link_name = api_name!(SDL_GetJoystickFromID)]
+    fn SDL_GetJoystickFromID(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
     fn SDL_AssertJoysticksLocked();
     fn SDL_SendJoystickAxis(
         int timestamp,
@@ -52,29 +58,36 @@ unsafe extern "C" {
         u8 button,
         bool down,
     );
-    fn SDL_hid_write_REAL(
+    #[link_name = api_name!(SDL_hid_write)]
+    fn SDL_hid_write(
         *mut SDL_hid_device dev,
         *const c_uchar data,
         usize length,
     ) -> c_int;
-    fn SDL_hid_read_REAL(
+    #[link_name = api_name!(SDL_hid_read)]
+    fn SDL_hid_read(
         *mut SDL_hid_device dev,
         *mut c_uchar data,
         usize length,
     ) -> c_int;
-    fn SDL_hid_set_nonblocking_REAL(*mut SDL_hid_device dev, c_int nonblock) -> c_int;
-    fn SDL_GetHintBoolean_REAL(*const c_char name, bool default_value) -> bool;
-    fn SDL_AddHintCallback_REAL(
+    #[link_name = api_name!(SDL_hid_set_nonblocking)]
+    fn SDL_hid_set_nonblocking(*mut SDL_hid_device dev, c_int nonblock) -> c_int;
+    #[link_name = api_name!(SDL_GetHintBoolean)]
+    fn SDL_GetHintBoolean(*const c_char name, bool default_value) -> bool;
+    #[link_name = api_name!(SDL_AddHintCallback)]
+    fn SDL_AddHintCallback(
         *const c_char name,
         SDL_HintCallback callback,
         *mut c_void userdata,
     ) -> bool;
-    fn SDL_RemoveHintCallback_REAL(
+    #[link_name = api_name!(SDL_RemoveHintCallback)]
+    fn SDL_RemoveHintCallback(
         *const c_char name,
         SDL_HintCallback callback,
         *mut c_void userdata,
     );
-    fn SDL_GetTicksNS_REAL() -> int;
+    #[link_name = api_name!(SDL_GetTicksNS)]
+    fn SDL_GetTicksNS() -> int;
     fn HIDAPI_SetDeviceName(*mut SDL_HIDAPI_Device device, *const c_char name);
     fn HIDAPI_JoystickConnected(
         *mut SDL_HIDAPI_Device device,
@@ -144,7 +157,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_RegisterHints(
     SDL_HintCallback callback,
     *mut c_void userdata,
 ) {
-    SDL_AddHintCallback_REAL(
+    SDL_AddHintCallback(
         SDL_HINT_JOYSTICK_HIDAPI_LG4FF.as_ptr(),
         callback,
         userdata,
@@ -154,18 +167,22 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_UnregisterHints(
     SDL_HintCallback callback,
     *mut c_void userdata,
 ) {
-    SDL_RemoveHintCallback_REAL(
+    SDL_RemoveHintCallback(
         SDL_HINT_JOYSTICK_HIDAPI_LG4FF.as_ptr(),
         callback,
         userdata,
     );
 }
 unsafe extern "C" fn HIDAPI_DriverLg4ff_IsEnabled() -> bool {
-    let hint_default: bool = SDL_GetHintBoolean_REAL(
+    // On Windows this driver is opt-in to coexist with the system driver.
+    #[cfg(target_os = "windows")]
+    let hint_default = false;
+    #[cfg(not(target_os = "windows"))]
+    let hint_default = SDL_GetHintBoolean(
         SDL_HINT_JOYSTICK_HIDAPI.as_ptr(),
         SDL_HIDAPI_DEFAULT != 0,
     );
-    let enabled: bool = SDL_GetHintBoolean_REAL(
+    let enabled: bool = SDL_GetHintBoolean(
         SDL_HINT_JOYSTICK_HIDAPI_LG4FF.as_ptr(),
         hint_default,
     );
@@ -250,12 +267,12 @@ unsafe extern "C" fn SDL_HIDAPI_DriverLg4ff_GetEnvInt(
     c_int max,
     c_int def,
 ) -> c_int {
-    let env: *const c_char = SDL_getenv_REAL(env_name);
+    let env: *const c_char = SDL_getenv(env_name);
     let mut value: c_int = 0i32;
     if env.is_null() {
         return def;
     }
-    value = SDL_atoi_REAL(env);
+    value = SDL_atoi(env);
     if value < min {
         value = min;
     }
@@ -280,7 +297,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SwitchMode(
                 0i32 as u8,
                 0i32 as u8,
             ];
-            ret = SDL_hid_write_REAL(
+            ret = SDL_hid_write(
                 (*device).dev,
                 &raw mut cmd as *mut u8,
                 core::mem::size_of::<[u8; 7]>() as usize,
@@ -296,7 +313,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SwitchMode(
                 0i32 as u8,
                 0i32 as u8,
             ];
-            ret = SDL_hid_write_REAL(
+            ret = SDL_hid_write(
                 (*device).dev,
                 &raw mut cmd_0 as *mut u8,
                 core::mem::size_of::<[u8; 7]>() as usize,
@@ -312,7 +329,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SwitchMode(
                 0i32 as u8,
                 0i32 as u8,
             ];
-            ret = SDL_hid_write_REAL(
+            ret = SDL_hid_write(
                 (*device).dev,
                 &raw mut cmd_1 as *mut u8,
                 core::mem::size_of::<[u8; 7]>() as usize,
@@ -328,7 +345,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SwitchMode(
                 0i32 as u8,
                 0i32 as u8,
             ];
-            ret = SDL_hid_write_REAL(
+            ret = SDL_hid_write(
                 (*device).dev,
                 &raw mut cmd_2 as *mut u8,
                 core::mem::size_of::<[u8; 7]>() as usize,
@@ -344,7 +361,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SwitchMode(
                 0i32 as u8,
                 0i32 as u8,
             ];
-            ret = SDL_hid_write_REAL(
+            ret = SDL_hid_write(
                 (*device).dev,
                 &raw mut cmd_3 as *mut u8,
                 core::mem::size_of::<[u8; 7]>() as usize,
@@ -360,7 +377,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SwitchMode(
                 0i32 as u8,
                 0i32 as u8,
             ];
-            ret = SDL_hid_write_REAL(
+            ret = SDL_hid_write(
                 (*device).dev,
                 &raw mut cmd_4 as *mut u8,
                 core::mem::size_of::<[u8; 7]>() as usize,
@@ -445,7 +462,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetRange(
             cmd[1i32 as usize] = 0x81u8;
             cmd[2i32 as usize] = (range & 0xffi32) as u8;
             cmd[3i32 as usize] = ((range & 0xff00i32) >> 8i32) as u8;
-            ret = SDL_hid_write_REAL(
+            ret = SDL_hid_write(
                 (*device).dev,
                 &raw mut cmd as *mut u8,
                 core::mem::size_of::<[u8; 7]>() as usize,
@@ -472,7 +489,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetRange(
                 cmd[1i32 as usize] = 0x2u8;
                 full_range = 200i32;
             }
-            ret = SDL_hid_write_REAL((*device).dev, &raw mut cmd as *mut u8, 7usize);
+            ret = SDL_hid_write((*device).dev, &raw mut cmd as *mut u8, 7usize);
             if ret == -(1i32) {
                 return false;
             }
@@ -493,7 +510,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetRange(
                     | start_left & 0xei32) as u8;
                 cmd[6i32 as usize] = 0xffu8;
             }
-            ret = SDL_hid_write_REAL((*device).dev, &raw mut cmd as *mut u8, 7usize);
+            ret = SDL_hid_write((*device).dev, &raw mut cmd as *mut u8, 7usize);
             if ret == -(1i32) {
                 return false;
             }
@@ -523,7 +540,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetAutoCenter(
         cmd[2i32 as usize] = (magnitude as u16 as c_int >> 14i32) as u8;
         cmd[3i32 as usize] = (magnitude as u16 as c_int >> 14i32) as u8;
         cmd[4i32 as usize] = magnitude as u8;
-        ret = SDL_hid_write_REAL(
+        ret = SDL_hid_write(
             (*device).dev,
             &raw mut cmd as *mut u8,
             core::mem::size_of::<[u8; 7]>() as usize,
@@ -535,7 +552,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetAutoCenter(
         let mut expand_a: u32 = 0;
         let mut expand_b: u32 = 0;
         cmd[0i32 as usize] = 0xf5u8;
-        ret = SDL_hid_write_REAL(
+        ret = SDL_hid_write(
             (*device).dev,
             &raw mut cmd as *mut u8,
             core::mem::size_of::<[u8; 7]>() as usize,
@@ -564,7 +581,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetAutoCenter(
         cmd[2i32 as usize] = expand_a.wrapping_div(0xaaaau32) as u8;
         cmd[3i32 as usize] = expand_a.wrapping_div(0xaaaau32) as u8;
         cmd[4i32 as usize] = expand_b.wrapping_div(0xaaaau32) as u8;
-        ret = SDL_hid_write_REAL(
+        ret = SDL_hid_write(
             (*device).dev,
             &raw mut cmd as *mut u8,
             core::mem::size_of::<[u8; 7]>() as usize,
@@ -578,7 +595,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetAutoCenter(
             core::mem::size_of::<[u8; 7]>() as usize,
         );
         cmd[0i32 as usize] = 0x14u8;
-        ret = SDL_hid_write_REAL(
+        ret = SDL_hid_write(
             (*device).dev,
             &raw mut cmd as *mut u8,
             core::mem::size_of::<[u8; 7]>() as usize,
@@ -592,11 +609,11 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetAutoCenter(
 unsafe extern "C" fn HIDAPI_DriverLg4ff_InitDevice(
     mut *mut SDL_HIDAPI_Device device,
 ) -> bool {
-    let mut ctx: *mut SDL_DriverLg4ff_Context = SDL_malloc_REAL(
+    let mut ctx: *mut SDL_DriverLg4ff_Context = SDL_malloc(
         core::mem::size_of::<SDL_DriverLg4ff_Context>() as usize,
     ) as *mut SDL_DriverLg4ff_Context;
     if ctx.is_null() {
-        SDL_OutOfMemory_REAL();
+        SDL_OutOfMemory();
         return false;
     }
     memset(
@@ -610,7 +627,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_InitDevice(
         device,
         HIDAPI_DriverLg4ff_GetDeviceName((*device).product_id as u32),
     );
-    if SDL_hid_set_nonblocking_REAL((*device).dev, 1i32) != 0i32 {
+    if SDL_hid_set_nonblocking((*device).dev, 1i32) != 0i32 {
         return false;
     }
     if !HIDAPI_DriverLg4ff_SetAutoCenter(device, 0i32) {
@@ -688,7 +705,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_HandleState(
         (*device).product_id as u32,
     );
     let mut bit_offset: c_int = 0i32;
-    let timestamp: int = SDL_GetTicksNS_REAL();
+    let timestamp: int = SDL_GetTicksNS();
     let mut state_changed: bool = false;
     match (*device).product_id as c_int {
         USB_DEVICE_ID_LOGITECH_G29_WHEEL
@@ -1093,7 +1110,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_UpdateDevice(
     let mut ctx: *mut SDL_DriverLg4ff_Context = (*device).context
         as *mut SDL_DriverLg4ff_Context;
     if (*device).num_joysticks > 0i32 {
-        joystick = SDL_GetJoystickFromID_REAL(
+        joystick = SDL_GetJoystickFromID(
             *(*device).joysticks.offset(0i32 as isize),
         );
         if joystick.is_null() {
@@ -1118,7 +1135,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_UpdateDevice(
         _ => {}
     }
     loop {
-        r = SDL_hid_read_REAL(
+        r = SDL_hid_read(
             (*device).dev,
             &raw mut report_buf as *mut c_uchar,
             report_size,
@@ -1188,7 +1205,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_RumbleJoystick(
     u16 low_frequency_rumble,
     u16 high_frequency_rumble,
 ) -> bool {
-    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    return SDL_SetError(c"That operation is not supported".as_ptr());
 }
 unsafe extern "C" fn HIDAPI_DriverLg4ff_RumbleJoystickTriggers(
     *mut SDL_HIDAPI_Device device,
@@ -1196,7 +1213,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_RumbleJoystickTriggers(
     u16 left_rumble,
     u16 right_rumble,
 ) -> bool {
-    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    return SDL_SetError(c"That operation is not supported".as_ptr());
 }
 unsafe extern "C" fn HIDAPI_DriverLg4ff_GetJoystickCapabilities(
     *mut SDL_HIDAPI_Device device,
@@ -1243,7 +1260,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SendLedCommand(
     cmd[4i32 as usize] = 0u8;
     cmd[5i32 as usize] = 0u8;
     cmd[6i32 as usize] = 0u8;
-    return SDL_hid_write_REAL(
+    return SDL_hid_write(
         (*device).dev,
         &raw mut cmd as *mut u8,
         core::mem::size_of::<[u8; 7]>() as usize,
@@ -1260,7 +1277,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetJoystickLED(
     if (*device).product_id as c_int != USB_DEVICE_ID_LOGITECH_G29_WHEEL
         && (*device).product_id as c_int != USB_DEVICE_ID_LOGITECH_G27_WHEEL
     {
-        return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+        return SDL_SetError(c"That operation is not supported".as_ptr());
     }
     if green as c_int > max_led {
         max_led = green as c_int;
@@ -1276,7 +1293,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SendJoystickEffect(
     *const c_void data,
     c_int size,
 ) -> bool {
-    return SDL_hid_write_REAL((*device).dev, data as *const c_uchar, size as usize)
+    return SDL_hid_write((*device).dev, data as *const c_uchar, size as usize)
         == size;
 }
 unsafe extern "C" fn HIDAPI_DriverLg4ff_SetSensorsEnabled(
@@ -1284,7 +1301,7 @@ unsafe extern "C" fn HIDAPI_DriverLg4ff_SetSensorsEnabled(
     *mut SDL_Joystick joystick,
     bool enabled,
 ) -> bool {
-    return SDL_SetError_REAL(c"That operation is not supported".as_ptr());
+    return SDL_SetError(c"That operation is not supported".as_ptr());
 }
 unsafe extern "C" fn HIDAPI_DriverLg4ff_CloseJoystick(
     *mut SDL_HIDAPI_Device device,
