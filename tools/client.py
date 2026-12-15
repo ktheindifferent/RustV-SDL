@@ -2,6 +2,7 @@
 """Compile a native RustV program against a configured RustV-SDL build."""
 # SPDX-License-Identifier: Zlib
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -62,6 +63,19 @@ def main():
     args = parser.parse_args()
 
     folder = args.build.resolve()
+    if not folder.is_dir():
+        parser.error(f"Missing SDL build directory {folder}")
+    # A parallel Cargo invocation may reconfigure and replace the archive,
+    # its bindings and the cache. Keep them together through the final link.
+    lock = os.open(folder, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        build(parser, args, folder, lock)
+    finally:
+        os.close(lock)
+
+
+def build(parser, args, folder, lock):
     cache = folder / "CMakeCache.txt"
     if not cache.is_file():
         parser.error("Configure the SDL build with cmake -S port/cmake -B BUILD -DRUSTV_SDL_BINDINGS=ON")
@@ -120,7 +134,7 @@ def main():
         linker = Path(ndk) / "toolchains/llvm/prebuilt/linux-x86_64/bin" / f"{triple}21-clang"
 
     subprocess.run(["cmake", "--build", folder, "--target", "SDL3-rustv", "--parallel",
-                    os.getenv("CMAKE_BUILD_PARALLEL_LEVEL") or "4"], check=True)
+                    os.getenv("CMAKE_BUILD_PARALLEL_LEVEL") or "4"], check=True, pass_fds=(lock,))
     command = [backend, "--edition=2024", "--extern", f"sdl3_sys={folder}/libsdl3_sys.rlib"]
     if platform != "linux":
         command += ["--target", triple]

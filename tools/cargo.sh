@@ -78,12 +78,19 @@ case ${RUSTV_SDL_DIRECT:-0} in
         build=${RUSTV_SDL_DIRECT_DIR:-$CARGO_TARGET_DIR/direct/$target-$profile}
         # Reserve stdout for Cargo's JSON stream. Always refresh the input
         # digest before Cargo decides which bindings and programs to reuse.
-        env -u CMAKE_TOOLCHAIN_FILE cmake -S "$root/port/cmake" -B "$build" -G Ninja \
-            -DRUSTV_SDL_TARGET="$target" -DRUSTV_SDL_PROFILE="$profile" \
-            -DRUSTV_COMPILER="$RUSTV_COMPILER" -DRUSTV_SDL_CARGO_BUILD=ON \
-            -DRUSTV_SDL_BINDINGS="${RUSTV_SDL_BINDINGS:-0}" >&2
-        cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" \
-            --target SDL3-static SDL3-cargo >&2
+        # Serialize writers to this build tree, including tools/client.py.
+        # Release the lock before Cargo can launch a long-lived application.
+        mkdir -p -- "$build"
+        configure_direct() {
+            flock -x 9
+            env -u CMAKE_TOOLCHAIN_FILE cmake -S "$root/port/cmake" -B "$build" -G Ninja \
+                -DRUSTV_SDL_TARGET="$target" -DRUSTV_SDL_PROFILE="$profile" \
+                -DRUSTV_COMPILER="$RUSTV_COMPILER" -DRUSTV_SDL_CARGO_BUILD=ON \
+                -DRUSTV_SDL_BINDINGS="${RUSTV_SDL_BINDINGS:-0}" >&2
+            cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" \
+                --target SDL3-static SDL3-cargo >&2
+        }
+        configure_direct 9<"$build"
         if test "$target" = windows; then
             if ! grep -Fxq "[target.$triple.SDL3]" "$build/rustv-sdl.toml"; then
                 echo "No import library for $triple. Install llvm-dlltool for MSVC." >&2

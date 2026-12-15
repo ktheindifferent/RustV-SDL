@@ -760,6 +760,15 @@ entry points on Linux x86-64. With `--target aarch64-unknown-linux-gnu` the
 helper selects [Linux ARM64](linux-arm64.md) and its AAPCS64 entry points.
 Use `--target riscv64gc-unknown-linux-gnu` for [Linux RISC-V](linux-riscv64.md).
 
+On Linux, `tools/cargo.sh` and `tools/client.py` use the same exclusive
+lock on the build directory. This keeps two invocations of Ninja from
+writing the same intermediate archive. Install `flock` from util-linux for
+the direct Cargo path. The Cargo helper unlocks before calling Cargo, so
+a running game leaves the build directory available. Keep a separate
+directory per target, profile and toolchain. If you invoke CMake directly,
+let the helpers finish before changing a shared build. Run
+`python3 tests/build_lock.py` to check the lock and failure handling.
+
 For a project locked to `sdl3-sys 0.6.8+SDL-3.4.14`, add
 `RUSTV_SDL_BINDINGS=1` to the direct invocation. The helper lowers
 `bindings/native` and passes a second configuration, `rustv-bindings.toml`.
