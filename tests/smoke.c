@@ -18,8 +18,59 @@ extern SDL_BlendFactor SDL_GetBlendModeDstAlphaFactor(SDL_BlendMode);
     } \
 } while (0)
 
+// Cover both public grid paths without a window. The 5 by 5 source
+// records its coordinates in the red and green channels. The 3 by 3
+// center either stretches 5 by 3 or repeats across the same rectangle.
+static int panel(void)
+{
+    Uint8 pixels[5][5][4];
+    for (int y = 0; y < 5; ++y) {
+        for (int x = 0; x < 5; ++x) {
+            pixels[y][x][0] = (Uint8)(x * 50);
+            pixels[y][x][1] = (Uint8)(y * 50);
+            pixels[y][x][2] = 99;
+            pixels[y][x][3] = 255;
+        }
+    }
+    SDL_Surface *out = SDL_CreateSurface(19, 13, SDL_PIXELFORMAT_RGBA32);
+    CHECK(out);
+    SDL_Renderer *renderer = SDL_CreateSoftwareRenderer(out);
+    CHECK(renderer);
+    SDL_Texture *source = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                             SDL_TEXTUREACCESS_STATIC, 5, 5);
+    CHECK(source);
+    CHECK(SDL_UpdateTexture(source, NULL, pixels, sizeof(pixels[0])));
+    CHECK(SDL_SetTextureBlendMode(source, SDL_BLENDMODE_NONE));
+    CHECK(SDL_SetTextureScaleMode(source, SDL_SCALEMODE_NEAREST));
+    CHECK(!SDL_RenderTexture9GridTiled(renderer, source, NULL, 1, 1, 1, 1, 1.25f, NULL, 0));
+    SDL_ClearError();
+    for (int tiled = 0; tiled < 2; ++tiled) {
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+        CHECK(SDL_RenderClear(renderer));
+        if (tiled) {
+            CHECK(SDL_RenderTexture9GridTiled(renderer, source, NULL, 1, 1, 1, 1, 1.25f, NULL, 1));
+        } else {
+            CHECK(SDL_RenderTexture9Grid(renderer, source, NULL, 1, 1, 1, 1, 1.25f, NULL));
+        }
+        CHECK(SDL_FlushRenderer(renderer));
+        for (int y = 0; y < out->h; ++y) {
+            const int v = y < 2 ? 0 : y >= 11 ? 4 : 1 + (tiled ? (y - 2) % 3 : (y - 2) / 3);
+            const Uint8 *row = (const Uint8 *)out->pixels + y * out->pitch;
+            for (int x = 0; x < out->w; ++x) {
+                const int u = x < 2 ? 0 : x >= 17 ? 4 : 1 + (tiled ? (x - 2) % 3 : (x - 2) / 5);
+                CHECK(SDL_memcmp(row + 4 * x, pixels[v][u], 4) == 0);
+            }
+        }
+    }
+    SDL_DestroyTexture(source);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroySurface(out);
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(panel() == 0);
     SDL_Rect dirty[] = {{1, 4, 10, 5}, {1, 6, 20, 11}, {0, 13, 2, 17}};
     SDL_Rect span = {0, 0, 0, 0};
     CHECK(SDL_GetSpanEnclosingRect(240, 20, 3, dirty, &span));

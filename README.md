@@ -295,6 +295,7 @@ python3 tests/half.py build/port/upstream
 python3 tests/draw.py build/reference build/port/upstream
 python3 tests/triangle.py build/reference build/port/upstream
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --geometry --cases 10000
+python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --grid --cases 10000 --compiler "$RUSTV_COMPILER"
 python3 tests/pen.py build/reference build/port/upstream
 python3 tests/ticks.py build/reference build/port/upstream --sanitize
 python3 tests/calendar.py build/reference build/port/upstream --sanitize
@@ -398,6 +399,8 @@ The [writer test](tests/wave_save.py) assembles 1,152 files independently and ch
 [Strip tests](tests/frame.rv) compare the checked RustV slices and C interfaces with conversions assembled from complete frames. All 6,776 comparisons include a second pass with short buffers. The test also checks sizes beyond 4 GiB without allocating the frames.
 
 The [surface tests](tests/surface.py) check row padding and guard bytes after each fill or flip. They also exercise transparent images, negative strides and linear-light conversions. [Scaling tests](tests/scale.py) cover subrectangles, overlapping copies, one-pixel strips and large dimensions. Compare timings for a 320×180 game canvas with `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --scale 4`. The benchmark reports the median of seven runs per operation and library. Run it on a quiet host.
+
+[Resizable panels](docs/direct.md#draw-a-resizable-texture-panel) use the same [RustV split](port/src/texture_grid.rv) for stretched and tiled textures. The [panel test](tests/grid.c) compares 10,000 images with SDL. The [standalone SDK test](tests/texture_grid.rv) checks 40,960 axis calculations, including overlapping borders.
 
 The [software renderer probe](tests/render.c) runs in a separate process for each library. It compares logical dimensions, viewport bounds, mouse positions, motion vectors, normalized touch input and hashes of read-back RGBA pixels. The three output sizes include portrait and landscape layouts. Use `--filter Render` and `--filter Blending` with the testautomation command above to run SDL's own tests as well.
 

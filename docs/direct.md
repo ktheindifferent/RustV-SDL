@@ -198,6 +198,37 @@ release callback runs. A queue reporting zero bytes can still hold samples
 for the next filter window. The [C test](../tests/audio_device.c) checks
 both early clearing and stream destruction.
 
+## Draw a resizable texture panel
+
+Use `SDL_RenderTexture9Grid` to stretch the interior of a panel while
+keeping the four corners fixed. Use `SDL_RenderTexture9GridTiled` when
+the pattern should repeat. Both accept source and destination rectangles.
+A null source selects the whole texture and a null destination selects
+the current viewport.
+
+Both calls use the [same RustV function](../port/src/texture_grid.rv) to
+split each axis into three ranges. Source coordinates stay fractional.
+For a 32 pixel source with borders of 3 and 5, a scale of 1.25 gives
+destination borders of 4 and 7 pixels. The center of a 70 pixel panel
+is then 59 pixels wide. A nonpositive border scale keeps the original
+sizes rounded up. A tiled panel takes a separate positive tile scale.
+When the borders overlap, the [renderer](../port/adapter/RustV_render.rv)
+preserves SDL's draw order for the center, corners and edges.
+
+On Linux, compare a direct build with the original library using the
+[reference configuration](linux.md). The optional compiler argument
+also checks coordinates through the SDK without loading SDL.
+
+```sh
+python3 tests/render.py build/reference/libSDL3.so build/linux/libSDL3.so \
+  --grid --cases 10000 --compiler "$RUSTV_COMPILER"
+```
+
+The [render test](../tests/grid.c) alternates stretching and tiling.
+It varies filtering, blending, cropping, fractional sizes, clip rectangles
+and viewports. The [SDK test](../tests/texture_grid.rv) compares each
+32-bit float before clipping, including panels narrower than their borders.
+
 ## Check GPU texture sizes without a device
 
 Linux, Windows, Android and the web use one [GPU command module](../port/adapter/SDL_gpu_commands.rv).

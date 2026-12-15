@@ -22,8 +22,20 @@ def fallback(build, group, *sources):
     return [] if uses_native(build, group) else list(sources)
 
 
-def run(path, build, test, extra_flags=()):
-    config, = build.glob("include-config-*/build_config/SDL_build_config.h")
+def private_config(build, reference=None):
+    """Choose the C build's private SDL configuration for an ABI probe."""
+    pattern = "include-config-*/build_config/SDL_build_config.h"
+    headers = list(build.glob(pattern))
+    # The direct RustV build has no SDL C configuration of its own.
+    if not headers and reference is not None:
+        headers = list(reference.glob(pattern))
+    if len(headers) != 1:
+        raise ValueError(f"Expected one SDL_build_config.h for {build}, found {headers}")
+    return headers[0]
+
+
+def run(path, build, test, extra_flags=(), *, reference=None):
+    config = private_config(build, reference)
     binary = path.parent / test
     subprocess.run([*cc, *extra_flags, "-I", ROOT / "upstream/include", "-I", ROOT / "upstream/src",
                     "-I", build / "rustv",
@@ -45,7 +57,7 @@ def compare(test, count, label, *, expect_errors=True, reference_flags=(), negat
         original = Path(temp) / "reference"
         actual = Path(temp) / "ported"
         run(original, base, test, reference_flags)
-        run(actual, port, test)
+        run(actual, port, test, reference=base)
         total = errors = 0
         with original.open("rb") as a, actual.open("rb") as b:
             for case in range(count):

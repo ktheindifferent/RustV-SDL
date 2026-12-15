@@ -15,6 +15,6 @@ with tempfile.TemporaryDirectory() as folder:
     base = Path(folder) / "reference.bin"
     downstream = Path(folder) / "port.bin"
     run(base, reference, "texture", ["-DREFERENCE"])
-    run(downstream, port, "texture")
+    run(downstream, port, "texture", reference=reference)
     assert base.stat().st_size and base.read_bytes() == downstream.read_bytes()
     print(f"Matched {base.stat().st_size:,} bytes of software video texture uploads")

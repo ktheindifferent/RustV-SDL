@@ -370,6 +370,19 @@ match SDL's direct browser and Android calls and the Windows dynamic dispatch ta
 Pointer limits follow the target address space. On Win64 a pointer is 64 bits
 and a C `long` is 32 bits.
 
+### Two-dimensional rendering
+
+The [shared renderer](../port/adapter/RustV_render.rv) selects backends
+in SDL preference order. The full Windows build lists Direct3D 11, 12
+and 9, OpenGL, OpenGL ES 2, Vulkan, GPU and software. Linux starts at
+OpenGL, Android at OpenGL ES 2, and the browser uses OpenGL ES 2 and
+software. Android keeps its activity lock and window visibility handling.
+
+The [smoke test](../tests/smoke.c) draws a 5 × 5 texture into a 19 × 13
+target and checks every pixel twice, with a stretched center and a tiled
+center. For the larger comparison against SDL see
+[resizable panels](direct.md#draw-a-resizable-texture-panel).
+
 ### Audio streams and devices
 
 The same [device implementation](../port/adapter/SDL_audio.rv) manages

@@ -6,14 +6,11 @@ import subprocess
 import tempfile
 
 from slice_probe import build_slice_probe
-from software_records import ROOT, fallback, cc
+from software_records import ROOT, fallback, cc, private_config
 
 
 def build_probe(build, reference, source, path, flags):
-    # Direct builds omit the private headers. Use the matching reference
-    # configuration in that case. The overlay supplies its own configuration.
-    pattern = "include-config-*/build_config/SDL_build_config.h"
-    config, = list(build.glob(pattern)) or reference.glob(pattern)
+    config = private_config(build, reference)
     subprocess.run([*cc, "-I", ROOT / "upstream/include", "-I", ROOT / "upstream/src",
                     "-I", build / "rustv", "-I", config.parent, *flags, ROOT / source,
                     build / "libSDL3.a", "-lm", "-ldl", "-pthread", "-o", path], check=True)
