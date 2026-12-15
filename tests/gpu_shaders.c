@@ -5,6 +5,13 @@
 #define SDL_MAIN_NOIMPL
 #include "render/gpu/SDL_shaders_gpu.h"
 #include "render/gpu/shaders/spir-v.h"
+#include "render/vulkan/SDL_shaders_vulkan.h"
+#include "render/vulkan/VULKAN_PixelShader_Colors.h"
+#include "render/vulkan/VULKAN_PixelShader_Textures.h"
+#include "render/vulkan/VULKAN_PixelShader_Textures_YUV.h"
+#include "render/vulkan/VULKAN_PixelShader_Advanced.h"
+#include "render/vulkan/VULKAN_PixelShader_Advanced_YUV.h"
+#include "render/vulkan/VULKAN_VertexShader.h"
 #ifdef SDL_GPU_D3D12
 #include "render/gpu/shaders/dxil.h"
 #endif
@@ -148,8 +155,42 @@ static void try_format(SDL_GPUShaderFormat format, bool supported)
     }
 }
 
+static void check_vulkan(void)
+{
+    const uint32_t *vertex = NULL;
+    const uint32_t *pixels = NULL;
+    const uint32_t *shared = NULL;
+    size_t vs = 0, ps = 0;
+    static const struct {
+        const uint32_t *code;
+        size_t bytes;
+    } expected[] = {
+        PROGRAM(VULKAN_PixelShader_Colors), PROGRAM(VULKAN_PixelShader_Textures),
+        PROGRAM(VULKAN_PixelShader_Textures_YUV), PROGRAM(VULKAN_PixelShader_Advanced),
+        PROGRAM(VULKAN_PixelShader_Advanced_YUV)
+    };
+    assert(SDL_arraysize(expected) == NUM_SHADERS);
+    for (int i = 0; i < NUM_SHADERS; ++i) {
+        VULKAN_GetVertexShader((VULKAN_Shader)i, &vertex, &vs);
+        VULKAN_GetPixelShader((VULKAN_Shader)i, &pixels, &ps);
+        assert(vertex && pixels && !((uintptr_t)vertex % 4) && !((uintptr_t)pixels % 4));
+        assert(vs == sizeof(VULKAN_VertexShader) && ps == expected[i].bytes);
+        assert(!memcmp(vertex, VULKAN_VertexShader, vs));
+        assert(!memcmp(pixels, expected[i].code, ps));
+        if (i == 0) shared = vertex;
+        assert(shared == vertex);
+    }
+#ifdef RUSTV_PORT
+    VULKAN_GetVertexShader((VULKAN_Shader)-1, &vertex, &vs);
+    VULKAN_GetPixelShader(NUM_SHADERS, &pixels, &ps);
+    assert(!vertex && !pixels && !ps && !vs);
+#endif
+    puts("Verified five Vulkan selections, lengths, alignment and a shared vertex stage");
+}
+
 int main(void)
 {
+    check_vulkan();
     unsigned int supported = 1;
 #ifdef SDL_GPU_D3D12
     supported |= 2;

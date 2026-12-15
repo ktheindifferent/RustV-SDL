@@ -15,7 +15,7 @@ if(rustv_library_target AND NOT rustv_library_target MATCHES "^(aarch64|riscv64g
     set(entries abi api_names SDL_gpu_commands atomic hashtable identifiers lists memory sort standard
         math math_layout software software_layout)
     set(gpu_helpers SDL_render_vk_driver SDL_gpu_backend SDL_gpu_surface SDL_gpu_images SDL_gpu_swapchain SDL_gpu_window
-        SDL_gpu_present SDL_gpu_storage SDL_gpu_submit SDL_gpu_programs)
+        SDL_gpu_present SDL_gpu_storage SDL_gpu_submit SDL_gpu_programs SDL_vulkan_programs)
     if(rustv_library_target STREQUAL "wasm32-unknown-emscripten")
         list(APPEND entries web_args web_gles_recovery)
         set(driver_roots web_threads web_services web_runtime)

@@ -1137,13 +1137,21 @@ python3 tests/gpu_shaders.py
 python3 tests/gpu_shaders.py --windows --runner wine
 ```
 
+The [Vulkan renderer](../port/adapter/SDL_shaders_vulkan.rv) shares one
+read-only vertex program and five pixel programs across Linux, Windows
+and Android. The shader test checks each slot against the corresponding
+SDL 3.4.14 header, including byte size, word alignment and reuse of the
+same vertex stage. An out-of-range selection in RustV returns a null
+pointer and zero bytes.
+
 The [recording device](../tests/gpu_shaders.c) checks the original C and
 RustV loaders against the same bytecode, property flags and resource
 counts. It forces failure at each of the seven compilation steps and
 checks a second teardown. The last command also needs MinGW-w64, Wine
 and a Rust backend with the `x86_64-pc-windows-gnu` target. Run
 `python3 tools/gpu_shaders.py` without `--check` to refresh the
-[aligned byte arrays](../port/adapter/SDL_gpu_programs.rv) from a
+[aligned byte arrays](../port/adapter/SDL_gpu_programs.rv) and the
+[Vulkan words](../port/adapter/SDL_vulkan_programs.rv) from a
 reviewed release. Direct builds use these arrays without reading the
 C headers.
 
