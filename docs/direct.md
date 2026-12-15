@@ -226,6 +226,32 @@ node tests/web_client.mjs build/browser/storage.html --storage
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/storage.html --storage
 ```
 
+### Find save files with wildcards
+
+Use `SDL_GlobDirectory` for a native path or `SDL_GlobStorageDirectory`
+for an open storage handle. Pass `*.slot` to search a single directory.
+Use a pattern such as `Chapter/Maps/*.bin` to include subdirectories.
+Each `*` stays within its path component. The names you receive keep
+their original spelling and are relative to the search root.
+
+With `SDL_GLOB_CASEINSENSITIVE`, matching can change the number of bytes
+in a name. For example, the first letter of `İstanbul` folds to two
+characters. The [filesystem adapter](../port/adapter/SDL_filesystem.rv)
+finds the relative name before [folding it](../port/src/filesystem.rv).
+This fixes missing results in SDL 3.4.14 when a directory's folded
+prefix has a different byte length.
+
+The [directory client](../tests/filesystem.rv) tests both APIs with four
+root names, trailing separators, nested paths and UTF-8 filenames.
+`tests/storage.py` runs both clients on Linux. To run the extra checks
+in a browser, use the same build as above.
+
+```sh
+python3 tools/client.py build/browser tests/filesystem.rv -O -o build/browser/filesystem.html
+node tests/web_client.mjs build/browser/filesystem.html --filesystem
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/filesystem.html --filesystem
+```
+
 ## Check the clipboard and drop events
 
 On Linux, use the direct client build with bindings from above.

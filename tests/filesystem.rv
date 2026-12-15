@@ -1,0 +1,67 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Test relative matching through both SDL file and storage APIs.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, CString};
+use std::ptr::null_mut;
+
+fn files(*mut SDL_Storage tree, &str directory, &str pattern, bool fold) -> list<text> {
+    let root = CString::new(directory).unwrap();
+    let rule = CString::new(pattern).unwrap();
+    let mut count = -1;
+    let flags = if fold { SDL_GLOB_CASEINSENSITIVE } else { SDL_GlobFlags(0) };
+    unsafe {
+        let raw = if tree.is_null() {
+            SDL_GlobDirectory(root.as_ptr(), rule.as_ptr(), flags, &raw mut count)
+        } else {
+            SDL_GlobStorageDirectory(tree, root.as_ptr(), rule.as_ptr(), flags, &raw mut count)
+        };
+        assert!(!raw.is_null(), "{directory} {pattern} {:?}", CStr::from_ptr(SDL_GetError()));
+        assert!(count >= 0);
+        let mut names = Vec::new();
+        for n in 0..count as usize {
+            let value = CStr::from_ptr(*raw.add(n));
+            names.push(value.to_str().unwrap().replace('\\', "/"));
+        }
+        assert!((*raw.add(count as usize)).is_null());
+        SDL_free(raw.cast());
+        names.sort();
+        names
+    }
+}
+
+fn main() {
+    let base = format!("glob-{}", std::process::id());
+    std::fs::create_dir(&base).unwrap();
+    let root = CString::new(base.as_bytes()).unwrap();
+    let tree = unsafe { SDL_OpenFileStorage(root.as_ptr()) };
+    assert!(!tree.is_null());
+    let mut checks = 0;
+    // U+0130 gains a byte when folded, U+212A loses two. The glob should
+    // match filenames relative to each root without changing their spelling.
+    for name in ["Local", "İstanbul", "Kelvin", "保管"] {
+        let dir = format!("{base}/{name}");
+        let nested = CString::new(format!("{dir}/Chapter/Maps/")).unwrap();
+        assert!(unsafe { SDL_CreateDirectory(nested.as_ptr()) });
+        for item in ["A.slot", "B.SLOT", "Straße.txt", "Chapter/Maps/Lake.BIN"] {
+            std::fs::write(format!("{dir}/{item}"), item.as_bytes()).unwrap();
+        }
+        for (drive, path) in [(null_mut(), dir.as_str()), (tree, name)] {
+            for suffix in ["", "/", "///"] {
+                let start = format!("{path}{suffix}");
+                let find = |pattern: &str, fold: bool| files(drive, &start, pattern, fold);
+                assert_eq!(find("*.slot", true), ["A.slot", "B.SLOT"], "{start}");
+                assert_eq!(find("?.slot", false), ["A.slot"]);
+                assert_eq!(find("STRASSE.TXT", true), ["Straße.txt"]);
+                assert_eq!(find("ch*/m?ps/la*.bin", true), ["Chapter/Maps/Lake.BIN"]);
+                assert!(find("*.BIN", false).is_empty());
+                assert!(find("Chapter/*.BIN", false).is_empty());
+                checks += 6;
+            }
+        }
+    }
+    assert!(unsafe { SDL_CloseStorage(tree) });
+    std::fs::remove_dir_all(base).unwrap();
+    unsafe { SDL_Quit(); }
+    println!("{checks} directory and storage glob checks passed");
+}

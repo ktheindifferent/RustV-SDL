@@ -24,20 +24,21 @@ def main():
     compiler = args.compiler.resolve()
     with TemporaryDirectory(prefix="rustv-storage-") as temporary:
         root = Path(temporary)
-        plan = root / "storage_plan"
-        build_slice_probe(compiler, "storage_plan", plan)
-        subprocess.run([plan], check=True, cwd=root)
-        app = root / "storage"
         env = dict(os.environ, RUSTV_COMPILER=str(compiler))
-        subprocess.run([sys.executable, ROOT / "tools/client.py", build,
-                        ROOT / "tests/storage.rv", "-o", app], check=True, env=env)
         data = root / "data"
         data.mkdir()
         clean = {k: v for k, v in env.items() if not k.startswith("SDL_")}
         clean.update(HOME=str(data), XDG_DATA_HOME=str(data))
-        subprocess.run([app], cwd=data, env=clean, check=True, timeout=60)
-        if list(data.iterdir()):
-            raise SystemExit("unexpected files left in the test directory")
+        for name in ("storage", "filesystem"):
+            plan = root / f"{name}_plan"
+            build_slice_probe(compiler, plan.name, plan)
+            subprocess.run([plan], check=True, cwd=root)
+            app = root / name
+            subprocess.run([sys.executable, ROOT / "tools/client.py", build,
+                            ROOT / f"tests/{name}.rv", "-o", app], check=True, env=env)
+            subprocess.run([app], cwd=data, env=clean, check=True, timeout=60)
+            if list(data.iterdir()):
+                raise SystemExit(f"{name} left unexpected files in the test directory")
 
 
 if __name__ == "__main__":

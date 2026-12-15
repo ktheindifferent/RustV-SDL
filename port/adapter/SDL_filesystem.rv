@@ -27,8 +27,6 @@ unsafe extern "C" {
     fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
     #[link_name = api_name!(SDL_malloc)]
     fn SDL_malloc(usize size) -> *mut c_void;
-    #[link_name = api_name!(SDL_realloc)]
-    fn SDL_realloc(*mut c_void mem, usize size) -> *mut c_void;
     #[link_name = api_name!(SDL_free)]
     fn SDL_free(*mut c_void mem);
     #[link_name = api_name!(SDL_strlen)]
@@ -37,8 +35,6 @@ unsafe extern "C" {
     fn SDL_strdup(*const c_char str) -> *mut c_char;
     #[link_name = api_name!(SDL_strcmp)]
     fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
-    #[link_name = api_name!(SDL_StepUTF8)]
-    fn SDL_StepUTF8(*mut *const c_char pstr, *mut usize pslen) -> u32;
     #[link_name = api_name!(SDL_asprintf)]
     fn SDL_asprintf(*mut *mut c_char strp, *const c_char fmt, ...) -> c_int;
     #[link_name = api_name!(SDL_SetError)]
@@ -82,7 +78,6 @@ unsafe extern "C" {
     fn SDL_SYS_CopyFile(*const c_char oldpath, *const c_char newpath) -> bool;
     fn SDL_SYS_CreateDirectory(*const c_char path) -> bool;
     fn SDL_SYS_GetPathInfo(*const c_char path, *mut SDL_PathInfo info) -> bool;
-    fn SDL_CaseFoldUnicode(u32 from, *mut u32 to) -> c_int;
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -147,47 +142,63 @@ pub unsafe extern "C" fn SDL_CopyFile(
     }
     return SDL_SYS_CopyFile(oldpath, newpath);
 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PathView {
+    *const u8 data,
+    int size,
+}
+
+#[repr(C)]
+struct PathBuffer {
+    *mut u8 data,
+    int size,
+}
+
+unsafe extern "C" {
+    fn rv_sdl_directory_end(PathView path, bool windows) -> int;
+    fn rv_sdl_directory_parent(PathView path, int offset, bool windows) -> int;
+    fn rv_sdl_glob_match(PathView pattern, PathView path, bool windows) -> int;
+    fn rv_sdl_glob_fold(PathView path, PathBuffer output) -> int;
+}
+
+unsafe fn path_view(*const c_char path) -> PathView {
+    PathView { data: path.cast(), size: SDL_strlen(path) as int }
+}
+
 #[unsafe(export_name = api_name!(SDL_CreateDirectory))]
 pub unsafe extern "C" fn SDL_CreateDirectory(*const c_char path) -> bool {
     if path.is_null() {
-        return SDL_SetError(
-            c"Parameter '%s' is invalid".as_ptr(),
-            c"path".as_ptr(),
-        );
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"path".as_ptr());
     }
-    let mut retval: bool = SDL_SYS_CreateDirectory(path);
-    if !retval && *path as c_int != 0 {
-        let mut parents: *mut c_char = SDL_strdup(path);
-        if parents.is_null() {
-            return false;
-        }
-        let slen: usize = SDL_strlen(parents) as usize;
-        if *parents.offset(slen.wrapping_sub(1usize) as isize) as c_int == '/' as i32 {
-            *parents.offset(slen.wrapping_sub(1usize) as isize) = '\0' as i32 as c_char;
-            retval = SDL_SYS_CreateDirectory(parents);
-        }
-        if !retval {
-            let mut ptr: *mut c_char = parents;
-            while *ptr != 0 {
-                let ch: c_char = *ptr;
-                let issep: bool = ch as c_int == '/' as i32;
-                if !(issep as c_int != 0 && ptr == parents) {
-                    if issep {
-                        *ptr = '\0' as i32 as c_char;
-                        retval = SDL_SYS_CreateDirectory(parents);
-                        if !retval {
-                            break;
-                        }
-                        *ptr = ch;
-                    }
-                }
-                ptr = ptr.offset(1);
-            }
-            retval = SDL_SYS_CreateDirectory(parents);
-        }
-        SDL_free(parents as *mut c_void);
+    let mut result = SDL_SYS_CreateDirectory(path);
+    if result || *path == 0 { return result; }
+    let parents = SDL_strdup(path);
+    if parents.is_null() { return false; }
+
+    let mut view = path_view(parents);
+    let end = rv_sdl_directory_end(view, cfg!(windows));
+    if end != view.size {
+        *parents.add(end as usize) = 0;
+        view.size = end;
+        result = SDL_SYS_CreateDirectory(parents);
     }
-    return retval;
+    if !result {
+        let mut offset = 0;
+        loop {
+            let split = rv_sdl_directory_parent(view, offset, cfg!(windows));
+            if split >= end { break; }
+            let at = parents.add(split as usize);
+            let separator = *at;
+            *at = 0;
+            if !SDL_SYS_CreateDirectory(parents) { break; }
+            *at = separator;
+            offset = split + 1;
+        }
+        result = SDL_SYS_CreateDirectory(parents);
+    }
+    SDL_free(parents.cast());
+    result
 }
 #[unsafe(export_name = api_name!(SDL_EnumerateDirectory))]
 pub unsafe extern "C" fn SDL_EnumerateDirectory(
@@ -242,139 +253,35 @@ unsafe extern "C" fn EverythingMatch(
     return true;
 }
 unsafe extern "C" fn WildcardMatch(
-    mut *const c_char pattern,
-    mut *const c_char str,
-    mut *mut bool matched_to_dir,
+    *const c_char pattern,
+    *const c_char name,
+    *mut bool matched_to_dir,
 ) -> bool {
-    let mut str_backtrack: *const c_char = core::ptr::null::<c_char>();
-    let mut pattern_backtrack: *const c_char = core::ptr::null::<c_char>();
-    let mut sch_backtrack: c_char = 0;
-    let mut sch: c_char = *str;
-    let mut pch: c_char = *pattern;
-    while sch != 0 {
-        if pch as c_int == '*' as i32 {
-            str_backtrack = str;
-            pattern = pattern.offset(1);
-            pattern_backtrack = pattern;
-            sch_backtrack = sch;
-            pch = *pattern;
-        } else if pch as c_int == sch as c_int {
-            if pch as c_int == '/' as i32 {
-                pattern_backtrack = core::ptr::null::<c_char>();
-                str_backtrack = pattern_backtrack;
-            }
-            str = str.offset(1);
-            sch = *str;
-            pattern = pattern.offset(1);
-            pch = *pattern;
-        } else if pch as c_int == '?' as i32 && sch as c_int != '/' as i32 {
-            str = str.offset(1);
-            sch = *str;
-            pattern = pattern.offset(1);
-            pch = *pattern;
-        } else if pattern_backtrack.is_null() || sch_backtrack as c_int == '/' as i32 {
-            *matched_to_dir = false;
-            return false;
-        } else {
-            str_backtrack = str_backtrack.offset(1);
-            str = str_backtrack;
-            pattern = pattern_backtrack;
-            sch_backtrack = sch;
-            sch = *str;
-            pch = *pattern;
-        }
-    }
-    while pch as c_int == '*' as i32 {
-        pattern = pattern.offset(1);
-        pch = *pattern;
-    }
-    *matched_to_dir = pch as c_int == '/' as i32;
-    return pch as c_int == '\0' as i32;
+    let result = rv_sdl_glob_match(path_view(pattern), path_view(name), cfg!(windows));
+    *matched_to_dir = result == 2;
+    result == 1
 }
-unsafe extern "C" fn EncodeCodepointToUtf8(
-    mut *mut c_char ptr,
-    u32 cp,
-    usize remaining,
-) -> usize {
-    if cp < 0x80u32 {
-        if remaining != 0 {
-            *ptr = cp as c_char;
-            return 1usize;
-        }
-    } else if cp < 0x800u32 {
-        if remaining >= 2usize {
-            *ptr.offset(0i32 as isize) = (cp >> 6i32 | 128u32 | 64u32) as c_char;
-            *ptr.offset(1i32 as isize) = ((cp & 0x3fu32) as c_char as c_int | 128i32)
-                as c_char;
-            return 2usize;
-        }
-    } else if cp < 0x10000u32 {
-        if remaining >= 3usize {
-            *ptr.offset(0i32 as isize) = (cp >> 12i32 | 128u32 | 64u32 | 32u32)
-                as c_char;
-            *ptr.offset(1i32 as isize) = ((cp >> 6i32 & 0x3fu32) as c_char as c_int
-                | 128i32) as c_char;
-            *ptr.offset(2i32 as isize) = ((cp & 0x3fu32) as c_char as c_int | 128i32)
-                as c_char;
-            return 3usize;
-        }
-    } else if cp <= 0x10ffffu32 {
-        if remaining >= 4usize {
-            *ptr.offset(0i32 as isize) = (cp >> 18i32 | 128u32 | 64u32 | 32u32 | 16u32)
-                as c_char;
-            *ptr.offset(1i32 as isize) = ((cp >> 12i32 & 0x3fu32) as c_char as c_int
-                | 128i32) as c_char;
-            *ptr.offset(2i32 as isize) = ((cp >> 6i32 & 0x3fu32) as c_char as c_int
-                | 128i32) as c_char;
-            *ptr.offset(3i32 as isize) = ((cp & 0x3fu32) as c_char as c_int | 128i32)
-                as c_char;
-            return 4usize;
-        }
+
+unsafe fn CaseFoldUtf8String(*const c_char name) -> *mut c_char {
+    let path = path_view(name);
+    // Each source byte can expand to at most three four-byte scalars.
+    // One extra byte terminates the result on both 32- and 64-bit targets.
+    if path.size > (isize::MAX as int - 1) / 12 {
+        SDL_SetError(c"Out of memory".as_ptr());
+        return core::ptr::null_mut();
     }
-    return 0usize;
+    let size = path.size * 12 + 1;
+    let output = SDL_malloc(size as usize);
+    if output.is_null() { return core::ptr::null_mut(); }
+    let count = rv_sdl_glob_fold(path, PathBuffer { data: output.cast(), size });
+    if count == 0 {
+        SDL_free(output);
+        SDL_SetError(c"Failed to fold directory name".as_ptr());
+        return core::ptr::null_mut();
+    }
+    output.cast()
 }
-unsafe extern "C" fn CaseFoldUtf8String(mut *const c_char fname) -> *mut c_char {
-    let allocation: usize = (SDL_strlen(fname) as usize)
-        .wrapping_add(1usize)
-        .wrapping_mul(3usize)
-        .wrapping_mul(4usize);
-    let mut result: *mut c_char = SDL_malloc(allocation) as *mut c_char;
-    if result.is_null() {
-        return core::ptr::null_mut::<c_char>();
-    }
-    let mut codepoint: u32 = 0;
-    let mut ptr: *mut c_char = result;
-    let mut remaining: usize = allocation;
-    loop {
-        codepoint = SDL_StepUTF8(&raw mut fname, core::ptr::null_mut::<usize>());
-        if !(codepoint != 0u32) {
-            break;
-        }
-        let mut folded: [u32; 3] = [0; 3];
-        let num_folded: c_int = SDL_CaseFoldUnicode(
-            codepoint,
-            &raw mut folded as *mut u32,
-        ) as c_int;
-        let mut i: c_int = 0i32;
-        while i < num_folded {
-            let rc: usize = EncodeCodepointToUtf8(ptr, folded[i as usize], remaining)
-                as usize;
-            remaining = remaining.wrapping_sub(rc);
-            ptr = ptr.offset(rc as isize);
-            i += 1;
-        }
-    }
-    remaining = remaining.wrapping_sub(1);
-    *ptr = '\0' as i32 as c_char;
-    if remaining > 0usize {
-        ptr = SDL_realloc(result as *mut c_void, allocation.wrapping_sub(remaining))
-            as *mut c_char;
-        if !ptr.is_null() {
-            result = ptr;
-        }
-    }
-    return result;
-}
+
 unsafe extern "C" fn GlobDirectoryCallback(
     *mut c_void userdata,
     *const c_char dirname,
@@ -385,25 +292,31 @@ unsafe extern "C" fn GlobDirectoryCallback(
     if SDL_asprintf(&raw mut fullpath, c"%s%s".as_ptr(), dirname, fname) < 0i32 {
         return SDL_ENUM_FAILURE;
     }
-    let mut folded: *mut c_char = core::ptr::null_mut::<c_char>();
+    // The base length is measured in the original bytes. Folding the
+    // entire path first can move the start of the relative filename.
+    let base = (*data).basedirlen;
+    if base > SDL_strlen(fullpath) {
+        SDL_free(fullpath.cast());
+        SDL_SetError(c"Missing directory prefix".as_ptr());
+        return SDL_ENUM_FAILURE;
+    }
+    let subpath = fullpath.add(base);
+    let mut folded = core::ptr::null_mut();
     if (*data).flags & SDL_GLOB_CASEINSENSITIVE as SDL_GlobFlags != 0 {
-        folded = CaseFoldUtf8String(fullpath);
+        folded = CaseFoldUtf8String(subpath);
         if folded.is_null() {
+            SDL_free(fullpath.cast());
             return SDL_ENUM_FAILURE;
         }
     }
-    let mut matched_to_dir: bool = false;
-    let matched: bool = (*data)
-        .matcher
-        .unwrap_or_else(|| abort_process())(
+    let mut matched_to_dir = false;
+    let matched = (*data).matcher.unwrap_or_else(|| abort_process())(
         (*data).pattern,
-        (if !folded.is_null() { folded } else { fullpath })
-            .offset((*data).basedirlen as isize),
+        if folded.is_null() { subpath } else { folded },
         &raw mut matched_to_dir,
-    ) as bool;
-    SDL_free(folded as *mut c_void);
+    );
+    SDL_free(folded.cast());
     if matched {
-        let subpath: *const c_char = fullpath.offset((*data).basedirlen as isize);
         let slen: usize = (SDL_strlen(subpath) as usize).wrapping_add(1usize);
         if SDL_WriteIO((*data).string_stream, subpath as *const c_void, slen)
             != slen

@@ -1,0 +1,101 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Check the portable directory walker and pattern matcher without a disk.
+include!(env!("RUSTV_SLICES"));
+use rustv::*;
+
+fn spellings(&[u8] alphabet, usize depth) -> Vec<Vec<u8>> {
+    let mut all = vec![Vec::new()];
+    let mut start = 0;
+    for _ in 0..depth {
+        let end = all.len();
+        for n in start..end {
+            for c in alphabet {
+                let mut next = all[n].clone();
+                next.push(*c);
+                all.push(next);
+            }
+        }
+        start = end;
+    }
+    all
+}
+
+// Independent branch-and-retry model for one component.
+fn reference(&[u8] pattern, &[u8] name) -> bool {
+    match pattern.split_first() {
+        none() => name.is_empty(),
+        some((b'*', tail)) => (0..=name.len()).any(|n| reference(tail, &name[n..])),
+        some((letter, tail)) => !name.is_empty() && (*letter == b'?' || *letter == name[0])
+            && reference(tail, &name[1..]),
+    }
+}
+
+fn main() {
+    let mut combinations = 0;
+    let names = spellings(b"ab", 5);
+    for rule in spellings(b"ab?*", 6) {
+        for name in &names {
+            let expected = reference(&rule, name) as u64;
+            assert_eq!(rv_sdl_glob_match(&rule, name, false), expected, "{rule:?} {name:?}");
+            combinations += 1;
+        }
+    }
+    for windows in [false, true] {
+        for (pattern, file, expected) in [
+            ("", "", 1), ("*", "", 1), ("?", "", 0), ("*/x", "dir", 2),
+            ("dir/*", "dir", 2), ("dir/*", "dir/x", 1),
+            ("*/*/", "dir/x", 2), ("*/*", "a/b/c", 0),
+            ("a*/?b", "aa/cb", 1), ("*.txt", "w/e.txt", 0),
+            ("*?", "/", 0), ("??", "é", 1), ("?", "é", 0),
+            ("dir/x", "dir\\x", if windows { 1 } else { 0 }),
+        ] {
+            assert_eq!(rv_sdl_glob_match(pattern.as_bytes(), file.as_bytes(), windows), expected,
+                "{pattern:?} {file:?} windows={windows}");
+            combinations += 1;
+        }
+    }
+
+    let mut boundaries = 0;
+    for path in spellings(b"az:\\/", 6) {
+        for windows in [true, false] {
+            let sep = |ch: u8| ch == b'/' || (windows && ch == b'\\');
+            let end = path.len() - path.last().is_some_and(|ch| sep(*ch)) as usize;
+            assert_eq!(rv_sdl_directory_end(&path, windows), end as u64);
+            for start in 0..=end+1 {
+                let want = (start..end).find(|&n| sep(path[n]) && if windows {
+                    n != 2 || path[1] != b':'
+                } else { n > 0 }).unwrap_or(end);
+                assert_eq!(rv_sdl_directory_parent(&path[..end], start as u64, windows), want as u64);
+                boundaries += 1;
+            }
+            assert_eq!(rv_sdl_directory_parent(&path, u64::MAX, windows), path.len() as u64);
+            boundaries += 1;
+        }
+    }
+
+    // Include expansions, contractions, four-byte scalars, malformed text
+    // and an empty name. Fill bytes around the output must never change.
+    let mut buffers = 0;
+    for (input, expected) in [
+        ("".as_bytes(), ""), ("A/B".as_bytes(), "a/b"), ("İ".as_bytes(), "i\u{307}"),
+        ("Straße".as_bytes(), "strasse"), ("K".as_bytes(), "k"), ("ﬃ".as_bytes(), "ffi"),
+        ("𝄞".as_bytes(), "𝄞"), ("Σς".as_bytes(), "σσ"), (b"a\xffB", "a�b"),
+        (b"X\0rest", "x"), (b"\xf7\xbf\xbf\xbfX", "x"),
+    ] {
+        for n in 0..expected.len() + 5 {
+            let mut output = vec![0x5a; n + 2];
+            let written = rv_sdl_glob_fold(input, &mut output[1..n + 1]);
+            if n > expected.len() {
+                assert_eq!(written, expected.len() as u64 + 1);
+                assert_eq!(&output[1..1 + expected.len()], expected.as_bytes());
+                assert_eq!(output[expected.len() + 1], 0);
+            } else {
+                assert_eq!(written, 0);
+            }
+            assert_eq!((output[0], output[n + 1]), (0x5a, 0x5a));
+            buffers += 1;
+        }
+    }
+    println!("{combinations} wildcard matches, {boundaries} directory offsets and {buffers} fold buffers passed");
+}
