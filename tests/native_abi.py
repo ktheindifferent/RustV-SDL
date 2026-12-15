@@ -173,7 +173,7 @@ def compare_hash_tables(reference, port):
 
 def compare_devices(reference, port):
     with TemporaryDirectory() as temp:
-        for name in ("gpu_formats", "audio_device"):
+        for name in ("gpu_formats", "audio_device", "gamepad_hints"):
             probe = Path(temp) / name
             old, new = (subprocess.check_output([compile_probe(path, probe, name + ".c")], timeout=60)
                         for path in (reference, port))

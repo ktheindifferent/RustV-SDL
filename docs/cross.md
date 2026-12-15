@@ -55,6 +55,11 @@ separately keeps a change of tier during the test from skewing the result.
 
 ### Running the SDL browser suites
 
+The [mapping probe](../tests/gamepad_hints.c) runs in the engine and full
+profiles. It uses SDL's public gamepad database without an attached device.
+The Windows run includes old PIDVID identifiers and the Android run checks
+which SDK levels accept a mapping.
+
 The upstream controller tests need the virtual joystick and haptic devices.
 Build a second configuration in its own directory, with Python 3 and Chromium
 available on the host.

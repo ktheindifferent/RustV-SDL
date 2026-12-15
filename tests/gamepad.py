@@ -11,6 +11,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("reference", type=Path)
 parser.add_argument("ported", type=Path)
 parser.add_argument("--steps", type=int, default=65536)
+parser.add_argument("--no-virtual", action="store_true",
+                    help="check the portable parser and public database without a virtual driver")
 args = parser.parse_args()
 if not 256 <= args.steps <= 65536:
     parser.error("use 256 to 65536 steps")
@@ -24,9 +26,9 @@ with tempfile.TemporaryDirectory() as t:
     subprocess.run([*flags, "-I", port / "rustv", ROOT / "tests/gamepad_bounds.c",
                     port / "rustv/rustv_sdl.o", "-lm", "-o", binary], check=True)
     subprocess.run([binary], check=True)
-    subprocess.run([*flags,
-                    "-I", ROOT / "upstream/include", ROOT / "tests/gamepad.c", "-L", base, "-lSDL3",
-                    "-o", binary], check=True)
+    def compile_probe(name):
+        subprocess.run([*flags, "-I", ROOT / "upstream/include", ROOT / "tests" / name,
+                        "-L", base, "-lSDL3", "-o", binary], check=True)
 
     def run(build):
         env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy",
@@ -35,6 +37,15 @@ with tempfile.TemporaryDirectory() as t:
         env.pop("SDL_DYNAMIC_API", None)
         return subprocess.check_output([binary, str(args.steps)], env=env).splitlines()
 
+    compile_probe("gamepad_hints.c")
+    expected, actual = run(base), run(port)
+    if not actual or actual != expected:
+        raise SystemExit("gamepad hint comparison failed")
+    print(actual[-1].decode())
+    if args.no_virtual:
+        raise SystemExit(0)
+
+    compile_probe("gamepad.c")
     expected, actual = run(base), run(port)
     if actual != expected:
         for n, (a, b) in enumerate(zip(expected, actual)):

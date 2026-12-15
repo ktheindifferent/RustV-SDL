@@ -138,6 +138,18 @@ The direct build does not need the reference header.
 
 For a deterministic comparison without a physical controller, run `python3 tests/gamepad.py build/reference build/port/upstream`. This attaches a virtual device, exercises axes, buttons and hats, then disconnects it. The [binding check](../tests/binding.py) distinguishes the full and smaller configurations and verifies that the selected objects in the application match those built by SDL.
 
+The smaller engine build has no virtual joystick. Its public mapping
+database still supports conditional mappings. The following command also
+checks the RustV parser with truncated and exact-size tokens.
+
+```sh
+python3 tests/gamepad.py build/reference build/engine --no-virtual
+```
+
+For example, append `hint:USE_CUSTOM_LAYOUT:=1,` to make a layout
+available by default. An explicit false hint disables it. A leading `!`
+negates the condition. SDL tests the first hint in a mapping.
+
 ## Editing the drivers
 
 The files under `port/adapter` are the maintained source. RustV's native profile preserves FFI declarations, representation attributes and unsafe pointer operations. The initial migration used Clang and C2Rust 0.22.1 to translate the selected SDL 3.4.14 Linux code paths, consolidated shared declarations, replaced unsupported stack allocation and signal handling, and converted the result with `rustv1 project translate`. Each module records its upstream source. Original notices, including the XDG and keysym table notices, are preserved. Building this repository requires no C2Rust installation.

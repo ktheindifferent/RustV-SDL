@@ -15,8 +15,57 @@ static rv_SdlPadBinding decode(const char *element)
     return rv_sdl_pad_binding(0, -1, 0, view(element));
 }
 
+static void hints(void)
+{
+    uint8_t data[130];
+    char mapping[192];
+    RustV_Buffer name = { data + 1, 128 };
+    for (size_t n = 0; n <= 144; ++n) {
+        for (int negate = 0; negate < 2; ++negate) {
+            for (int fallback = 0; fallback < 2; ++fallback) {
+                memset(data, 0xee, sizeof(data));
+                strcpy(mapping, "abc,Gamepad,hint:");
+                if (negate) strcat(mapping, "!");
+                const size_t start = strlen(mapping);
+                memset(mapping + start, 'K', n);
+                strcpy(mapping + start + n, fallback ? ":=-12,hint:OTHER," : ",hint:IGNORED,");
+                const rv_SdlPadHint h = rv_sdl_pad_hint(view(mapping), name);
+                assert(h.p_found && h.p_negate == (negate != 0));
+                assert(h.p_fallback == (fallback && n <= 127 ? start + n + 2 : 0));
+                assert(data[0] == 0xee && data[129] == 0xee);
+                const size_t size = n < 127 ? n : 127;
+                assert(!memcmp(data + 1, mapping + start, size));
+                assert(data[size + 1] == 0);
+            }
+        }
+    }
+    memset(data, 0xee, sizeof(data));
+    assert(!rv_sdl_pad_hint(view("name,HINT:CAPS"), name).p_found);
+    assert(!rv_sdl_pad_hint(view("na,hint"), name).p_found);
+    name.size = 127;
+    assert(!rv_sdl_pad_hint(view("hint:!key:=1"), name).p_found);
+    for (size_t i = 0; i < sizeof(data); ++i) assert(data[i] == 0xee);
+
+    // The last 12 characters mark an old Windows GUID. Other IDs and
+    // buffers with one byte too few or too many stay unchanged.
+    uint8_t id[] = "!0134beef2345abcd9876504944564944?";
+    RustV_Buffer guid = { id + 1, 32 };
+    assert(rv_sdl_pad_windows_guid(guid));
+    assert(!strcmp((const char *)id, "!030000000134abcdbeef000000000000?"));
+    assert(!rv_sdl_pad_windows_guid(guid));
+    for (size_t i = 0; i <= 33; ++i) {
+        if (i == 32) continue;
+        memcpy(id, "!0134beef2345abcd9876504944564944?", sizeof(id));
+        guid.size = i;
+        assert(!rv_sdl_pad_windows_guid(guid));
+        assert(!strcmp((const char *)id, "!0134beef2345abcd9876504944564944?"));
+    }
+    puts("Gamepad hint decoding passed 580 field combinations and legacy GUID checks");
+}
+
 int main(void)
 {
+    hints();
     uint8_t key[23], value[131];
     RustV_Buffer output = { key + 1, 21 }, source = { value + 1, 129 };
     char words[162];

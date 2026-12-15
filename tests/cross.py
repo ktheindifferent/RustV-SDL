@@ -238,7 +238,7 @@ def wasm_probes(reference, port):
 
         for source in ("native_abi", "smoke", "variadic"):
             subprocess.run(["node", link(port, source, source)], check=True, timeout=60)
-        for source in ("gpu_formats", "audio_device"):
+        for source in ("gpu_formats", "audio_device", "gamepad_hints"):
             for archive, name in ((reference, "stock_" + source), (port, source)):
                 subprocess.run(["node", link(archive, source, name)], check=True, timeout=60)
         probes = [(link(archive, "fallback_math", name, files=True), work / name)
@@ -287,7 +287,7 @@ def windows_probes(reference, port, runner):
         run(port, "native_abi", "abi")
         run(port, "smoke", "renderer")
         run(port, "variadic", "variadic")
-        for source in ("gpu_formats", "audio_device"):
+        for source in ("gpu_formats", "audio_device", "gamepad_hints"):
             run(reference, source, "stock_" + source)
             run(port, source, source)
         for name, archive in (("old", reference), ("new", port)):
