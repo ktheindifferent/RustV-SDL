@@ -231,6 +231,36 @@ event for that sample fills the unused positions with zeros. The two
 timestamps in the event report the SDL clock and the sensor clock.
 Two identical readings can represent separate observations.
 
+## Check haptic effects and gamepad motors
+
+The [shared haptic code](../port/adapter/SDL_haptic.rv) handles device
+references, joystick association, effect slots, pause and resume. The
+[portable calculations](../port/src/haptic.rv) limit the gain percentage
+and convert a floating-point rumble strength to a signed motor level.
+Platform backends still own their device handles. The full Windows,
+Android and Linux profiles also route supported devices to HIDAPI.
+
+Ordinary gamepads have independent body and trigger motors. Call
+`SDL_RumbleGamepad` for the former and `SDL_RumbleGamepadTriggers` for
+the latter. A controller can support these calls even when
+`SDL_IsJoystickHaptic` returns false. The [RustV client](../tests/feedback.rv)
+creates a virtual pad and checks both updates, repeated requests, driver
+rejections and shutdown. Run it with a full build that has bindings.
+
+```sh
+python3 tools/client.py build/motion tests/feedback.rv -O -o build/feedback
+build/feedback
+python3 tests/haptic.py build/reference build/motion
+```
+
+The [comparison](../tests/haptic.py) uses a Linux SDL 3.4.14 reference
+and a full direct build. Both static libraries need virtual joysticks
+and HIDAPI. The test redirects the HID calls at link time to a
+[recording backend](../tests/haptic.c). It compares 131,080 rumble
+levels and 20,806 gain settings, and checks that the first exact
+vendor and product hint takes precedence over the default axis count.
+All feedback goes to the test process.
+
 ## Compare camera frames without a physical camera
 
 The [camera check](../tests/camera.c) installs a generated image source

@@ -1,0 +1,111 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise the distinction between joystick motors and haptic effects.
+//! Only the virtual pad created here receives callbacks.
+use sdl3_sys::everything::*;
+use std::ffi::{c_void, CStr};
+use std::ptr::{null, null_mut};
+
+#[derive(Default)]
+struct Pair {
+    [u16; 2] values,
+    usize attempts,
+    bool reject,
+}
+
+impl Pair {
+    fn set(&mut self, u16 left, u16 right) -> bool {
+        self.attempts += 1;
+        if self.reject { return false; }
+        self.values = [left, right];
+        true
+    }
+}
+
+#[derive(Default)]
+struct Feedback {
+    Pair motors,
+    Pair triggers,
+}
+
+unsafe extern "C" fn body(*mut c_void data, u16 low, u16 high) -> bool {
+    unsafe { (*data.cast::<Feedback>()).motors.set(low, high) }
+}
+
+unsafe extern "C" fn triggers(*mut c_void data, u16 left, u16 right) -> bool {
+    unsafe { (*data.cast::<Feedback>()).triggers.set(left, right) }
+}
+
+fn main() {
+    let mut state = Feedback::default();
+    unsafe {
+        assert!(SDL_Init(SDL_INIT_GAMEPAD));
+        let descriptor = SDL_VirtualJoystickDesc {
+            name: c"Feedback pad".as_ptr(),
+            r#type: SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16,
+            naxes: 6, nbuttons: 21,
+            userdata: (&raw mut state).cast(),
+            Rumble: some(body),
+            RumbleTriggers: some(triggers),
+            ..Default::default()
+        };
+        let id = SDL_AttachVirtualJoystick(&raw const descriptor);
+        assert!(id != 0 && SDL_IsJoystickVirtual(id));
+        let pad = SDL_OpenGamepad(id);
+        assert!(!pad.is_null());
+        let stick = SDL_GetGamepadJoystick(pad);
+        assert!(!stick.is_null());
+        assert!(!SDL_IsJoystickHaptic(stick));
+        assert!(SDL_OpenHapticFromJoystick(stick).is_null());
+        assert!(!CStr::from_ptr(SDL_GetError()).to_bytes().is_empty());
+        assert!(SDL_OpenHaptic(SDL_HapticID(0)).is_null());
+        assert!(SDL_GetHapticFromID(SDL_HapticID(0)).is_null());
+        assert!(SDL_GetHapticNameForID(SDL_HapticID(0)).is_null());
+        let empty = null_mut();
+        assert_eq!(SDL_GetHapticID(empty).0, 0);
+        assert_eq!(SDL_GetHapticFeatures(empty), 0);
+        assert_eq!(SDL_GetMaxHapticEffects(empty), -1);
+        assert!(!SDL_HapticEffectSupported(empty, null()));
+        assert_eq!(SDL_CreateHapticEffect(empty, null()).0, -1);
+        assert!(!SDL_InitHapticRumble(empty));
+        assert!(!SDL_PlayHapticRumble(empty, 0.5, 100));
+        assert!(!SDL_StopHapticRumble(empty));
+        SDL_CloseHaptic(empty);
+        assert!(CStr::from_ptr(SDL_GetError()).to_bytes().ends_with(b"'haptic' is invalid"));
+        SDL_ClearError();
+
+        for i in 1..=1024u16 {
+            let high = i.wrapping_mul(7919);
+            let right = u16::MAX - i;
+            assert!(SDL_RumbleGamepad(pad, i, high, 5000));
+            assert!(SDL_RumbleGamepadTriggers(pad, high, right, 5000));
+            // Refreshing an identical request extends it without
+            // dispatching a second hardware update.
+            assert!(SDL_RumbleJoystick(stick, i, high, u32::MAX));
+            assert!(SDL_RumbleJoystickTriggers(stick, high, right, u32::MAX));
+            assert_eq!(state.motors.values, [i, high]);
+            assert_eq!(state.triggers.values, [high, right]);
+            assert_eq!(state.motors.attempts, i as usize);
+            assert_eq!(state.triggers.attempts, i as usize);
+        }
+        // A rejected change must not poison the cached intensities.
+        state.motors.reject = true;
+        state.triggers.reject = true;
+        assert!(!SDL_RumbleGamepad(pad, 0, 1, 900));
+        assert!(!SDL_RumbleGamepadTriggers(pad, 1, 0, 900));
+        state.motors.reject = false;
+        state.triggers.reject = false;
+        assert!(SDL_RumbleGamepad(pad, 0, 1, 900));
+        assert!(SDL_RumbleGamepadTriggers(pad, 1, 0, 900));
+        assert_eq!(state.motors.values, [0, 1]);
+        assert_eq!(state.triggers.values, [1, 0]);
+        SDL_CloseGamepad(pad);
+        assert_eq!(state.motors.values, [0, 0]);
+        assert_eq!(state.triggers.values, [0, 0]);
+        assert_eq!(state.motors.attempts, 1027);
+        assert_eq!(state.triggers.attempts, 1027);
+        assert!(SDL_DetachVirtualJoystick(id));
+        SDL_Quit();
+    }
+    println!("2,054 feedback callbacks, duplicate suppression, rejected updates and close passed");
+}

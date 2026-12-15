@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def compare(name, description):
+def compare(name, description, *, link=(), row="=12I"):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("reference", type=Path)
     parser.add_argument("ported", type=Path)
@@ -21,7 +21,7 @@ def compare(name, description):
     cc = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("SDL_")}
     env.update(SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
-    record = struct.Struct("=12I")
+    record = struct.Struct(row)
 
     with tempfile.TemporaryDirectory() as t:
         binary = Path(t) / name
@@ -33,7 +33,7 @@ def compare(name, description):
             config, = headers.glob("include-config-*/build_config/SDL_build_config.h")
             probe = ["-DCHECK_RUSTV", "-I", build / "rustv"] if build == port else []
             subprocess.run([*cc, *probe, "-I", ROOT / "upstream/include", "-I", ROOT / "upstream/src",
-                            "-I", config.parent, ROOT / f"tests/{name}.c", build / "libSDL3.a",
+                            "-I", config.parent, ROOT / f"tests/{name}.c", *link, build / "libSDL3.a",
                             "-lm", "-ldl", "-pthread", "-o", binary], check=True)
             return subprocess.check_output([binary], env=env, timeout=60)
 
