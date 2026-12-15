@@ -22,8 +22,10 @@ use rust native;
 */
 
 use super::layout::*;
+#[cfg(any(target_os = "android", target_os = "windows"))]
+use super::shared_input_layout::SDL_Window;
+use core::ptr::null;
 unsafe extern "C" {
-    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
     fn SDL_CreateTemporaryString(*const c_char string) -> *const c_char;
     #[link_name = api_name!(SDL_PushEvent)]
     fn SDL_PushEvent(*mut SDL_Event event) -> bool;
@@ -35,145 +37,74 @@ pub const SDL_EVENT_DROP_COMPLETE: SDL_EventType = 4099;
 pub const SDL_EVENT_DROP_BEGIN: SDL_EventType = 4098;
 pub const SDL_EVENT_DROP_TEXT: SDL_EventType = 4097;
 pub const SDL_EVENT_DROP_FILE: SDL_EventType = 4096;
-unsafe extern "C" fn SDL_SendDrop(
-    mut *mut SDL_Window window,
-    SDL_EventType evtype,
-    mut *const c_char source,
-    mut *const c_char data,
-    mut c_float x,
-    mut c_float y,
+
+// Window drops and application-wide drops each need one accepted BEGIN.
+// SDL 3.4 also retains the last pointer coordinates through COMPLETE.
+unsafe fn send_drop(
+    *mut SDL_Window window, SDL_EventType kind,
+    *const c_char source, *const c_char data, c_float x, c_float y,
 ) -> bool {
-    static mut app_is_dropping: bool = false;
-    static mut last_drop_x: c_float = 0i32 as c_float;
-    static mut last_drop_y: c_float = 0i32 as c_float;
-    let mut posted: bool = false;
-    if SDL_EventEnabled(evtype as u32) {
-        let need_begin: bool = if !window.is_null() {
-            !(*window).is_dropping as c_int
-        } else {
-            !app_is_dropping as c_int
-        } != 0;
-        let mut event: SDL_Event = SDL_Event { r#type: 0 };
-        if need_begin {
-            memset(
-                &raw mut event as *mut c_void,
-                0i32,
-                core::mem::size_of::<SDL_Event>() as usize,
-            );
-            event.r#type = SDL_EVENT_DROP_BEGIN as c_int as u32;
-            event.common.timestamp = 0u64;
-            event.drop.windowID = if !window.is_null() {
-                (*window).id
-            } else {
-                0 as SDL_WindowID
-            };
-            posted = SDL_PushEvent(&raw mut event);
-            if !posted {
-                return false;
-            }
-            if !window.is_null() {
-                (*window).is_dropping = true;
-            } else {
-                app_is_dropping = true;
-            }
-        }
-        memset(
-            &raw mut event as *mut c_void,
-            0i32,
-            core::mem::size_of::<SDL_Event>() as usize,
-        );
-        event.r#type = evtype as u32;
-        event.common.timestamp = 0u64;
-        if !source.is_null() {
-            event.drop.source = SDL_CreateTemporaryString(source);
-            if event.drop.source.is_null() {
-                return false;
-            }
-        }
-        if !data.is_null() {
-            event.drop.data = SDL_CreateTemporaryString(data);
-            if event.drop.data.is_null() {
-                return false;
-            }
-        }
-        event.drop.windowID = if !window.is_null() {
-            (*window).id
-        } else {
-            0 as SDL_WindowID
-        };
-        if evtype as c_uint == SDL_EVENT_DROP_POSITION as c_int as c_uint {
-            last_drop_x = x;
-            last_drop_y = y;
-        }
-        event.drop.x = last_drop_x;
-        event.drop.y = last_drop_y;
-        posted = SDL_PushEvent(&raw mut event);
-        if posted as c_int != 0
-            && evtype as c_uint == SDL_EVENT_DROP_COMPLETE as c_int as c_uint
-        {
-            if !window.is_null() {
-                (*window).is_dropping = false;
-            } else {
-                app_is_dropping = false;
-            }
-            last_drop_x = 0i32 as c_float;
-            last_drop_y = 0i32 as c_float;
-        }
+    static mut APP_DROP: bool = false;
+    static mut LAST_X: c_float = 0.0;
+    static mut LAST_Y: c_float = 0.0;
+    if !SDL_EventEnabled(kind) { return false; }
+    let (id, active) = if window.is_null() {
+        (0, &raw mut APP_DROP)
+    } else {
+        ((*window).id, &raw mut (*window).is_dropping)
+    };
+    if !*active {
+        let mut begin: SDL_Event = core::mem::zeroed();
+        begin.r#type = SDL_EVENT_DROP_BEGIN;
+        begin.drop.windowID = id;
+        if !SDL_PushEvent(&raw mut begin) { return false; }
+        *active = true;
     }
-    return posted;
+
+    let mut event: SDL_Event = core::mem::zeroed();
+    event.r#type = kind;
+    event.drop.windowID = id;
+    if !source.is_null() {
+        event.drop.source = SDL_CreateTemporaryString(source);
+        if event.drop.source.is_null() { return false; }
+    }
+    if !data.is_null() {
+        event.drop.data = SDL_CreateTemporaryString(data);
+        if event.drop.data.is_null() { return false; }
+    }
+    if kind == SDL_EVENT_DROP_POSITION {
+        LAST_X = x;
+        LAST_Y = y;
+    }
+    event.drop.x = LAST_X;
+    event.drop.y = LAST_Y;
+    let posted = SDL_PushEvent(&raw mut event);
+    if posted && kind == SDL_EVENT_DROP_COMPLETE {
+        *active = false;
+        LAST_X = 0.0;
+        LAST_Y = 0.0;
+    }
+    posted
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_SendDropFile(
-    *mut SDL_Window window,
-    *const c_char source,
-    *const c_char file,
+    *mut SDL_Window window, *const c_char source, *const c_char file,
 ) -> bool {
-    return SDL_SendDrop(
-        window,
-        SDL_EVENT_DROP_FILE,
-        source,
-        file,
-        0i32 as c_float,
-        0i32 as c_float,
-    );
+    send_drop(window, SDL_EVENT_DROP_FILE, source, file, 0.0, 0.0)
 }
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_SendDropPosition(
-    *mut SDL_Window window,
-    c_float x,
-    c_float y,
-) -> bool {
-    return SDL_SendDrop(
-        window,
-        SDL_EVENT_DROP_POSITION,
-        core::ptr::null::<c_char>(),
-        core::ptr::null::<c_char>(),
-        x,
-        y,
-    );
+pub unsafe extern "C" fn SDL_SendDropPosition(*mut SDL_Window window, c_float x, c_float y) -> bool {
+    send_drop(window, SDL_EVENT_DROP_POSITION, null(), null(), x, y)
 }
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_SendDropText(
-    *mut SDL_Window window,
-    *const c_char text,
-) -> bool {
-    return SDL_SendDrop(
-        window,
-        SDL_EVENT_DROP_TEXT,
-        core::ptr::null::<c_char>(),
-        text,
-        0i32 as c_float,
-        0i32 as c_float,
-    );
+pub unsafe extern "C" fn SDL_SendDropText(*mut SDL_Window window, *const c_char text) -> bool {
+    send_drop(window, SDL_EVENT_DROP_TEXT, null(), text, 0.0, 0.0)
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_SendDropComplete(*mut SDL_Window window) -> bool {
-    return SDL_SendDrop(
-        window,
-        SDL_EVENT_DROP_COMPLETE,
-        core::ptr::null::<c_char>(),
-        core::ptr::null::<c_char>(),
-        0i32 as c_float,
-        0i32 as c_float,
-    );
+    send_drop(window, SDL_EVENT_DROP_COMPLETE, null(), null(), 0.0, 0.0)
 }

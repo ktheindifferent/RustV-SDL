@@ -171,6 +171,33 @@ checked-in RustV modules.
 python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
 ```
 
+## Check the clipboard and drop events
+
+On Linux, use the direct client build with bindings from above.
+The [probe](../tests/clipboard.rv) selects the dummy video driver before
+initializing SDL and checks the selected driver. It creates a temporary
+provider for UTF-8 text and a six-byte binary value with embedded zeros.
+
+```sh
+python3 tools/client.py build/client tests/clipboard.rv -o build/client/clipboard
+build/client/clipboard
+```
+
+Use `SDL_GetClipboardData` with its byte count when the data can contain
+zeros. Free the returned data with `SDL_free`. A call to
+`SDL_GetClipboardMimeTypes` returns a separate list with a final null
+pointer. Free the whole list once. The clipboard event owns its snapshot,
+so copy any names you want to keep before advancing the event loop.
+
+The test also checks primary selection, replacement and cancellation of
+a provider, independent event data and cleanup at shutdown. A drop starts
+with one begin event and ends with a complete event. The test checks file
+and text payloads at a fractional pointer position, closes the window and
+checks the timestamp on its destruction event. The RustV-specific checks
+cover 49,152 size calculations on 32-bit and 64-bit layouts, a provider
+reporting excessive data, sequence wrap and cleanup that calls back into
+the clipboard.
+
 ## Stream a second of stereo audio
 
 Build with the native bindings as above. Run the [streaming client](../tests/audio_stream.rv)
