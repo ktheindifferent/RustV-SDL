@@ -154,6 +154,8 @@ The port corrects two SDL 3.4.14 behaviors. Contiguous float input used to bypas
 
 The [memory adapter](port/adapter/rv_memory_io.h) owns SDL properties and allocator calls. To keep a dynamic buffer after closing the stream, retrieve its pointer, clear `SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER` and close immediately. Free the bytes with `SDL_free`. Platform file descriptors and custom callback dispatch remain in SDL.
 
+[Locale preferences](docs/direct.md#read-preferred-languages) keep their input order. The [RustV parser](port/src/locale.rv) handles language and country fields on every target and normalizes POSIX locale names. The [adapter](port/adapter/SDL_locale.rv) accepts explicit lists longer than the platform buffer and skips empty entries.
+
 [Environment variables](docs/direct.md#use-an-isolated-environment) use a [shared table](port/adapter/SDL_getenv.rv) for SDL's global cache and independent environments. [Portable code](port/src/environment.rv) separates names from values and bounds the space for a snapshot on 32-bit and 64-bit targets.
 
 [Settings and callbacks](docs/direct.md#watch-a-setting) share [priority and value rules](port/src/hints.rv) and [one adapter](port/adapter/SDL_hints.rv) across the four targets. A callback can unsubscribe itself or another listener. Android also keeps the activity recreation flag between activities.

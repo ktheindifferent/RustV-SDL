@@ -1,0 +1,72 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+include!(env!("RUSTV_SLICES"));
+use rustv::*;
+
+fn space(&u8 c) -> bool { matches!(c, 9..=13 | 32) }
+
+fn scan(&[u8] text) {
+    let mut offset = 0;
+    let mut count = 0;
+    for raw in text.split(|c| *c == b',') {
+        let first = raw.iter().position(|c| !space(c)).unwrap_or(len(raw));
+        let entry = &raw[first..];
+        let language = entry.split(|c| *c == b'_' || space(c)).next().unwrap();
+        if language.is_empty() { continue; }
+        let country = if let some(pos) = entry.iter().rposition(|c| *c == b'_') {
+            entry[pos + 1..].split(space).next().unwrap()
+        } else { &[] };
+        let row = rv_sdl_locale_next(text, offset);
+        assert!(row.p_next > offset && row.p_next <= text.len() as u64);
+        assert_eq!(&text[row.p_language as usize..row.p_end as usize], language, "{text:?}");
+        assert_eq!(&text[row.p_country as usize..row.p_stop as usize], country, "{text:?}");
+        count += 1;
+        offset = row.p_next;
+    }
+    assert_eq!(rv_sdl_locale_count(text), count, "{text:?}");
+    for rest in [offset, len(text) as int, u64::MAX] {
+        let row = rv_sdl_locale_next(text, rest);
+        assert_eq!((row.p_language, row.p_end, row.p_next), (text.len() as u64, text.len() as u64, text.len() as u64));
+    }
+}
+
+fn main() {
+    let mut lists = 0;
+    for length in 0..=7 {
+        for mut code in 0..5usize.pow(length) {
+            let mut bytes = list![];
+            for _ in 0..length {
+                push(bytes, [b',', b'_', b'\t', b'X', 255][code % 5]);
+                code /= 5;
+            }
+            scan(&bytes);
+            lists += 1;
+        }
+    }
+    for c in 1..=255 { scan(&[c, b'e', b'n', c, b'_', c, b',', c]); }
+    let mut checks = 0;
+    for line in ["", "C", "C.UTF-8", "en_US", "fi_FI.UTF-8:ja_JP@latin:fr:C", ":cs::ko_KR::", "sr_RS@latin:de"] {
+        for old in ["", "da", "fr_CA"] {
+            for size in len(old) + 1..=40 {
+                let mut buffer = list![0x99; 48];
+                buffer[..len(old)].copy_from_slice(old.as_bytes());
+                let mut expected = old.to_string();
+                for raw in line.split(':') {
+                    let tag = raw.split(['.', '@']).next().unwrap();
+                    if tag.is_empty() || tag == "C" { continue; }
+                    let comma = !expected.is_empty();
+                    if len(expected) + len(tag) + usize::from(comma) >= size { break; }
+                    if comma { expected.push(','); }
+                    expected.push_str(tag);
+                }
+                let used = rv_sdl_locale_posix(line.as_bytes(), &mut buffer[..size], len(old) as int);
+                assert_eq!(used as usize, expected.len());
+                assert_eq!(&buffer[..used as usize], expected.as_bytes());
+                assert_eq!(buffer[used as usize], 0);
+                assert!(buffer[size..].iter().all(|b| *b == 0x99));
+                checks += 1;
+            }
+        }
+    }
+    println!("{lists} preference lists, 255 byte values and {checks} POSIX buffers passed");
+}

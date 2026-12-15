@@ -391,6 +391,32 @@ node tests/web_client.mjs build/browser/environment.html --environment
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/environment.html --environment
 ```
 
+## Read preferred languages
+
+SDL_GetPreferredLocales returns the preferred languages in order.
+Check each country pointer before using it. For example, setting
+SDL_PREFERRED_LOCALES to `fr_CA,fr,en` requests Canadian French first,
+then French and English without a country. Release the list with one
+SDL_free. The strings belong to that list.
+
+Explicit lists use the full hint string. The [RustV parser](../port/src/locale.rv)
+skips empty items and trims surrounding spaces. The platform fallback
+retains its 128-byte buffer. On Linux it reads LANG followed by LANGUAGE,
+skips the generic C locale and removes suffixes like .UTF-8 and @latin.
+A final entry that does not fit is omitted in full.
+
+The [client](../tests/locale.rv) changes the hint while holding an older
+snapshot, checks language-only entries and reads 64 preferences in one
+request.
+
+```sh
+python3 tools/client.py build/saves tests/locale.rv -O -o build/saves/locale
+build/saves/locale
+python3 tools/client.py build/browser tests/locale.rv -O -o build/browser/locale.html
+node tests/web_client.mjs build/browser/locale.html --locale
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/locale.html --locale
+```
+
 ## Check the clipboard and drop events
 
 On Linux, use the direct client build with bindings from above.

@@ -22,6 +22,7 @@ const checks = new Map([
   ["--properties", "Property values, enumeration, copies and cleanup passed"],
   ["--hints", "Hint priorities, environment and notifications passed"],
   ["--environment", "Environment snapshots, storage and process variables passed"],
+  ["--locale", "Locale ordering, countries and independent snapshots passed"],
 ]);
 const expectedOutput = checks.get(process.argv[3]);
 const camera = process.argv[3] === "--camera";

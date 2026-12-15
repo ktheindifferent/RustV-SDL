@@ -1,0 +1,83 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Check SDL locale preferences and the ownership of returned strings.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, CString};
+use std::ptr::null_mut;
+
+unsafe fn preferences(&str text, &[(&str, &str)] expected) {
+    let hint = CString::new(text).unwrap();
+    unsafe {
+        assert!(SDL_SetHintWithPriority(SDL_HINT_PREFERRED_LOCALES, hint.as_ptr(), SDL_HINT_OVERRIDE));
+        let mut count = -1;
+        let rows = SDL_GetPreferredLocales(&raw mut count);
+        assert_eq!(count, expected.len() as i32, "{text:?}");
+        assert_eq!(rows.is_null(), expected.is_empty());
+        if rows.is_null() { return; }
+        // Each query returns its own allocation. Holding a result through
+        // a second query and a change to the hint must preserve every byte.
+        let duplicate = SDL_GetPreferredLocales(null_mut());
+        assert!(!duplicate.is_null() && duplicate != rows);
+        SDL_free(duplicate.cast());
+        assert!(SDL_ResetHint(SDL_HINT_PREFERRED_LOCALES));
+        for (i, &(language, country)) in expected.iter().enumerate() {
+            let entry = *rows.add(i);
+            assert!(!entry.is_null() && !(*entry).language.is_null());
+            assert_eq!(CStr::from_ptr((*entry).language).to_bytes(), language.as_bytes());
+            if country.is_empty() {
+                assert!((*entry).country.is_null());
+            } else {
+                assert!(!(*entry).country.is_null());
+                assert_eq!(CStr::from_ptr((*entry).country).to_bytes(), country.as_bytes());
+            }
+        }
+        assert!((*rows.add(expected.len())).is_null());
+        SDL_free(rows.cast());
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn posix() {
+    unsafe {
+        let env = SDL_GetEnvironment();
+        SDL_UnsetEnvironmentVariable(env, SDL_HINT_PREFERRED_LOCALES);
+        SDL_ResetHint(SDL_HINT_PREFERRED_LOCALES);
+        assert!(SDL_SetEnvironmentVariable(env, c"LANG".as_ptr(), c"fr_CA.UTF-8".as_ptr(), true));
+        assert!(SDL_SetEnvironmentVariable(env, c"LANGUAGE".as_ptr(),
+                                           c"C:da_DK.UTF-8:de@euro::en".as_ptr(), true));
+        let mut count = -1;
+        let list = SDL_GetPreferredLocales(&raw mut count);
+        assert!(!list.is_null());
+        assert_eq!(count, 4);
+        for (i, language) in [c"fr", c"da", c"de", c"en"].iter().enumerate() {
+            assert_eq!(CStr::from_ptr((**list.add(i)).language), *language);
+        }
+        assert_eq!(CStr::from_ptr((**list).country), c"CA");
+        assert_eq!(CStr::from_ptr((**list.add(1)).country), c"DK");
+        assert!((**list.add(2)).country.is_null());
+        SDL_free(list.cast());
+    }
+}
+
+fn main() {
+    unsafe {
+        preferences("", &[]);
+        preferences(" \t\r\n", &[]);
+        preferences("en_GB", &[("en", "GB")]);
+        preferences("\tja, en_GB , de, fil_PH, sr_Latn_RS", &[
+            ("ja", ""), ("en", "GB"), ("de", ""), ("fil", "PH"), ("sr", "RS"),
+        ]);
+        preferences("zh_CN,zh_CN,zh", &[("zh", "CN"), ("zh", "CN"), ("zh", "")]);
+        #[cfg(not(reference))]
+        {
+            preferences(",de,  ,  _GB,,en_,\n ,de_AT,  ", &[("de", ""), ("en", ""), ("de", "AT")]);
+            preferences(",,,  ,", &[]);
+            let long = list!["pt_BR"; 64].join(",");
+            preferences(&long, &[("pt", "BR"); 64]);
+        }
+        #[cfg(target_os = "linux")]
+        posix();
+        SDL_Quit();
+    }
+    println!("Locale ordering, countries and independent snapshots passed");
+}
