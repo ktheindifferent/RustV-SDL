@@ -60,6 +60,16 @@ profiles. It uses SDL's public gamepad database without an attached device.
 The Windows run includes old PIDVID identifiers and the Android run checks
 which SDK levels accept a mapping.
 
+The [joystick core](../port/adapter/SDL_joystick.rv) shares device discovery,
+instance IDs, polling and event delivery across Linux, Windows, Android
+and Emscripten. The driver list keeps HID first on native full builds
+and the [virtual driver](../port/adapter/SDL_virtualjoystick.rv) last.
+The virtual driver uses [portable layout rules](../port/src/virtual_gamepad.rv)
+for the initial axis values and the default controller mapping. The
+[cross-build probe](../tests/virtual_gamepad.c) compares public readings
+and mappings for 192 devices with the matching SDL build. A build without
+the virtual driver must report the same unsupported operation as SDL.
+
 The upstream controller tests need the virtual joystick and haptic devices.
 Build a second configuration in its own directory, with Python 3 and Chromium
 available on the host.

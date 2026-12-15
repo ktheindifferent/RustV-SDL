@@ -57,7 +57,7 @@ def compare_probes(reference, port, compiler, run, arch):
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         for name in ("desktop", "variadic", "fallback_math", "hash", "platform", "smoke",
-                     "gpu_formats", "audio_device", "gamepad_hints", "key_hints"):
+                     "gpu_formats", "audio_device", "gamepad_hints", "key_hints", "virtual_gamepad"):
             original, current = (capture(build, name, work) for build in (reference, port))
             if not current or current != original:
                 index = next((i for i, pair in enumerate(zip(current, original))

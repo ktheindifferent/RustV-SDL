@@ -221,6 +221,20 @@ def cross_check(target, reference, port, bindings):
         print(f"Matched {len(objects)} RustV objects in {binding.name}")
 
 
+def compare_virtual(old, new):
+    left = old.splitlines()
+    right = new.splitlines()
+    if not left or left != right:
+        raise AssertionError("Virtual gamepad slots, readings or mappings differ")
+    count = sum(line.startswith(b"controls ") for line in right)
+    if count == 0 and right == [b"No virtual joystick support in this profile"]:
+        print(right[0].decode())
+    elif count == 192 and right[-1] == b"Read 192 virtual controller layouts":
+        print("Matched 192 sparse virtual layouts and their initial and updated readings")
+    else:
+        raise AssertionError("Incomplete virtual gamepad transcript")
+
+
 def wasm_probes(reference, port):
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -228,9 +242,17 @@ def wasm_probes(reference, port):
         dummy.write_text("Module.preRun = [() => { ENV.SDL_VIDEO_DRIVER='dummy'; "
                          "ENV.SDL_AUDIO_DRIVER='dummy'; }];\n")
 
+        # The browser driver checks the Gamepad API when SDL initializes.
+        # Node has no window or physical pads. Keep its virtual driver live.
+        pads = work / "pads.js"
+        pads.write_text(dummy.read_text() +
+                        'Object.defineProperty(globalThis, "navigator", { value: { getGamepads: () => [] } });\n'
+                        'globalThis.window = { addEventListener() {}, removeEventListener() {} };\n')
+
         def link(archive, source, name, *, files=False):
             script = work / (name + ".cjs")
-            flags = ["-sNODERAWFS=1"] if files else ["--pre-js", dummy]
+            init = pads if source == "virtual_gamepad" else dummy
+            flags = ["-sNODERAWFS=1"] if files else ["--pre-js", init]
             subprocess.run(["emcc", "-O1", "-I", INCLUDE, TEST / (source + ".c"), archive,
                             "-sENVIRONMENT=node", "-sASSERTIONS=1", "-sALLOW_MEMORY_GROWTH=1",
                             "-sEXIT_RUNTIME=1", *flags, "-o", script], check=True)
@@ -241,6 +263,9 @@ def wasm_probes(reference, port):
         for source in ("gpu_formats", "audio_device", "gamepad_hints", "key_hints"):
             for archive, name in ((reference, "stock_" + source), (port, source)):
                 subprocess.run(["node", link(archive, source, name)], check=True, timeout=60)
+        compare_virtual(*(subprocess.check_output(
+            ["node", link(archive, "virtual_gamepad", name)], timeout=60)
+            for archive, name in ((reference, "stock_virtual"), (port, "virtual"))))
         probes = [(link(archive, "fallback_math", name, files=True), work / name)
                   for name, archive in (("old", reference), ("new", port))]
         # When two different NaNs meet, V8 can propagate a different payload
@@ -276,6 +301,8 @@ def windows_probes(reference, port, runner):
                             TEST / (source + ".c"), archive, *libraries, "-o", binary],
                            check=True)
             env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
+            if source == "virtual_gamepad":
+                return subprocess.check_output([runner, binary], cwd=work, env=env, timeout=180)
             subprocess.run([runner, binary, *args], cwd=work, env=env, check=True, timeout=180)
             if source == "dynamic":
                 shutil.copy2(reference.with_name("SDL3.dll"), work / "provider.dll")
@@ -287,6 +314,8 @@ def windows_probes(reference, port, runner):
         run(port, "native_abi", "abi")
         run(port, "smoke", "renderer")
         run(port, "variadic", "variadic")
+        compare_virtual(run(reference, "virtual_gamepad", "stock_virtual"),
+                        run(port, "virtual_gamepad", "virtual"))
         for source in ("gpu_formats", "audio_device", "gamepad_hints", "key_hints"):
             run(reference, source, "stock_" + source)
             run(port, source, source)
