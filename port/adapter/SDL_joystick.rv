@@ -24,6 +24,7 @@ use rust native;
 use super::layout::*;
 use super::abort_process;
 unsafe extern "C" {
+    fn rv_sdl_sensor_values(int available, int capacity) -> int;
     fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
     #[link_name = api_name!(SDL_malloc)]
@@ -4555,76 +4556,37 @@ pub unsafe extern "C" fn SDL_SendJoystickTouchpad(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_SendJoystickSensor(
-    mut int timestamp,
-    mut *mut SDL_Joystick joystick,
-    mut SDL_SensorType r#type,
-    mut int sensor_timestamp,
-    mut *const c_float data,
-    mut c_int num_values,
+    int timestamp,
+    *mut SDL_Joystick joystick,
+    SDL_SensorType kind,
+    int sensor_time,
+    *const c_float data,
+    c_int count,
 ) {
     SDL_AssertJoysticksLocked();
-    if SDL_PrivateJoystickShouldIgnoreEvent() {
-        return;
-    }
-    let mut i: c_int = 0i32;
-    while i < (*joystick).nsensors {
-        let mut sensor: *mut SDL_JoystickSensorInfo = (*joystick)
-            .sensors
-            .offset(i as isize) as *mut SDL_JoystickSensorInfo;
-        if (*sensor).r#type as c_int == r#type as c_int {
-            if (*sensor).enabled {
-                num_values = (if (num_values as usize)
-                    < (core::mem::size_of::<[c_float; 3]>() as usize)
-                        .wrapping_div(core::mem::size_of::<c_float>() as usize)
-                {
-                    num_values as usize
-                } else {
-                    (core::mem::size_of::<[c_float; 3]>() as usize)
-                        .wrapping_div(core::mem::size_of::<c_float>() as usize)
-                }) as c_int;
-                memcpy(
-                    &raw mut (*sensor).data as *mut c_float as *mut c_void,
-                    data as *const c_void,
-                    (num_values as usize)
-                        .wrapping_mul(core::mem::size_of::<c_float>() as usize),
-                );
-                (*joystick).update_complete = timestamp;
-                if SDL_EventEnabled(
-                    SDL_EVENT_GAMEPAD_SENSOR_UPDATE as c_int as u32,
-                ) {
-                    let mut event: SDL_Event = core::mem::zeroed();
-                    event.r#type = SDL_EVENT_GAMEPAD_SENSOR_UPDATE as c_int as u32;
-                    event.common.timestamp = timestamp;
-                    event.gsensor.which = (*joystick).instance_id;
-                    event.gsensor.sensor = r#type as i32;
-                    num_values = (if (num_values as usize)
-                        < (core::mem::size_of::<[c_float; 3]>() as usize)
-                            .wrapping_div(core::mem::size_of::<c_float>() as usize)
-                    {
-                        num_values as usize
-                    } else {
-                        (core::mem::size_of::<[c_float; 3]>() as usize)
-                            .wrapping_div(core::mem::size_of::<c_float>() as usize)
-                    }) as c_int;
-                    memset(
-                        &raw mut event.gsensor.data as *mut c_float as *mut c_void,
-                        0i32,
-                        core::mem::size_of::<[c_float; 3]>() as usize,
-                    );
-                    memcpy(
-                        &raw mut event.gsensor.data as *mut c_float as *mut c_void,
-                        data as *const c_void,
-                        (num_values as usize)
-                            .wrapping_mul(core::mem::size_of::<c_float>() as usize),
-                    );
-                    event.gsensor.sensor_timestamp = sensor_timestamp;
-                    SDL_PushEvent(&raw mut event);
-                }
-            }
-            break;
-        } else {
-            i += 1;
+    if count < 0 || (count > 0 && data.is_null()) || SDL_PrivateJoystickShouldIgnoreEvent() { return; }
+    for i in 0..(*joystick).nsensors {
+        let sensor = (*joystick).sensors.add(i as usize);
+        if (*sensor).r#type != kind { continue; }
+        if !(*sensor).enabled { break; }
+        let n = rv_sdl_sensor_values(count as int, 3) as usize;
+        if n != 0 {
+            core::ptr::copy(data, (&raw mut (*sensor).data).cast(), n);
         }
+        (*joystick).update_complete = timestamp;
+        if SDL_EventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE as u32) {
+            let mut event: SDL_Event = core::mem::zeroed();
+            event.r#type = SDL_EVENT_GAMEPAD_SENSOR_UPDATE as u32;
+            event.gsensor.timestamp = timestamp;
+            event.gsensor.which = (*joystick).instance_id;
+            event.gsensor.sensor = kind as i32;
+            event.gsensor.sensor_timestamp = sensor_time;
+            if n != 0 {
+                core::ptr::copy_nonoverlapping(data, (&raw mut event.gsensor.data).cast(), n);
+            }
+            SDL_PushEvent(&raw mut event);
+        }
+        break;
     }
 }
 unsafe extern "C" fn SDL_LoadVIDPIDListFromHint(

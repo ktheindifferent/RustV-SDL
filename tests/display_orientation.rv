@@ -1,0 +1,61 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise the display event state machine with a dummy video display.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_void};
+
+unsafe extern "C" {
+    fn SDL_GetVideoDisplay(SDL_DisplayID id) -> *mut c_void;
+    fn SDL_SendDisplayEvent(*mut c_void display, SDL_EventType kind, i32 data1, i32 data2);
+}
+
+fn main() {
+    unsafe {
+        assert!(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, c"dummy".as_ptr(), SDL_HINT_OVERRIDE));
+        assert!(SDL_Init(SDL_INIT_VIDEO));
+        assert_eq!(CStr::from_ptr(SDL_GetCurrentVideoDriver()), c"dummy");
+        let id = SDL_GetPrimaryDisplay();
+        let display = SDL_GetVideoDisplay(id);
+        assert!(!display.is_null());
+        let kind = SDL_EVENT_DISPLAY_ORIENTATION;
+        let mut orientation = SDL_GetCurrentDisplayOrientation(id);
+        let mut transitions = 0;
+        let mut queued = 0;
+        for pass in 0..32i32 {
+            for next in [
+                SDL_ORIENTATION_UNKNOWN,
+                SDL_ORIENTATION_LANDSCAPE,
+                SDL_ORIENTATION_LANDSCAPE,
+                SDL_ORIENTATION_PORTRAIT,
+                SDL_ORIENTATION_UNKNOWN,
+                SDL_ORIENTATION_PORTRAIT_FLIPPED,
+                SDL_ORIENTATION_LANDSCAPE_FLIPPED,
+            ] {
+                let deliver = pass % 3 != 0;
+                SDL_SetEventEnabled(kind.value(), deliver);
+                let before = SDL_GetTicksNS();
+                SDL_SendDisplayEvent(display, kind, next.0 as i32, pass);
+                let changed = next != SDL_ORIENTATION_UNKNOWN && orientation != next;
+                if changed {
+                    transitions += 1;
+                    orientation = next;
+                }
+                assert!(SDL_GetCurrentDisplayOrientation(id) == orientation);
+                let mut event = SDL_Event::default();
+                if changed && deliver {
+                    assert_eq!(SDL_PeepEvents(&raw mut event, 1, SDL_GETEVENT, kind.value(), kind.value()), 1);
+                    let item = event.display;
+                    assert!(item.displayID == id);
+                    assert_eq!(item.data1, next.0 as i32);
+                    assert_eq!(item.data2, pass);
+                    assert!((before..=SDL_GetTicksNS()).contains(&item.timestamp));
+                    queued += 1;
+                }
+                assert!(!SDL_HasEvent(kind.value()));
+            }
+        }
+        assert_eq!(queued, 84);
+        SDL_Quit();
+        println!("224 orientation reports, {transitions} changes and {queued} enabled events passed");
+    }
+}

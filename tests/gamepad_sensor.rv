@@ -1,0 +1,92 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Test a virtual accelerometer and gyroscope with the full SDL profile.
+use sdl3_sys::everything::*;
+#[cfg(not(reference))]
+use std::ptr::{null, null_mut};
+
+fn reading(usize index) -> [f32; 5] {
+    [index as f32 + 0.5, -(index as f32), 32.0, 17.0, 18.0]
+}
+
+fn main() {
+    unsafe {
+        assert!(SDL_Init(SDL_INIT_GAMEPAD));
+        let sensors = [
+            SDL_VirtualJoystickSensorDesc { r#type: SDL_SENSOR_ACCEL, rate: 120.0 },
+            SDL_VirtualJoystickSensorDesc { r#type: SDL_SENSOR_GYRO, rate: 83.0 },
+        ];
+        let desc = SDL_VirtualJoystickDesc {
+            name: c"Motion pad".as_ptr(),
+            r#type: SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16,
+            naxes: 6, nbuttons: 21,
+            nsensors: 2, sensors: sensors.as_ptr(),
+            ..Default::default()
+        };
+        let id = SDL_AttachVirtualJoystick(&raw const desc);
+        assert!(id != 0 && SDL_IsGamepad(id));
+        let gamepad = SDL_OpenGamepad(id);
+        assert!(!gamepad.is_null());
+        let stick = SDL_GetGamepadJoystick(gamepad);
+        assert!(!stick.is_null());
+        let tag = SDL_EVENT_GAMEPAD_SENSOR_UPDATE.value();
+        SDL_SetEventEnabled(tag, true);
+        for desc in sensors {
+            let kind = desc.r#type;
+            assert!(SDL_GamepadHasSensor(gamepad, kind));
+            assert_eq!(SDL_GetGamepadSensorDataRate(gamepad, kind), desc.rate);
+            assert!(!SDL_GamepadSensorEnabled(gamepad, kind));
+            assert!(SDL_SetGamepadSensorEnabled(gamepad, kind, true));
+            assert!(SDL_GamepadSensorEnabled(gamepad, kind));
+        }
+
+        let mut saved = [[0.0; 3]; 2];
+        let mut start = 0usize;
+        for burst in [1, 9, 2, 65, 256, 3, 513, 1] {
+            for i in start..start+burst {
+                let input = reading(i);
+                let n = i % 6;
+                let j = i % 2;
+                let k = n.min(3);
+                saved[j][..k].copy_from_slice(&input[..k]);
+                assert!(SDL_SendJoystickVirtualSensorData(stick, sensors[j].r#type,
+                    8_000_000_000 + i as u64, input.as_ptr(), n as i32));
+            }
+            SDL_UpdateJoysticks();
+            for i in start..start+burst {
+                let mut event = SDL_Event::default();
+                assert_eq!(SDL_PeepEvents(&raw mut event, 1, SDL_GETEVENT, tag, tag), 1);
+                let sample = event.gsensor;
+                assert!(sample.which == id);
+                assert_eq!(sample.sensor, sensors[i % 2].r#type.0);
+                assert_eq!(sample.sensor_timestamp, 8_000_000_000 + i as u64);
+                let k = (i % 6).min(3);
+                assert_eq!(&sample.data[..k], &reading(i)[..k]);
+                assert!(sample.data[k..].iter().all(|x| *x == 0.0));
+            }
+            assert!(!SDL_HasEvent(tag));
+            for (j, desc) in sensors.iter().enumerate() {
+                let mut result = [-321.0; 6];
+                assert!(SDL_GetGamepadSensorData(gamepad, desc.r#type, result.as_mut_ptr(), 6));
+                assert_eq!(result[..3], saved[j]);
+                assert_eq!(result[3..], [-321.0; 3]);
+            }
+            start += burst;
+        }
+        #[cfg(not(reference))]
+        {
+            assert!(!SDL_GetGamepadSensorData(gamepad, SDL_SENSOR_ACCEL, null_mut(), 1));
+            assert!(!SDL_SendJoystickVirtualSensorData(stick, SDL_SENSOR_GYRO, 1, null(), -1));
+            assert!(!SDL_SendJoystickVirtualSensorData(stick, SDL_SENSOR_GYRO, 2, null(), 4));
+        }
+
+        assert!(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, false));
+        assert!(SDL_SendJoystickVirtualSensorData(stick, SDL_SENSOR_GYRO, 1, reading(0).as_ptr(), 3));
+        SDL_UpdateJoysticks();
+        assert!(!SDL_HasEvent(tag));
+        SDL_CloseGamepad(gamepad);
+        assert!(SDL_DetachVirtualJoystick(id));
+        SDL_Quit();
+        println!("{start} virtual readings, two sensor types, event order and cached axes passed");
+    }
+}

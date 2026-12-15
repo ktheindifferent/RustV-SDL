@@ -36,6 +36,7 @@ pub struct joystick_hwdata {
     [u8; 0] _private,
 }
 unsafe extern "C" {
+    fn rv_sdl_sensor_values(int available, int capacity) -> int;
     fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
@@ -5376,43 +5377,27 @@ pub unsafe extern "C" fn SDL_GetGamepadSensorDataRate(
 }
 #[unsafe(export_name = api_name!(SDL_GetGamepadSensorData))]
 pub unsafe extern "C" fn SDL_GetGamepadSensorData(
-    *mut SDL_Gamepad gamepad,
-    SDL_SensorType r#type,
-    mut *mut c_float data,
-    mut c_int num_values,
+    *mut SDL_Gamepad gamepad, SDL_SensorType kind, *mut c_float data, c_int count,
 ) -> bool {
+    if count < 0 || (count > 0 && data.is_null()) {
+        return SDL_SetError(c"Invalid sensor data".as_ptr());
+    }
     SDL_LockJoysticks();
-    let joystick: *mut SDL_Joystick = SDL_GetGamepadJoystick(gamepad);
+    let joystick = SDL_GetGamepadJoystick(gamepad);
     if !joystick.is_null() {
-        let mut i: c_int = 0i32;
-        while i < (*joystick).nsensors {
-            let mut sensor: *mut SDL_JoystickSensorInfo = (*joystick)
-                .sensors
-                .offset(i as isize) as *mut SDL_JoystickSensorInfo;
-            if (*sensor).r#type as c_int == r#type as c_int {
-                num_values = (if (num_values as usize)
-                    < (core::mem::size_of::<[c_float; 3]>() as usize)
-                        .wrapping_div(core::mem::size_of::<c_float>() as usize)
-                {
-                    num_values as usize
-                } else {
-                    (core::mem::size_of::<[c_float; 3]>() as usize)
-                        .wrapping_div(core::mem::size_of::<c_float>() as usize)
-                }) as c_int;
-                memcpy(
-                    data as *mut c_void,
-                    &raw mut (*sensor).data as *mut c_float as *const c_void,
-                    (num_values as usize)
-                        .wrapping_mul(core::mem::size_of::<c_float>() as usize),
-                );
-                SDL_UnlockJoysticks();
-                return true;
+        for i in 0..(*joystick).nsensors {
+            let sensor = (*joystick).sensors.add(i as usize);
+            if (*sensor).r#type != kind { continue; }
+            let n = rv_sdl_sensor_values(count as int, 3) as usize;
+            if n != 0 {
+                core::ptr::copy_nonoverlapping((&raw const (*sensor).data).cast(), data, n);
             }
-            i += 1;
+            SDL_UnlockJoysticks();
+            return true;
         }
     }
     SDL_UnlockJoysticks();
-    return SDL_SetError(c"That operation is not supported".as_ptr());
+    SDL_SetError(c"That operation is not supported".as_ptr())
 }
 #[unsafe(export_name = api_name!(SDL_GetGamepadID))]
 pub unsafe extern "C" fn SDL_GetGamepadID(

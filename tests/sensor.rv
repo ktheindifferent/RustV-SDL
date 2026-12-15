@@ -1,0 +1,196 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Replace the dummy driver's callbacks in this process only.
+//! No hardware or desktop session is required.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char};
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Driver {
+    unsafe extern "C" fn() -> bool init,
+    unsafe extern "C" fn() -> i32 count,
+    unsafe extern "C" fn() detect,
+    unsafe extern "C" fn(i32) -> *const c_char name,
+    unsafe extern "C" fn(i32) -> SDL_SensorType kind,
+    unsafe extern "C" fn(i32) -> i32 platform,
+    unsafe extern "C" fn(i32) -> SDL_SensorID id,
+    unsafe extern "C" fn(*mut SDL_Sensor, i32) -> bool open,
+    unsafe extern "C" fn(*mut SDL_Sensor) update,
+    unsafe extern "C" fn(*mut SDL_Sensor) close,
+    unsafe extern "C" fn() quit,
+}
+
+unsafe extern "C" {
+    static mut SDL_DUMMY_SensorDriver: Driver;
+    fn SDL_LockSensors();
+    fn SDL_UnlockSensors();
+    fn SDL_SensorsLocked() -> bool;
+    fn SDL_SensorsInitialized() -> bool;
+    fn SDL_SensorsOpened() -> bool;
+    fn SDL_SendSensorUpdate(
+        int timestamp, *mut SDL_Sensor device, int sensor_time, *mut f32 data, i32 count,
+    );
+}
+
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+static CLOSED: AtomicUsize = AtomicUsize::new(0);
+static UPDATED: AtomicUsize = AtomicUsize::new(0);
+static SCANS: AtomicUsize = AtomicUsize::new(0);
+static QUITS: AtomicUsize = AtomicUsize::new(0);
+extern "C" fn init() -> bool { true }
+extern "C" fn count() -> i32 { 4 }
+extern "C" fn detect() { SCANS.fetch_add(1, SeqCst); }
+extern "C" fn name(i32 index) -> *const c_char {
+    [c"Spin", c"Motion", c"Gyro", c"Unavailable"][index as usize].as_ptr()
+}
+extern "C" fn kind(i32 index) -> SDL_SensorType {
+    if index == 1 { SDL_SENSOR_ACCEL } else { SDL_SENSOR_GYRO }
+}
+extern "C" fn platform(i32 index) -> i32 { 40 + index }
+extern "C" fn id(i32 index) -> SDL_SensorID { SDL_SensorID(500 + 31 * index as u32) }
+extern "C" fn open(*mut SDL_Sensor _device, i32 index) -> bool {
+    if index == 3 { return false; }
+    OPEN.fetch_add(1, SeqCst);
+    true
+}
+extern "C" fn update(*mut SDL_Sensor _device) { UPDATED.fetch_add(1, SeqCst); }
+extern "C" fn close(*mut SDL_Sensor _device) { CLOSED.fetch_add(1, SeqCst); }
+extern "C" fn quit() { QUITS.fetch_add(1, SeqCst); }
+
+unsafe fn samples(*mut SDL_Sensor sensor) {
+    unsafe {
+        let key = SDL_GetSensorID(sensor);
+        let tag = SDL_EVENT_SENSOR_UPDATE.value();
+        let mut saved = [0f32; 16];
+        let mut event = SDL_Event::default();
+        for i in 0..128usize {
+            let amount = i % 23;
+            let enabled = i % 5 != 0;
+            let mut values = std::array::from_fn::<_, 24, _>(|k| (i * 100 + k) as f32 - 2.25);
+            let changed = amount.min(saved.len());
+            saved[..changed].copy_from_slice(&values[..changed]);
+            let timestamp = 1_000_000 + i as u64;
+            let hardware = 10_000_000_000 + i as u64;
+            SDL_SetEventEnabled(tag, enabled);
+            SDL_LockSensors();
+            // Duplicate samples still represent two observations.
+            for _ in 0..2 {
+                SDL_SendSensorUpdate(timestamp, sensor, hardware, values.as_mut_ptr(), amount as i32);
+            }
+            SDL_UnlockSensors();
+            let mut read = [-100f32; 22];
+            assert!(SDL_GetSensorData(sensor, read.as_mut_ptr(), 22));
+            assert_eq!(&read[..16], &saved);
+            assert_eq!(read[16..], [-100f32; 6]);
+            let take = i % 17;
+            read.fill(-100.0);
+            assert!(SDL_GetSensorData(sensor, read.as_mut_ptr(), take as i32));
+            assert_eq!(&read[..take], &saved[..take]);
+            assert!(read[take..].iter().all(|x| *x == -100.0));
+            if enabled {
+                for _ in 0..2 {
+                    assert_eq!(SDL_PeepEvents(&raw mut event, 1, SDL_GETEVENT, tag, tag), 1);
+                    let packet = event.sensor;
+                    assert!(packet.which == key);
+                    assert_eq!((packet.timestamp, packet.sensor_timestamp), (timestamp, hardware));
+                    let n = amount.min(6);
+                    assert_eq!(&packet.data[..n], &values[..n]);
+                    assert!(packet.data[n..].iter().all(|x| *x == 0.0));
+                }
+            }
+            assert_eq!(SDL_PeepEvents(&raw mut event, 1, SDL_GETEVENT, tag, tag), 0);
+        }
+        #[cfg(not(reference))]
+        {
+            assert!(!SDL_GetSensorData(sensor, null_mut(), 1));
+            assert!(!SDL_GetSensorData(sensor, saved.as_mut_ptr(), -1));
+            assert!(SDL_GetSensorData(sensor, null_mut(), 0));
+        }
+    }
+}
+
+// Three simultaneous handles exercise removal from the middle of the
+// linked list, a shared open and forced cleanup at shutdown.
+fn main() {
+    unsafe {
+        let previous = SDL_DUMMY_SensorDriver;
+        SDL_DUMMY_SensorDriver = Driver {
+            init, count, detect, name, kind, platform, id, open, update, close, quit,
+        };
+        assert!(SDL_Init(SDL_INIT_SENSOR));
+        assert!(SDL_SensorsInitialized());
+        assert!(!SDL_SensorsOpened());
+        let mut length = 0;
+        let ids = SDL_GetSensors(&raw mut length);
+        assert!(!ids.is_null());
+        assert_eq!(length, 4);
+        for i in 0..length {
+            assert!(*ids.add(i as usize) == id(i));
+            assert_eq!(CStr::from_ptr(SDL_GetSensorNameForID(id(i))), CStr::from_ptr(name(i)));
+            assert!(SDL_GetSensorTypeForID(id(i)) == kind(i));
+            assert_eq!(SDL_GetSensorNonPortableTypeForID(id(i)), platform(i));
+        }
+        assert!(*ids.add(length as usize) == 0);
+        SDL_free(ids.cast());
+        assert!(SDL_GetSensorFromID(id(0)).is_null());
+        assert!(SDL_OpenSensor(id(3)).is_null());
+        assert!(SDL_OpenSensor(SDL_SensorID(0)).is_null());
+        assert!(SDL_GetSensorNameForID(id(15)).is_null());
+        assert!(SDL_GetSensorTypeForID(id(17)) == SDL_SENSOR_INVALID);
+        assert_eq!(SDL_GetSensorNonPortableTypeForID(id(19)), -1);
+        assert!(SDL_GetSensorID(null_mut()) == 0);
+        assert!(!SDL_SensorsLocked());
+
+        let first = SDL_OpenSensor(id(0));
+        let second = SDL_OpenSensor(id(1));
+        let third = SDL_OpenSensor(id(2));
+        assert!(!first.is_null() && !second.is_null() && !third.is_null());
+        assert_eq!(SDL_OpenSensor(id(1)), second);
+        assert_eq!(OPEN.load(SeqCst), 3);
+        assert_eq!(UPDATED.load(SeqCst), 3);
+        let props = SDL_GetSensorProperties(second);
+        assert!(props != 0 && SDL_GetSensorProperties(second) == props);
+        let label = SDL_GetSensorName(second);
+        assert_eq!(CStr::from_ptr(label), c"Motion");
+        assert!(SDL_GetSensorType(second) == SDL_SENSOR_ACCEL);
+        assert_eq!(SDL_GetSensorNonPortableType(second), 41);
+        assert!(SDL_SensorsOpened());
+        SDL_CloseSensor(second);
+        assert_eq!(CLOSED.load(SeqCst), 0);
+        assert_eq!(SDL_GetSensorFromID(id(1)), second);
+        samples(second);
+        SDL_CloseSensor(second);
+        assert_eq!(CLOSED.load(SeqCst), 1);
+        assert!(SDL_GetSensorFromID(id(1)).is_null());
+        assert_eq!(CStr::from_ptr(label), c"Motion");
+        assert_eq!(SDL_GetSensorFromID(id(0)), first);
+        assert_eq!(SDL_GetSensorFromID(id(2)), third);
+        // Detection runs once, after the two remaining updates.
+        let before = UPDATED.load(SeqCst);
+        let scans = SCANS.load(SeqCst);
+        SDL_UpdateSensors();
+        assert_eq!(UPDATED.load(SeqCst), before + 2);
+        assert_eq!(SCANS.load(SeqCst), scans + 1);
+        SDL_LockSensors();
+        assert!(SDL_SensorsLocked());
+        SDL_QuitSubSystem(SDL_INIT_SENSOR);
+        assert!(!SDL_SensorsInitialized() && !SDL_SensorsOpened());
+        assert!(SDL_SensorsLocked());
+        SDL_UnlockSensors();
+        assert!(!SDL_SensorsLocked());
+        assert_eq!(CLOSED.load(SeqCst), 3);
+        assert_eq!(QUITS.load(SeqCst), 1);
+
+        SDL_DUMMY_SensorDriver = previous;
+        assert!(SDL_InitSubSystem(SDL_INIT_SENSOR));
+        let empty = SDL_GetSensors(&raw mut length);
+        assert!(!empty.is_null() && *empty == 0);
+        assert_eq!(length, 0);
+        SDL_free(empty.cast());
+        SDL_Quit();
+    }
+    println!("Four IDs, three opens, 256 samples, cache, events, detection and reinitialization passed");
+}

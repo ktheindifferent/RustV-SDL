@@ -24,6 +24,7 @@ use rust native;
 use super::layout::*;
 use super::abort_process;
 unsafe extern "C" {
+    fn rv_sdl_sensor_values(int available, int capacity) -> int;
     fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
     #[link_name = api_name!(SDL_calloc)]
@@ -685,54 +686,39 @@ pub unsafe extern "C" fn SDL_SetJoystickVirtualTouchpadInner(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_SendJoystickVirtualSensorDataInner(
-    *mut SDL_Joystick joystick,
-    mut SDL_SensorType r#type,
-    mut int sensor_timestamp,
-    mut *const c_float data,
-    mut c_int num_values,
+    *mut SDL_Joystick joystick, SDL_SensorType kind, int sensor_time, *const c_float data, c_int count,
 ) -> bool {
-    let mut hwdata: *mut joystick_hwdata = core::ptr::null_mut::<joystick_hwdata>();
     SDL_AssertJoysticksLocked();
     if joystick.is_null() || (*joystick).hwdata.is_null() {
         return SDL_SetError(c"Invalid joystick".as_ptr());
     }
-    hwdata = (*joystick).hwdata as *mut joystick_hwdata;
-    if (*hwdata).num_sensor_events == (*hwdata).max_sensor_events {
-        let new_max_sensor_events: c_int = (*hwdata).max_sensor_events + 1i32;
-        let mut sensor_events: *mut VirtualSensorEvent = SDL_realloc(
-            (*hwdata).sensor_events as *mut c_void,
-            (new_max_sensor_events as usize)
-                .wrapping_mul(core::mem::size_of::<VirtualSensorEvent>() as usize),
-        ) as *mut VirtualSensorEvent;
-        if sensor_events.is_null() {
-            return false;
-        }
-        (*hwdata).sensor_events = sensor_events;
-        (*hwdata).max_sensor_events = new_max_sensor_events;
+    if count < 0 || (count > 0 && data.is_null()) {
+        return SDL_SetError(c"Invalid sensor data".as_ptr());
     }
-    let fresh34 = (*hwdata).num_sensor_events;
-    (*hwdata).num_sensor_events = (*hwdata).num_sensor_events + 1;
-    let mut event: *mut VirtualSensorEvent = (*hwdata)
-        .sensor_events
-        .offset(fresh34 as isize) as *mut VirtualSensorEvent;
-    (*event).r#type = r#type;
-    (*event).sensor_timestamp = sensor_timestamp;
-    (*event).num_values = (if (num_values as usize)
-        < (core::mem::size_of::<[c_float; 3]>() as usize)
-            .wrapping_div(core::mem::size_of::<c_float>() as usize)
-    {
-        num_values as usize
-    } else {
-        (core::mem::size_of::<[c_float; 3]>() as usize)
-            .wrapping_div(core::mem::size_of::<c_float>() as usize)
-    }) as c_int;
-    memcpy(
-        &raw mut (*event).data as *mut c_float as *mut c_void,
-        data as *const c_void,
-        ((*event).num_values as usize)
-            .wrapping_mul(core::mem::size_of::<c_float>() as usize),
-    );
-    return true;
+    let hw = (*joystick).hwdata.cast::<joystick_hwdata>();
+    let used = (*hw).num_sensor_events;
+    if used == (*hw).max_sensor_events {
+        // A virtual device can submit a burst of readings between polls.
+        let capacity = used.saturating_mul(2).max(4);
+        let width = core::mem::size_of::<VirtualSensorEvent>();
+        if capacity <= used || capacity as usize > isize::MAX as usize / width {
+            return SDL_SetError(c"Too many pending sensor events".as_ptr());
+        }
+        let grown = SDL_realloc((*hw).sensor_events.cast(), capacity as usize * width).cast::<VirtualSensorEvent>();
+        if grown.is_null() { return false; }
+        (*hw).sensor_events = grown;
+        (*hw).max_sensor_events = capacity;
+    }
+    let event = (*hw).sensor_events.add(used as usize);
+    let n = rv_sdl_sensor_values(count as int, 3) as usize;
+    (*event).r#type = kind;
+    (*event).sensor_timestamp = sensor_time;
+    (*event).num_values = n as c_int;
+    if n != 0 {
+        core::ptr::copy_nonoverlapping(data, (&raw mut (*event).data).cast(), n);
+    }
+    (*hw).num_sensor_events = used + 1;
+    true
 }
 unsafe extern "C" fn VIRTUAL_JoystickInit() -> bool {
     return true;

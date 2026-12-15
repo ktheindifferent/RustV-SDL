@@ -198,6 +198,39 @@ cover 49,152 size calculations on 32-bit and 64-bit layouts, a provider
 reporting excessive data, sequence wrap and cleanup that calls back into
 the clipboard.
 
+## Test sensor and display events
+
+Build the full Linux profile with bindings. Run these programs in a
+headless session. The sensor probe replaces the dummy sensor driver's
+callbacks in its own process and restores them before exit. The display
+probe forces the dummy video driver. The gamepad probe attaches a
+virtual device and does not need a physical controller.
+
+```sh
+cmake -S port/cmake -B build/motion -G Ninja \
+  -DRUSTV_SDL_PROFILE=full -DRUSTV_SDL_BINDINGS=ON
+for probe in sensor gamepad_sensor display_orientation; do
+  python3 tools/client.py build/motion "tests/$probe.rv" -o "build/motion/$probe"
+  "build/motion/$probe"
+done
+```
+
+- [Sensor lifetime](../tests/sensor.rv) covers enumeration, an open
+  failure, two handles to one sensor, 256 readings, removal from the
+  middle of the open list and shutdown under a recursive lock.
+- [Gamepad motion](../tests/gamepad_sensor.rv) sends 850 readings from
+  a virtual accelerometer and gyroscope. It checks short samples, bursts,
+  disabled sensors, hardware timestamps and event order. This probe
+  requires the virtual joystick driver in the full profile.
+- [Display orientation](../tests/display_orientation.rv) sends 224
+  reports. Unknown orientations and repeats produce no events. Changes
+  update the display even while the event is disabled.
+
+A partial sample updates only the beginning of the polled state. An
+event for that sample fills the unused positions with zeros. The two
+timestamps in the event report the SDL clock and the sensor clock.
+Two identical readings can represent separate observations.
+
 ## Stream a second of stereo audio
 
 Build with the native bindings as above. Run the [streaming client](../tests/audio_stream.rv)

@@ -22,6 +22,8 @@ use rust native;
 */
 
 use super::layout::*;
+#[cfg(any(target_os = "windows", target_os = "android"))]
+use super::shared_input_layout::{SDL_VideoDevice, SDL_VideoDisplay};
 unsafe extern "C" {
     fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
     fn SDL_OnDisplayAdded(*mut SDL_VideoDisplay display);
@@ -31,52 +33,33 @@ unsafe extern "C" {
     #[link_name = api_name!(SDL_EventEnabled)]
     fn SDL_EventEnabled(u32 r#type) -> bool;
 }
-pub const SDL_ORIENTATION_UNKNOWN: SDL_DisplayOrientation = 0;
+// A display can receive an update before it has a public ID.
+// Filter duplicate orientation reports even with event delivery disabled.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_SendDisplayEvent(
-    mut *mut SDL_VideoDisplay display,
-    SDL_EventType displayevent,
-    mut c_int data1,
-    mut c_int data2,
+    *mut SDL_VideoDisplay display, SDL_EventType kind, c_int data1, c_int data2,
 ) {
-    let mut _this: *mut SDL_VideoDevice = core::ptr::null_mut::<SDL_VideoDevice>();
-    let mut post_event: bool = true;
-    if display.is_null() || (*display).id == 0 as SDL_DisplayID {
-        return;
+    const ORIENTATION: SDL_EventType = 0x151;
+    const ADDED: SDL_EventType = 0x152;
+    const MOVED: SDL_EventType = 0x154;
+    if display.is_null() || (*display).id == 0 { return; }
+    if kind == ORIENTATION {
+        let orientation = data1 as SDL_DisplayOrientation;
+        if orientation == 0 || orientation == (*display).current_orientation { return; }
+        (*display).current_orientation = orientation;
     }
-    match displayevent as c_uint {
-        337 => {
-            if data1 == SDL_ORIENTATION_UNKNOWN as c_int
-                || data1 as c_uint == (*display).current_orientation as c_uint
-            {
-                return;
-            }
-            (*display).current_orientation = data1 as SDL_DisplayOrientation;
-        }
-        _ => {}
-    }
-    _this = SDL_GetVideoDevice();
-    if _this.is_null() || (*_this).is_quitting as c_int != 0 {
-        post_event = false;
-    }
-    if post_event as c_int != 0
-        && SDL_EventEnabled(displayevent as u32) as c_int != 0
-    {
+    let video = SDL_GetVideoDevice();
+    if !video.is_null() && !(*video).is_quitting && SDL_EventEnabled(kind) {
         let mut event: SDL_Event = core::mem::zeroed();
-        event.r#type = displayevent as u32;
-        event.common.timestamp = 0u64;
+        event.r#type = kind;
         event.display.displayID = (*display).id;
-        event.display.data1 = data1 as i32;
-        event.display.data2 = data2 as i32;
+        event.display.data1 = data1;
+        event.display.data2 = data2;
         SDL_PushEvent(&raw mut event);
     }
-    match displayevent as c_uint {
-        338 => {
-            SDL_OnDisplayAdded(display);
-        }
-        340 => {
-            SDL_OnDisplayMoved(display);
-        }
+    match kind {
+        ADDED => SDL_OnDisplayAdded(display),
+        MOVED => SDL_OnDisplayMoved(display),
         _ => {}
-    };
+    }
 }
