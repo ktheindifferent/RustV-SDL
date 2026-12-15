@@ -756,11 +756,16 @@ Two identical readings can represent separate observations.
 ## Compare HID controller input
 
 The Linux, Windows and Android full profiles share the [device layout](../port/adapter/SDL_hidapi_layout.rv)
-and the input drivers for 8BitDo, combined devices, Flydigi, Logitech wheels,
-Luna, PlayStation 3 through 5, Shield, SInput, Stadia, Steam Hori, Steam Triton,
-Steam Deck, Switch, Xbox 360 wired and wireless, and Zuiki. The target still
-selects its own HID transport and default hints. For example, the Sixaxis
-driver remains opt-in on Windows and disabled elsewhere.
+and the controller drivers for 8BitDo, combined devices, Flydigi, GameCube,
+GIP, Logitech wheels, Luna, PlayStation 3 through 5, Shield, SInput, Stadia,
+Steam controllers, Steam Deck, Switch, Wii, Xbox 360, Xbox One and Zuiki.
+The Switch 2 driver uses libusb and is included on Linux.
+
+Each target still selects its own HID transport and default hints. Windows
+reports a separate device for each PC GameCube adapter slot and handles Xbox
+One startup in the system driver. Linux handles MotionPlus activation.
+On Android, the Steam driver needs its own hint even when HIDAPI is enabled.
+The shared rumble worker uses SDL's Windows runtime callbacks when required.
 
 Use two full Linux static builds to [compare driver behavior](../tests/hid_reports.rv).
 The probe checks the hint combinations and device matching of all 28 driver
