@@ -133,6 +133,23 @@ def check_scripts(reference, port):
     if len(programs) != 6:
         raise AssertionError("Expected six Web Audio programs")
     expected.update((b"em_asm", program) for program in programs)
+    # The browser pad replaces the two capability queries with a single
+    # bit mask and submits either a dual or a four-motor effect.
+    vibration = {
+        "58ec36e4aae8279df928fa354bb08e81102839c045c714b66fa1e6538bef3555",
+        "53504cf8e8c1bd1a77c92918c6e0d011e360a642aa2ca987dda05d2c91113174",
+        "0299b15b88924a0720b4e013b7cfe0322fd5898d28e6951c9af070d27134c13a",
+    }
+    selected = Counter({key: count for key, count in expected.items()
+                        if key[0] == b"em_asm" and b"vibrationActuator" in key[1]})
+    if {sha256(text).hexdigest() for _, text in selected} != vibration or sum(selected.values()) != 3:
+        raise AssertionError("Check the reference gamepad vibration programs")
+    expected -= selected
+    programs = re.findall(rb'controller_script!\(__rustv_em_asm_[68], r#"(.*?)"#\)',
+                          path.with_name("web_SDL_sysjoystick.rv").read_bytes(), re.DOTALL)
+    if len(programs) != 2:
+        raise AssertionError("Expected two gamepad vibration programs")
+    expected.update((b"em_asm", program) for program in programs)
     # Device-enabled builds also replace five browser camera programs.
     # Keep initialization identical. Check both the stock input and the
     # bytes emitted for each replacement, including callback registrations.

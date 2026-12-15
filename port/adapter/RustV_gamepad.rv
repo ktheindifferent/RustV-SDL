@@ -36,6 +36,8 @@ pub struct joystick_hwdata {
     [u8; 0] _private,
 }
 unsafe extern "C" {
+    #[cfg(target_os = "emscripten")]
+    static mut SDL_EMSCRIPTEN_JoystickDriver: SDL_JoystickDriver;
     fn rv_sdl_sensor_values(int available, int capacity) -> int;
     fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     fn memmove(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
@@ -3283,16 +3285,20 @@ unsafe extern "C" fn SDL_PrivateLoadButtonMapping(
                 || (*binding).output.axis.axis as c_int
                     == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER as c_int)
         {
-            if (*binding).input.axis.axis < (*(*gamepad).joystick).naxes {
-                let ref mut fresh45 = (*(*(*gamepad).joystick)
-                    .axes
-                    .offset((*binding).input.axis.axis as isize))
-                    .zero;
-                *fresh45 = (*binding).input.axis.axis_min as i16;
-                (*(*(*gamepad).joystick)
-                    .axes
-                    .offset((*binding).input.axis.axis as isize))
-                    .value = *fresh45;
+            let joystick = (*gamepad).joystick;
+            let index = (*binding).input.axis.axis;
+            if index >= 0 && index < (*joystick).naxes {
+                let axis = (*joystick).axes.add(index as usize);
+                (*axis).zero = (*binding).input.axis.axis_min as i16;
+                // The browser already supplied a complete live sample in
+                // OpenJoystick. Loading or changing a mapping must not drop
+                // the current trigger position until the next movement.
+                #[cfg(target_os = "emscripten")]
+                let sampled = (*joystick).driver == &raw mut SDL_EMSCRIPTEN_JoystickDriver
+                    && (*axis).has_initial_value;
+                #[cfg(not(target_os = "emscripten"))]
+                let sampled = false;
+                if !sampled { (*axis).value = (*axis).zero; }
             }
         }
         i += 1;

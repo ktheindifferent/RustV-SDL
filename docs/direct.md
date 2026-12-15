@@ -633,6 +633,35 @@ If the device cannot be rebuilt, `SDL_EVENT_RENDER_DEVICE_LOST` means the
 renderer must be destroyed. A browser can decline to restore WebGL.
 Applications that own an `SDL_GLContext` manage their own recovery.
 
+### Check browser gamepads and vibration
+
+The [gamepad driver](../port/adapter/web_SDL_sysjoystick.rv) reads the
+current state on every open. A button held during connection is already
+down when the first frame starts. Standard controllers present four D-pad
+directions as one hat. On a four-axis controller the two analog trigger
+buttons become axes 4 and 5. Extra buttons retain their relative order.
+Reopening the same device also works when its timestamp has not changed.
+
+Use `SDL_RumbleGamepad` for the low and high frequency motors and
+`SDL_RumbleGamepadTriggers` for the left and right trigger motors.
+A browser with [trigger-rumble support](https://www.w3.org/TR/gamepad/#dom-gamepadhapticeffecttype-trigger-rumble)
+can request all four levels together. Changing one pair preserves the
+last accepted levels of the other. A browser with only `dual-rumble` can
+still play body effects. The SDL return value reports whether the browser
+accepted the request for submission. Permission changes and tab visibility
+can interrupt playback later. Keep polling SDL for pulse expiration.
+
+The [RustV probe](../tests/web_gamepad.rv) uses [simulated controllers](../tests/web_gamepad.mjs)
+at a sparse browser index. It checks held controls, reconnects, standard
+and raw layouts with up to 64 buttons, and rejected vibration requests.
+No physical gamepad is needed. Use the browser build above.
+
+```sh
+python3 tools/client.py build/browser tests/web_gamepad.rv -O -o build/browser/pad.html
+node tests/web_client.mjs build/browser/pad.html --gamepad
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/pad.html --gamepad
+```
+
 ### Configure WebGL per window
 
 For a raw WebGL context, use `SDL_GetWindowProperties(window)` after

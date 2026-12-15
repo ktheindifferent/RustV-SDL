@@ -1,0 +1,161 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Run with the browser fixture installed so every sample and effect is local.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr::null_mut;
+
+unsafe extern "C" {
+    fn emscripten_run_script_int(*const c_char code) -> i32;
+}
+
+fn fixture(&CStr code) {
+    assert_eq!(unsafe { emscripten_run_script_int(code.as_ptr()) }, 1, "{code:?}");
+}
+
+fn current() -> SDL_JoystickID {
+    unsafe {
+        let mut count = 0;
+        let ids = SDL_GetJoysticks(&mut count);
+        assert_eq!(count, 1);
+        let id = *ids;
+        SDL_free(ids.cast());
+        id
+    }
+}
+
+fn capabilities(*mut SDL_Joystick stick, bool body, bool triggers) {
+    unsafe {
+        let props = SDL_GetJoystickProperties(stick);
+        assert_eq!(SDL_GetBooleanProperty(props, SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN, false), body);
+        assert_eq!(SDL_GetBooleanProperty(props, SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN, false), triggers);
+    }
+}
+
+fn held(*mut SDL_Joystick stick, i32 count) {
+    unsafe {
+        assert_eq!(SDL_GetNumJoystickButtons(stick), count);
+        for index in 0..count {
+            assert_eq!(SDL_GetJoystickButton(stick, index),
+                index == 0 || index == 6 || index == count - 1, "button {index}");
+        }
+        assert_eq!(SDL_GetJoystickHat(stick, 0), SDL_HAT_RIGHTUP);
+        assert_eq!(SDL_GetNumJoystickAxes(stick), 6);
+        assert_eq!(SDL_GetJoystickAxis(stick, 0), 16383);
+        assert_eq!(SDL_GetJoystickAxis(stick, 2), -8191);
+        assert_eq!(SDL_GetJoystickAxis(stick, 4), 16383);
+        assert_eq!(SDL_GetJoystickAxis(stick, 5), -16383);
+    }
+}
+
+fn exercise() {
+    unsafe {
+        let id = current();
+        let raw = SDL_OpenJoystick(id);
+        assert!(!raw.is_null());
+        held(raw, 20);
+        SDL_CloseJoystick(raw);
+        // Opening a new handle must publish the same state without waiting
+        // for physical movement or a new browser timestamp.
+        let pad = SDL_OpenGamepad(id);
+        assert!(!pad.is_null());
+        let stick = SDL_GetGamepadJoystick(pad);
+        held(stick, 20);
+        assert!(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH));
+        assert!(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP));
+        assert!(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 24000);
+        capabilities(stick, true, true);
+
+        fixture(c"padTest('change')");
+        SDL_UpdateGamepads();
+        for index in 0..20 {
+            assert_eq!(SDL_GetJoystickButton(stick, index), index == 1 || index == 7);
+        }
+        assert_eq!(SDL_GetJoystickHat(stick, 0), SDL_HAT_LEFTDOWN);
+        assert_eq!(SDL_GetJoystickAxis(stick, 0), -16383);
+        assert_eq!(SDL_GetJoystickAxis(stick, 4), -32767);
+        assert_eq!(SDL_GetJoystickAxis(stick, 5), 32767);
+
+        assert!(SDL_RumbleGamepad(pad, 65535, 1, 1000));
+        assert!(SDL_RumbleGamepadTriggers(pad, 2, 32768, 1000));
+        assert!(SDL_RumbleGamepad(pad, 7, 11, 1000));
+        assert!(SDL_RumbleGamepadTriggers(pad, 0, 0, 0));
+        assert!(SDL_RumbleGamepad(pad, 0, 0, 0));
+        fixture(c"padTest('effects')");
+        fixture(c"padTest('throw')");
+        assert!(!SDL_RumbleGamepad(pad, 6, 5, 1000));
+        fixture(c"padTest('missing')");
+        assert!(!SDL_RumbleGamepad(pad, 5, 6, 1000));
+        fixture(c"padTest('restore')");
+        assert!(SDL_RumbleGamepadTriggers(pad, 3, 4, 1000));
+        fixture(c"padTest('retained')");
+        fixture(c"padTest('reject')");
+        assert!(SDL_RumbleGamepad(pad, 1, 2, 1000));
+        fixture(c"padTest('disconnect')");
+        assert!(!SDL_JoystickConnected(stick));
+        SDL_CloseGamepad(pad);
+
+        fixture(c"padTest('wide')");
+        assert!(current() != id);
+        let wide = SDL_OpenJoystick(current());
+        held(wide, 58);
+        capabilities(wide, true, false);
+        assert!(SDL_RumbleJoystick(wide, 9, 5, 120));
+        assert!(!SDL_RumbleJoystickTriggers(wide, 1, 2, 1000));
+        fixture(c"padTest('change')");
+        SDL_UpdateJoysticks();
+        assert!(!SDL_GetJoystickButton(wide, 57));
+        SDL_CloseJoystick(wide);
+        fixture(c"padTest('disconnect')");
+
+        for connect in [c"padTest('empty')", c"padTest('broken')"] {
+            fixture(connect);
+            let unavailable = SDL_OpenJoystick(current());
+            capabilities(unavailable, false, false);
+            assert!(!SDL_RumbleJoystick(unavailable, 9, 5, 150));
+            SDL_CloseJoystick(unavailable);
+            fixture(c"padTest('disconnect')");
+        }
+
+        fixture(c"padTest('raw')");
+        let raw = SDL_OpenJoystick(current());
+        assert_eq!(SDL_GetNumJoystickButtons(raw), 64);
+        assert!(SDL_GetJoystickButton(raw, 63));
+        assert_eq!(SDL_GetNumJoystickAxes(raw), 64);
+        assert_eq!(SDL_GetJoystickAxis(raw, 63), -32767);
+        capabilities(raw, true, true);
+        SDL_CloseJoystick(raw);
+        fixture(c"padTest('disconnect')");
+    }
+}
+
+unsafe extern "C" fn start(
+    *mut *mut c_void _state, i32 _argc, *mut *mut c_char _argv,
+) -> SDL_AppResult {
+    fixture(c"typeof padTest === 'function' && padTest('ready')");
+    unsafe {
+        assert!(SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr()));
+        assert!(SDL_Init(SDL_INIT_GAMEPAD));
+    }
+    exercise();
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn iterate(*mut c_void _state) -> SDL_AppResult {
+    fixture(c"padTest('closed')");
+    println!("Browser gamepad passed");
+    SDL_APP_SUCCESS
+}
+
+unsafe extern "C" fn event(*mut c_void _state, *mut SDL_Event _event) -> SDL_AppResult {
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn finish(*mut c_void _state, SDL_AppResult _result) {}
+
+fn main() {
+    let status = unsafe {
+        SDL_EnterAppMainCallbacks(0, null_mut(), some(start), some(iterate), some(event), some(finish))
+    };
+    assert_eq!(status, 0);
+}

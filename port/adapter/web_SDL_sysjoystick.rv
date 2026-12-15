@@ -125,8 +125,7 @@ pub struct SDL_joylist_item {
     pub *mut c_char mapping,
     pub SDL_JoystickID device_instance,
     pub *mut SDL_Joystick joystick,
-    pub c_int first_hat_button,
-    pub c_int first_trigger_button,
+    pub bool standard,
     pub bool triggers_are_buttons,
     pub bool hat_is_axis,
     pub c_int nhats,
@@ -134,16 +133,8 @@ pub struct SDL_joylist_item {
     pub c_int nbuttons,
     pub c_int naxes,
     pub c_double timestamp,
-    pub [c_double; 64] axis,
-    pub [c_double; 64] analogButton,
-    pub [bool; 64] digitalButton,
-    pub u8 hat,
-    pub bool rumble_available,
+    pub bool dual_rumble_available,
     pub bool trigger_rumble_available,
-    pub u16 weak_magnitude_rumble,
-    pub u16 strong_magnitude_rumble,
-    pub u16 left_trigger_rumble,
-    pub u16 right_trigger_rumble,
     pub *mut SDL_joylist_item next,
 }
 pub const SDL_HARDWARE_BUS_USB: c_int = 0x3i32;
@@ -304,21 +295,42 @@ unsafe extern "C" fn SDL_GetHatFromEmscriptenAxis(c_float hat_axis) -> u8 {
         return SDL_HAT_CENTERED as u8
     };
 }
+macro_rules! controller_script {
+    ($name:ident, $body:literal) => {{
+        const SOURCE: &str = concat!($body, "\0");
+        static mut $name: [u8; SOURCE.len()] = *SOURCE.as_bytes().first_chunk().unwrap();
+        (&raw const $name).cast::<c_char>()
+    }};
+}
+
+// A trigger-rumble effect can carry all four intensities. Older browsers
+// have playEffect but no effects list and only accept dual-rumble.
+unsafe fn effect_modes(c_int index) -> (bool, bool) {
+    let modes = emscripten_asm_const_int_sync_on_main_thread(
+        controller_script!(__rustv_em_asm_6, r#"{
+            try {
+                const pad = navigator['getGamepads']()[$0];
+                const motor = pad && pad['vibrationActuator'];
+                if (!motor || typeof motor['playEffect'] !== 'function') return 0;
+                const effects = motor['effects'];
+                if (!effects) return 1;
+                return (effects['includes']('dual-rumble') ? 1 : 0) |
+                    (effects['includes']('trigger-rumble') ? 2 : 0);
+            } catch (error) {
+                return 0;
+            }
+        }"#),
+        c"i".as_ptr(), index,
+    );
+    (modes & 1 != 0, modes & 2 != 0)
+}
+
 unsafe extern "C" fn Emscripten_JoyStickConnected(
     c_int eventType,
     *const EmscriptenGamepadEvent gamepadEvent,
     *mut c_void userData,
 ) -> bool {
-    let mut real_button_count: c_int = 0;
-    let mut real_axis_count: c_int = 0;
-    let mut first_trigger_button: c_int = 0;
-    let mut first_hat_button: c_int = 0;
-    let mut num_buttons: c_int = 0;
-    let mut num_axes: c_int = 0;
-    let mut triggers_are_buttons: bool = false;
-    let mut buttonidx: c_int = 0;
     let mut item: *mut SDL_joylist_item = core::ptr::null_mut::<SDL_joylist_item>();
-    let mut i: c_int = 0;
     let mut bus: u16 = 0;
     let mut vendor: u16 = 0;
     let mut product: u16 = 0;
@@ -343,22 +355,7 @@ unsafe extern "C" fn Emscripten_JoyStickConnected(
             is_xinput = SDL_IsEmscriptenJoystickXInput((*gamepadEvent).index) != 0;
             os_id = SDL_GetEmscriptenOSID() as u8;
             subtype = os_id;
-            let mut fresh5: [c_char; 2] = ['i' as i32 as c_char, '\0' as i32 as c_char];
-            (*item).trigger_rumble_available = emscripten_asm_const_int_sync_on_main_thread(
-                ({
-                    static mut __rustv_em_asm_6: [c_char; 246] = unsafe {
-                        core::mem::transmute::<
-                            [u8; 246],
-                            [c_char; 246],
-                        >(
-                            *b"{ let gamepad = navigator['getGamepads']()[$0]; if (!gamepad || !gamepad['vibrationActuator'] || !gamepad['vibrationActuator']['effects'] || !gamepad['vibrationActuator']['effects']['includes']('trigger-rumble')) { return false; } return true; }\0",
-                        )
-                    };
-                    &raw const __rustv_em_asm_6 as *const c_char
-                }),
-                &raw mut fresh5 as *mut c_char,
-                (*item).index,
-            ) != 0;
+            (*item).trigger_rumble_available = effect_modes((*item).index).1;
             if os_id as c_int != 0i32 {
                 if os_id as c_int == 1i32 || os_id as c_int == 3i32 {
                     bus = SDL_HARDWARE_BUS_BLUETOOTH as u16;
@@ -420,104 +417,19 @@ unsafe extern "C" fn Emscripten_JoyStickConnected(
                     SDL_free((*item).name as *mut c_void);
                     SDL_free(item as *mut c_void);
                 } else {
-                    real_button_count = (*gamepadEvent).numButtons;
-                    real_axis_count = (*gamepadEvent).numAxes;
-                    first_trigger_button = -(1i32);
-                    first_hat_button = -(1i32);
-                    num_buttons = (*gamepadEvent).numButtons;
-                    num_axes = (*gamepadEvent).numAxes;
-                    triggers_are_buttons = 0i32 != 0;
-                    if SDL_strcmp(
-                        &raw const (*gamepadEvent).mapping as *const c_char,
-                        c"standard".as_ptr(),
-                    ) == 0i32 && num_buttons >= 16i32
-                    {
-                        num_buttons -= 4i32;
-                        first_hat_button = 12i32;
-                        if num_axes == 4i32 {
-                            num_axes += 2i32;
-                            triggers_are_buttons = 1i32 != 0;
-                        }
-                        first_trigger_button = 6i32;
-                        num_buttons -= 2i32;
-                    } else if SDL_strcmp(
-                        &raw const (*gamepadEvent).mapping as *const c_char,
-                        c"standard".as_ptr(),
-                    ) != 0i32 && num_axes >= 10i32 && os_id as c_int == 5i32
-                    {
-                        (*item).hat_is_axis = 1i32 != 0;
-                    }
-                    (*item).first_hat_button = first_hat_button;
-                    (*item).first_trigger_button = first_trigger_button;
-                    (*item).triggers_are_buttons = triggers_are_buttons;
-                    (*item).nhats = if first_hat_button >= 0i32
-                        || (*item).hat_is_axis as c_int != 0
-                    {
-                        1i32
-                    } else {
-                        0i32
-                    };
-                    (*item).naxes = num_axes;
-                    (*item).nbuttons = num_buttons;
+                    // The Emscripten record holds at most 64 physical buttons and
+                    // 64 axes. A standard pad presents the D-pad as a hat and
+                    // the two analog buttons as axes, never as extra buttons.
+                    let buttons = (*gamepadEvent).numButtons.clamp(0, 64);
+                    let axes = (*gamepadEvent).numAxes.clamp(0, 64);
+                    let standard = SDL_strcmp((*item).mapping, c"standard".as_ptr()) == 0;
+                    (*item).standard = standard && buttons >= 16;
+                    (*item).hat_is_axis = !standard && axes >= 10 && os_id == 5;
+                    (*item).triggers_are_buttons = (*item).standard && axes == 4;
+                    (*item).nhats = ((*item).standard || (*item).hat_is_axis) as c_int;
+                    (*item).nbuttons = if (*item).standard { buttons - 6 } else { buttons };
+                    (*item).naxes = if (*item).triggers_are_buttons { 6 } else { axes };
                     (*item).device_instance = SDL_GetNextObjectID() as SDL_JoystickID;
-                    (*item).timestamp = (*gamepadEvent).timestamp;
-                    buttonidx = 0i32;
-                    i = 0i32;
-                    while i < real_button_count {
-                        if buttonidx == first_hat_button {
-                            buttonidx += 4i32;
-                        } else if buttonidx == first_trigger_button {
-                            buttonidx += 2i32;
-                        }
-                        (*item).analogButton[i as usize] = (*gamepadEvent)
-                            .analogButton[buttonidx as usize];
-                        (*item).digitalButton[i as usize] = (*gamepadEvent)
-                            .digitalButton[buttonidx as usize];
-                        i += 1;
-                        buttonidx += 1;
-                    }
-                    i = 0i32;
-                    while i < real_axis_count {
-                        (*item).axis[i as usize] = (*gamepadEvent).axis[i as usize];
-                        i += 1;
-                    }
-                    if (*item).triggers_are_buttons {
-                        (*item).axis[real_axis_count as usize] = (*gamepadEvent)
-                            .analogButton[first_trigger_button as usize] * 2.0f64
-                            - 1.0f64;
-                        (*item).axis[(real_axis_count + 1i32) as usize] = (*gamepadEvent)
-                            .analogButton[(first_trigger_button + 1i32) as usize]
-                            * 2.0f64 - 1.0f64;
-                    }
-                    if first_hat_button != -(1i32) {
-                        let mut value: u8 = SDL_HAT_CENTERED as u8;
-                        if (*gamepadEvent)
-                            .digitalButton[(first_hat_button + 0i32) as usize]
-                        {
-                            value = (value as c_uint | SDL_HAT_UP) as u8;
-                        }
-                        if (*gamepadEvent)
-                            .digitalButton[(first_hat_button + 1i32) as usize]
-                        {
-                            value = (value as c_uint | SDL_HAT_DOWN) as u8;
-                        }
-                        if (*gamepadEvent)
-                            .digitalButton[(first_hat_button + 2i32) as usize]
-                        {
-                            value = (value as c_uint | SDL_HAT_LEFT) as u8;
-                        }
-                        if (*gamepadEvent)
-                            .digitalButton[(first_hat_button + 3i32) as usize]
-                        {
-                            value = (value as c_uint | SDL_HAT_RIGHT) as u8;
-                        }
-                        (*item).hat = value;
-                    } else if (*item).hat_is_axis {
-                        (*item).hat = SDL_GetHatFromEmscriptenAxis(
-                            (*gamepadEvent).axis[9i32 as usize] as c_float,
-                        );
-                        (*item).axis[9i32 as usize] = 0.0f64;
-                    }
                     if { SDL_joylist_tail }.is_null() {
                         SDL_joylist_tail = item;
                         SDL_joylist = SDL_joylist_tail;
@@ -749,162 +661,67 @@ unsafe extern "C" fn EMSCRIPTEN_JoystickOpen(
     (*joystick).nhats = (*item).nhats;
     (*joystick).nbuttons = (*item).nbuttons;
     (*joystick).naxes = (*item).naxes;
-    let mut fresh3: [c_char; 2] = ['i' as i32 as c_char, '\0' as i32 as c_char];
-    (*item).rumble_available = emscripten_asm_const_int_sync_on_main_thread(
-        ({
-            static mut __rustv_em_asm_7: [c_char; 128] = unsafe {
-                core::mem::transmute::<
-                    [u8; 128],
-                    [c_char; 128],
-                >(
-                    *b"{ let gamepad = navigator['getGamepads']()[$0]; if (!gamepad || !gamepad['vibrationActuator']) { return false; } return true; }\0",
-                )
-            };
-            &raw const __rustv_em_asm_7 as *const c_char
-        }),
-        &raw mut fresh3 as *mut c_char,
-        (*item).index,
-    ) != 0;
-    if (*item).rumble_available {
+    // Each new joystick starts with empty SDL state. Publish a full sample
+    // even if the browser timestamp predates this open or matches a prior one.
+    (*item).timestamp = f64::NAN;
+    let (dual, triggers) = effect_modes((*item).index);
+    (*item).dual_rumble_available = dual;
+    (*item).trigger_rumble_available = triggers;
+    if dual || triggers {
         SDL_SetBooleanProperty(
             SDL_GetJoystickProperties(joystick),
-            SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN.as_ptr(),
-            1i32 != 0,
+            SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN.as_ptr(), true,
         );
     }
-    if (*item).trigger_rumble_available {
+    if triggers {
         SDL_SetBooleanProperty(
             SDL_GetJoystickProperties(joystick),
-            SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN.as_ptr(),
-            1i32 != 0,
+            SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN.as_ptr(), true,
         );
     }
-    return 1i32 != 0;
+    true
 }
 unsafe extern "C" fn EMSCRIPTEN_JoystickUpdate(*mut SDL_Joystick joystick) {
-    let mut gamepadState: EmscriptenGamepadEvent = EmscriptenGamepadEvent {
-        timestamp: 0.,
-        numAxes: 0,
-        numButtons: 0,
-        axis: [0.; 64],
-        analogButton: [0.; 64],
-        digitalButton: [false; 64],
-        connected: false,
-        index: 0,
-        id: [0; 64],
-        mapping: [0; 64],
-    };
-    let mut item: *mut SDL_joylist_item = (*joystick).hwdata as *mut SDL_joylist_item;
-    let mut i: c_int = 0;
-    let mut result: c_int = 0;
-    let mut timestamp: int = SDL_GetTicksNS();
-    emscripten_sample_gamepad_data();
-    if !item.is_null() {
-        result = emscripten_get_gamepad_status((*item).index, &raw mut gamepadState);
-        if result == EMSCRIPTEN_RESULT_SUCCESS {
-            if gamepadState.timestamp == 0i32 as c_double
-                || gamepadState.timestamp != (*item).timestamp
-            {
-                let first_hat_button: c_int = (*item).first_hat_button;
-                let first_trigger_button: c_int = (*item).first_trigger_button;
-                let real_button_count: c_int = gamepadState.numButtons;
-                let real_axis_count: c_int = gamepadState.numAxes;
-                let mut buttonidx: c_int = 0i32;
-                i = 0i32;
-                while i < real_button_count {
-                    if buttonidx == first_hat_button {
-                        buttonidx += 4i32;
-                    } else if buttonidx == first_trigger_button {
-                        buttonidx += 2i32;
-                    }
-                    if (*item).digitalButton[i as usize] as c_int
-                        != gamepadState.digitalButton[buttonidx as usize] as c_int
-                    {
-                        let down: bool = gamepadState.digitalButton[buttonidx as usize]
-                            as c_int != 0i32;
-                        SDL_SendJoystickButton(
-                            timestamp,
-                            (*item).joystick,
-                            i as u8,
-                            down,
-                        );
-                    }
-                    (*item).analogButton[i as usize] = gamepadState
-                        .analogButton[buttonidx as usize];
-                    (*item).digitalButton[i as usize] = gamepadState
-                        .digitalButton[buttonidx as usize];
-                    i += 1;
-                    buttonidx += 1;
-                }
-                i = 0i32;
-                while i < real_axis_count {
-                    if !((*item).hat_is_axis as c_int != 0 && i == 9i32) {
-                        if (*item).axis[i as usize] != gamepadState.axis[i as usize] {
-                            SDL_SendJoystickAxis(
-                                timestamp,
-                                (*item).joystick,
-                                i as u8,
-                                (32767.0f64 * gamepadState.axis[i as usize]) as i16,
-                            );
-                            (*item).axis[i as usize] = gamepadState.axis[i as usize];
-                        }
-                    }
-                    i += 1;
-                }
-                if (*item).triggers_are_buttons {
-                    i = 0i32;
-                    while i < 2i32 {
-                        if (*item).axis[(real_axis_count + i) as usize]
-                            != gamepadState
-                                .analogButton[(first_trigger_button + i) as usize]
-                        {
-                            SDL_SendJoystickAxis(
-                                timestamp,
-                                (*item).joystick,
-                                (real_axis_count + i) as u8,
-                                (32767.0f64
-                                    * (gamepadState
-                                        .analogButton[(first_trigger_button + i) as usize] * 2.0f64
-                                        - 1.0f64)) as i16,
-                            );
-                            (*item).axis[(real_axis_count + i) as usize] = gamepadState
-                                .analogButton[(first_trigger_button + i) as usize];
-                        }
-                        i += 1;
-                    }
-                }
-                if (*item).nhats != 0 {
-                    let mut value: u8 = SDL_HAT_CENTERED as u8;
-                    if first_hat_button >= 0i32 {
-                        if gamepadState.digitalButton[(first_hat_button + 0i32) as usize]
-                        {
-                            value = (value as c_uint | SDL_HAT_UP) as u8;
-                        } else if gamepadState
-                            .digitalButton[(first_hat_button + 1i32) as usize]
-                        {
-                            value = (value as c_uint | SDL_HAT_DOWN) as u8;
-                        }
-                        if gamepadState.digitalButton[(first_hat_button + 2i32) as usize]
-                        {
-                            value = (value as c_uint | SDL_HAT_LEFT) as u8;
-                        } else if gamepadState
-                            .digitalButton[(first_hat_button + 3i32) as usize]
-                        {
-                            value = (value as c_uint | SDL_HAT_RIGHT) as u8;
-                        }
-                    } else if (*item).hat_is_axis {
-                        value = SDL_GetHatFromEmscriptenAxis(
-                            gamepadState.axis[9i32 as usize] as c_float,
-                        );
-                    }
-                    if (*item).hat as c_int != value as c_int {
-                        (*item).hat = value;
-                        SDL_SendJoystickHat(timestamp, (*item).joystick, 0u8, value);
-                    }
-                }
-                (*item).timestamp = gamepadState.timestamp;
-            }
-        }
+    let item = (*joystick).hwdata.cast::<SDL_joylist_item>();
+    if item.is_null() || emscripten_sample_gamepad_data() != EMSCRIPTEN_RESULT_SUCCESS {
+        return;
+    }
+    let mut state: EmscriptenGamepadEvent = core::mem::zeroed();
+    if emscripten_get_gamepad_status((*item).index, &raw mut state) != EMSCRIPTEN_RESULT_SUCCESS
+        || !state.connected || (state.timestamp != 0.0 && state.timestamp == (*item).timestamp)
+    {
+        return;
+    }
+    (*item).timestamp = state.timestamp;
+    let timestamp = SDL_GetTicksNS();
+
+    // Use the logical count for SDL indices. Skipping six physical slots
+    // while iterating the physical count would run past the record on
+    // extended standard pads. SDL already suppresses unchanged controls.
+    let standard = (*item).standard;
+    let hat_axis = (*item).hat_is_axis;
+    let triggers = (*item).triggers_are_buttons;
+    let axes = (*item).naxes as usize;
+    let buttons = (*item).nbuttons as usize;
+    for button in 0..buttons {
+        let source = if !standard || button < 6 { button }
+            else if button < 10 { button + 2 } else { button + 6 };
+        SDL_SendJoystickButton(timestamp, joystick, button as u8, state.digitalButton[source]);
+    }
+    for axis in 0..axes {
+        if hat_axis && axis == 9 { continue; }
+        let position = if triggers && axis >= 4 {
+            state.analogButton[axis + 2] * 2.0 - 1.0
+        } else { state.axis[axis] };
+        SDL_SendJoystickAxis(timestamp, joystick, axis as u8, (32767.0 * position) as i16);
+    }
+    if standard {
+        let down = state.digitalButton;
+        let y = if down[12] { SDL_HAT_UP } else if down[13] { SDL_HAT_DOWN } else { 0 };
+        let x = if down[14] { SDL_HAT_LEFT } else if down[15] { SDL_HAT_RIGHT } else { 0 };
+        SDL_SendJoystickHat(timestamp, joystick, 0, (x | y) as u8);
+    } else if hat_axis {
+        SDL_SendJoystickHat(timestamp, joystick, 0, SDL_GetHatFromEmscriptenAxis(state.axis[9] as c_float));
     }
 }
 unsafe extern "C" fn EMSCRIPTEN_JoystickClose(mut *mut SDL_Joystick joystick) {
@@ -916,61 +733,59 @@ unsafe extern "C" fn EMSCRIPTEN_JoystickClose(mut *mut SDL_Joystick joystick) {
 unsafe extern "C" fn EMSCRIPTEN_JoystickGetDeviceGUID(c_int device_index) -> SDL_GUID {
     return (*JoystickByDeviceIndex(device_index)).guid;
 }
-unsafe extern "C" fn Emscripten_UpdateRumble(*mut SDL_joylist_item item) -> bool {
-    let mut fresh1: [c_char; 6] = [
-        'i' as i32 as c_char,
-        'i' as i32 as c_char,
-        'i' as i32 as c_char,
-        'i' as i32 as c_char,
-        'i' as i32 as c_char,
-        '\0' as i32 as c_char,
-    ];
-    let result: bool = emscripten_asm_const_int_sync_on_main_thread(
-        ({
-            static mut __rustv_em_asm_8: [c_char; 313] = unsafe {
-                core::mem::transmute::<
-                    [u8; 313],
-                    [c_char; 313],
-                >(
-                    *b"{ let gamepad = navigator['getGamepads']()[$0]; if (!gamepad) { return false; } gamepad['vibrationActuator']['playEffect']('dual-rumble', { 'startDelay': 0, 'duration': 3000, 'weakMagnitude': $1 / 0xFFFF, 'strongMagnitude': $2 / 0xFFFF, 'leftTrigger': $3 / 0xFFFF, 'rightTrigger': $4 / 0xFFFF, }); return true; }\0",
-                )
-            };
-            &raw const __rustv_em_asm_8 as *const c_char
-        }),
-        &raw mut fresh1 as *mut c_char,
-        (*item).index,
-        (*item).weak_magnitude_rumble as c_int,
-        (*item).strong_magnitude_rumble as c_int,
-        (*item).left_trigger_rumble as c_int,
-        (*item).right_trigger_rumble as c_int,
-    ) != 0;
-    return result;
-}
-unsafe extern "C" fn EMSCRIPTEN_JoystickRumble(
-    *mut SDL_Joystick joystick,
-    u16 low_frequency_rumble,
-    u16 high_frequency_rumble,
+// Use SDL's last accepted levels for the other pair of motors. Updating a
+// private cache before dispatch would retain rejected requests.
+unsafe fn play_effect(
+    *mut SDL_joylist_item item, bool four_motors, u16 strong, u16 weak, u16 left, u16 right,
 ) -> bool {
-    let mut item: *mut SDL_joylist_item = (*joystick).hwdata as *mut SDL_joylist_item;
-    if item.is_null() || !(*item).rumble_available {
+    let accepted = emscripten_asm_const_int_sync_on_main_thread(
+        controller_script!(__rustv_em_asm_8, r#"{
+            try {
+                const pad = navigator['getGamepads']()[$0];
+                const motor = pad && pad['vibrationActuator'];
+                if (!motor || typeof motor['playEffect'] !== 'function') return 0;
+                const mode = $1 ? 'trigger-rumble' : 'dual-rumble';
+                const result = motor['playEffect'](mode, {
+                    'startDelay': 0, 'duration': 3000,
+                    'strongMagnitude': $2 / 65535, 'weakMagnitude': $3 / 65535,
+                    'leftTrigger': $4 / 65535, 'rightTrigger': $5 / 65535
+                });
+                // SDL's synchronous result covers submission. A hidden
+                // page or a later disconnect can still reject playback.
+                Promise.resolve(result).catch(() => {});
+                return 1;
+            } catch (error) {
+                return 0;
+            }
+        }"#),
+        c"iiiiii".as_ptr(), (*item).index, four_motors as c_int,
+        strong as c_int, weak as c_int, left as c_int, right as c_int,
+    );
+    accepted != 0 || SDL_SetError(c"Could not start browser gamepad vibration".as_ptr())
+}
+
+unsafe extern "C" fn EMSCRIPTEN_JoystickRumble(
+    *mut SDL_Joystick joystick, u16 low, u16 high,
+) -> bool {
+    let item = (*joystick).hwdata.cast::<SDL_joylist_item>();
+    if item.is_null() || !((*item).dual_rumble_available || (*item).trigger_rumble_available) {
         return SDL_SetError(c"That operation is not supported".as_ptr());
     }
-    (*item).strong_magnitude_rumble = low_frequency_rumble;
-    (*item).weak_magnitude_rumble = high_frequency_rumble;
-    return Emscripten_UpdateRumble(item);
+    let left = (*joystick).left_trigger_rumble;
+    let right = (*joystick).right_trigger_rumble;
+    let four = !(*item).dual_rumble_available || left != 0 || right != 0;
+    play_effect(item, four, low, high, left, right)
 }
+
 unsafe extern "C" fn EMSCRIPTEN_JoystickRumbleTriggers(
-    *mut SDL_Joystick joystick,
-    u16 left_rumble,
-    u16 right_rumble,
+    *mut SDL_Joystick joystick, u16 left, u16 right,
 ) -> bool {
-    let mut item: *mut SDL_joylist_item = (*joystick).hwdata as *mut SDL_joylist_item;
+    let item = (*joystick).hwdata.cast::<SDL_joylist_item>();
     if item.is_null() || !(*item).trigger_rumble_available {
         return SDL_SetError(c"That operation is not supported".as_ptr());
     }
-    (*item).left_trigger_rumble = left_rumble;
-    (*item).right_trigger_rumble = right_rumble;
-    return Emscripten_UpdateRumble(item);
+    play_effect(item, true, (*joystick).low_frequency_rumble,
+        (*joystick).high_frequency_rumble, left, right)
 }
 unsafe extern "C" fn EMSCRIPTEN_JoystickGetGamepadMapping(
     c_int device_index,
