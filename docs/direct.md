@@ -231,9 +231,16 @@ For a live draw in a desktop session, build the
 ```sh
 python3 tools/client.py build/client tests/gpu_renderer.rv -O -o build/client/renderer
 SDL_GPU_DRIVER=vulkan build/client/renderer
+build/client/renderer --vulkan
 ```
 
-It draws a point, a solid rectangle, an RGB texture and a translucent
+The first command creates the `gpu` renderer with a Vulkan device.
+The `--vulkan` run selects SDL's [direct Vulkan renderer](../port/adapter/SDL_render_vk_driver.rv).
+This driver uses Vulkan itself to manage the swapchain, pipelines, textures
+and readback. Linux, Windows and Android share its implementation. Android
+also rebuilds the rendering resources on `SDL_EVENT_WINDOW_RESTORED`.
+
+Each run draws a point, a solid rectangle, an RGB texture and a translucent
 RGBA texture to a 48 × 32 target. It reads every channel, presents the
 image and repeats with a new renderer on the same window. A successful
 run checks 3,072 pixels. When comparing builds on headless Weston with
@@ -401,9 +408,11 @@ adb -s SERIAL shell am start -W -n local.rustv.render/org.libsdl.app.SDLActivity
 
 Follow `adb -s SERIAL logcat SDL/APP:I SDL:V '*:S'` in another terminal.
 The first test logs the adapter, verifies 19,573 pixels across 23 submissions
-and presents eight frames. The second creates two renderers and verifies
-3,072 pixels. Each activity should finish its main function and close.
-The launch status alone does not confirm either readback.
+and presents eight frames. The second checks the GPU renderer followed
+by the direct Vulkan renderer. Look for two lines starting with
+`Verified 3072 RGBA pixels`, one for each pair of renderers. Each activity
+should finish its main function and close. The launch status alone does
+not confirm the readbacks.
 
 An `.apk` output selects packaging. The optional dotted `--app-id` defaults
 to `local.rustv.sdl`. Write an ordinary native `fn main()` in a single file or

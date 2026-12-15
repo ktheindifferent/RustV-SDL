@@ -22,7 +22,7 @@ A desktop build with the libraries listed in [Desktop.cmake](../port/cmake/Deskt
 
 [Protocols](../port/adapter/protocols.rv) supplies immutable Wayland interface and message tables. Run `python3 tools/wayland.py --check` to compare them with SDL's 24 XML files. After reviewing an XML change, run the command without `--check` to update [the data](../port/adapter/protocol_data.rv) and [digests](../port/cmake/ProtocolsSources.cmake). The [protocol probe](../tests/protocols.c) reads the compiled descriptors using the system Wayland headers. It compares all 91 interfaces and 442 request and event signatures, including object references by identity.
 
-Two rendering details are specific to this port. When nearest sampling at an exact even integer reduction lands on a texel boundary, the renderer selects the higher index consistently. When Vulkan offers an sRGB swapchain for a linear output, [readback](../port/adapter/SDL_render_vulkan.rv) decodes the packed format and returns a linear floating-point surface.
+Two rendering details are specific to this port. When nearest sampling at an exact even integer reduction lands on a texel boundary, the renderer selects the higher index consistently. When Vulkan offers an sRGB swapchain for a linear output, [readback](../port/adapter/SDL_render_vk_driver.rv) decodes the packed format and returns a linear floating-point surface.
 
 Run the following in an X11 session. Use `SDL_VIDEO_DRIVER=wayland` for a Wayland session. These tests create windows. The [mock loader](../tests/wayland.c) in `tests/native_abi.py` needs no display. It compares all 129 dynamic slots with the original driver, including missing symbols and repeated load and unload calls.
 
