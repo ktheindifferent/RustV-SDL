@@ -567,6 +567,42 @@ node tests/web_client.mjs build/browser/locale.html --locale
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/locale.html --locale
 ```
 
+### Keep names after a lookup
+
+An environment lookup returns a thread-local string. Treat it as
+read-only. The calling thread can keep using it after updating or
+destroying the source environment. Copy it before calling `SDL_CleanupTLS`
+or leaving the thread if another owner needs it later. This also applies
+to names returned from a number of device and renderer queries.
+
+The [name pool](../port/adapter/SDL_utils.rv) keeps the storage independent
+of its hash index. A failed insertion leaves a usable copy that will
+still be freed on thread cleanup. If the system rejects the initial TLS
+registration, the lookup returns null and releases the unregistered
+pool immediately. The [Linux test](../tests/names.rv) forces each error.
+
+```sh
+python3 tests/names.py build/client --valgrind
+```
+
+## Decode a dropped file
+
+The desktop backends handle local file URIs before sending a drop
+event. Use the path in `event.drop.data` directly. Decoding it again
+can change filenames containing literal percent signs.
+
+The [RustV decoder](../port/src/uri.rv) accepts the single-slash and
+triple-slash file forms as well as `file://localhost/`. On Unix it also
+recognizes the local machine name. Remote hosts and other schemes
+are rejected. The decoder handles UTF-8 byte escapes and leaves a
+literal plus sign unchanged. The [Linux static test](../tests/uris.rv)
+exercises every pair of escaped bytes in separate and shared buffers.
+
+```sh
+python3 tools/client.py build/client tests/uris.rv -O -o build/client/uris
+build/client/uris
+```
+
 ## Search and copy text
 
 `SDL_strnstr` limits the search to a byte count. `SDL_wcsnstr` counts

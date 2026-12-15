@@ -1,0 +1,73 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Simulate failure to publish a thread-local name pool and to index
+//! a name after it has been copied. Run through tests/names.py on Linux.
+#![allow(non_snake_case)]
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+static REJECT_POOL: AtomicBool = AtomicBool::new(false);
+static REJECT_NAME: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" {
+    fn SDL_GetPersistentString(*const c_char name) -> *const c_char;
+    fn __real_pthread_setspecific(u32 key, *const c_void value) -> i32;
+    fn __real_SDL_InsertIntoHashTable(
+        *mut c_void table, *const c_void key, *const c_void value, bool replace,
+    ) -> bool;
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_pthread_setspecific(u32 key, *const c_void value) -> i32 {
+    if !value.is_null() && REJECT_POOL.swap(false, SeqCst) { return 12; }
+    unsafe { __real_pthread_setspecific(key, value) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_InsertIntoHashTable(
+    *mut c_void table, *const c_void key, *const c_void value, bool replace,
+) -> bool {
+    if key == value && REJECT_NAME.swap(false, SeqCst) { return false; }
+    unsafe { __real_SDL_InsertIntoHashTable(table, key, value, replace) }
+}
+
+fn main() {
+    unsafe {
+        assert!(SDL_Init(SDL_InitFlags(0)));
+        SDL_CleanupTLS();
+        assert!(SDL_GetPersistentString(std::ptr::null()).is_null());
+        assert_eq!(CStr::from_ptr(SDL_GetPersistentString(c"".as_ptr())), c"");
+        let start = SDL_GetNumAllocations();
+        REJECT_POOL.store(true, SeqCst);
+        assert!(SDL_GetPersistentString(c"first".as_ptr()).is_null());
+        assert!(!REJECT_POOL.load(SeqCst));
+        SDL_CleanupTLS();
+        assert_eq!(SDL_GetNumAllocations(), start);
+        for _ in 0..3 {
+            let first = SDL_GetPersistentString(c"first".as_ptr());
+            assert!(!first.is_null());
+            REJECT_NAME.store(true, SeqCst);
+            let unindexed = SDL_GetPersistentString(c"stored".as_ptr());
+            assert!(!REJECT_NAME.load(SeqCst));
+            assert!(!unindexed.is_null());
+            for n in 0..2048 {
+                let value = CString::new(format!("name {n}")).unwrap();
+                let p = SDL_GetPersistentString(value.as_ptr());
+                assert!(!p.is_null());
+                assert_eq!(p, SDL_GetPersistentString(value.as_ptr()));
+                assert_eq!(CStr::from_ptr(p), value.as_c_str());
+            }
+            let long = CString::new("Y".repeat(65_536)).unwrap();
+            let p = SDL_GetPersistentString(long.as_ptr());
+            assert!(!p.is_null());
+            assert_eq!(CStr::from_ptr(p), long.as_c_str());
+            assert_eq!(CStr::from_ptr(unindexed), c"stored");
+            assert_eq!(first, SDL_GetPersistentString(c"first".as_ptr()));
+            SDL_CleanupTLS();
+            assert_eq!(SDL_GetNumAllocations(), start);
+        }
+        SDL_Quit();
+    }
+    println!("TLS failure, failed indexing and three name pool lifetimes passed");
+}

@@ -1,0 +1,72 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Linux static client for SDL's internal URI helpers. The reference
+//! runner defines 'reference' and links an upstream SDL archive directly.
+#![allow(non_snake_case)]
+use std::ffi::{CStr, CString, c_char};
+#[cfg(not(reference))]
+use sdl3_sys::everything::SDL_GetVersion;
+
+unsafe extern "C" {
+    fn SDL_URIToLocal(*const c_char uri, *mut c_char path) -> i32;
+    fn SDL_IsURI(*const c_char uri) -> bool;
+}
+
+fn check(&CStr uri, &[u8] expected) {
+    let original = uri.to_bytes_with_nul();
+    for same in [false, true] {
+        let mut buffer = list![0xa5u8; original.len() + 8];
+        let output = buffer.as_mut_ptr().cast::<c_char>();
+        let input = if same {
+            buffer[..len(original)].copy_from_slice(original);
+            output.cast_const()
+        } else {
+            uri.as_ptr()
+        };
+        let count = unsafe { SDL_URIToLocal(input, output) };
+        assert_eq!(count, expected.len() as i32, "{uri:?}");
+        assert_eq!(&buffer[..expected.len()], expected, "{uri:?}");
+        assert_eq!(buffer[expected.len()], 0);
+        assert_eq!(&buffer[original.len()..], &[0xa5; 8]);
+    }
+}
+
+fn main() {
+    #[cfg(not(reference))]
+    unsafe {
+        assert_eq!(SDL_GetVersion(), 3_004_014);
+        assert_eq!(SDL_URIToLocal(std::ptr::null(), std::ptr::null_mut()), -1);
+        let mut buffer = [1; 32];
+        for bad in [c"", c"a", c"/", c"plain", c"relative/name"] {
+            assert_eq!(SDL_URIToLocal(bad.as_ptr(), buffer.as_mut_ptr()), -1);
+            assert_eq!(buffer, [1; 32]);
+        }
+    }
+    unsafe {
+        assert!(!SDL_IsURI(std::ptr::null()));
+        for text in [c"a:", c"FILE:/a", c"x-8.data+file://a", c"mailto:name@example.invalid"] {
+            assert!(SDL_IsURI(text.as_ptr()), "{text:?}");
+        }
+        for text in [c"", c"a", c":x", c"+x:", c"2a:", c"\xFF:", c"abc x:", c"under_score:"] {
+            assert!(!SDL_IsURI(text.as_ptr()), "{text:?}");
+        }
+        for text in [c"file://remote.invalid/path", c"https://example.invalid", c"file://localhost"] {
+            let mut buffer = [5; 64];
+            assert_eq!(SDL_URIToLocal(text.as_ptr(), buffer.as_mut_ptr()), -1);
+            assert_eq!(buffer, [5; 64]);
+        }
+    }
+    check(c"file:/", b"/");
+    check(c"file:///a+b%20c", b"/a+b c");
+    check(c"file://LOCALhost/%e6%B0%B4", "/水".as_bytes());
+    check(c"file:/x%00y", b"/x\0y");
+    check(c"file:///a%P%5x%%31%", b"/a%P%5x%%31");
+    check(c"file:///a%a", b"/a");
+    for a in 0..=255u8 {
+        for b in 0..=255u8 {
+            let text = CString::new(format!("file://localhost/%{a:02x}%{b:02X}")).unwrap();
+            check(&text, &[b'/', a, b]);
+        }
+    }
+    println!("65536 pairs of escaped bytes matched with separate and in-place buffers");
+}
