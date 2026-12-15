@@ -22,7 +22,6 @@ use rust native;
 */
 
 use super::layout::*;
-use super::abort_process;
 unsafe extern "C" {
     #[link_name = api_name!(SDL_malloc)]
     fn SDL_malloc(usize size) -> *mut c_void;
@@ -30,16 +29,12 @@ unsafe extern "C" {
     fn SDL_free(*mut c_void mem);
     #[link_name = api_name!(SDL_getenv)]
     fn SDL_getenv(*const c_char name) -> *const c_char;
-    #[link_name = api_name!(SDL_isdigit)]
-    fn SDL_isdigit(c_int x) -> c_int;
     #[link_name = api_name!(SDL_strdup)]
     fn SDL_strdup(*const c_char str) -> *mut c_char;
     #[link_name = api_name!(SDL_atoi)]
     fn SDL_atoi(*const c_char str) -> c_int;
     #[link_name = api_name!(SDL_strcmp)]
     fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
-    #[link_name = api_name!(SDL_strcasecmp)]
-    fn SDL_strcasecmp(*const c_char str1, *const c_char str2) -> c_int;
     #[link_name = api_name!(SDL_CompareAndSwapAtomicU32)]
     fn SDL_CompareAndSwapAtomicU32(
         *mut SDL_AtomicU32 a,
@@ -90,6 +85,9 @@ pub struct SDL_Hint {
     pub *mut c_char value,
     pub SDL_HintPriority priority,
     pub *mut SDL_HintWatch callbacks,
+    pub usize notifying,
+    pub *mut c_char resetting,
+    pub bool in_reset,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -156,162 +154,177 @@ unsafe extern "C" fn GetHintEnvironmentVariable(*const c_char name) -> *const c_
     }
     return result;
 }
+#[repr(C)]
+struct HintView {
+    *const u8 data,
+    int size,
+}
+
+unsafe extern "C" {
+    fn rv_sdl_hint_write(bool environment, int current, int requested) -> int;
+    fn rv_sdl_hint_boolean(HintView value, bool fallback) -> bool;
+    fn rv_sdl_hint_integer_kind(HintView value) -> int;
+}
+
+unsafe fn hint_view(*const c_char value) -> HintView {
+    let bytes = if value.is_null() { &[][..] } else { core::ffi::CStr::from_ptr(value).to_bytes() };
+    HintView { data: bytes.as_ptr(), size: len(bytes) as int }
+}
+
+// Call with the hint properties locked. The setter also consumes the
+// allocation on failure, invoking CleanupHintProperty exactly once.
+unsafe fn insert_hint(SDL_PropertiesID hints, *const c_char name) -> *mut SDL_Hint {
+    let hint = SDL_malloc(core::mem::size_of::<SDL_Hint>()).cast::<SDL_Hint>();
+    if hint.is_null() { return hint; }
+    hint.write(SDL_Hint {
+        value: core::ptr::null_mut(),
+        priority: SDL_HINT_DEFAULT,
+        callbacks: core::ptr::null_mut(),
+        notifying: 0,
+        resetting: core::ptr::null_mut(),
+        in_reset: false,
+    });
+    if SDL_SetPointerPropertyWithCleanup(hints, name, hint.cast(), some(CleanupHintProperty), NULL) {
+        hint
+    } else {
+        core::ptr::null_mut()
+    }
+}
+
+unsafe fn changed(*const c_char a, *const c_char b) -> bool {
+    a != b && (a.is_null() || b.is_null() || SDL_strcmp(a, b) != 0)
+}
+
+// Callbacks can unregister themselves or a later entry, or register a
+// replacement during notification. Defer unlinking until the outermost
+// walk ends. New entries go at the head and receive their own initial call.
+unsafe fn sweep(*mut SDL_Hint hint) {
+    let mut link = &raw mut (*hint).callbacks;
+    while !(*link).is_null() {
+        let entry = *link;
+        if (*entry).callback.is_none() {
+            *link = (*entry).next;
+            SDL_free(entry.cast());
+        } else {
+            link = &raw mut (*entry).next;
+        }
+    }
+}
+
+unsafe fn notify_hint(*mut SDL_Hint hint, *const c_char name, *const c_char old, *const c_char value) {
+    (*hint).notifying += 1;
+    let mut entry = (*hint).callbacks;
+    while !entry.is_null() {
+        if let some(callback) = (*entry).callback {
+            callback((*entry).userdata, name, old, value);
+        }
+        entry = (*entry).next;
+    }
+    (*hint).notifying -= 1;
+    if (*hint).notifying == 0 { sweep(hint); }
+}
+
+unsafe fn set_hint(
+    SDL_PropertiesID hints, *const c_char name, *const c_char value,
+    SDL_HintPriority priority, bool environment,
+) -> bool {
+    let mut hint = SDL_GetPointerProperty(hints, name, NULL).cast::<SDL_Hint>();
+    let current = if hint.is_null() { SDL_HINT_DEFAULT } else { (*hint).priority };
+    match rv_sdl_hint_write(environment, current as int, priority as int) {
+        1 => {}
+        2 => return SDL_SetError(c"An environment variable is taking priority".as_ptr()),
+        _ => return false,
+    }
+    if hint.is_null() {
+        hint = insert_hint(hints, name);
+        if hint.is_null() { return false; }
+    }
+    let old = (*hint).value;
+    if changed(old, value) {
+        let owned = if value.is_null() { core::ptr::null_mut() } else { SDL_strdup(value) };
+        if !value.is_null() && owned.is_null() { return false; }
+        (*hint).value = owned;
+        notify_hint(hint, name, old, value);
+        if old != (*hint).resetting { SDL_free(old.cast()); }
+    }
+    (*hint).priority = priority;
+    true
+}
+
+// Android keeps this flag outside the hint properties between activities.
+#[cfg(target_os = "android")]
+unsafe fn activity_hint(*const c_char name, *const c_char value) {
+    unsafe extern "C" { fn Android_SetAllowRecreateActivity(bool enabled); }
+    if SDL_strcmp(name, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY.as_ptr()) == 0 {
+        Android_SetAllowRecreateActivity(SDL_GetStringBoolean(value, false));
+    }
+}
+
 #[unsafe(export_name = api_name!(SDL_SetHintWithPriority))]
 pub unsafe extern "C" fn SDL_SetHintWithPriority(
-    *const c_char name,
-    mut *const c_char value,
-    mut SDL_HintPriority priority,
+    *const c_char name, *const c_char value, SDL_HintPriority priority,
 ) -> bool {
     if name.is_null() || *name == 0 {
-        return SDL_SetError(
-            c"Parameter '%s' is invalid".as_ptr(),
-            c"name".as_ptr(),
-        );
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"name".as_ptr());
     }
-    let env: *const c_char = GetHintEnvironmentVariable(name);
-    if !env.is_null() && (priority as c_uint) < SDL_HINT_OVERRIDE as c_int as c_uint {
-        return SDL_SetError(c"An environment variable is taking priority".as_ptr());
-    }
-    let hints: SDL_PropertiesID = GetHintProperties(true) as SDL_PropertiesID;
-    if hints == 0 {
-        return false;
-    }
-    let mut result: bool = false;
-    SDL_LockProperties(hints);
-    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty(hints, name, NULL)
-        as *mut SDL_Hint;
-    if !hint.is_null() {
-        if priority as c_uint >= (*hint).priority as c_uint {
-            if (*hint).value != value as *mut c_char
-                && (value.is_null() || (*hint).value.is_null()
-                    || SDL_strcmp((*hint).value, value) != 0i32)
-            {
-                let old_value: *mut c_char = (*hint).value;
-                (*hint).value = if !value.is_null() {
-                    SDL_strdup(value)
-                } else {
-                    core::ptr::null_mut::<c_char>()
-                };
-                let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
-                while !entry.is_null() {
-                    let next: *mut SDL_HintWatch = (*entry).next as *mut SDL_HintWatch;
-                    (*entry)
-                        .callback
-                        .unwrap_or_else(|| abort_process())(
-                        (*entry).userdata,
-                        name,
-                        old_value,
-                        value,
-                    );
-                    entry = next;
-                }
-                SDL_free(old_value as *mut c_void);
-            }
-            (*hint).priority = priority;
-            result = true;
-        }
-    } else {
-        hint = SDL_malloc(core::mem::size_of::<SDL_Hint>() as usize)
-            as *mut SDL_Hint;
-        if !hint.is_null() {
-            (*hint).value = if !value.is_null() {
-                SDL_strdup(value)
-            } else {
-                core::ptr::null_mut::<c_char>()
-            };
-            (*hint).priority = priority;
-            (*hint).callbacks = core::ptr::null_mut::<SDL_HintWatch>();
-            result = SDL_SetPointerPropertyWithCleanup(
-                hints,
-                name,
-                hint as *mut c_void,
-                some(
-                    CleanupHintProperty as unsafe extern "C" fn(*mut c_void, *mut c_void),
-                ),
-                NULL,
-            );
-        }
+    let environment = !GetHintEnvironmentVariable(name).is_null();
+    let hints = GetHintProperties(true);
+    if hints == 0 || !SDL_LockProperties(hints) { return false; }
+    let result = set_hint(hints, name, value, priority, environment);
+    #[cfg(target_os = "android")]
+    if !environment || priority >= SDL_HINT_OVERRIDE {
+        activity_hint(name, value);
     }
     SDL_UnlockProperties(hints);
-    return result;
+    result
 }
+
+unsafe fn reset_hint(*mut SDL_Hint hint, *const c_char name, *const c_char environment) {
+    // On reset SDL_GetHint still reports the previous value during
+    // notification. Retain that buffer through reentrant writes as well.
+    if (*hint).in_reset { return; }
+    let old = (*hint).value;
+    if changed(old, environment) {
+        (*hint).in_reset = true;
+        (*hint).resetting = old;
+        notify_hint(hint, name, old, environment);
+        (*hint).resetting = core::ptr::null_mut();
+        (*hint).in_reset = false;
+    }
+    if old != (*hint).value { SDL_free(old.cast()); }
+    SDL_free((*hint).value.cast());
+    (*hint).value = core::ptr::null_mut();
+    (*hint).priority = SDL_HINT_DEFAULT;
+}
+
 #[unsafe(export_name = api_name!(SDL_ResetHint))]
 pub unsafe extern "C" fn SDL_ResetHint(*const c_char name) -> bool {
     if name.is_null() || *name == 0 {
-        return SDL_SetError(
-            c"Parameter '%s' is invalid".as_ptr(),
-            c"name".as_ptr(),
-        );
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"name".as_ptr());
     }
-    let env: *const c_char = GetHintEnvironmentVariable(name);
-    let hints: SDL_PropertiesID = GetHintProperties(false) as SDL_PropertiesID;
-    if hints == 0 {
-        return false;
-    }
-    let mut result: bool = false;
-    SDL_LockProperties(hints);
-    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty(hints, name, NULL)
-        as *mut SDL_Hint;
-    if !hint.is_null() {
-        if env.is_null() && !(*hint).value.is_null()
-            || !env.is_null() && (*hint).value.is_null()
-            || !env.is_null() && SDL_strcmp(env, (*hint).value) != 0i32
-        {
-            let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
-            while !entry.is_null() {
-                let next: *mut SDL_HintWatch = (*entry).next as *mut SDL_HintWatch;
-                (*entry)
-                    .callback
-                    .unwrap_or_else(|| abort_process())(
-                    (*entry).userdata,
-                    name,
-                    (*hint).value,
-                    env,
-                );
-                entry = next;
-            }
-        }
-        SDL_free((*hint).value as *mut c_void);
-        (*hint).value = core::ptr::null_mut::<c_char>();
-        (*hint).priority = SDL_HINT_DEFAULT;
-        result = true;
-    }
+    let env = GetHintEnvironmentVariable(name);
+    let hints = GetHintProperties(false);
+    if hints == 0 || !SDL_LockProperties(hints) { return false; }
+    let hint = SDL_GetPointerProperty(hints, name, NULL).cast::<SDL_Hint>();
+    if !hint.is_null() { reset_hint(hint, name, env); }
+    #[cfg(target_os = "android")]
+    activity_hint(name, env);
     SDL_UnlockProperties(hints);
-    return result;
+    !hint.is_null()
 }
+
 unsafe extern "C" fn ResetHintsCallback(
-    *mut c_void userdata,
-    SDL_PropertiesID hints,
-    *const c_char name,
+    *mut c_void _userdata, SDL_PropertiesID hints, *const c_char name,
 ) {
-    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty(hints, name, NULL)
-        as *mut SDL_Hint;
-    if hint.is_null() {
-        return;
+    let hint = SDL_GetPointerProperty(hints, name, NULL).cast::<SDL_Hint>();
+    if !hint.is_null() {
+        let env = GetHintEnvironmentVariable(name);
+        reset_hint(hint, name, env);
+        #[cfg(target_os = "android")]
+        activity_hint(name, env);
     }
-    let env: *const c_char = GetHintEnvironmentVariable(name);
-    if env.is_null() && !(*hint).value.is_null()
-        || !env.is_null() && (*hint).value.is_null()
-        || !env.is_null() && SDL_strcmp(env, (*hint).value) != 0i32
-    {
-        let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
-        while !entry.is_null() {
-            let next: *mut SDL_HintWatch = (*entry).next as *mut SDL_HintWatch;
-            (*entry)
-                .callback
-                .unwrap_or_else(|| abort_process())(
-                (*entry).userdata,
-                name,
-                (*hint).value,
-                env,
-            );
-            entry = next;
-        }
-    }
-    SDL_free((*hint).value as *mut c_void);
-    (*hint).value = core::ptr::null_mut::<c_char>();
-    (*hint).priority = SDL_HINT_DEFAULT;
 }
+
 #[unsafe(export_name = api_name!(SDL_ResetHints))]
 pub unsafe extern "C" fn SDL_ResetHints() {
     SDL_EnumerateProperties(
@@ -353,38 +366,18 @@ pub unsafe extern "C" fn SDL_GetHint(*const c_char name) -> *const c_char {
     return result;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetStringInteger(
-    *const c_char value,
-    c_int default_value,
-) -> c_int {
-    if value.is_null() || *value == 0 {
-        return default_value;
+pub unsafe extern "C" fn SDL_GetStringInteger(*const c_char value, c_int fallback) -> c_int {
+    match rv_sdl_hint_integer_kind(hint_view(value)) {
+        1 => 0,
+        2 => 1,
+        3 => SDL_atoi(value),
+        _ => fallback,
     }
-    if SDL_strcasecmp(value, c"false".as_ptr()) == 0i32 {
-        return 0i32;
-    }
-    if SDL_strcasecmp(value, c"true".as_ptr()) == 0i32 {
-        return 1i32;
-    }
-    if *value as c_int == '-' as i32 || SDL_isdigit(*value as c_int) != 0 {
-        return SDL_atoi(value);
-    }
-    return default_value;
 }
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetStringBoolean(
-    *const c_char value,
-    bool default_value,
-) -> bool {
-    if value.is_null() || *value == 0 {
-        return default_value;
-    }
-    if *value as c_int == '0' as i32
-        || SDL_strcasecmp(value, c"false".as_ptr()) == 0i32
-    {
-        return false;
-    }
-    return true;
+pub unsafe extern "C" fn SDL_GetStringBoolean(*const c_char value, bool fallback) -> bool {
+    rv_sdl_hint_boolean(hint_view(value), fallback)
 }
 #[unsafe(export_name = api_name!(SDL_GetHintBoolean))]
 pub unsafe extern "C" fn SDL_GetHintBoolean(
@@ -396,106 +389,62 @@ pub unsafe extern "C" fn SDL_GetHintBoolean(
 }
 #[unsafe(export_name = api_name!(SDL_AddHintCallback))]
 pub unsafe extern "C" fn SDL_AddHintCallback(
-    *const c_char name,
-    mut SDL_HintCallback callback,
-    mut *mut c_void userdata,
+    *const c_char name, SDL_HintCallback callback, *mut c_void userdata,
 ) -> bool {
     if name.is_null() || *name == 0 {
-        return SDL_SetError(
-            c"Parameter '%s' is invalid".as_ptr(),
-            c"name".as_ptr(),
-        );
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"name".as_ptr());
     }
-    if is_none(callback) {
-        return SDL_SetError(
-            c"Parameter '%s' is invalid".as_ptr(),
-            c"callback".as_ptr(),
-        );
-    }
-    let hints: SDL_PropertiesID = GetHintProperties(true) as SDL_PropertiesID;
-    if hints == 0 {
+    let some(initial) = callback else {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"callback".as_ptr());
+    };
+    let hints = GetHintProperties(true);
+    if hints == 0 { return false; }
+    let entry = SDL_malloc(core::mem::size_of::<SDL_HintWatch>()).cast::<SDL_HintWatch>();
+    if entry.is_null() { return false; }
+    if !SDL_LockProperties(hints) {
+        SDL_free(entry.cast());
         return false;
     }
-    let mut entry: *mut SDL_HintWatch = SDL_malloc(
-        core::mem::size_of::<SDL_HintWatch>() as usize,
-    ) as *mut SDL_HintWatch;
-    if entry.is_null() {
-        return false;
-    }
-    (*entry).callback = callback;
-    (*entry).userdata = userdata;
-    let mut result: bool = false;
-    SDL_LockProperties(hints);
-    SDL_RemoveHintCallback(name, callback, userdata);
-    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty(hints, name, NULL)
-        as *mut SDL_Hint;
-    if !hint.is_null() {
-        result = true;
-    } else {
-        hint = SDL_malloc(core::mem::size_of::<SDL_Hint>() as usize)
-            as *mut SDL_Hint;
+    let mut hint = SDL_GetPointerProperty(hints, name, NULL).cast::<SDL_Hint>();
+    if hint.is_null() {
+        hint = insert_hint(hints, name);
         if hint.is_null() {
-            SDL_free(entry as *mut c_void);
+            SDL_free(entry.cast());
             SDL_UnlockProperties(hints);
             return false;
-        } else {
-            (*hint).value = core::ptr::null_mut::<c_char>();
-            (*hint).priority = SDL_HINT_DEFAULT;
-            (*hint).callbacks = core::ptr::null_mut::<SDL_HintWatch>();
-            result = SDL_SetPointerPropertyWithCleanup(
-                hints,
-                name,
-                hint as *mut c_void,
-                some(
-                    CleanupHintProperty as unsafe extern "C" fn(*mut c_void, *mut c_void),
-                ),
-                NULL,
-            );
         }
+    } else {
+        remove_watch(hint, callback, userdata);
     }
-    (*entry).next = (*hint).callbacks as *mut SDL_HintWatch;
+    entry.write(SDL_HintWatch { callback, userdata, next: (*hint).callbacks });
     (*hint).callbacks = entry;
-    let mut value: *const c_char = SDL_GetHint(name);
-    callback.unwrap_or_else(|| abort_process())(userdata, name, value, value);
+    let value = SDL_GetHint(name);
+    initial(userdata, name, value, value);
     SDL_UnlockProperties(hints);
-    return result;
+    true
 }
+
+unsafe fn remove_watch(*mut SDL_Hint hint, SDL_HintCallback callback, *mut c_void userdata) {
+    let mut entry = (*hint).callbacks;
+    while !entry.is_null() {
+        if callback.map(|f| f as *const ()) == (*entry).callback.map(|f| f as *const ())
+            && userdata == (*entry).userdata {
+            (*entry).callback = none();
+            if (*hint).notifying == 0 { sweep(hint); }
+            return;
+        }
+        entry = (*entry).next;
+    }
+}
+
 #[unsafe(export_name = api_name!(SDL_RemoveHintCallback))]
 pub unsafe extern "C" fn SDL_RemoveHintCallback(
-    *const c_char name,
-    SDL_HintCallback callback,
-    *mut c_void userdata,
+    *const c_char name, SDL_HintCallback callback, *mut c_void userdata,
 ) {
-    if name.is_null() || *name == 0 {
-        return;
-    }
-    let hints: SDL_PropertiesID = GetHintProperties(false) as SDL_PropertiesID;
-    if hints == 0 {
-        return;
-    }
-    SDL_LockProperties(hints);
-    let mut hint: *mut SDL_Hint = SDL_GetPointerProperty(hints, name, NULL)
-        as *mut SDL_Hint;
-    if !hint.is_null() {
-        let mut prev: *mut SDL_HintWatch = core::ptr::null_mut::<SDL_HintWatch>();
-        let mut entry: *mut SDL_HintWatch = (*hint).callbacks;
-        while !entry.is_null() {
-            if callback.map(|f| f as *const ())
-                == (*entry).callback.map(|f| f as *const ())
-                && userdata == (*entry).userdata
-            {
-                if !prev.is_null() {
-                    (*prev).next = (*entry).next;
-                } else {
-                    (*hint).callbacks = (*entry).next as *mut SDL_HintWatch;
-                }
-                SDL_free(entry as *mut c_void);
-                break;
-            } else {
-                prev = entry;
-                entry = (*entry).next as *mut SDL_HintWatch;
-            }
-        }
-    }
+    if name.is_null() || *name == 0 || callback.is_none() { return; }
+    let hints = GetHintProperties(false);
+    if hints == 0 || !SDL_LockProperties(hints) { return; }
+    let hint = SDL_GetPointerProperty(hints, name, NULL).cast::<SDL_Hint>();
+    if !hint.is_null() { remove_watch(hint, callback, userdata); }
     SDL_UnlockProperties(hints);
 }

@@ -333,6 +333,35 @@ node tests/web_client.mjs build/browser/properties.html --properties
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/properties.html --properties
 ```
 
+## Watch a setting
+
+SDL calls a newly registered listener immediately. It passes the current
+value twice, including two null pointers for an unset key. After that,
+each actual change supplies the old and new strings. Copy any bytes you
+need to keep before returning. A listener may unregister itself or a
+later listener. Registering the same callback and data pointer again
+replaces the subscription and sends a fresh initial value.
+
+[Portable RustV](../port/src/hints.rv) checks priority and interprets
+values. An environment variable takes precedence over a normal or
+default write. Use SDL_HINT_OVERRIDE to temporarily replace it and
+SDL_ResetHint to restore it. During the reset callback SDL_GetHint
+still reports the previous value. An empty value uses the caller's
+boolean fallback, a leading zero or the word false gives false and
+any other nonempty value gives true.
+
+The [client](../tests/hints.rv) checks those rules, legacy audio driver
+names, a write during reset and removing listeners from inside a callback.
+Run it in its own process because it resets the SDL settings.
+
+```sh
+python3 tools/client.py build/saves tests/hints.rv -O -o build/saves/hints
+build/saves/hints
+python3 tools/client.py build/browser tests/hints.rv -O -o build/browser/hints.html
+node tests/web_client.mjs build/browser/hints.html --hints
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/hints.html --hints
+```
+
 ## Check the clipboard and drop events
 
 On Linux, use the direct client build with bindings from above.

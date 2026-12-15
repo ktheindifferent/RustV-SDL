@@ -1,0 +1,158 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Check SDL settings, environment precedence and callback lifetimes.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr::{null, null_mut};
+
+#[derive(Default)]
+struct Record {
+    u32 count,
+    u8 old,
+    u8 new,
+    u8 visible,
+    *mut c_void remove,
+    bool nested,
+    bool intact,
+}
+
+// Distinguish no value at all, an empty string and each test value.
+unsafe fn tag(*const c_char value) -> u8 {
+    if value.is_null() { return 0; }
+    unsafe { CStr::from_ptr(value).to_bytes().first().copied().unwrap_or(1) }
+}
+
+unsafe extern "C" fn observe(
+    *mut c_void data, *const c_char name, *const c_char old, *const c_char new,
+) {
+    unsafe {
+        let state = data.cast::<Record>();
+        (*state).count += 1;
+        (*state).old = tag(old);
+        (*state).new = tag(new);
+        (*state).visible = tag(SDL_GetHint(name));
+        if !(*state).remove.is_null() && old != new {
+            SDL_RemoveHintCallback(name, Some(observe), (*state).remove);
+        }
+        if (*state).nested && new.is_null() && !old.is_null() {
+            (*state).nested = false;
+            let wrote = SDL_SetHint(name, c"inner".as_ptr());
+            (*state).intact = wrote && CStr::from_ptr(old) == c"outer";
+        }
+    }
+}
+
+unsafe fn notifications() {
+    let key = c"RUSTV_SETTINGS_TRACE".as_ptr();
+    let mut first = Record::default();
+    let mut second = Record::default();
+    let a = (&raw mut first).cast::<c_void>();
+    let b = (&raw mut second).cast::<c_void>();
+    unsafe {
+        assert!(SDL_AddHintCallback(key, Some(observe), a));
+        assert_eq!((first.count, first.old, first.new), (1, 0, 0));
+        assert!(SDL_AddHintCallback(key, Some(observe), a));
+        assert_eq!(first.count, 2);
+        assert!(SDL_SetHintWithPriority(key, c"low".as_ptr(), SDL_HINT_DEFAULT));
+        assert_eq!((first.count, first.old, first.new, first.visible), (3, 0, b'l', b'l'));
+        assert!(SDL_SetHint(key, c"low".as_ptr()));
+        assert_eq!(first.count, 3);
+        assert!(!SDL_SetHintWithPriority(key, c"ignored".as_ptr(), SDL_HINT_DEFAULT));
+        assert!(SDL_AddHintCallback(key, Some(observe), b));
+        assert_eq!((second.count, second.old, second.new), (1, b'l', b'l'));
+        second.remove = b;
+        assert!(SDL_SetHintWithPriority(key, c"top".as_ptr(), SDL_HINT_OVERRIDE));
+        assert!(!SDL_SetHint(key, c"ignored".as_ptr()));
+        assert_eq!((second.count, first.count), (2, 4));
+        assert!(SDL_ResetHint(key));
+        assert_eq!((first.count, first.old, first.new, first.visible), (5, b't', 0, b't'));
+        assert!(SDL_GetHint(key).is_null());
+        assert!(SDL_SetHint(key, c"".as_ptr()));
+        assert_eq!((first.count, first.old, first.new), (6, 0, 1));
+        assert!(SDL_SetHint(key, null()));
+        assert_eq!((first.count, first.old, first.new), (7, 1, 0));
+        assert_eq!(second.count, 2);
+        SDL_RemoveHintCallback(key, Some(observe), a);
+        SDL_RemoveHintCallback(key, Some(observe), a);
+    }
+}
+
+// Removing a later registration or writing during reset can invalidate
+// a node or its borrowed old value in a direct translation of SDL 3.4.14.
+#[cfg(not(reference))]
+unsafe fn reentrant() {
+    let key = c"RUSTV_SETTINGS_REENTER".as_ptr();
+    let mut first = Record::default();
+    let mut second = Record::default();
+    let a = (&raw mut first).cast::<c_void>();
+    let b = (&raw mut second).cast::<c_void>();
+    unsafe {
+        assert!(SDL_AddHintCallback(key, Some(observe), a));
+        assert!(SDL_AddHintCallback(key, Some(observe), b));
+        second.remove = a;
+        assert!(SDL_SetHint(key, c"outer".as_ptr()));
+        assert_eq!((first.count, second.count), (1, 2));
+        second.nested = true;
+        assert!(SDL_ResetHint(key));
+        assert!(second.intact && !second.nested);
+        assert_eq!((first.count, second.count), (1, 4));
+        assert!(SDL_GetHint(key).is_null());
+        SDL_RemoveHintCallback(key, Some(observe), b);
+    }
+}
+
+unsafe fn environment() {
+    let key = c"RUSTV_SETTINGS_FROM_ENV".as_ptr();
+    let mut state = Record::default();
+    let data = (&raw mut state).cast::<c_void>();
+    unsafe {
+        let env = SDL_GetEnvironment();
+        assert!(!env.is_null());
+        assert!(SDL_SetEnvironmentVariable(env, key, c"env".as_ptr(), true));
+        assert!(SDL_AddHintCallback(key, Some(observe), data));
+        assert_eq!((state.count, state.old, state.new), (1, b'e', b'e'));
+        assert!(!SDL_SetHint(key, c"normal".as_ptr()));
+        assert_eq!(CStr::from_ptr(SDL_GetError()), c"An environment variable is taking priority");
+        assert!(SDL_SetHintWithPriority(key, c"override".as_ptr(), SDL_HINT_OVERRIDE));
+        assert_eq!(CStr::from_ptr(SDL_GetHint(key)), c"override");
+        assert_eq!((state.count, state.old, state.new), (2, 0, b'o'));
+        SDL_ResetHints();
+        assert_eq!((state.count, state.old, state.new, state.visible), (3, b'o', b'e', b'o'));
+        assert_eq!(CStr::from_ptr(SDL_GetHint(key)), c"env");
+        SDL_RemoveHintCallback(key, Some(observe), data);
+        assert!(SDL_UnsetEnvironmentVariable(env, key));
+        assert!(SDL_GetHint(key).is_null());
+        let audio = c"SDL_AUDIO_DRIVER".as_ptr();
+        let legacy = c"SDL_AUDIODRIVER".as_ptr();
+        SDL_UnsetEnvironmentVariable(env, audio);
+        assert!(SDL_SetEnvironmentVariable(env, legacy, c"older".as_ptr(), true));
+        assert_eq!(CStr::from_ptr(SDL_GetHint(audio)), c"older");
+        assert!(SDL_SetEnvironmentVariable(env, audio, c"newer".as_ptr(), true));
+        assert_eq!(CStr::from_ptr(SDL_GetHint(audio)), c"newer");
+    }
+}
+
+fn main() {
+    unsafe {
+        let name = c"RUSTV_SETTINGS_BOOL".as_ptr();
+        assert!(!SDL_SetHint(null(), null()));
+        assert!(!SDL_ResetHint(c"".as_ptr()));
+        assert!(!SDL_AddHintCallback(name, None, null_mut()));
+        for fallback in [false, true] {
+            assert_eq!(SDL_GetHintBoolean(name, fallback), fallback);
+            for (text, expected) in [(c"", fallback), (c"0", false), (c"01", false),
+                                     (c"FALSE", false), (c"falſe", false), (c"off", true),
+                                     (c"1", true), (c"true", true), (c"-1", true)] {
+                assert!(SDL_SetHint(name, text.as_ptr()));
+                assert_eq!(SDL_GetHintBoolean(name, fallback), expected);
+            }
+            assert!(SDL_ResetHint(name));
+        }
+        notifications();
+        #[cfg(not(reference))]
+        reentrant();
+        environment();
+        SDL_Quit();
+    }
+    println!("Hint priorities, environment and notifications passed");
+}

@@ -154,6 +154,8 @@ The port corrects two SDL 3.4.14 behaviors. Contiguous float input used to bypas
 
 The [memory adapter](port/adapter/rv_memory_io.h) owns SDL properties and allocator calls. To keep a dynamic buffer after closing the stream, retrieve its pointer, clear `SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER` and close immediately. Free the bytes with `SDL_free`. Platform file descriptors and custom callback dispatch remain in SDL.
 
+[Settings and callbacks](docs/direct.md#watch-a-setting) share [priority and value rules](port/src/hints.rv) and [one adapter](port/adapter/SDL_hints.rv) across the four targets. A callback can unsubscribe itself or another listener. Android also keeps the activity recreation flag between activities.
+
 [Property groups](docs/direct.md#copy-a-set-of-properties) use the same [native adapter](port/adapter/SDL_properties.rv) and [scalar conversions](port/src/properties.rv) on every target. Each copy owns its formatted text. Groups copied in opposite directions take their locks in the same order.
 
 [File and user storage](docs/direct.md#save-files-and-read-game-assets) use [one interface](port/adapter/SDL_storage.rv) across Linux, Windows, Android and the browser. [Portable RustV](port/src/storage.rv) selects drivers in hint order, checks entry names and computes native root separators. The [filesystem provider](port/adapter/SDL_genericstorage.rv) handles writable saves and read-only game assets. Linux and Windows share the [Steam provider](port/adapter/SDL_steamstorage.rv).
