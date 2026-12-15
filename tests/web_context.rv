@@ -1,0 +1,182 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Check context options on separate WebGL windows. Keep one color buffer
+//! through several presentation ticks while other contexts are active.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char, c_void};
+use std::path::PathBuf;
+use std::ptr::null_mut;
+
+struct View {
+    *mut SDL_Window window,
+    SDL_GLContext context,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.context.is_null() { SDL_GL_DestroyContext(self.context); }
+            SDL_DestroyWindow(self.window);
+        }
+    }
+}
+
+impl View {
+    unsafe fn create(&CStr selector, option<&CStr> power, bool retain) -> option<Self> {
+        unsafe {
+            let creation = SDL_CreateProperties();
+            let prepared = SDL_SetNumberProperty(creation, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 96)
+                && SDL_SetNumberProperty(creation, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 64)
+                && SDL_SetBooleanProperty(creation, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true)
+                && SDL_SetStringProperty(creation, SDL_PROP_WINDOW_CREATE_EMSCRIPTEN_CANVAS_ID_STRING,
+                                         selector.as_ptr());
+            let window = if prepared { SDL_CreateWindowWithProperties(creation) } else { null_mut() };
+            SDL_DestroyProperties(creation);
+            if window.is_null() { return none(); }
+            let mut view = Self { window, context: null_mut() };
+            let props = SDL_GetWindowProperties(window);
+            if retain && !SDL_SetBooleanProperty(props, c"rustv.webgl.preserve_drawing_buffer".as_ptr(), true) {
+                return none();
+            }
+            if let some(value) = power {
+                if !SDL_SetStringProperty(props, c"rustv.webgl.power_preference".as_ptr(), value.as_ptr()) {
+                    return none();
+                }
+            }
+            view.context = SDL_GL_CreateContext(window);
+            if view.context.is_null() { return none(); }
+            some(view)
+        }
+    }
+}
+
+struct Probe {
+    list<View> views,
+    u32 frames,
+    u32 completed,
+    option<PathBuf> path,
+    bool received_text,
+}
+
+unsafe fn begin() -> option<Probe> {
+    unsafe {
+        if !SDL_Init(SDL_INIT_VIDEO)
+            || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES.0)
+            || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3)
+            || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0)
+            || !SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0)
+        {
+            return none();
+        }
+        let first = View::create(c"#canvas", some(c"high-performance"), true)?;
+        let color: unsafe extern "C" fn(f32, f32, f32, f32) =
+            std::mem::transmute(SDL_GL_GetProcAddress(c"glClearColor".as_ptr())?);
+        let gl_clear: unsafe extern "C" fn(u32) =
+            std::mem::transmute(SDL_GL_GetProcAddress(c"glClear".as_ptr())?);
+        color(48.0 / 255.0, 208.0 / 255.0, 191.0 / 255.0, 1.0);
+        gl_clear(0x4000);
+        if !SDL_GL_SwapWindow(first.window) { return none(); }
+
+        let mut views = list![first];
+        views.push(View::create(c"#compact", some(c"low-power"), false)?);
+        views.push(View::create(c"#normal", none(), false)?);
+        views.push(View::create(c"#invalid", some(c"unknown"), false)?);
+        if SDL_GL_MakeCurrent(views[1].window, views[0].context) { return none(); }
+        SDL_ClearError();
+        some(Probe { views, frames: 0, completed: 0, path: none(), received_text: false })
+    }
+}
+
+unsafe extern "C" fn start(
+    *mut *mut c_void state, i32 _argc, *mut *mut c_char _argv,
+) -> SDL_AppResult {
+    unsafe {
+        let some(probe) = begin() else {
+            eprintln!("WebGL context setup failed: {:?}", CStr::from_ptr(SDL_GetError()));
+            return SDL_APP_FAILURE;
+        };
+        *state = Box::into_raw(Box::new(probe)).cast();
+        SDL_APP_CONTINUE
+    }
+}
+
+unsafe extern "C" fn iterate(*mut c_void state) -> SDL_AppResult {
+    unsafe {
+        let probe = &mut *state.cast::<Probe>();
+        probe.frames += 1;
+        if probe.frames > 1800 { return SDL_APP_FAILURE; }
+        if probe.frames < 5 || probe.completed == 0 { return SDL_APP_CONTINUE; }
+        if probe.views.len() == 4 {
+            if probe.completed != 1 || probe.path.is_none() { return SDL_APP_FAILURE; }
+            drop(probe.views.remove(1));
+            let path = probe.path.take().unwrap();
+            if path.exists() || path.parent().unwrap().exists() { return SDL_APP_FAILURE; }
+            println!("Compact canvas closed");
+            return SDL_APP_CONTINUE;
+        }
+        if probe.completed < 3 { return SDL_APP_CONTINUE; }
+        if probe.completed != 3 || !probe.received_text || probe.path.is_none() {
+            return SDL_APP_FAILURE;
+        }
+        let view = &probe.views[0];
+        if !SDL_GL_MakeCurrent(view.window, view.context) { return SDL_APP_FAILURE; }
+        let read: unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void) =
+            std::mem::transmute(SDL_GL_GetProcAddress(c"glReadPixels".as_ptr()).unwrap());
+        let mut pixel = [0u8; 4];
+        read(0, 0, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast());
+        if pixel != [48, 208, 191, 255] {
+            eprintln!("Unexpected WebGL pixel {pixel:?}");
+            return SDL_APP_FAILURE;
+        }
+        println!("WebGL context options passed");
+        SDL_APP_SUCCESS
+    }
+}
+
+unsafe extern "C" fn event(*mut c_void state, *mut SDL_Event data) -> SDL_AppResult {
+    unsafe {
+        let kind = (*data).r#type;
+        if kind == SDL_EVENT_DROP_FILE.value() || kind == SDL_EVENT_DROP_TEXT.value() {
+            let probe = &mut *state.cast::<Probe>();
+            let item = (*data).drop;
+            if item.data.is_null() { return SDL_APP_FAILURE; }
+            let value = CStr::from_ptr(item.data);
+            if kind == SDL_EVENT_DROP_FILE.value() {
+                let first = probe.views.len() == 4;
+                let target = if first { 1 } else { 0 };
+                let expected = if first { "first" } else { "second" };
+                let path = PathBuf::from(value.to_str().unwrap());
+                if item.windowID != SDL_GetWindowID(probe.views[target].window)
+                    || probe.path.is_some()
+                    || std::fs::read_to_string(&path).ok().as_deref() != some(expected)
+                {
+                    return SDL_APP_FAILURE;
+                }
+                probe.path = some(path);
+            } else {
+                if probe.views.len() != 3 || item.windowID != SDL_GetWindowID(probe.views[1].window)
+                    || value != c"normal" || probe.received_text
+                {
+                    return SDL_APP_FAILURE;
+                }
+                probe.received_text = true;
+            }
+        } else if kind == SDL_EVENT_DROP_COMPLETE.value() {
+            (*state.cast::<Probe>()).completed += 1;
+        }
+        SDL_APP_CONTINUE
+    }
+}
+
+unsafe extern "C" fn finish(*mut c_void state, SDL_AppResult _status) {
+    unsafe {
+        if !state.is_null() { drop(Box::from_raw(state.cast::<Probe>())); }
+    }
+}
+
+fn main() {
+    let status = unsafe {
+        SDL_EnterAppMainCallbacks(0, null_mut(), some(start), some(iterate), some(event), some(finish))
+    };
+    assert_eq!(status, 0);
+}

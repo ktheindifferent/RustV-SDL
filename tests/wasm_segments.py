@@ -1,6 +1,8 @@
 """Compare Emscripten's embedded scripts and dependencies before the final link."""
 # SPDX-License-Identifier: Zlib
 from collections import Counter
+from hashlib import sha256
+import re
 from io import BytesIO
 from pathlib import Path
 import sys
@@ -95,6 +97,22 @@ def check_scripts(reference, port):
         raise AssertionError("Check the reference pen pressure slot")
     del expected[samples[0]]
     expected[segment, source.replace(guard, b"HEAPF32[idx++] = event.pressure; if (ptrtype == 3) {")] += 1
+    # Check both known upstream global drag callbacks before substituting
+    # the window-scoped scripts, including whitespace, from the RustV source.
+    drag = {key: count for key, count in expected.items()
+            if key[0] == b"em_asm" and b"SDL3.eventHandlerDrop" in key[1]}
+    if sorted(sha256(text).hexdigest() for _, text in drag) != sorted([
+        "1716409861ab784776db3f250ac6504ba8adfeb8fed9f90cedf1d23f571b7f2b",
+        "471969b9fbcd534387a3aab1ee1bf98c4494f296509054e4c42a7cf0bc8fcf83",
+    ]) or sum(drag.values()) != 2:
+        raise AssertionError("Check the reference drag listeners")
+    expected -= Counter(drag)
+    path = Path(__file__).resolve().parents[1] / "port/adapter/web_SDL_emscriptenevents.rv"
+    scoped = re.findall(rb'drop_script!\(__rustv_em_asm_1[67], r#"(.*?)"#\)',
+                        path.read_text().encode(), re.DOTALL)
+    if len(scoped) != 2:
+        raise AssertionError("Expected two window-scoped drag scripts")
+    expected.update((b"em_asm", script) for script in scoped)
     if expected != current:
         for diff, label in ((expected - current, "Missing"), (current - expected, "Extra")):
             for (name, text), count in diff.items():

@@ -512,6 +512,50 @@ If the device cannot be rebuilt, `SDL_EVENT_RENDER_DEVICE_LOST` means the
 renderer must be destroyed. A browser can decline to restore WebGL.
 Applications that own an `SDL_GLContext` manage their own recovery.
 
+### Configure WebGL per window
+
+For a raw WebGL context, use `SDL_GetWindowProperties(window)` after
+creating the OpenGL window and before `SDL_GL_CreateContext(window)`.
+The RustV-SDL driver reads these two optional properties on that window.
+
+| Property | Type | Behavior |
+| --- | --- | --- |
+| `rustv.webgl.preserve_drawing_buffer` | Boolean | True keeps the color buffer available after compositing. Retention can cost performance. |
+| `rustv.webgl.power_preference` | String | `default`, `low-power` or `high-performance`. Unknown values keep the Emscripten default. Browsers can ignore a preference. |
+
+```rust
+use rust native;
+use sdl3_sys::everything::*;
+
+unsafe fn retained(*mut SDL_Window window) -> bool {
+    unsafe {
+        let props = SDL_GetWindowProperties(window);
+        SDL_SetBooleanProperty(props, c"rustv.webgl.preserve_drawing_buffer".as_ptr(), true)
+            && SDL_SetStringProperty(props, c"rustv.webgl.power_preference".as_ptr(),
+                                     c"high-performance".as_ptr())
+    }
+}
+```
+
+A window without these properties keeps its original behavior. Changing
+properties after the browser has opened the context cannot reconfigure
+it. Leave `canvas.getContext` to SDL. The deprecated
+`SDL_GL_RETAINED_BACKING` flag does not control the browser buffer.
+
+The [context test](../tests/web_context.rv) creates four windows, checks
+the requested options and reads the first window's color after five
+callbacks. Use the test harness below so all four canvases exist.
+
+Each canvas has its own drag listeners. A dropped file is copied to a
+separate subdirectory of `/tmp/filedrop` in the browser's virtual file
+system. Read it before destroying the window. Copy any data the app needs
+to keep. Closing a window detaches that canvas's listeners, discards any
+late file reads and removes its temporary files. Other windows can still
+accept drops, even files of the same name. The context test closes one
+window during a read, then sends text and files to two remaining windows.
+
+### Test WebGL context recovery
+
 The [recovery probe](../tests/web_recovery.rv) uses the browser's
 `WEBGL_lose_context` extension twice with a streaming texture locked and
 a render target bound. It checks the presented colors, keyboard input and
@@ -536,6 +580,8 @@ python3 tools/client.py build/browser tests/web_timers.rv -o build/browser/timer
 node tests/web_client.mjs build/browser/timers.html --timers
 python3 tools/client.py build/browser tests/web_recovery.rv -O -o build/browser/recovery.html
 node tests/web_client.mjs build/browser/recovery.html --recovery
+python3 tools/client.py build/browser tests/web_context.rv -O -o build/browser/context.html
+node tests/web_client.mjs build/browser/context.html --context
 ```
 
 ## Build a local Android app

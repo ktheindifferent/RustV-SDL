@@ -2624,49 +2624,141 @@ pub unsafe extern "C" fn Emscripten_SendDragFileEvent(
 pub static mut __em_lib_deps_dragndrop: [c_char; 20] = unsafe {
     core::mem::transmute::<[u8; 20], [c_char; 20]>(*b"$writeArrayToMemory\0")
 };
+// Keep each snippet and its terminating NUL in a single Emscripten data
+// segment. wasm_exports.py recognizes the __rustv_em_asm_ prefix.
+macro_rules! drop_script {
+    ($name:ident, $body:literal) => {{
+        const SOURCE: &str = concat!($body, "\0");
+        static mut $name: [u8; SOURCE.len()] =
+            *SOURCE.as_bytes().first_chunk().unwrap();
+        (&raw const $name).cast::<c_char>()
+    }};
+}
+
+// FileReader callbacks can finish after SDL_DestroyWindow. Key listeners
+// by native window data and also check the registration object so a reused
+// address cannot revive an earlier callback. Track only paths we created.
 unsafe extern "C" fn Emscripten_set_drag_event_callbacks(*mut SDL_WindowData data) {
-    let mut fresh6: [c_char; 4] = [
-        'p' as i32 as c_char,
-        'p' as i32 as c_char,
-        'i' as i32 as c_char,
-        '\0' as i32 as c_char,
-    ];
     emscripten_asm_const_int_sync_on_main_thread(
-        ({
-            static mut __rustv_em_asm_16: [c_char; 2367] = unsafe {
-                core::mem::transmute::<
-                    [u8; 2367],
-                    [c_char; 2367],
-                >(
-                    *b"{ var target = document.querySelector(UTF8ToString($1)); if (target) { var data = $0; var SDL3 = Module['SDL3']; var makeDropEventCStruct = function(event) { var ptr = 0; ptr = _SDL_malloc($2); if (ptr != 0) { var idx = ptr >> 2; var rect = target.getBoundingClientRect(); HEAP32[idx++] = event.clientX - rect.left; HEAP32[idx++] = event.clientY - rect.top; } return ptr; }; SDL3.eventHandlerDropDragover = function(event) { event.preventDefault(); var d = makeDropEventCStruct(event); if (d != 0) { _Emscripten_SendDragEvent(data, d); _SDL_free(d); } }; target.addEventListener(\"dragover\", SDL3.eventHandlerDropDragover); SDL3.drop_count = 0; try { FS.mkdir(\"/tmp/filedrop\"); } catch (e) {} SDL3.eventHandlerDropDrop = function(event) { event.preventDefault(); if (event.dataTransfer.types.includes(\"text/plain\")) { let plain_text = stringToNewUTF8(event.dataTransfer.getData(\"text/plain\")); _Emscripten_SendDragTextEvent(data, plain_text); _Emscripten_force_free(plain_text); } else if (event.dataTransfer.types.includes(\"Files\")) { let files_read = 0; const files_to_read = event.dataTransfer.files.length; for (let i = 0; i < files_to_read; i++) { const file = event.dataTransfer.files.item(i); const file_reader = new FileReader(); file_reader.readAsArrayBuffer(file); file_reader.onload = function(event) { const fs_dropdir = `/tmp/filedrop/${SDL3.drop_count}`; SDL3.drop_count += 1; const fs_filepath = `${fs_dropdir}/${file.name}`; const c_fs_filepath = stringToNewUTF8(fs_filepath); const contents_array8 = new Uint8Array(event.target.result); try { FS.mkdir(fs_dropdir); var stream = FS.open(fs_filepath, \"w\"); FS.write(stream, contents_array8, 0, contents_array8.length, 0); FS.close(stream); _Emscripten_SendDragFileEvent(data, c_fs_filepath); } catch (e) { } _Emscripten_force_free(c_fs_filepath); onFileRead(); }; file_reader.onerror = function(event) { onFileRead(); }; } function onFileRead() { ++files_read; if (files_read === files_to_read) { _Emscripten_SendDragCompleteEvent(data); } } } _Emscripten_SendDragCompleteEvent(data); }; target.addEventListener(\"drop\", SDL3.eventHandlerDropDrop); SDL3.eventHandlerDropDragend = function(event) { event.preventDefault(); _Emscripten_SendDragCompleteEvent(data); }; target.addEventListener(\"dragend\", SDL3.eventHandlerDropDragend); target.addEventListener(\"dragleave\", SDL3.eventHandlerDropDragend); } }\0",
-                )
-            };
-            &raw const __rustv_em_asm_16 as *const c_char
-        }),
-        &raw mut fresh6 as *mut c_char,
+        drop_script!(__rustv_em_asm_16, r#"{
+            const target = document.querySelector(UTF8ToString($1));
+            if (target) {
+                const runtime = Module['SDL3'];
+                const data = $0;
+                const drops = runtime.dropWindows || (runtime.dropWindows = new Map());
+                const owned = [];
+                const entry = {target, owned};
+                drops.set(data, entry);
+                const live = () => drops.get(data) === entry;
+                const complete = () => {
+                    if (live()) _Emscripten_SendDragCompleteEvent(data);
+                };
+                entry.over = event => {
+                    event.preventDefault();
+                    const ptr = _SDL_malloc($2);
+                    if (!ptr) return;
+                    const idx = runtime.CPtrToHeap32Index(ptr);
+                    const rect = target.getBoundingClientRect();
+                    HEAP32[idx] = event.clientX - rect.left;
+                    HEAP32[idx + 1] = event.clientY - rect.top;
+                    _Emscripten_SendDragEvent(data, ptr);
+                    _SDL_free(ptr);
+                };
+                entry.end = event => {
+                    event.preventDefault();
+                    complete();
+                };
+                entry.drop = event => {
+                    event.preventDefault();
+                    const transfer = event.dataTransfer;
+                    if (transfer && transfer.types.includes("text/plain")) {
+                        const text = stringToNewUTF8(transfer.getData("text/plain"));
+                        _Emscripten_SendDragTextEvent(data, text);
+                        _Emscripten_force_free(text);
+                    } else if (transfer && transfer.types.includes("Files") && transfer.files.length) {
+                        let pending = transfer.files.length;
+                        const done = () => { if (--pending === 0) complete(); };
+                        for (const file of Array.from(transfer.files)) {
+                            const name = file.name;
+                            if (!name || name === "." || name === ".." || name.includes("/") ||
+                                name.includes(String.fromCharCode(92)) || name.includes(String.fromCharCode(0))) {
+                                done();
+                                continue;
+                            }
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                                if (!live()) return;
+                                const base = "/tmp/filedrop";
+                                let path;
+                                try {
+                                    if (!FS.analyzePath(base).exists) {
+                                        FS.mkdir(base);
+                                        runtime.ownsDropRoot = true;
+                                    }
+                                    const id = runtime.nextDrop || 0;
+                                    runtime.nextDrop = id + 1;
+                                    const folder = base + "/" + id;
+                                    FS.mkdir(folder);
+                                    path = folder + "/" + name;
+                                    owned.push([folder, path]);
+                                    FS.writeFile(path, new Uint8Array(reader.result));
+                                } catch (ignored) {
+                                    done();
+                                    return;
+                                }
+                                const source = stringToNewUTF8(path);
+                                _Emscripten_SendDragFileEvent(data, source);
+                                _Emscripten_force_free(source);
+                                done();
+                            };
+                            reader.onabort = reader.onerror = done;
+                            try { reader.readAsArrayBuffer(file); } catch (ignored) { done(); }
+                        }
+                        return;
+                    }
+                    complete();
+                };
+                target.addEventListener("dragover", entry.over);
+                target.addEventListener("drop", entry.drop);
+                target.addEventListener("dragend", entry.end);
+                target.addEventListener("dragleave", entry.end);
+            }
+        }"#),
+        c"ppi".as_ptr(),
         data,
         (*data).canvas_id,
         core::mem::size_of::<Emscripten_DropEvent>(),
     );
 }
+
 unsafe extern "C" fn Emscripten_unset_drag_event_callbacks(*mut SDL_WindowData data) {
-    let mut fresh18: [c_char; 2] = ['p' as i32 as c_char, '\0' as i32 as c_char];
     emscripten_asm_const_int_sync_on_main_thread(
-        ({
-            static mut __rustv_em_asm_17: [c_char; 830] = unsafe {
-                core::mem::transmute::<
-                    [u8; 830],
-                    [c_char; 830],
-                >(
-                    *b"{ var target = document.querySelector(UTF8ToString($0)); if (target) { var SDL3 = Module['SDL3']; target.removeEventListener(\"dragleave\", SDL3.eventHandlerDropDragend); target.removeEventListener(\"dragend\", SDL3.eventHandlerDropDragend); target.removeEventListener(\"drop\", SDL3.eventHandlerDropDrop); SDL3.drop_count = undefined; function recursive_remove(dirpath) { FS.readdir(dirpath).forEach((filename) => { const p = `${dirpath}/${filename}`; const p_s = FS.stat(p); if (FS.isFile(p_s.mode)) { FS.unlink(p); } else if (FS.isDir(p)) { recursive_remove(p); } }); FS.rmdir(dirpath); }(\"/tmp/filedrop\"); FS.rmdir(\"/tmp/filedrop\"); target.removeEventListener(\"dragover\", SDL3.eventHandlerDropDragover); SDL3.eventHandlerDropDragover = undefined; SDL3.eventHandlerDropDrop = undefined; SDL3.eventHandlerDropDragend = undefined; } }\0",
-                )
-            };
-            &raw const __rustv_em_asm_17 as *const c_char
-        }),
-        &raw mut fresh18 as *mut c_char,
-        (*data).canvas_id,
+        drop_script!(__rustv_em_asm_17, r#"{
+            const runtime = Module['SDL3'];
+            const drops = runtime.dropWindows;
+            const entry = drops && drops.get($0);
+            if (entry) {
+                drops.delete($0);
+                const target = entry.target;
+                target.removeEventListener("dragover", entry.over);
+                target.removeEventListener("drop", entry.drop);
+                target.removeEventListener("dragend", entry.end);
+                target.removeEventListener("dragleave", entry.end);
+                for (const [folder, path] of entry.owned) {
+                    try { FS.unlink(path); } catch (ignored) {}
+                    try { FS.rmdir(folder); } catch (ignored) {}
+                }
+                if (!drops.size && runtime.ownsDropRoot) {
+                    try { FS.rmdir("/tmp/filedrop"); } catch (ignored) {}
+                    runtime.ownsDropRoot = false;
+                }
+            }
+        }"#),
+        c"p".as_ptr(),
+        data,
     );
 }
+
 unsafe extern "C" fn Emscripten_GetKeyboardTargetElement(
     *const c_char target,
 ) -> *const c_char {

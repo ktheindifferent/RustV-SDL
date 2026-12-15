@@ -13,8 +13,9 @@ const contacts = process.argv[3] === "--contacts";
 const failure = process.argv[3] === "--failure";
 const timers = process.argv[3] === "--timers";
 const recovery = process.argv[3] === "--recovery";
-if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery))) {
-  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery]");
+const context = process.argv[3] === "--context";
+if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery || context))) {
+  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery|--context]");
 }
 const stem = basename(html, extname(html));
 const origin = "https://sdl.test";
@@ -42,6 +43,42 @@ try {
   const problems = [];
   let ranProbe = false;
   const trace = [];
+  if (context) {
+    const file = files.get("/" + basename(html));
+    file.body = file.body.toString("utf8").replace("<body>", `<body>
+      <canvas id="compact"></canvas><canvas id="normal"></canvas><canvas id="invalid"></canvas>`);
+    await page.addInitScript(() => {
+      window.requestedContexts = [];
+      window.FileReader = class extends FileReader {
+        readAsArrayBuffer(file) {
+          if (file.name !== "late") return super.readAsArrayBuffer(file);
+          window.resumeRead = () => {
+            Object.defineProperty(this, "result", { value: new ArrayBuffer(2) });
+            this.onload();
+            this.onerror();
+          };
+        }
+      };
+      window.dropOn = (id, value, name) => {
+        const dataTransfer = new DataTransfer();
+        if (name) dataTransfer.items.add(new File([value], name));
+        else dataTransfer.setData("text/plain", value);
+        const event = new Event("drop", { cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+        return !document.getElementById(id).dispatchEvent(event);
+      };
+      const open = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, config, ...args) {
+        const gl = open.call(this, type, config, ...args);
+        if (type === "webgl2" && this.id && gl && config) {
+          const { preserveDrawingBuffer, powerPreference } = config;
+          window.requestedContexts.push([this.id, preserveDrawingBuffer, powerPreference,
+            gl.getContextAttributes().preserveDrawingBuffer]);
+        }
+        return gl;
+      };
+    });
+  }
   if (timers) await page.addInitScript(() => {
     const start = window.setInterval.bind(window);
     const cancel = window.clearInterval.bind(window);
@@ -67,6 +104,7 @@ try {
     if (contacts && /^(Contact |Pressure |Tilt |Pen )/.test(message.text())) trace.push(message.text());
     if (message.text() === "Relative mouse focus passed") ranProbe = true;
     if (message.text() === "Timer callbacks passed") ranProbe = true;
+    if (context && message.text() === "WebGL context options passed") ranProbe = true;
     if (message.type() === "error") problems.push(message.text());
   });
   await page.route("**/*", route => {
@@ -244,6 +282,21 @@ try {
     await page.keyboard.press("Space");
     await check([254, 119, 126]);
     await interrupt(true);
+  } else if (context) {
+    await page.waitForFunction(() => window.requestedContexts.length === 4);
+    const closed = page.waitForEvent("console", msg => msg.text() === "Compact canvas closed");
+    assert.deepEqual(await page.evaluate(() => [
+      window.dropOn("compact", "ignored", "late"),
+      window.dropOn("compact", "first", "same.txt"),
+    ]), [true, true]);
+    await closed;
+    assert.deepEqual(await page.evaluate(() => {
+      window.resumeRead();
+      return [
+        window.dropOn("compact", "gone"), window.dropOn("normal", "normal"),
+        window.dropOn("canvas", "second", "same.txt"),
+      ];
+    }), [false, true, true]);
   } else if (!focus && !timers) {
     await check([48, 208, 191]);
     await canvas.click();
@@ -312,6 +365,18 @@ try {
       element.dispatchEvent(new Event("webglcontextlost", { cancelable: true }))),
     "SDL left a context callback on the canvas after shutdown");
     console.log("Two WebGL resets, streaming lock, active target, input and failed restore cleanup passed");
+  } else if (context) {
+    assert.ok(ranProbe, "Missing retained pixel check");
+    assert.deepEqual(await page.evaluate(() => window.requestedContexts), [
+      ["canvas", true, "high-performance", true],
+      ["compact", false, "low-power", false],
+      ["normal", false, "default", false],
+      ["invalid", false, "default", false],
+    ]);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll("canvas")].every(canvas =>
+      ["dragover", "drop", "dragend", "dragleave"].every(type =>
+        canvas.dispatchEvent(new Event(type, { cancelable: true }))))), true);
+    console.log("Four contexts, retained pixels, window-local files, late reads and shutdown passed");
   } else if (timers) {
     assert.equal(ranProbe, true, "Expected the timer callbacks to complete");
     assert.deepEqual(await page.evaluate(() => window.timerCounts()), [2, 0]);

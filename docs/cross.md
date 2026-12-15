@@ -474,6 +474,11 @@ Windows, Linux and the browser look up the same names on the active
 context. If an Android surface goes away, cleanup can still free CPU
 storage without making GL calls on another context.
 
+The WebGL driver reads optional [window properties](direct.md#configure-webgl-per-window)
+when opening each context. An app can request frame retention or a power
+preference without replacing any browser method. Existing windows keep
+their own settings.
+
 WebGL uploads vertices through a ring of eight buffers. On context loss
 [the browser adapter](../port/adapter/web_gles_recovery.rv) releases the
 old names while keeping outstanding streaming locks valid. On restore it
