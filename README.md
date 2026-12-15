@@ -103,7 +103,7 @@ The [Linux platform modules](port/adapter/drivers.rv) handle properties, hints, 
 
 With matching desktop libraries, [video](port/adapter/video.rv), [Wayland](port/adapter/wayland.rv), [X11](port/adapter/x11.rv) and [KMS/DRM](port/adapter/kms.rv) run as RustV modules. This includes window and display management, input delivery and rendering through software, OpenGL ES, OpenGL, Vulkan and SDL's GPU API. See [Linux graphics](docs/linux.md#desktop-graphics) for configuration and display tests.
 
-The Linux desktop build also includes [GPU commands](port/adapter/SDL_gpu.rv), [Vulkan device support](port/adapter/SDL_gpu_backend.rv), Linux device input through evdev, four audio drivers, I/O, log and error handling, image codecs, CPU feature detection and event processing. [Desktop.cmake](port/cmake/Desktop.cmake) selects these modules according to SDL's active features. The [Linux notes](docs/linux.md#gpu-audio-and-io) explain how to test Vulkan readback and presentation.
+The Linux desktop build also includes [GPU commands](port/adapter/SDL_gpu_commands.rv), [Vulkan device support](port/adapter/SDL_gpu_backend.rv), Linux device input through evdev, four audio drivers, I/O, log and error handling, image codecs, CPU feature detection and event processing. [Desktop.cmake](port/cmake/Desktop.cmake) selects these modules according to SDL's active features. The [Linux notes](docs/linux.md#gpu-audio-and-io) explain how to test Vulkan readback and presentation.
 
 Run the [native ABI probe](tests/native_abi.c) through CTest. After building the original libraries below, compare exported symbol versions, static archive membership, numeric results and [dictionary behavior](tests/hash.c) and [fallback math](tests/fallback_math.c) with
 
@@ -117,6 +117,11 @@ build/port/upstream/test/testatomic
 ```
 
 [String operations](port/src/string.rv) and [Unicode](port/src/unicode.rv) handle narrow and wide comparisons, searches, bounded copies, UTF-8 stepping, case folding, character conversion, byte transformations and integer formatting. The [native string module](port/adapter/RustV_string.rv) measures NUL-terminated strings, manages SDL allocations, and returns pointers into the original storage. RustV compares streams of folded scalars directly, including expansions of up to three code points. It reproduces SDL 3.4.14’s five-bit second-byte mask for four-byte sequences and its truncation behavior. For strict scalar validation use `native.utf8_codepoint` directly.
+
+[Texture formats](port/src/gpu_format.rv) describe block dimensions, byte
+sizes and compute-write eligibility for 104 GPU formats. The
+[headless checks](docs/direct.md#check-gpu-texture-sizes-without-a-device)
+run on a machine without a Vulkan driver.
 
 The [fold table](port/src/casefold.rv) comes from the pinned `SDL_casefolding.h`. After building the reference library below, run the differential checks with
 

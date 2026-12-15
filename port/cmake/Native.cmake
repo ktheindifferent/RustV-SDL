@@ -12,7 +12,7 @@ endif()
 set(native_source "${rustv_gen}/target-modules")
 set(native_modules)
 if(rustv_library_target AND NOT rustv_library_target MATCHES "^(aarch64|riscv64gc)-unknown-linux-gnu$")
-    set(entries abi api_names atomic hashtable identifiers lists memory sort standard
+    set(entries abi api_names SDL_gpu_commands atomic hashtable identifiers lists memory sort standard
         math math_layout software software_layout)
     set(gpu_helpers SDL_render_vk_driver SDL_gpu_backend SDL_gpu_surface SDL_gpu_images SDL_gpu_swapchain SDL_gpu_window
         SDL_gpu_present SDL_gpu_storage SDL_gpu_submit SDL_gpu_programs)

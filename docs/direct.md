@@ -171,6 +171,33 @@ checked-in RustV modules.
 python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
 ```
 
+## Check GPU texture sizes without a device
+
+Linux, Windows, Android and the web use one [GPU command module](../port/adapter/SDL_gpu_commands.rv).
+The [portable RustV code](../port/src/gpu_format.rv) calculates allocation
+sizes and filters compute writes before calling a driver. This works even
+when a build has no GPU backend, such as the WebAssembly target.
+
+For example, a 5 by 5 ASTC texture with 4 by 4 blocks needs four
+16-byte blocks per layer. Three layers take 192 bytes. As in SDL, the
+public size function uses 32-bit unsigned arithmetic. Check untrusted
+image dimensions separately before allocating a buffer.
+
+With the Linux build above, run the [RustV check](../tests/gpu_formats.rv)
+to test all 104 formats, including 38 eligible for compute writes. This
+check needs the standalone bindings but does not create a device.
+
+```sh
+python3 tools/client.py build/client tests/gpu_formats.rv -O -o build/client/formats
+build/client/formats
+```
+
+The [ABI test](../tests/gpu_formats.c) also compares pixel-format aliases
+and 299,520 combinations of width, height and layer count against fixed
+expectations. It checks three invalid formats with a custom assertion
+handler that requests a retry. The Linux, Windows, Android and WebAssembly
+comparison suites run this client against both libraries.
+
 ## Check the Vulkan driver from RustV
 
 Linux, Windows and Android use one [Vulkan driver](../port/adapter/SDL_gpu_backend.rv)

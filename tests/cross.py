@@ -236,8 +236,9 @@ def wasm_probes(reference, port):
                             "-sEXIT_RUNTIME=1", *flags, "-o", script], check=True)
             return script
 
-        for source in ("native_abi", "smoke", "variadic"):
+        for source in ("native_abi", "smoke", "variadic", "gpu_formats"):
             subprocess.run(["node", link(port, source, source)], check=True, timeout=60)
+        subprocess.run(["node", link(reference, "gpu_formats", "stock_formats")], check=True, timeout=60)
         probes = [(link(archive, "fallback_math", name, files=True), work / name)
                   for name, archive in (("old", reference), ("new", port))]
         # When two different NaNs meet, V8 can propagate a different payload
@@ -284,6 +285,8 @@ def windows_probes(reference, port, runner):
         run(port, "native_abi", "abi")
         run(port, "smoke", "renderer")
         run(port, "variadic", "variadic")
+        run(reference, "gpu_formats", "stock_formats")
+        run(port, "gpu_formats", "formats")
         for name, archive in (("old", reference), ("new", port)):
             run(archive, "fallback_math", name, name + ".bin")
         compare_math(work / "old.bin", work / "new.bin")

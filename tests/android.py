@@ -161,7 +161,8 @@ def probes(reference, port, runner, compare_math):
     with TemporaryDirectory() as directory:
         work = Path(directory)
         objects = platform_objects(work, reference.with_name("libSDL3.so"))
-        checks = ["native_abi", "smoke", "variadic", "android_files", "desktop", "fallback_math"]
+        checks = ["native_abi", "smoke", "variadic", "android_files", "desktop",
+                  "gpu_formats", "fallback_math"]
         defined = subprocess.check_output(
             [ndk_tools() / "llvm-nm", "-g", "--defined-only", reference], text=True)
         if "PLATFORM_hid_open_path" in defined:

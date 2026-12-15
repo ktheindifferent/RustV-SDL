@@ -171,6 +171,16 @@ def compare_hash_tables(reference, port):
     print("Matched 160,000 hash table operations and verified four concurrent writers")
 
 
+def compare_gpu_formats(reference, port):
+    with TemporaryDirectory() as temp:
+        probe = Path(temp) / "gpu_formats"
+        old, new = (subprocess.check_output([compile_probe(path, probe, "gpu_formats.c")], timeout=60)
+                    for path in (reference, port))
+        if not old or old != new:
+            raise AssertionError("GPU texture format and size transcript differs")
+        print(new.decode().strip())
+
+
 def compare_fallback_math(reference, port):
     # Binary records contain two operands, a scale exponent and 22 results.
     # Include NaN payloads, infinities and the sign bit of zero.
@@ -377,6 +387,7 @@ def main():
     if args.cpu_runner:
         compare_cpu_models(args.reference, args.port, args.cpu_runner)
     compare_hash_tables(args.reference, args.port)
+    compare_gpu_formats(args.reference, args.port)
     compare_fallback_math(args.reference, args.port)
     compare([c.CDLL(str((path / "libSDL3.so").resolve())) for path in (args.reference, args.port)])
 

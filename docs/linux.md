@@ -34,12 +34,17 @@ SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy \
 
 ## GPU, audio and I/O
 
-[Gpu](../port/adapter/gpu.rv) provides the public GPU API and [Vulkan](../port/adapter/SDL_gpu_backend.rv) records commands and manages resources. The Vulkan driver keeps small temporary arrays inline and releases larger allocations through SDL's allocator. Run [the GPU probe](../tests/gpu.c) on a Vulkan-capable host to check offscreen readback, padded rows, fence waits and presentation. Use `--headless` to omit the presentation stage when the chosen SDL video driver supports Vulkan without a window.
+The [GPU commands](../port/adapter/SDL_gpu_commands.rv) provide the public GPU API and [Vulkan](../port/adapter/SDL_gpu_backend.rv) records commands and manages resources. The Vulkan driver keeps small temporary arrays inline and releases larger allocations through SDL's allocator. Run [the GPU probe](../tests/gpu.c) on a Vulkan-capable host to check offscreen readback, padded rows, fence waits and presentation. Use `--headless` to omit the presentation stage when the chosen SDL video driver supports Vulkan without a window.
 
 ```sh
 cmake --build build/port --target rustv-sdl-gpu
 SDL_VIDEO_DRIVER=x11 build/port/rustv-sdl-gpu
 ```
+
+The [texture size check](direct.md#check-gpu-texture-sizes-without-a-device)
+also works on a headless host. The Linux ABI test runs both libraries
+through all block sizes, storage layouts and pixel-format aliases without
+loading a Vulkan driver.
 
 The Linux audio drivers are separate RustV compilation units for [ALSA](../port/adapter/alsa.rv), [PulseAudio](../port/adapter/pulse.rv), [sndio](../port/adapter/sndio.rv) and [PipeWire](../port/adapter/pipewire.rv). The PipeWire driver retains the notices for the inline PipeWire and SPA routines. The [image implementation](../port/adapter/SDL_stb.rv) includes SDL's adaptations of stb_image and miniz. The [CPU probe](../port/adapter/SDL_cpuinfo.rv) uses x86-64 intrinsics and honors `SDL_CPU_FEATURE_MASK`.
 
