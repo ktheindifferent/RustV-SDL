@@ -16,6 +16,7 @@ const recovery = process.argv[3] === "--recovery";
 const context = process.argv[3] === "--context";
 const gamepad = process.argv[3] === "--gamepad";
 const checks = new Map([
+  ["--threads", "Thread storage, growth and cleanup passed"],
   ["--storage", "Storage callbacks, files, directories, globs and title overrides passed"],
   ["--filesystem", "144 directory and storage glob checks passed"],
   ["--asyncio", "Async writes, final read, deferred closes and 32 file loads passed"],

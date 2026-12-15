@@ -29,8 +29,10 @@ unsafe extern "C" {
     fn SDL_malloc(usize size) -> *mut c_void;
     #[link_name = api_name!(SDL_calloc)]
     fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
-    #[link_name = api_name!(SDL_realloc)]
-    fn SDL_realloc(*mut c_void mem, usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_LockSpinlock)]
+    fn SDL_LockSpinlock(*mut c_int lock);
+    #[link_name = api_name!(SDL_UnlockSpinlock)]
+    fn SDL_UnlockSpinlock(*mut c_int lock);
     #[link_name = api_name!(SDL_free)]
     fn SDL_free(*mut c_void mem);
     #[link_name = api_name!(SDL_GetOriginalMemoryFunctions)]
@@ -133,6 +135,18 @@ unsafe extern "C" {
     fn SDL_SYS_SetTLSData(*mut SDL_TLSData data) -> bool;
     fn SDL_SYS_QuitTLSData();
 }
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_TLSData {
+    pub c_int limit,
+    pub [SDL_TLSSlot; 0] array,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct SDL_TLSSlot {
+    pub *mut c_void data,
+    pub option<unsafe extern "C" fn(*mut c_void)> destructor,
+}
 pub const SDL_ErrorCodeNone: SDL_ErrorCode = 0;
 pub type SDL_ThreadState = c_uint;
 pub const SDL_THREAD_COMPLETE: SDL_ThreadState = 3;
@@ -170,140 +184,167 @@ pub const SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER: [c_char; 28] = unsafe {
 };
 static mut SDL_tls_allocated: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
 static mut SDL_tls_id: SDL_AtomicInt = SDL_AtomicInt { value: 0 };
+static mut tls_errbuf: SDL_TLSID = SDL_AtomicInt { value: 0 };
+static mut tls_gate: c_int = 0;
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_InitTLSData() {
+    SDL_LockSpinlock(&raw mut tls_gate);
     SDL_SYS_InitTLSData();
+    SDL_UnlockSpinlock(&raw mut tls_gate);
 }
+
+unsafe fn slots(*mut SDL_TLSData storage) -> *mut SDL_TLSSlot {
+    return &raw mut (*storage).array as *mut SDL_TLSSlot;
+}
+
+// The cleanup flag follows the flexible array. This leaves the C layout
+// intact on both 32-bit WebAssembly and the native 64-bit targets.
+unsafe fn cleaning(*mut SDL_TLSData storage) -> *mut u8 {
+    return slots(storage).add((*storage).limit as usize).cast();
+}
+
 #[unsafe(export_name = api_name!(SDL_GetTLS))]
 pub unsafe extern "C" fn SDL_GetTLS(*mut SDL_TLSID id) -> *mut c_void {
-    let mut storage: *mut SDL_TLSData = core::ptr::null_mut::<SDL_TLSData>();
-    let mut storage_index: c_int = 0;
     if id.is_null() {
         SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"id".as_ptr());
         return NULL;
     }
-    storage_index = SDL_GetAtomicInt(id as *mut SDL_AtomicInt) - 1i32;
-    storage = SDL_SYS_GetTLSData();
-    if storage.is_null() || storage_index < 0i32 || storage_index >= (*storage).limit {
-        return NULL;
-    }
-    return (*(&raw mut (*storage).array as *mut SDL_TLSSlot)
-        .offset(storage_index as isize))
-        .data;
+    let key = SDL_GetAtomicInt(id);
+    if key <= 0 { return NULL; }
+    let storage = SDL_SYS_GetTLSData();
+    if storage.is_null() || key > (*storage).limit { return NULL; }
+    return (*slots(storage).add((key - 1) as usize)).data;
 }
+
+const TLS_OVERHEAD: usize = core::mem::size_of::<SDL_TLSData>() + 1;
+const TLS_SLOT: usize = core::mem::size_of::<SDL_TLSSlot>();
+
+fn fits(c_int key) -> bool {
+    return key > 0 && key <= c_int::MAX - (TLS_ALLOC_CHUNKSIZE - 1)
+        && ((key - 1 + TLS_ALLOC_CHUNKSIZE) as usize) <= (isize::MAX as usize - TLS_OVERHEAD) / TLS_SLOT;
+}
+
+unsafe fn tls_key(*mut SDL_TLSID id) -> c_int {
+    let mut key = SDL_GetAtomicInt(id);
+    if key == 0 {
+        loop {
+            let last = SDL_GetAtomicInt(&raw mut SDL_tls_id);
+            if last == c_int::MAX || !fits(last + 1) { return 0; }
+            if SDL_CompareAndSwapAtomicInt(&raw mut SDL_tls_id, last, last + 1) {
+                SDL_CompareAndSwapAtomicInt(id, 0, last + 1);
+                key = SDL_GetAtomicInt(id);
+                break;
+            }
+        }
+    }
+    if !fits(key) { return 0; }
+    // A key initialized before a library reload still reserves its number.
+    let mut last = SDL_GetAtomicInt(&raw mut SDL_tls_id);
+    while key > last && !SDL_CompareAndSwapAtomicInt(&raw mut SDL_tls_id, last, key) {
+        last = SDL_GetAtomicInt(&raw mut SDL_tls_id);
+    }
+    return key;
+}
+
+unsafe fn grow_slots(*mut SDL_TLSData old, c_int key) -> *mut SDL_TLSData {
+    let limit = key - 1 + TLS_ALLOC_CHUNKSIZE;
+    let bytes = TLS_OVERHEAD + (limit as usize) * TLS_SLOT;
+    let fresh = SDL_calloc(1, bytes) as *mut SDL_TLSData;
+    if fresh.is_null() { return fresh; }
+    (*fresh).limit = limit;
+    if old.is_null() {
+        // Count the thread once, including the interval between platform
+        // key creation and publishing the first slot array.
+        SDL_LockSpinlock(&raw mut tls_gate);
+        SDL_SYS_InitTLSData();
+        SDL_AddAtomicInt(&raw mut SDL_tls_allocated, 1);
+        SDL_UnlockSpinlock(&raw mut tls_gate);
+    } else {
+        core::ptr::copy_nonoverlapping(slots(old), slots(fresh), (*old).limit as usize);
+        *cleaning(fresh) = *cleaning(old);
+    }
+    // A failed platform update must leave all previously published slots
+    // alive. A realloc here could invalidate the address held by the OS.
+    if !SDL_SYS_SetTLSData(fresh) {
+        if old.is_null() { SDL_AddAtomicInt(&raw mut SDL_tls_allocated, -1); }
+        SDL_free(fresh.cast());
+        return core::ptr::null_mut();
+    }
+    if !old.is_null() { SDL_free(old.cast()); }
+    return fresh;
+}
+
 #[unsafe(export_name = api_name!(SDL_SetTLS))]
 pub unsafe extern "C" fn SDL_SetTLS(
     *mut SDL_TLSID id,
     *const c_void value,
     SDL_TLSDestructorCallback destructor,
 ) -> bool {
-    let mut storage: *mut SDL_TLSData = core::ptr::null_mut::<SDL_TLSData>();
-    let mut storage_index: c_int = 0;
     if id.is_null() {
         return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"id".as_ptr());
     }
-    SDL_InitTLSData();
-    storage_index = SDL_GetAtomicInt(id as *mut SDL_AtomicInt) - 1i32;
-    if storage_index < 0i32 {
-        let new_id: c_int = SDL_AddAtomicInt(&raw mut SDL_tls_id, 1i32) + 1i32;
-        SDL_CompareAndSwapAtomicInt(id as *mut SDL_AtomicInt, 0i32, new_id);
-        storage_index = SDL_GetAtomicInt(id as *mut SDL_AtomicInt) - 1i32;
-    } else {
-        let mut tls_id: c_int = SDL_GetAtomicInt(&raw mut SDL_tls_id);
-        while storage_index >= tls_id {
-            if SDL_CompareAndSwapAtomicInt(
-                &raw mut SDL_tls_id,
-                tls_id,
-                storage_index + 1i32,
-            ) {
-                break;
-            }
-            tls_id = SDL_GetAtomicInt(&raw mut SDL_tls_id);
+    let key = tls_key(id);
+    if key == 0 {
+        if id == &raw mut tls_errbuf { return false; }
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"id".as_ptr());
+    }
+    let mut storage = SDL_SYS_GetTLSData();
+    if storage.is_null() || key > (*storage).limit {
+        storage = grow_slots(storage, key);
+        if storage.is_null() {
+            // Creating an error buffer also sets TLS. Use its static
+            // fallback when the platform rejects that allocation.
+            if id == &raw mut tls_errbuf { return false; }
+            return SDL_SetError(c"Unable to set thread-local storage".as_ptr());
         }
     }
-    storage = SDL_SYS_GetTLSData();
-    if storage.is_null() || storage_index >= (*storage).limit {
-        let mut i: c_uint = 0;
-        let mut oldlimit: c_uint = 0;
-        let mut newlimit: c_uint = 0;
-        let mut new_storage: *mut SDL_TLSData = core::ptr::null_mut::<SDL_TLSData>();
-        oldlimit = (if !storage.is_null() { (*storage).limit } else { 0i32 }) as c_uint;
-        newlimit = (storage_index + TLS_ALLOC_CHUNKSIZE) as c_uint;
-        new_storage = SDL_realloc(
-            storage as *mut c_void,
-            (core::mem::size_of::<SDL_TLSData>() as usize)
-                .wrapping_add(
-                    (newlimit as usize)
-                        .wrapping_mul(core::mem::size_of::<SDL_TLSSlot>() as usize),
-                ),
-        ) as *mut SDL_TLSData;
-        if new_storage.is_null() {
-            return false;
-        }
-        storage = new_storage;
-        (*storage).limit = newlimit as c_int;
-        i = oldlimit;
-        while i < newlimit {
-            let ref mut fresh0 = (*(&raw mut (*storage).array as *mut SDL_TLSSlot)
-                .offset(i as isize))
-                .data;
-            *fresh0 = NULL;
-            let ref mut fresh1 = (*(&raw mut (*storage).array as *mut SDL_TLSSlot)
-                .offset(i as isize))
-                .destructor;
-            *fresh1 = none();
-            i = i.wrapping_add(1);
-        }
-        if !SDL_SYS_SetTLSData(storage) {
-            SDL_free(storage as *mut c_void);
-            return false;
-        }
-        // A larger slot array still belongs to the same thread. Count
-        // only the first allocation so the last cleanup can release TLS.
-        if oldlimit == 0 {
-            SDL_AddAtomicInt(&raw mut SDL_tls_allocated, 1);
-        }
-    }
-    let ref mut fresh2 = (*(&raw mut (*storage).array as *mut SDL_TLSSlot)
-        .offset(storage_index as isize))
-        .data;
-    *fresh2 = value as *mut c_void;
-    let ref mut fresh3 = (*(&raw mut (*storage).array as *mut SDL_TLSSlot)
-        .offset(storage_index as isize))
-        .destructor;
-    *fresh3 = destructor as option<unsafe extern "C" fn(*mut c_void)>;
+    let slot = slots(storage).add((key - 1) as usize);
+    (*slot).data = value as *mut c_void;
+    (*slot).destructor = destructor;
     return true;
 }
+
 #[unsafe(export_name = api_name!(SDL_CleanupTLS))]
 pub unsafe extern "C" fn SDL_CleanupTLS() {
-    let mut storage: *mut SDL_TLSData = SDL_SYS_GetTLSData();
-    if !storage.is_null() {
-        let mut i: c_int = 0i32;
-        while i < (*storage).limit {
-            if (*(&raw mut (*storage).array as *mut SDL_TLSSlot).offset(i as isize))
-                .destructor
-                .is_some()
-            {
-                (*(&raw mut (*storage).array as *mut SDL_TLSSlot).offset(i as isize))
-                    .destructor
-                    .unwrap_or_else(|| abort_process())(
-                    (*(&raw mut (*storage).array as *mut SDL_TLSSlot).offset(i as isize))
-                        .data,
-                );
+    let mut storage = SDL_SYS_GetTLSData();
+    if storage.is_null() || *cleaning(storage) != 0 { return; }
+    *cleaning(storage) = 1;
+    // As with POSIX thread exit, bound the work if a destructor keeps
+    // registering itself. A later pass visits newly installed callbacks,
+    // including a new error buffer in an already visited slot.
+    for _ in 0..4 {
+        let limit = (*storage).limit as usize;
+        let mut called = false;
+        for index in 0..limit {
+            let slot = slots(storage).add(index);
+            if let some(release) = (*slot).destructor.take() {
+                let data = (*slot).data;
+                (*slot).data = NULL;
+                called = true;
+                release(data);
+                // The callback may have grown and relocated the whole array.
+                storage = SDL_SYS_GetTLSData();
+                if storage.is_null() { return; }
             }
-            i += 1;
         }
-        SDL_SYS_SetTLSData(core::ptr::null_mut::<SDL_TLSData>());
-        SDL_free(storage as *mut c_void);
-        SDL_AddAtomicInt(&raw mut SDL_tls_allocated, -(1i32));
+        if !called { break; }
+    }
+    *cleaning(storage) = 0;
+    if SDL_SYS_SetTLSData(core::ptr::null_mut()) {
+        SDL_free(storage.cast());
+        SDL_AddAtomicInt(&raw mut SDL_tls_allocated, -1);
     }
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_QuitTLSData() {
     SDL_CleanupTLS();
-    if SDL_GetAtomicInt(&raw mut SDL_tls_allocated) == 0i32 {
+    SDL_LockSpinlock(&raw mut tls_gate);
+    if SDL_GetAtomicInt(&raw mut SDL_tls_allocated) == 0 {
         SDL_SYS_QuitTLSData();
     }
+    SDL_UnlockSpinlock(&raw mut tls_gate);
 }
 static mut SDL_generic_TLS_mutex: *mut SDL_Mutex = core::ptr::null::<SDL_Mutex>()
     as *mut SDL_Mutex;
@@ -440,7 +481,6 @@ unsafe extern "C" fn SDL_FreeErrBuf(*mut c_void data) {
 pub unsafe extern "C" fn SDL_GetErrBuf(bool create) -> *mut SDL_error {
     // Single-threaded Emscripten also provides generic TLS. Use both
     // growable error slots there so nested error messages stay intact.
-    static mut tls_errbuf: SDL_TLSID = SDL_AtomicInt { value: 0 };
     let mut errbuf: *mut SDL_error = SDL_GetTLS(&raw mut tls_errbuf)
         as *mut SDL_error;
     if errbuf.is_null() {
@@ -480,27 +520,25 @@ pub unsafe extern "C" fn SDL_GetErrBuf(bool create) -> *mut SDL_error {
 unsafe extern "C" fn ThreadValid(*mut SDL_Thread thread) -> bool {
     return SDL_ObjectValid(thread as *mut c_void, SDL_OBJECT_TYPE_THREAD);
 }
+// Only the system handle owner and the worker retire thread storage.
+const DETACHING: c_int = 4;
+
+unsafe fn free_thread(*mut SDL_Thread thread) {
+    SDL_free((*thread).name.cast());
+    SDL_free(thread.cast());
+}
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_RunThread(mut *mut SDL_Thread thread) {
-    let userdata: *mut c_void = (*thread).userdata;
-    let userfunc: option<unsafe extern "C" fn(*mut c_void) -> c_int> = (*thread)
-        .userfunc;
-    let mut statusloc: *mut c_int = &raw mut (*thread).status;
+pub unsafe extern "C" fn SDL_RunThread(*mut SDL_Thread thread) {
+    let userdata = (*thread).userdata;
+    let userfunc = (*thread).userfunc.unwrap_or_else(|| abort_process());
     SDL_SYS_SetupThread((*thread).name);
-    *statusloc = userfunc.unwrap_or_else(|| abort_process())(userdata);
+    (*thread).status = userfunc(userdata);
     SDL_CleanupTLS();
-    if !SDL_CompareAndSwapAtomicInt(
-        &raw mut (*thread).state,
-        SDL_THREAD_ALIVE as c_int,
-        SDL_THREAD_COMPLETE as c_int,
-    ) {
-        if SDL_GetAtomicInt(&raw mut (*thread).state)
-            == SDL_THREAD_DETACHED as c_int
-        {
-            SDL_free((*thread).name as *mut c_void);
-            SDL_free(thread as *mut c_void);
-        }
-    }
+    // While the handle is being detached, the caller still owns it.
+    // This exchange is the worker's last access unless ownership passed.
+    let state = SDL_SetAtomicInt(&raw mut (*thread).state, SDL_THREAD_COMPLETE as c_int);
+    if state == SDL_THREAD_DETACHED as c_int { free_thread(thread); }
 }
 #[unsafe(export_name = api_name!(SDL_CreateThreadWithPropertiesRuntime))]
 pub unsafe extern "C" fn SDL_CreateThreadWithPropertiesRuntime(
@@ -508,6 +546,7 @@ pub unsafe extern "C" fn SDL_CreateThreadWithPropertiesRuntime(
     SDL_FunctionPointer pfnBeginThread,
     SDL_FunctionPointer pfnEndThread,
 ) -> *mut SDL_Thread {
+    #[cfg(not(target_os = "windows"))]
     if is_some(pfnBeginThread) || is_some(pfnEndThread) {
         SDL_SetError(
             c"_beginthreadex/_endthreadex not supported on this platform".as_ptr(),
@@ -624,17 +663,11 @@ pub unsafe extern "C" fn SDL_CreateThreadWithStackSize(
         SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER.as_ptr(),
         stacksize as i64,
     );
-    let thread: *mut SDL_Thread = SDL_CreateThreadWithPropertiesRuntime(
-        props,
-        core::mem::transmute::<
-            *mut c_void,
-            SDL_FunctionPointer,
-        >(core::ptr::null_mut::<c_void>()),
-        core::mem::transmute::<
-            *mut c_void,
-            SDL_FunctionPointer,
-        >(core::ptr::null_mut::<c_void>()),
-    );
+    #[cfg(target_os = "windows")]
+    let (begin, end) = super::win_SDL_systhread::runtime_callbacks();
+    #[cfg(not(target_os = "windows"))]
+    let (begin, end) = (none(), none());
+    let thread = SDL_CreateThreadWithPropertiesRuntime(props, begin, end);
     SDL_DestroyProperties(props);
     return thread;
 }
@@ -682,8 +715,7 @@ pub unsafe extern "C" fn SDL_WaitThread(
         *status = (*thread).status;
     }
     SDL_SetObjectValid(thread as *mut c_void, SDL_OBJECT_TYPE_THREAD, false);
-    SDL_free((*thread).name as *mut c_void);
-    SDL_free(thread as *mut c_void);
+    free_thread(thread);
 }
 #[unsafe(export_name = api_name!(SDL_GetThreadState))]
 pub unsafe extern "C" fn SDL_GetThreadState(
@@ -692,28 +724,23 @@ pub unsafe extern "C" fn SDL_GetThreadState(
     if !ThreadValid(thread) {
         return SDL_THREAD_UNKNOWN;
     }
-    return SDL_GetAtomicInt(&raw mut (*thread).state) as SDL_ThreadState;
+    let state = SDL_GetAtomicInt(&raw mut (*thread).state);
+    if state == DETACHING { return SDL_THREAD_DETACHED; }
+    return state as SDL_ThreadState;
 }
 #[unsafe(export_name = api_name!(SDL_DetachThread))]
-pub unsafe extern "C" fn SDL_DetachThread(mut *mut SDL_Thread thread) {
-    if !ThreadValid(thread) {
-        return;
-    }
-    if SDL_CompareAndSwapAtomicInt(
-        &raw mut (*thread).state,
-        SDL_THREAD_ALIVE as c_int,
-        SDL_THREAD_DETACHED as c_int,
-    ) {
-        SDL_SetObjectValid(thread as *mut c_void, SDL_OBJECT_TYPE_THREAD, false);
+pub unsafe extern "C" fn SDL_DetachThread(*mut SDL_Thread thread) {
+    if !ThreadValid(thread) { return; }
+    if SDL_CompareAndSwapAtomicInt(&raw mut (*thread).state, SDL_THREAD_ALIVE as c_int, DETACHING) {
+        SDL_SetObjectValid(thread.cast(), SDL_OBJECT_TYPE_THREAD, false);
         SDL_SYS_DetachThread(thread);
-    } else {
-        let thread_state: SDL_ThreadState = SDL_GetThreadState(thread);
-        if thread_state as c_uint == SDL_THREAD_DETACHED as c_int as c_uint {
-            return
-        } else if thread_state as c_uint == SDL_THREAD_COMPLETE as c_int as c_uint {
-            SDL_WaitThread(thread, core::ptr::null_mut::<c_int>());
-        }
-    };
+        // If the worker finished during the handle operation, free it
+        // here. Otherwise the worker will see DETACHED on its way out.
+        let state = SDL_SetAtomicInt(&raw mut (*thread).state, SDL_THREAD_DETACHED as c_int);
+        if state == SDL_THREAD_COMPLETE as c_int { free_thread(thread); }
+    } else if SDL_GetThreadState(thread) == SDL_THREAD_COMPLETE {
+        SDL_WaitThread(thread, core::ptr::null_mut());
+    }
 }
 #[unsafe(export_name = api_name!(SDL_WaitSemaphore))]
 pub unsafe extern "C" fn SDL_WaitSemaphore(*mut SDL_Semaphore sem) {

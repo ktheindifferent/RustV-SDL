@@ -252,6 +252,42 @@ node tests/web_client.mjs build/browser/filesystem.html --filesystem
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/filesystem.html --filesystem
 ```
 
+## Manage thread-local storage
+
+The [thread sample](../tests/threads.rv) uses one zero-initialized `SDL_TLSID`
+on several workers. Each worker gets its own value. Pass the address of a
+stable ID to `SDL_SetTLS` and `SDL_GetTLS`. Pass a cleanup function if the
+worker owns the value. Replacing a value leaves its previous cleanup to
+the caller. A worker started with `SDL_CreateThread` runs cleanup at exit.
+Call `SDL_CleanupTLS` before returning from a worker created outside SDL.
+
+A cleanup callback can register another value. RustV-SDL removes the
+current callback before invoking it and follows the thread's current
+storage if it grows. Recursive cleanup returns to the outer pass. Up to
+four passes process newly registered callbacks. Avoid repeatedly
+registering the same resource during shutdown.
+
+On native systems, finish a joinable worker with `SDL_WaitThread` or
+transfer ownership with `SDL_DetachThread`. Once detached, leave the
+thread pointer alone. The worker and caller coordinate the last
+reference until the system handle has been released.
+
+```sh
+python3 tools/client.py build/saves tests/threads.rv -O -o build/saves/threads
+build/saves/threads
+python3 tests/threads.py build/saves --valgrind
+```
+
+The Linux runner also simulates an unavailable pthread key, a failed
+storage update and a failed cleanup. It forces a worker to finish during
+detach. The browser runs the callback and storage cases on its single
+thread.
+
+```sh
+python3 tools/client.py build/browser tests/threads.rv -o build/browser/threads.html
+node tests/web_client.mjs build/browser/threads.html --threads
+```
+
 ## Schedule a callback
 
 Use `SDL_AddTimer` for millisecond intervals or `SDL_AddTimerNS` for

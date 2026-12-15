@@ -1,0 +1,298 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! SDL thread retirement, TLS growth and reentrant destructor contracts.
+use sdl3_sys::everything::*;
+use std::ffi::c_void;
+use std::ptr::null_mut;
+#[cfg(not(target_os = "emscripten"))]
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+struct Context {
+    SDL_TLSID first,
+    SDL_TLSID second,
+    [SDL_TLSID; 33] more,
+    u32 visited,
+}
+
+unsafe extern "C" fn last(*mut c_void data) {
+    let ctx = data as *mut Context;
+    unsafe { (*ctx).visited += 100; }
+}
+
+unsafe extern "C" fn second(*mut c_void data) {
+    let ctx = data as *mut Context;
+    unsafe {
+        assert!(SDL_GetTLS(&raw mut (*ctx).second).is_null());
+        (*ctx).visited += 10;
+        // Register a new callback in an already visited slot.
+        assert!(SDL_SetTLS(&raw mut (*ctx).first, data, Some(last)));
+    }
+}
+
+unsafe extern "C" fn expand(*mut c_void data) {
+    let ctx = data as *mut Context;
+    unsafe {
+        assert_eq!((*ctx).visited, 0);
+        (*ctx).visited = 1;
+        assert!(SDL_GetTLS(&raw mut (*ctx).first).is_null());
+        for i in 0..33 {
+            let key = &raw mut (*ctx).more[i];
+            assert!(SDL_SetTLS(key, data, Some(last)));
+            assert_eq!(SDL_GetTLS(key), data);
+        }
+        SDL_CleanupTLS();
+        assert_eq!(SDL_GetTLS(&raw mut (*ctx).second), data);
+        // This also exercises a new error buffer after its slot was cleaned.
+        SDL_SetError(c"inside a TLS callback".as_ptr());
+    }
+}
+
+unsafe extern "C" fn replaced(*mut c_void _data) {
+    panic!("replaced value retained a destructor");
+}
+
+unsafe fn reentrant() {
+    let mut ctx = Context {
+        first: SDL_TLSID::default(),
+        second: SDL_TLSID::default(),
+        more: std::array::from_fn(|_| SDL_TLSID::default()),
+        visited: 0,
+    };
+    let data = (&raw mut ctx).cast::<c_void>();
+    unsafe {
+        SDL_SetError(c"before cleanup".as_ptr());
+        assert!(SDL_SetTLS(&raw mut ctx.first, null_mut(), Some(replaced)));
+        assert!(SDL_SetTLS(&raw mut ctx.first, data, Some(expand)));
+        assert!(SDL_SetTLS(&raw mut ctx.second, data, Some(second)));
+        SDL_CleanupTLS();
+        assert_eq!(ctx.visited, 3411);
+        assert!(SDL_GetTLS(&raw mut ctx.first).is_null());
+        assert!(SDL_GetTLS(&raw mut ctx.second).is_null());
+        for key in &mut ctx.more { assert!(SDL_GetTLS(key).is_null()); }
+        SDL_CleanupTLS();
+        assert_eq!(ctx.visited, 3411);
+        for value in [i32::MIN, -1, i32::MAX] {
+            let mut bad = SDL_TLSID::new(SDL_AtomicInt { value });
+            assert!(SDL_GetTLS(&raw mut bad).is_null());
+            assert!(!SDL_SetTLS(&raw mut bad, data, None));
+            assert_eq!(bad.0.value, value);
+        }
+        SDL_CleanupTLS();
+    }
+}
+
+#[cfg(not(target_os = "emscripten"))]
+mod native {
+    use super::*;
+    static mut SHARED: SDL_TLSID = SDL_TLSID::new(SDL_AtomicInt { value: 0 });
+    static DONE: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" fn mark(*mut c_void data) {
+        assert!(!data.is_null());
+        DONE.fetch_add(1, SeqCst);
+    }
+
+    pub fn concurrent() {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut threads = Vec::new();
+        for i in 1..=8usize {
+            let start = start.clone();
+            threads.push(std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..32 {
+                    unsafe {
+                        let slot = &raw mut SHARED;
+                        let value = i as *mut c_void;
+                        assert!(SDL_GetTLS(slot).is_null());
+                        assert!(SDL_SetTLS(slot, value, Some(mark)));
+                        std::thread::yield_now();
+                        assert_eq!(SDL_GetTLS(slot), value);
+                        SDL_CleanupTLS();
+                    }
+                }
+            }));
+        }
+        for thread in threads { thread.join().unwrap(); }
+        assert_eq!(DONE.swap(0, SeqCst), 256);
+    }
+
+    unsafe extern "C" fn worker(*mut c_void data) -> i32 {
+        unsafe {
+            assert!(SDL_SetTLS(&raw mut SHARED, data, Some(mark)));
+            assert_eq!(SDL_GetTLS(&raw mut SHARED), data);
+        }
+        return 73;
+    }
+
+    pub unsafe fn finish() {
+        unsafe {
+            for i in 1..=16usize {
+                let thread = SDL_CreateThread(some(worker), c"tls exit".as_ptr(), i as *mut c_void);
+                assert!(!thread.is_null());
+                if i % 2 == 1 {
+                    let mut status = 0;
+                    SDL_WaitThread(thread, &raw mut status);
+                    assert_eq!(status, 73);
+                } else {
+                    let stop = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while SDL_GetThreadState(thread) != SDL_THREAD_COMPLETE {
+                        assert!(std::time::Instant::now() < stop);
+                        std::thread::yield_now();
+                    }
+                    SDL_DetachThread(thread);
+                }
+                assert_eq!(DONE.load(SeqCst), i as u32);
+            }
+        }
+    }
+}
+
+#[cfg(thread_test_wrap)]
+mod hooks {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+    static FALLBACK: AtomicBool = AtomicBool::new(false);
+    static REJECT: AtomicBool = AtomicBool::new(false);
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static LEAVE: AtomicBool = AtomicBool::new(false);
+    static EXITED: AtomicBool = AtomicBool::new(false);
+    static CREATIONS: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" {
+        fn __real_pthread_key_create(*mut u32 key, SDL_TLSDestructorCallback destructor) -> i32;
+        fn __real_pthread_setspecific(u32 key, *const c_void value) -> i32;
+        fn __real_SDL_CompareAndSwapAtomicInt_REAL(*mut SDL_AtomicInt ptr, i32 from, i32 to) -> bool;
+        fn SDL_InitTLSData();
+        fn SDL_QuitTLSData();
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn __wrap_pthread_key_create(
+        *mut u32 key, SDL_TLSDestructorCallback destructor,
+    ) -> i32 {
+        if destructor.is_none() {
+            CREATIONS.fetch_add(1, SeqCst);
+            if FALLBACK.load(SeqCst) { return 11; }
+        }
+        unsafe { __real_pthread_key_create(key, destructor) }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn __wrap_pthread_setspecific(u32 key, *const c_void value) -> i32 {
+        if REJECT.load(SeqCst) { return 12; }
+        unsafe { __real_pthread_setspecific(key, value) }
+    }
+
+    pub unsafe fn initialize() {
+        unsafe {
+            // Warm up the dynamic table before counting new TLS keys.
+            SDL_CleanupTLS();
+            SDL_QuitTLSData();
+            CREATIONS.store(0, SeqCst);
+            FALLBACK.store(true, SeqCst);
+            SDL_InitTLSData();
+            FALLBACK.store(false, SeqCst);
+            assert_eq!(CREATIONS.load(SeqCst), 1);
+            reentrant();
+            native::concurrent();
+            SDL_QuitTLSData();
+            CREATIONS.store(0, SeqCst);
+        }
+    }
+
+    pub unsafe fn failures() {
+        assert_eq!(CREATIONS.load(SeqCst), 1);
+        let mut first = SDL_TLSID::default();
+        let mut next = SDL_TLSID::default();
+        let mut value = 41u32;
+        let data = (&raw mut value).cast::<c_void>();
+        unsafe {
+            REJECT.store(true, SeqCst);
+            assert!(!SDL_SetTLS(&raw mut first, data, None));
+            REJECT.store(false, SeqCst);
+            assert!(SDL_GetTLS(&raw mut first).is_null());
+            assert!(SDL_SetTLS(&raw mut first, data, None));
+            // A fresh key at least one chunk away forces an array move.
+            next.0.value = first.0.value + 32;
+            REJECT.store(true, SeqCst);
+            assert!(!SDL_SetTLS(&raw mut next, data, None));
+            assert_eq!(SDL_GetTLS(&raw mut first), data);
+            assert!(SDL_GetTLS(&raw mut next).is_null());
+            SDL_CleanupTLS();
+            assert_eq!(SDL_GetTLS(&raw mut first), data);
+            REJECT.store(false, SeqCst);
+            assert!(SDL_SetTLS(&raw mut next, data, None));
+            assert_eq!(SDL_GetTLS(&raw mut first), data);
+            assert_eq!(SDL_GetTLS(&raw mut next), data);
+            SDL_CleanupTLS();
+            assert!(SDL_GetTLS(&raw mut first).is_null());
+        }
+    }
+
+    struct OnExit;
+    impl Drop for OnExit {
+        fn drop(&mut self) { EXITED.store(true, SeqCst); }
+    }
+    std::thread_local! { static EXIT: OnExit = const { OnExit }; }
+
+    fn wait(&AtomicBool flag) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !flag.load(SeqCst) {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    unsafe extern "C" fn worker(*mut c_void _data) -> i32 {
+        EXIT.with(|_| {});
+        wait(&LEAVE);
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn __wrap_SDL_CompareAndSwapAtomicInt_REAL(
+        *mut SDL_AtomicInt ptr, i32 from, i32 to,
+    ) -> bool {
+        let changed = unsafe { __real_SDL_CompareAndSwapAtomicInt_REAL(ptr, from, to) };
+        if changed && from == 1 && (to == 4 || to == 2) && ARMED.swap(false, SeqCst) {
+            // Finish the worker after the caller claims it and before
+            // SDL_SYS_DetachThread reads its OS handle.
+            LEAVE.store(true, SeqCst);
+            wait(&EXITED);
+        }
+        return changed;
+    }
+
+    pub unsafe fn detach() {
+        for _ in 0..32 {
+            EXITED.store(false, SeqCst);
+            LEAVE.store(false, SeqCst);
+            unsafe {
+                let thread = SDL_CreateThread(some(worker), c"detach".as_ptr(), null_mut());
+                assert!(!thread.is_null());
+                ARMED.store(true, SeqCst);
+                SDL_DetachThread(thread);
+                assert!(EXITED.load(SeqCst));
+                assert!(!ARMED.load(SeqCst));
+            }
+        }
+    }
+}
+
+fn main() {
+    #[cfg(thread_test_wrap)]
+    unsafe { hooks::initialize(); }
+    #[cfg(not(target_os = "emscripten"))]
+    native::concurrent();
+    unsafe {
+        reentrant();
+        #[cfg(thread_test_wrap)]
+        hooks::failures();
+        #[cfg(not(target_os = "emscripten"))]
+        native::finish();
+        #[cfg(thread_test_wrap)]
+        hooks::detach();
+        SDL_Quit();
+    }
+    println!("Thread storage, growth and cleanup passed");
+}
