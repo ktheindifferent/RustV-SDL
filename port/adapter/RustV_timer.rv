@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/timer/SDL_timer.c (Linux glibc).
+// RustV-SDL port of SDL 3.4.14 src/timer/SDL_timer.c.
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -22,561 +22,299 @@ use rust native;
 */
 
 use super::layout::*;
-use super::abort_process;
+use super::RustV_ticks::SDL_GetTicksNS;
+use core::ptr::null_mut;
+
+type SDL_TimerID = u32;
+type SDL_TimerCallback = option<unsafe extern "C" fn(*mut c_void, SDL_TimerID, u32) -> u32>;
+type SDL_NSTimerCallback = option<unsafe extern "C" fn(*mut c_void, SDL_TimerID, int) -> int>;
+type Worker = option<unsafe extern "C" fn(*mut c_void) -> c_int>;
+const MS: int = SDL_NS_PER_MS as int;
+
 unsafe extern "C" {
-    fn SDL_malloc_REAL(usize size) -> *mut c_void;
-    fn SDL_free_REAL(*mut c_void mem);
-    fn SDL_atoi_REAL(*const c_char str) -> c_int;
-    fn SDL_LockSpinlock_REAL(*mut SDL_SpinLock lock);
-    fn SDL_UnlockSpinlock_REAL(*mut SDL_SpinLock lock);
-    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
-    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
-    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
-    fn SDL_CreateThreadRuntime_REAL(
-        SDL_ThreadFunction r#fn,
-        *const c_char name,
-        *mut c_void data,
-        SDL_FunctionPointer pfnBeginThread,
-        SDL_FunctionPointer pfnEndThread,
+    #[link_name = api_name!(SDL_malloc)]
+    fn SDL_malloc(usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_free)]
+    fn SDL_free(*mut c_void mem);
+    #[link_name = api_name!(SDL_SetError)]
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    #[link_name = api_name!(SDL_LockSpinlock)]
+    fn SDL_LockSpinlock(*mut c_int lock);
+    #[link_name = api_name!(SDL_UnlockSpinlock)]
+    fn SDL_UnlockSpinlock(*mut c_int lock);
+    #[link_name = api_name!(SDL_ShouldInit)]
+    fn SDL_ShouldInit(*mut SDL_InitState state) -> bool;
+    #[link_name = api_name!(SDL_ShouldQuit)]
+    fn SDL_ShouldQuit(*mut SDL_InitState state) -> bool;
+    #[link_name = api_name!(SDL_SetInitialized)]
+    fn SDL_SetInitialized(*mut SDL_InitState state, bool ready);
+    #[link_name = api_name!(SDL_CreateThreadRuntime)]
+    fn SDL_CreateThreadRuntime(
+        Worker f, *const c_char name, *mut c_void data,
+        SDL_FunctionPointer begin, SDL_FunctionPointer end,
     ) -> *mut SDL_Thread;
-    fn SDL_WaitThread_REAL(*mut SDL_Thread thread, *mut c_int status);
-    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
-    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
-    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
-    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
-    fn SDL_CreateSemaphore_REAL(u32 initial_value) -> *mut SDL_Semaphore;
-    fn SDL_DestroySemaphore_REAL(*mut SDL_Semaphore sem);
-    fn SDL_SignalSemaphore_REAL(*mut SDL_Semaphore sem);
-    fn SDL_ShouldInit_REAL(*mut SDL_InitState state) -> bool;
-    fn SDL_ShouldQuit_REAL(*mut SDL_InitState state) -> bool;
-    fn SDL_SetInitialized_REAL(*mut SDL_InitState state, bool initialized);
-    fn SDL_AddHintCallback_REAL(
-        *const c_char name,
-        SDL_HintCallback callback,
-        *mut c_void userdata,
-    ) -> bool;
-    fn SDL_RemoveHintCallback_REAL(
-        *const c_char name,
-        SDL_HintCallback callback,
-        *mut c_void userdata,
-    );
-    fn SDL_GetPerformanceCounter_REAL() -> int;
-    fn SDL_GetPerformanceFrequency_REAL() -> int;
+    #[link_name = api_name!(SDL_WaitThread)]
+    fn SDL_WaitThread(*mut SDL_Thread thread, *mut c_int status);
+    #[link_name = api_name!(SDL_CreateSemaphore)]
+    fn SDL_CreateSemaphore(u32 initial) -> *mut SDL_Semaphore;
+    #[link_name = api_name!(SDL_DestroySemaphore)]
+    fn SDL_DestroySemaphore(*mut SDL_Semaphore semaphore);
+    #[link_name = api_name!(SDL_SignalSemaphore)]
+    fn SDL_SignalSemaphore(*mut SDL_Semaphore semaphore);
+    fn SDL_WaitSemaphoreTimeoutNS(*mut SDL_Semaphore semaphore, i64 timeout) -> bool;
     fn SDL_GetNextObjectID() -> u32;
-    fn SDL_WaitSemaphoreTimeoutNS(*mut SDL_Semaphore sem, i64 timeoutNS) -> bool;
-    fn SDL_SYS_DelayNS(int ns);
-    fn rv_sdl_precise_wait(int p_remaining, int p_longest, bool p_tail) -> rv_SdlWait;
-    fn rv_sdl_tick_rate(
-        int p_frequency,
-        bool p_milliseconds,
-        bool p_fixed,
-    ) -> rv_SdlTickRate;
-    fn rv_sdl_ticks(int p_start, int p_now, rv_SdlTickRate p_rate) -> int;
 }
-pub type SDL_SpinLock = c_int;
-pub type SDL_ThreadFunction = option<unsafe extern "C" fn(*mut c_void) -> c_int>;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct rv_SdlTickRate {
-    pub int p_numerator,
-    pub int p_denominator,
+
+struct Timer {
+    SDL_TimerID id,
+    SDL_TimerCallback ms,
+    SDL_NSTimerCallback ns,
+    *mut c_void data,
+    int interval,
+    int scheduled,
+    *mut Timer next,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct rv_SdlWait {
-    pub int p_nanos,
-    pub bool p_tail,
-}
-pub type SDL_TimerID = u32;
-pub type SDL_TimerCallback = option<
-    unsafe extern "C" fn(*mut c_void, SDL_TimerID, u32) -> u32,
->;
-pub type SDL_NSTimerCallback = option<
-    unsafe extern "C" fn(*mut c_void, SDL_TimerID, int) -> int,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SDL_TimerMap {
-    pub SDL_TimerID timerID,
-    pub *mut SDL_Timer timer,
-    pub *mut SDL_TimerMap next,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SDL_Timer {
-    pub SDL_TimerID timerID,
-    pub SDL_TimerCallback callback_ms,
-    pub SDL_NSTimerCallback callback_ns,
-    pub *mut c_void userdata,
-    pub int interval,
-    pub int scheduled,
-    pub SDL_AtomicInt canceled,
-    pub *mut SDL_Timer next,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SDL_TimerData {
-    pub SDL_InitState init,
-    pub *mut SDL_Thread thread,
-    pub *mut SDL_TimerMap timermap,
-    pub *mut SDL_Mutex timermap_lock,
-    pub [c_char; 128] cache_pad,
-    pub SDL_SpinLock lock,
-    pub *mut SDL_Semaphore sem,
-    pub *mut SDL_Timer pending,
-    pub *mut SDL_Timer freelist,
-    pub SDL_AtomicInt active,
-    pub *mut SDL_Timer timers,
-}
-pub const SDL_HINT_TIMER_RESOLUTION: [c_char; 21] = unsafe {
-    core::mem::transmute::<[u8; 21], [c_char; 21]>(*b"SDL_TIMER_RESOLUTION\0")
-};
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_InitTicks() {
-    if tick_start != 0 {
-        return;
-    }
-    SDL_AddHintCallback_REAL(
-        SDL_HINT_TIMER_RESOLUTION.as_ptr(),
-        some(
-            SDL_TimerResolutionChanged
-                as unsafe extern "C" fn(
-                    *mut c_void,
-                    *const c_char,
-                    *const c_char,
-                    *const c_char,
-                ),
-        ),
-        NULL,
-    );
-    let frequency: int = SDL_GetPerformanceFrequency_REAL() as int;
-    let fixed: bool = false;
-    tick_ns = rv_sdl_tick_rate(frequency as int, false, fixed);
-    tick_ms = rv_sdl_tick_rate(frequency as int, true, fixed);
-    tick_start = SDL_GetPerformanceCounter_REAL();
-    if tick_start == 0 {
-        tick_start = 0xffffffffffffffffu64 as int;
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_QuitTicks() {
-    SDL_RemoveHintCallback_REAL(
-        SDL_HINT_TIMER_RESOLUTION.as_ptr(),
-        some(
-            SDL_TimerResolutionChanged
-                as unsafe extern "C" fn(
-                    *mut c_void,
-                    *const c_char,
-                    *const c_char,
-                    *const c_char,
-                ),
-        ),
-        NULL,
-    );
-    SDL_SetSystemTimerResolutionMS(0i32);
-    tick_start = 0u64;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetTicksNS_REAL() -> int {
-    if tick_start == 0 {
-        SDL_InitTicks();
-    }
-    return rv_sdl_ticks(
-        tick_start as int,
-        SDL_GetPerformanceCounter_REAL() as int,
-        tick_ns,
-    ) as int;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetTicks_REAL() -> int {
-    if tick_start == 0 {
-        SDL_InitTicks();
-    }
-    return rv_sdl_ticks(
-        tick_start as int,
-        SDL_GetPerformanceCounter_REAL() as int,
-        tick_ms,
-    ) as int;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_Delay_REAL(u32 ms) {
-    SDL_SYS_DelayNS((ms as int).wrapping_mul(SDL_NS_PER_MS as int));
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_DelayNS_REAL(int ns) {
-    SDL_SYS_DelayNS(ns);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_DelayPrecise_REAL(int ns) {
-    let start: int = SDL_GetTicksNS_REAL() as int;
-    let mut elapsed: int = 0u64;
-    let mut longest: int = SDL_NS_PER_MS as int;
-    let mut tail: bool = false;
-    while elapsed < ns {
-        let step: rv_SdlWait = rv_sdl_precise_wait(
-            (ns as int).wrapping_sub(elapsed as int),
-            longest as int,
-            tail,
-        ) as rv_SdlWait;
-        if step.p_nanos == 0 {
-            break;
+
+impl Timer {
+    unsafe fn fire(&self) -> int {
+        if let some(f) = self.ms {
+            return f(self.data, self.id, (self.interval / MS) as u32) as int * MS;
         }
-        SDL_SYS_DelayNS(step.p_nanos as int);
-        let now: int = (SDL_GetTicksNS_REAL() as int).wrapping_sub(start);
-        if !step.p_tail && now.wrapping_sub(elapsed) > longest {
-            longest = now.wrapping_sub(elapsed);
+        match self.ns {
+            some(f) => f(self.data, self.id, self.interval),
+            none() => 0,
         }
-        tail = step.p_tail;
-        elapsed = now;
-    }
-    while elapsed < ns {
-        core::hint::spin_loop();
-        elapsed = SDL_GetTicksNS_REAL().wrapping_sub(start);
     }
 }
-static mut SDL_timer_data: SDL_TimerData = SDL_TimerData {
-    init: SDL_InitState {
-        status: SDL_AtomicInt { value: 0 },
-        thread: 0,
-        reserved: core::ptr::null::<c_void>() as *mut c_void,
-    },
-    thread: core::ptr::null::<SDL_Thread>() as *mut SDL_Thread,
-    timermap: core::ptr::null::<SDL_TimerMap>() as *mut SDL_TimerMap,
-    timermap_lock: core::ptr::null::<SDL_Mutex>() as *mut SDL_Mutex,
-    cache_pad: [0; 128],
-    lock: 0,
-    sem: core::ptr::null::<SDL_Semaphore>() as *mut SDL_Semaphore,
-    pending: core::ptr::null::<SDL_Timer>() as *mut SDL_Timer,
-    freelist: core::ptr::null::<SDL_Timer>() as *mut SDL_Timer,
-    active: SDL_AtomicInt { value: 0 },
-    timers: core::ptr::null::<SDL_Timer>() as *mut SDL_Timer,
-};
-unsafe extern "C" fn SDL_AddTimerInternal(
-    mut *mut SDL_TimerData data,
-    mut *mut SDL_Timer timer,
-) {
-    let mut prev: *mut SDL_Timer = core::ptr::null_mut::<SDL_Timer>();
-    let mut curr: *mut SDL_Timer = core::ptr::null_mut::<SDL_Timer>();
-    prev = core::ptr::null_mut::<SDL_Timer>();
-    curr = (*data).timers;
-    while !curr.is_null() {
-        if (*curr).scheduled > (*timer).scheduled {
-            break;
-        }
-        prev = curr;
-        curr = (*curr).next as *mut SDL_Timer;
-    }
-    if !prev.is_null() {
-        (*prev).next = timer as *mut SDL_Timer;
-    } else {
-        (*data).timers = timer;
-    }
-    (*timer).next = curr as *mut SDL_Timer;
+
+// A queued timer belongs to this list. While the user callback runs only
+// the worker owns its allocation. Removal then clears the running ID so a
+// nonzero return from the callback cannot accidentally rearm it.
+struct Queue {
+    *mut Timer head,
+    SDL_TimerID running,
+    bool active,
+    bool ready,
+    usize notifying,
 }
-unsafe extern "C" fn SDL_TimerThread(*mut c_void _data) -> c_int {
-    let mut data: *mut SDL_TimerData = _data as *mut SDL_TimerData;
-    let mut pending: *mut SDL_Timer = core::ptr::null_mut::<SDL_Timer>();
-    let mut current: *mut SDL_Timer = core::ptr::null_mut::<SDL_Timer>();
-    let mut freelist_head: *mut SDL_Timer = core::ptr::null_mut::<SDL_Timer>();
-    let mut freelist_tail: *mut SDL_Timer = core::ptr::null_mut::<SDL_Timer>();
-    let mut tick: int = 0;
-    let mut now: int = 0;
-    let mut interval: int = 0;
-    let mut delay: int = 0;
-    loop {
-        SDL_LockSpinlock_REAL(&raw mut (*data).lock);
-        pending = (*data).pending;
-        (*data).pending = core::ptr::null_mut::<SDL_Timer>();
-        if !freelist_head.is_null() {
-            (*freelist_tail).next = (*data).freelist as *mut SDL_Timer;
-            (*data).freelist = freelist_head;
+
+impl Queue {
+    unsafe fn insert(&mut self, *mut Timer timer) -> bool {
+        let mut link = &raw mut self.head;
+        while !(*link).is_null() && (**link).scheduled <= (*timer).scheduled {
+            link = &raw mut (**link).next;
         }
-        SDL_UnlockSpinlock_REAL(&raw mut (*data).lock);
-        while !pending.is_null() {
-            current = pending;
-            pending = (*pending).next as *mut SDL_Timer;
-            SDL_AddTimerInternal(data, current);
+        (*timer).next = *link;
+        *link = timer;
+        self.head == timer
+    }
+
+    unsafe fn take(&mut self, int now) -> (*mut Timer, i64) {
+        let head = self.head;
+        if head.is_null() { return (null_mut(), -1); }
+        if (*head).scheduled > now {
+            // Keep the platform millisecond timeout within signed 32 bits.
+            let wait = ((*head).scheduled - now).min(i32::MAX as int * MS);
+            return (null_mut(), wait as i64);
         }
-        freelist_head = core::ptr::null_mut::<SDL_Timer>();
-        freelist_tail = core::ptr::null_mut::<SDL_Timer>();
-        if SDL_GetAtomicInt_REAL(&raw mut (*data).active) == 0 {
-            break;
+        self.head = (*head).next;
+        self.running = (*head).id;
+        (head, 0)
+    }
+
+    unsafe fn remove(&mut self, SDL_TimerID id) -> (bool, *mut Timer) {
+        if self.running == id {
+            self.running = 0;
+            return (true, null_mut());
         }
-        delay = -(1i32) as int;
-        tick = SDL_GetTicksNS_REAL();
-        while !(*data).timers.is_null() {
-            current = (*data).timers;
-            if tick < (*current).scheduled {
-                delay = (*current).scheduled.wrapping_sub(tick);
-                break;
-            } else {
-                (*data).timers = (*current).next as *mut SDL_Timer;
-                if SDL_GetAtomicInt_REAL(&raw mut (*current).canceled) != 0 {
-                    interval = 0u64;
-                } else if is_some((*current).callback_ms) {
-                    interval = ((*current)
-                        .callback_ms
-                        .unwrap_or_else(|| abort_process())(
-                        (*current).userdata,
-                        (*current).timerID,
-                        (*current).interval.wrapping_div(1000000u64) as u32,
-                    ) as int)
-                        .wrapping_mul(SDL_NS_PER_MS as int);
-                } else {
-                    interval = (*current)
-                        .callback_ns
-                        .unwrap_or_else(|| abort_process())(
-                        (*current).userdata,
-                        (*current).timerID,
-                        (*current).interval,
-                    );
-                }
-                if interval > 0u64 {
-                    (*current).interval = interval;
-                    (*current).scheduled = tick.wrapping_add(interval);
-                    SDL_AddTimerInternal(data, current);
-                } else {
-                    if freelist_head.is_null() {
-                        freelist_head = current;
-                    }
-                    if !freelist_tail.is_null() {
-                        (*freelist_tail).next = current as *mut SDL_Timer;
-                    }
-                    freelist_tail = current;
-                    SDL_SetAtomicInt_REAL(&raw mut (*current).canceled, 1i32);
-                }
+        let mut link = &raw mut self.head;
+        while !(*link).is_null() {
+            let timer = *link;
+            if (*timer).id == id {
+                *link = (*timer).next;
+                return (true, timer);
             }
+            link = &raw mut (*timer).next;
         }
-        now = SDL_GetTicksNS_REAL();
-        interval = now.wrapping_sub(tick);
-        if interval > delay {
-            delay = 0u64;
-        } else {
-            delay = delay.wrapping_sub(interval);
-        }
-        SDL_WaitSemaphoreTimeoutNS((*data).sem, delay as i64);
+        (false, null_mut())
     }
-    return 0i32;
 }
+
+static mut INIT: SDL_InitState = SDL_InitState {
+    status: SDL_AtomicInt { value: 0 }, thread: 0, reserved: null_mut(),
+};
+static mut THREAD: *mut SDL_Thread = null_mut();
+static mut WAKE: *mut SDL_Semaphore = null_mut();
+static mut LOCK: c_int = 0;
+static mut QUEUE: Queue = Queue {
+    head: null_mut(), running: 0, active: false, ready: false, notifying: 0,
+};
+
+// The lock only protects links and IDs. Allocators, clock reads, callbacks,
+// semaphore operations and teardown all run outside it.
+unsafe fn with_queue<T>(impl FnOnce(&mut Queue) -> T operation) -> T {
+    SDL_LockSpinlock(&raw mut LOCK);
+    let result = operation(&mut *(&raw mut QUEUE));
+    SDL_UnlockSpinlock(&raw mut LOCK);
+    result
+}
+
+unsafe extern "C" fn timer_thread(*mut c_void _unused) -> c_int {
+    loop {
+        let now = SDL_GetTicksNS();
+        let (active, timer, wait) = with_queue(|q| {
+            let (timer, wait) = if q.active { q.take(now) } else { (null_mut(), 0) };
+            (q.active, timer, wait)
+        });
+        if !active { return 0; }
+        if timer.is_null() {
+            SDL_WaitSemaphoreTimeoutNS(WAKE, wait);
+            continue;
+        }
+        let interval = (*timer).fire();
+        let rearmed = with_queue(|q| {
+            let rearm = q.active && q.running == (*timer).id && interval != 0;
+            q.running = 0;
+            if rearm {
+                (*timer).interval = interval;
+                (*timer).scheduled = now.saturating_add(interval);
+                q.insert(timer);
+            }
+            rearm
+        });
+        if !rearmed { SDL_free(timer.cast()); }
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn runtime_hooks() -> (SDL_FunctionPointer, SDL_FunctionPointer) {
+    unsafe extern "C" {
+        fn _beginthreadex(*mut c_void security, c_uint stack, _beginthreadex_proc_type start,
+                          *mut c_void arg, c_uint flags, *mut c_uint tid) -> usize;
+        fn _endthreadex(c_uint status) -> !;
+    }
+    // SDL_CreateThreadRuntime accepts the CRT hooks as erased functions.
+    (core::mem::transmute::<*const (), SDL_FunctionPointer>(_beginthreadex as *const ()),
+     core::mem::transmute::<*const (), SDL_FunctionPointer>(_endthreadex as *const ()))
+}
+
+#[cfg(not(target_os = "windows"))]
+unsafe fn runtime_hooks() -> (SDL_FunctionPointer, SDL_FunctionPointer) {
+    (none(), none())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_InitTimers() -> bool {
-    let mut data: *mut SDL_TimerData = &raw mut SDL_timer_data;
-    if !SDL_ShouldInit_REAL(&raw mut (*data).init) {
+    // A callback can try to register a child while shutdown is joining
+    // the worker. Waiting in SDL_ShouldInit here would wait on ourselves.
+    if let some(active) = with_queue(|q| q.ready.then_some(q.active)) {
+        if !active { return SDL_SetError(c"Timer subsystem is shutting down".as_ptr()); }
         return true;
     }
-    (*data).timermap_lock = SDL_CreateMutex_REAL();
-    if !(*data).timermap_lock.is_null() {
-        (*data).sem = SDL_CreateSemaphore_REAL(0u32);
-        if !(*data).sem.is_null() {
-            SDL_SetAtomicInt_REAL(&raw mut (*data).active, true_0);
-            (*data).thread = SDL_CreateThreadRuntime_REAL(
-                some(SDL_TimerThread as unsafe extern "C" fn(*mut c_void) -> c_int),
-                c"SDLTimer".as_ptr(),
-                data as *mut c_void,
-                core::mem::transmute::<
-                    *mut c_void,
-                    SDL_FunctionPointer,
-                >(core::ptr::null_mut::<c_void>()),
-                core::mem::transmute::<
-                    *mut c_void,
-                    SDL_FunctionPointer,
-                >(core::ptr::null_mut::<c_void>()),
-            );
-            if !(*data).thread.is_null() {
-                SDL_SetInitialized_REAL(&raw mut (*data).init, true);
-                return true;
-            }
+    if !SDL_ShouldInit(&raw mut INIT) { return true; }
+    WAKE = SDL_CreateSemaphore(0);
+    if !WAKE.is_null() {
+        let (begin, end) = runtime_hooks();
+        with_queue(|q| q.active = true);
+        THREAD = SDL_CreateThreadRuntime(some(timer_thread), c"SDLTimer".as_ptr(), null_mut(), begin, end);
+        if !THREAD.is_null() {
+            with_queue(|q| q.ready = true);
+            SDL_SetInitialized(&raw mut INIT, true);
+            return true;
         }
+        with_queue(|q| q.active = false);
+        SDL_DestroySemaphore(WAKE);
+        WAKE = null_mut();
     }
-    SDL_SetInitialized_REAL(&raw mut (*data).init, true);
-    SDL_QuitTimers();
-    return false;
+    SDL_SetInitialized(&raw mut INIT, false);
+    false
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_QuitTimers() {
-    let mut data: *mut SDL_TimerData = &raw mut SDL_timer_data;
-    let mut timer: *mut SDL_Timer = core::ptr::null_mut::<SDL_Timer>();
-    let mut entry: *mut SDL_TimerMap = core::ptr::null_mut::<SDL_TimerMap>();
-    if !SDL_ShouldQuit_REAL(&raw mut (*data).init) {
-        return;
+    if !SDL_ShouldQuit(&raw mut INIT) { return; }
+    let mut timer = with_queue(|q| {
+        q.active = false;
+        core::mem::replace(&mut q.head, null_mut())
+    });
+    SDL_SignalSemaphore(WAKE);
+    SDL_WaitThread(THREAD, null_mut());
+    THREAD = null_mut();
+    // A producer that published the head before shutdown may still be
+    // signaling it. Let the last such call release the semaphore first.
+    while with_queue(|q| q.notifying != 0) { core::hint::spin_loop(); }
+    SDL_DestroySemaphore(WAKE);
+    WAKE = null_mut();
+    while !timer.is_null() {
+        let next = (*timer).next;
+        SDL_free(timer.cast());
+        timer = next;
     }
-    SDL_SetAtomicInt_REAL(&raw mut (*data).active, false_0);
-    if !(*data).thread.is_null() {
-        SDL_SignalSemaphore_REAL((*data).sem);
-        SDL_WaitThread_REAL((*data).thread, core::ptr::null_mut::<c_int>());
-        (*data).thread = core::ptr::null_mut::<SDL_Thread>();
-    }
-    if !(*data).sem.is_null() {
-        SDL_DestroySemaphore_REAL((*data).sem);
-        (*data).sem = core::ptr::null_mut::<SDL_Semaphore>();
-    }
-    while !(*data).timers.is_null() {
-        timer = (*data).timers;
-        (*data).timers = (*timer).next as *mut SDL_Timer;
-        SDL_free_REAL(timer as *mut c_void);
-    }
-    while !(*data).freelist.is_null() {
-        timer = (*data).freelist;
-        (*data).freelist = (*timer).next as *mut SDL_Timer;
-        SDL_free_REAL(timer as *mut c_void);
-    }
-    while !(*data).timermap.is_null() {
-        entry = (*data).timermap;
-        (*data).timermap = (*entry).next as *mut SDL_TimerMap;
-        SDL_free_REAL(entry as *mut c_void);
-    }
-    if !(*data).timermap_lock.is_null() {
-        SDL_DestroyMutex_REAL((*data).timermap_lock);
-        (*data).timermap_lock = core::ptr::null_mut::<SDL_Mutex>();
-    }
-    SDL_SetInitialized_REAL(&raw mut (*data).init, false);
+    with_queue(|q| q.ready = false);
+    SDL_SetInitialized(&raw mut INIT, false);
 }
-unsafe extern "C" fn SDL_CheckInitTimers() -> bool {
-    return SDL_InitTimers();
-}
-unsafe extern "C" fn SDL_CreateTimer(
-    mut int interval,
-    mut SDL_TimerCallback callback_ms,
-    mut SDL_NSTimerCallback callback_ns,
-    mut *mut c_void userdata,
+
+unsafe fn create_timer(
+    int interval, SDL_TimerCallback ms, SDL_NSTimerCallback ns, *mut c_void data,
 ) -> SDL_TimerID {
-    let mut data: *mut SDL_TimerData = &raw mut SDL_timer_data;
-    let mut timer: *mut SDL_Timer = core::ptr::null_mut::<SDL_Timer>();
-    let mut entry: *mut SDL_TimerMap = core::ptr::null_mut::<SDL_TimerMap>();
-    if is_none(callback_ms) && is_none(callback_ns) {
-        SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"callback".as_ptr());
-        return 0 as SDL_TimerID;
+    if is_none(ms) && is_none(ns) {
+        SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"callback".as_ptr());
+        return 0;
     }
-    if !SDL_CheckInitTimers() {
-        return 0 as SDL_TimerID;
-    }
-    SDL_LockSpinlock_REAL(&raw mut (*data).lock);
-    timer = (*data).freelist;
-    if !timer.is_null() {
-        (*data).freelist = (*timer).next as *mut SDL_Timer;
-    }
-    SDL_UnlockSpinlock_REAL(&raw mut (*data).lock);
-    if !timer.is_null() {
-        SDL_RemoveTimer_REAL((*timer).timerID);
-    } else {
-        timer = SDL_malloc_REAL(core::mem::size_of::<SDL_Timer>() as usize)
-            as *mut SDL_Timer;
-        if timer.is_null() {
-            return 0 as SDL_TimerID;
+    if !SDL_InitTimers() { return 0; }
+    let timer = SDL_malloc(core::mem::size_of::<Timer>()).cast::<Timer>();
+    if timer.is_null() { return 0; }
+    let id = SDL_GetNextObjectID();
+    timer.write(Timer {
+        id, ms, ns, data, interval,
+        scheduled: SDL_GetTicksNS().saturating_add(interval),
+        next: null_mut(),
+    });
+    // After publication even the ID must come from a local. A zero-delay
+    // callback can cancel and free the registration before this call returns.
+    let published = with_queue(|q| {
+        if !q.active { return none(); }
+        let wake = q.insert(timer);
+        if wake { q.notifying += 1; }
+        some(wake)
+    });
+    match published {
+        none() => {
+            SDL_free(timer.cast());
+            SDL_SetError(c"Timer subsystem is shutting down".as_ptr());
+            return 0;
         }
+        some(true) => {
+            SDL_SignalSemaphore(WAKE);
+            with_queue(|q| q.notifying -= 1);
+        }
+        some(false) => {}
     }
-    (*timer).timerID = SDL_GetNextObjectID() as SDL_TimerID;
-    (*timer).callback_ms = callback_ms;
-    (*timer).callback_ns = callback_ns;
-    (*timer).userdata = userdata;
-    (*timer).interval = interval;
-    (*timer).scheduled = SDL_GetTicksNS_REAL().wrapping_add((*timer).interval);
-    SDL_SetAtomicInt_REAL(&raw mut (*timer).canceled, 0i32);
-    entry = SDL_malloc_REAL(core::mem::size_of::<SDL_TimerMap>() as usize)
-        as *mut SDL_TimerMap;
-    if entry.is_null() {
-        SDL_free_REAL(timer as *mut c_void);
-        return 0 as SDL_TimerID;
-    }
-    (*entry).timer = timer;
-    (*entry).timerID = (*timer).timerID;
-    SDL_LockMutex_REAL((*data).timermap_lock);
-    (*entry).next = (*data).timermap as *mut SDL_TimerMap;
-    (*data).timermap = entry;
-    SDL_UnlockMutex_REAL((*data).timermap_lock);
-    SDL_LockSpinlock_REAL(&raw mut (*data).lock);
-    (*timer).next = (*data).pending as *mut SDL_Timer;
-    (*data).pending = timer;
-    SDL_UnlockSpinlock_REAL(&raw mut (*data).lock);
-    SDL_SignalSemaphore_REAL((*data).sem);
-    return (*entry).timerID;
+    id
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_AddTimer_REAL(
-    u32 interval,
-    SDL_TimerCallback callback,
-    *mut c_void userdata,
+
+#[unsafe(export_name = api_name!(SDL_AddTimer))]
+pub unsafe extern "C" fn SDL_AddTimer(
+    u32 interval, SDL_TimerCallback callback, *mut c_void data,
 ) -> SDL_TimerID {
-    return SDL_CreateTimer(
-        (interval as int).wrapping_mul(SDL_NS_PER_MS as int),
-        callback,
-        none(),
-        userdata,
-    );
+    create_timer(interval as int * MS, callback, none(), data)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_AddTimerNS_REAL(
-    int interval,
-    SDL_NSTimerCallback callback,
-    *mut c_void userdata,
+
+#[unsafe(export_name = api_name!(SDL_AddTimerNS))]
+pub unsafe extern "C" fn SDL_AddTimerNS(
+    int interval, SDL_NSTimerCallback callback, *mut c_void data,
 ) -> SDL_TimerID {
-    return SDL_CreateTimer(interval, none(), callback, userdata);
+    create_timer(interval, none(), callback, data)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_RemoveTimer_REAL(SDL_TimerID id) -> bool {
-    let mut data: *mut SDL_TimerData = &raw mut SDL_timer_data;
-    let mut prev: *mut SDL_TimerMap = core::ptr::null_mut::<SDL_TimerMap>();
-    let mut entry: *mut SDL_TimerMap = core::ptr::null_mut::<SDL_TimerMap>();
-    let mut canceled: bool = false;
-    if id == 0 {
-        return SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"id".as_ptr());
-    }
-    SDL_LockMutex_REAL((*data).timermap_lock);
-    prev = core::ptr::null_mut::<SDL_TimerMap>();
-    entry = (*data).timermap;
-    while !entry.is_null() {
-        if (*entry).timerID == id {
-            if !prev.is_null() {
-                (*prev).next = (*entry).next;
-            } else {
-                (*data).timermap = (*entry).next as *mut SDL_TimerMap;
-            }
-            break;
-        } else {
-            prev = entry;
-            entry = (*entry).next as *mut SDL_TimerMap;
-        }
-    }
-    SDL_UnlockMutex_REAL((*data).timermap_lock);
-    if !entry.is_null() {
-        if SDL_GetAtomicInt_REAL(&raw mut (*(*entry).timer).canceled) == 0 {
-            SDL_SetAtomicInt_REAL(&raw mut (*(*entry).timer).canceled, 1i32);
-            canceled = true;
-        }
-        SDL_free_REAL(entry as *mut c_void);
-    }
-    if canceled {
-        return true
-    } else {
-        return SDL_SetError_REAL(c"Timer not found".as_ptr())
-    };
+
+#[unsafe(export_name = api_name!(SDL_RemoveTimer))]
+pub unsafe extern "C" fn SDL_RemoveTimer(SDL_TimerID id) -> bool {
+    if id == 0 { return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"id".as_ptr()); }
+    let (found, timer) = with_queue(|q| q.remove(id));
+    if !timer.is_null() { SDL_free(timer.cast()); }
+    if !found { return SDL_SetError(c"Timer not found".as_ptr()); }
+    true
 }
-unsafe extern "C" fn SDL_SetSystemTimerResolutionMS(c_int period) {}
-unsafe extern "C" fn SDL_TimerResolutionChanged(
-    *mut c_void userdata,
-    *const c_char name,
-    *const c_char oldValue,
-    *const c_char hint,
-) {
-    let mut period: c_int = 0;
-    if !hint.is_null() && *hint as c_int != 0 {
-        period = SDL_atoi_REAL(hint);
-    } else {
-        period = 1i32;
-    }
-    if period != 0 || oldValue != hint {
-        SDL_SetSystemTimerResolutionMS(period);
-    }
-}
-static mut tick_start: int = 0;
-static mut tick_ns: rv_SdlTickRate = rv_SdlTickRate {
-    p_numerator: 0,
-    p_denominator: 0,
-};
-static mut tick_ms: rv_SdlTickRate = rv_SdlTickRate {
-    p_numerator: 0,
-    p_denominator: 0,
-};
 
 // Checked against the consuming SDL headers in bridge_RustV_timer.h.
 const _: [(); 4] = [(); core::mem::size_of::<SDL_AtomicInt>()];

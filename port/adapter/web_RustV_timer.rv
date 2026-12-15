@@ -22,52 +22,21 @@ use rust native;
 */
 
 use super::layout::*;
+use super::RustV_ticks::SDL_GetTicksNS;
 use super::abort_process;
 unsafe extern "C" {
     fn SDL_malloc(usize size) -> *mut c_void;
     fn SDL_free(*mut c_void mem);
-    fn SDL_atoi(*const c_char str) -> c_int;
     fn SDL_SetError(*const c_char fmt, ...) -> bool;
-    fn SDL_AddHintCallback(
-        *const c_char name,
-        SDL_HintCallback callback,
-        *mut c_void userdata,
-    ) -> bool;
-    fn SDL_RemoveHintCallback(
-        *const c_char name,
-        SDL_HintCallback callback,
-        *mut c_void userdata,
-    );
-    fn SDL_GetPerformanceCounter() -> int;
-    fn SDL_GetPerformanceFrequency() -> int;
     fn SDL_GetNextObjectID() -> u32;
-    fn SDL_SYS_DelayNS(int ns);
     fn emscripten_set_interval(
         unsafe extern "C" fn(*mut c_void) callback,
         c_double milliseconds,
         *mut c_void data,
     ) -> c_int;
     fn emscripten_clear_interval(c_int token);
-    fn rv_sdl_precise_wait(int p_remaining, int p_longest, bool p_tail) -> rv_SdlWait;
-    fn rv_sdl_tick_rate(
-        int p_frequency,
-        bool p_milliseconds,
-        bool p_fixed,
-    ) -> rv_SdlTickRate;
-    fn rv_sdl_ticks(int p_start, int p_now, rv_SdlTickRate p_rate) -> int;
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct rv_SdlTickRate {
-    pub int p_numerator,
-    pub int p_denominator,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct rv_SdlWait {
-    pub int p_nanos,
-    pub bool p_tail,
-}
+
 pub type SDL_TimerID = u32;
 pub type SDL_TimerCallback = option<
     unsafe extern "C" fn(*mut c_void, SDL_TimerID, u32) -> u32,
@@ -86,105 +55,6 @@ struct WebTimer {
     *mut WebTimer next,
 }
 
-pub const SDL_HINT_TIMER_RESOLUTION: [c_char; 21] = unsafe {
-    core::mem::transmute::<[u8; 21], [c_char; 21]>(*b"SDL_TIMER_RESOLUTION\0")
-};
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_InitTicks() {
-    if tick_start != 0 {
-        return;
-    }
-    SDL_AddHintCallback(
-        SDL_HINT_TIMER_RESOLUTION.as_ptr(),
-        some(
-            SDL_TimerResolutionChanged
-                as unsafe extern "C" fn(
-                    *mut c_void,
-                    *const c_char,
-                    *const c_char,
-                    *const c_char,
-                ),
-        ),
-        NULL,
-    );
-    let frequency: int = SDL_GetPerformanceFrequency() as int;
-    let fixed: bool = 0i32 != 0;
-    tick_ns = rv_sdl_tick_rate(frequency as int, 0i32 != 0, fixed);
-    tick_ms = rv_sdl_tick_rate(frequency as int, 1i32 != 0, fixed);
-    tick_start = SDL_GetPerformanceCounter();
-    if tick_start == 0 {
-        tick_start = 0xffffffffffffffff as c_ulonglong as int;
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_QuitTicks() {
-    SDL_RemoveHintCallback(
-        SDL_HINT_TIMER_RESOLUTION.as_ptr(),
-        some(
-            SDL_TimerResolutionChanged
-                as unsafe extern "C" fn(
-                    *mut c_void,
-                    *const c_char,
-                    *const c_char,
-                    *const c_char,
-                ),
-        ),
-        NULL,
-    );
-    SDL_SetSystemTimerResolutionMS(0i32);
-    tick_start = 0u64;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetTicksNS() -> int {
-    if tick_start == 0 {
-        SDL_InitTicks();
-    }
-    return rv_sdl_ticks(tick_start as int, SDL_GetPerformanceCounter() as int, tick_ns)
-        as int;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetTicks() -> int {
-    if tick_start == 0 {
-        SDL_InitTicks();
-    }
-    return rv_sdl_ticks(tick_start as int, SDL_GetPerformanceCounter() as int, tick_ms)
-        as int;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_Delay(u32 ms) {
-    SDL_SYS_DelayNS((ms as int).wrapping_mul(SDL_NS_PER_MS as int));
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_DelayNS(int ns) {
-    SDL_SYS_DelayNS(ns);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_DelayPrecise(int ns) {
-    let start: int = SDL_GetTicksNS() as int;
-    let mut elapsed: int = 0u64;
-    let mut longest: int = SDL_NS_PER_MS as int;
-    let mut tail: bool = 0i32 != 0;
-    while elapsed < ns {
-        let step: rv_SdlWait = rv_sdl_precise_wait(
-            (ns as int).wrapping_sub(elapsed as int),
-            longest as int,
-            tail,
-        ) as rv_SdlWait;
-        if step.p_nanos == 0 {
-            break;
-        }
-        SDL_SYS_DelayNS(step.p_nanos as int);
-        let now: int = (SDL_GetTicksNS() as int).wrapping_sub(start);
-        if !step.p_tail && now.wrapping_sub(elapsed) > longest {
-            longest = now.wrapping_sub(elapsed);
-        }
-        tail = step.p_tail;
-        elapsed = now;
-    }
-    while elapsed < ns {
-        elapsed = SDL_GetTicksNS().wrapping_sub(start);
-    }
-}
 // The browser profile runs callbacks on one event loop. Only the numeric
 // SDL timer ID crosses into JavaScript. A callback can remove itself,
 // remove its neighbor, add a timer or quit SDL before returning.
@@ -332,30 +202,3 @@ pub unsafe extern "C" fn SDL_RemoveTimer(SDL_TimerID id) -> bool {
     unlink(link);
     true
 }
-
-unsafe extern "C" fn SDL_SetSystemTimerResolutionMS(c_int period) {}
-unsafe extern "C" fn SDL_TimerResolutionChanged(
-    *mut c_void userdata,
-    *const c_char name,
-    *const c_char oldValue,
-    *const c_char hint,
-) {
-    let mut period: c_int = 0;
-    if !hint.is_null() && *hint as c_int != 0 {
-        period = SDL_atoi(hint);
-    } else {
-        period = 1i32;
-    }
-    if period != 0 || oldValue != hint {
-        SDL_SetSystemTimerResolutionMS(period);
-    }
-}
-static mut tick_start: int = 0;
-static mut tick_ns: rv_SdlTickRate = rv_SdlTickRate {
-    p_numerator: 0,
-    p_denominator: 0,
-};
-static mut tick_ms: rv_SdlTickRate = rv_SdlTickRate {
-    p_numerator: 0,
-    p_denominator: 0,
-};

@@ -1,0 +1,214 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Native timer callbacks may complete before the creating API returns.
+//! Use barriers and a child callback instead of assuming a scheduling order.
+use sdl3_sys::everything::*;
+use std::ffi::c_void;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::time::{Duration, Instant};
+
+static PARENT: AtomicU32 = AtomicU32::new(0);
+static CHILD: AtomicU32 = AtomicU32::new(0);
+static STARTED: AtomicBool = AtomicBool::new(false);
+static REMOVED: AtomicBool = AtomicBool::new(false);
+static REPEATS: AtomicU32 = AtomicU32::new(0);
+static FIRED: AtomicU32 = AtomicU32::new(0);
+
+fn wait_for(impl Fn() -> bool ready) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timer did not make progress");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(timer_test_wrap)]
+mod early {
+    use super::*;
+    use std::cell::Cell;
+    std::thread_local! {
+        static HOLD: Cell<bool> = const { Cell::new(false) };
+    }
+    static FORCED: AtomicBool = AtomicBool::new(false);
+    static FINISHING: AtomicBool = AtomicBool::new(false);
+    static ENTERED: AtomicBool = AtomicBool::new(false);
+    static REJECTED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" {
+        fn __real_SDL_SignalSemaphore_REAL(*mut c_void sem);
+        fn __real_SDL_WaitThread_REAL(*mut c_void thread, *mut i32 status);
+    }
+
+    // Only pause the registering thread. By the time the child fires, the
+    // previous callback and its registration have both finished.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn __wrap_SDL_SignalSemaphore_REAL(*mut c_void sem) {
+        unsafe { __real_SDL_SignalSemaphore_REAL(sem); }
+        if HOLD.with(|flag| flag.replace(false)) {
+            wait_for(|| CHILD.load(SeqCst) != 0);
+            FORCED.store(true, SeqCst);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn __wrap_SDL_WaitThread_REAL(*mut c_void thread, *mut i32 status) {
+        FINISHING.store(true, SeqCst);
+        unsafe { __real_SDL_WaitThread_REAL(thread, status); }
+    }
+
+    unsafe extern "C" fn finishing(*mut c_void _p, SDL_TimerID _id, u32 _ms) -> u32 {
+        ENTERED.store(true, SeqCst);
+        wait_for(|| FINISHING.load(SeqCst));
+        let rejected = unsafe { SDL_AddTimerNS(0, some(child), null_mut()) };
+        REJECTED.store(rejected.0 == 0, SeqCst);
+        1
+    }
+
+    pub unsafe fn shutdown() {
+        FINISHING.store(false, SeqCst);
+        ENTERED.store(false, SeqCst);
+        REJECTED.store(false, SeqCst);
+        let id = unsafe { SDL_AddTimer(0, some(finishing), null_mut()) };
+        assert_ne!(id.0, 0);
+        wait_for(|| ENTERED.load(SeqCst));
+        unsafe { SDL_Quit(); }
+        assert!(REJECTED.load(SeqCst));
+    }
+
+    pub fn arm() {
+        FORCED.store(false, SeqCst);
+        HOLD.with(|flag| flag.set(true));
+    }
+
+    pub fn check() {
+        assert!(FORCED.load(SeqCst), "the semaphore hook did not run");
+    }
+}
+
+unsafe extern "C" fn child(*mut c_void _p, SDL_TimerID id, int ns) -> int {
+    assert_eq!(ns, 0);
+    assert_ne!(id.0, 0);
+    assert_eq!(CHILD.swap(id.0, SeqCst), 0);
+    0
+}
+
+unsafe extern "C" fn remove_self(*mut c_void _p, SDL_TimerID id, u32 ms) -> u32 {
+    assert_eq!(ms, 0);
+    assert_eq!(PARENT.swap(id.0, SeqCst), 0);
+    unsafe {
+        assert!(SDL_RemoveTimer(id));
+        assert!(!SDL_RemoveTimer(id));
+        let next = SDL_AddTimerNS(0, some(child), null_mut());
+        assert_ne!(next.0, 0);
+        assert_ne!(id.0, next.0);
+    }
+    1
+}
+
+unsafe extern "C" fn blocked(*mut c_void _p, SDL_TimerID _id, int _ns) -> int {
+    assert!(!STARTED.swap(true, SeqCst));
+    wait_for(|| REMOVED.load(SeqCst));
+    1
+}
+
+unsafe extern "C" fn repeat(*mut c_void _p, SDL_TimerID _id, int ns) -> int {
+    let calls = REPEATS.fetch_add(1, SeqCst);
+    assert_eq!(ns, 400_001 + calls as u64);
+    if calls < 3 { ns + 1 } else { 0 }
+}
+
+unsafe extern "C" fn one_shot(*mut c_void _p, SDL_TimerID _id, u32 _ms) -> u32 {
+    FIRED.fetch_add(1, SeqCst);
+    0
+}
+
+unsafe extern "C" fn unexpected(*mut c_void _p, SDL_TimerID _id, int _ns) -> int {
+    panic!("long-delay timer fired")
+}
+
+fn concurrent_clocks() {
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let mut readers = Vec::new();
+    for _ in 0..8 {
+        let barrier = barrier.clone();
+        readers.push(std::thread::spawn(move || {
+            barrier.wait();
+            unsafe {
+                let hz = SDL_GetPerformanceFrequency();
+                assert_ne!(hz, 0);
+                let mut last = SDL_GetTicksNS();
+                for _ in 0..1024 {
+                    assert_eq!(hz, SDL_GetPerformanceFrequency());
+                    let now = SDL_GetTicksNS();
+                    assert!(now >= last);
+                    last = now;
+                }
+            }
+        }));
+    }
+    for reader in readers { reader.join().unwrap(); }
+}
+
+fn main() {
+    concurrent_clocks();
+    unsafe {
+        for _ in 0..3 {
+            assert!(SDL_Init(SDL_INIT_EVENTS));
+            assert!(!SDL_RemoveTimer(SDL_TimerID(0)));
+            assert_eq!(SDL_AddTimer(1, None, null_mut()).0, 0);
+            assert_eq!(SDL_AddTimerNS(1, None, null_mut()).0, 0);
+            let late = SDL_AddTimerNS(u64::MAX, some(unexpected), null_mut());
+            assert_ne!(late.0, 0);
+            PARENT.store(0, SeqCst);
+            CHILD.store(0, SeqCst);
+            #[cfg(timer_test_wrap)]
+            early::arm();
+            let first = SDL_AddTimer(0, some(remove_self), null_mut());
+            #[cfg(timer_test_wrap)]
+            early::check();
+            wait_for(|| CHILD.load(SeqCst) != 0);
+            assert_eq!(first.0, PARENT.load(SeqCst));
+            assert!(!SDL_RemoveTimer(first));
+            assert!(SDL_RemoveTimer(late));
+            assert!(!SDL_RemoveTimer(late));
+
+            STARTED.store(false, SeqCst);
+            REMOVED.store(false, SeqCst);
+            let running = SDL_AddTimerNS(1, some(blocked), null_mut());
+            wait_for(|| STARTED.load(SeqCst));
+            assert!(SDL_RemoveTimer(running));
+            assert!(!SDL_RemoveTimer(running));
+            REMOVED.store(true, SeqCst);
+
+            REPEATS.store(0, SeqCst);
+            let repeated = SDL_AddTimerNS(400_001, some(repeat), null_mut());
+            assert_ne!(repeated.0, 0);
+            wait_for(|| REPEATS.load(SeqCst) == 4);
+            FIRED.store(0, SeqCst);
+            let mut writers = Vec::new();
+            for _ in 0..4 {
+                writers.push(std::thread::spawn(|| {
+                    for _ in 0..128 {
+                        let pending = SDL_AddTimerNS(u64::MAX, some(unexpected), null_mut());
+                        assert!(SDL_RemoveTimer(pending));
+                        let id = SDL_AddTimer(0, some(one_shot), null_mut());
+                        assert_ne!(id.0, 0);
+                    }
+                }));
+            }
+            for writer in writers { writer.join().unwrap(); }
+            wait_for(|| FIRED.load(SeqCst) == 512);
+            assert!(!SDL_RemoveTimer(repeated));
+            // Leave a pending registration to exercise quit and reinitialization.
+            let pending = SDL_AddTimerNS(u64::MAX, some(unexpected), null_mut());
+            assert_ne!(pending.0, 0);
+            #[cfg(timer_test_wrap)]
+            early::shutdown();
+            #[cfg(not(timer_test_wrap))]
+            SDL_Quit();
+            assert!(!SDL_RemoveTimer(pending));
+        }
+    }
+    println!("Verified 3 timer lifecycles, 1536 immediate callbacks and 1536 cancellations");
+}

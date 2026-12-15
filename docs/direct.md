@@ -252,6 +252,31 @@ node tests/web_client.mjs build/browser/filesystem.html --filesystem
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/filesystem.html --filesystem
 ```
 
+## Schedule a callback
+
+Use `SDL_AddTimer` for millisecond intervals or `SDL_AddTimerNS` for
+nanoseconds. The callback receives its own ID and current interval.
+Return the next interval to reschedule, or zero to stop. A short timer
+can already have fired when the registration returns. Take its ID from
+the callback arguments. Keep shared state alive until any running
+callback has finished, even after `SDL_RemoveTimer` succeeds.
+
+The [native example](../tests/timers.rv) checks self-removal, cancellation
+from another thread, interval changes, shutdown and restart. With the
+Linux build above, the second command also pauses the registration call
+until the first callback and its child have run. A second hook waits for
+shutdown to join a running callback, then checks that registering a child
+fails without a deadlock.
+
+```sh
+python3 tools/client.py build/saves tests/timers.rv -O -o build/saves/timers
+python3 tests/timers.py build/saves --valgrind
+```
+
+Use `build/saves/timers` on its own to skip the Linux linker hook.
+The [browser example](../tests/web_timers.rv) uses the same timer API
+from the Emscripten event loop.
+
 ## Read and write a stream
 
 A fixed buffer belongs to the caller. Keep it alive while its stream

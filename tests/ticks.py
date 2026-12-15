@@ -36,7 +36,7 @@ def main():
             if original or modified:
                 extra.append("-Wno-unused-parameter")
             run(stock, base, "ticks", [*flags, "-DREFERENCE", *extra, *original])
-            run(trial, port, "ticks", [*flags, *extra, *sanitize, *modified])
+            run(trial, port, "ticks", [*flags, *extra, *sanitize, *modified], reference=base)
             assert trial.read_bytes() == stock.read_bytes(), (trial.read_text(), stock.read_text())
             print("Fixed-point" if fixed else "Rational", trial.read_text().strip().replace("\n", " / "))
             print("Verified 1024 additional rollover waits")

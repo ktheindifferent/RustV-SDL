@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/timer/unix/SDL_systimer.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/timer/unix/SDL_systimer.c.
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -22,81 +22,76 @@ use rust native;
 */
 
 use super::layout::*;
-unsafe extern "C" {
-    fn gettimeofday(*mut timeval __tv, *mut c_void __tz) -> c_int;
-    fn __errno_location() -> *mut c_int;
-    fn nanosleep(*const timespec __requested_time, *mut timespec __remaining) -> c_int;
-    fn clock_gettime(clockid_t __clock_id, *mut timespec __tp) -> c_int;
-}
-pub type __suseconds_t = c_long;
-pub type time_t = __time_t;
-#[derive(Copy, Clone)]
+use core::sync::atomic::{AtomicU8, Ordering};
+
+// Linux uses CLOCK_MONOTONIC_RAW, Android uses CLOCK_MONOTONIC. Both
+// supported Unix ABIs have two long fields in timeval.
+#[cfg(target_os = "android")]
+const CLOCK: clockid_t = 1;
+#[cfg(not(target_os = "android"))]
+const CLOCK: clockid_t = 4;
+const EINTR: c_int = 4;
+const NANOS: int = 1_000_000_000;
+const MICROS: int = 1_000_000;
+
 #[repr(C)]
-pub struct timeval {
-    pub __time_t tv_sec,
-    pub __suseconds_t tv_usec,
+struct TimeVal {
+    c_long seconds,
+    c_long micros,
 }
-pub const SDL_US_PER_SECOND: c_int = 1000000i32;
-pub const SDL_MONOTONIC_CLOCK: c_int = CLOCK_MONOTONIC_RAW;
-static mut checked_monotonic_time: bool = false;
-static mut has_monotonic_time: bool = false;
-unsafe extern "C" fn CheckMonotonicTime() {
-    let mut value: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
-    if clock_gettime(SDL_MONOTONIC_CLOCK, &raw mut value) == 0i32 {
-        has_monotonic_time = true;
-    }
-    checked_monotonic_time = true;
+
+unsafe extern "C" {
+    fn gettimeofday(*mut TimeVal value, *mut c_void zone) -> c_int;
+    fn nanosleep(*const timespec requested, *mut timespec remaining) -> c_int;
+    fn clock_gettime(clockid_t clock, *mut timespec value) -> c_int;
+    #[cfg(target_os = "android")]
+    #[link_name = "__errno"]
+    fn errno_ptr() -> *mut c_int;
+    #[cfg(not(target_os = "android"))]
+    #[link_name = "__errno_location"]
+    fn errno_ptr() -> *mut c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetPerformanceCounter_REAL() -> int {
-    let mut ticks: int = 0;
-    if !checked_monotonic_time {
-        CheckMonotonicTime();
+
+// The first completed probe fixes both the clock and its frequency for
+// every reader. A concurrent first query cannot publish a second choice.
+unsafe fn monotonic() -> bool {
+    static CLOCK_KIND: AtomicU8 = AtomicU8::new(0);
+    let kind = CLOCK_KIND.load(Ordering::Relaxed);
+    if kind != 0 { return kind == 1; }
+    let mut value = timespec { tv_sec: 0, tv_nsec: 0 };
+    let choice = if clock_gettime(CLOCK, &raw mut value) == 0 { 1 } else { 2 };
+    match CLOCK_KIND.compare_exchange(0, choice, Ordering::Relaxed, Ordering::Relaxed) {
+        ok(_) => choice == 1,
+        err(other) => other == 1,
     }
-    if has_monotonic_time {
-        let mut now: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
-        clock_gettime(SDL_MONOTONIC_CLOCK, &raw mut now);
-        ticks = now.tv_sec as int;
-        ticks = (ticks as c_ulonglong).wrapping_mul(SDL_NS_PER_SECOND as c_ulonglong)
-            as int;
-        ticks = ticks.wrapping_add(now.tv_nsec as int);
+}
+
+#[unsafe(export_name = api_name!(SDL_GetPerformanceCounter))]
+pub unsafe extern "C" fn SDL_GetPerformanceCounter() -> int {
+    if monotonic() {
+        let mut now = timespec { tv_sec: 0, tv_nsec: 0 };
+        clock_gettime(CLOCK, &raw mut now);
+        (now.tv_sec as int).wrapping_mul(NANOS).wrapping_add(now.tv_nsec as int)
     } else {
-        let mut now_0: timeval = timeval { tv_sec: 0, tv_usec: 0 };
-        gettimeofday(&raw mut now_0, NULL);
-        ticks = now_0.tv_sec as int;
-        ticks = ticks.wrapping_mul(SDL_US_PER_SECOND as int);
-        ticks = ticks.wrapping_add(now_0.tv_usec as int);
+        let mut now = TimeVal { seconds: 0, micros: 0 };
+        gettimeofday(&raw mut now, core::ptr::null_mut());
+        (now.seconds as int).wrapping_mul(MICROS).wrapping_add(now.micros as int)
     }
-    return ticks;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetPerformanceFrequency_REAL() -> int {
-    if !checked_monotonic_time {
-        CheckMonotonicTime();
-    }
-    if has_monotonic_time {
-        return SDL_NS_PER_SECOND as int;
-    }
-    return SDL_US_PER_SECOND as int;
+
+#[unsafe(export_name = api_name!(SDL_GetPerformanceFrequency))]
+pub unsafe extern "C" fn SDL_GetPerformanceFrequency() -> int {
+    if monotonic() { NANOS } else { MICROS }
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_SYS_DelayNS(int ns) {
-    let mut was_error: c_int = 0;
-    let mut tv: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
-    let mut remaining: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
-    remaining.tv_sec = (ns as c_ulonglong).wrapping_div(SDL_NS_PER_SECOND as c_ulonglong)
-        as time_t as __time_t;
-    remaining.tv_nsec = (ns as c_ulonglong)
-        .wrapping_rem(SDL_NS_PER_SECOND as c_ulonglong) as c_long as __syscall_slong_t;
+    let mut remaining = timespec { tv_sec: (ns / NANOS) as _, tv_nsec: (ns % NANOS) as _ };
     loop {
-        *__errno_location() = 0i32;
-        tv.tv_sec = remaining.tv_sec;
-        tv.tv_nsec = remaining.tv_nsec;
-        was_error = nanosleep(&raw mut tv, &raw mut remaining);
-        if !(was_error != 0 && *__errno_location() == EINTR) {
+        let requested = remaining;
+        *errno_ptr() = 0;
+        if nanosleep(&raw const requested, &raw mut remaining) == 0 || *errno_ptr() != EINTR {
             break;
         }
-    };
+    }
 }
-pub const CLOCK_MONOTONIC_RAW: c_int = 4i32;
-pub const EINTR: c_int = 4i32;
