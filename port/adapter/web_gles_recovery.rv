@@ -65,7 +65,7 @@ unsafe extern "C" fn on_lost(c_int _kind, *const c_void _reserved, *mut c_void u
         notify(renderer, false);
         return false;
     }
-    release(data);
+    release_programs(data, true);
     (*data).drawstate = core::mem::zeroed();
     let mut texture = (*renderer).textures;
     while !texture.is_null() {
@@ -114,80 +114,6 @@ unsafe fn notify(*mut SDL_Renderer renderer, bool ready) {
     event.render.windowID = (*(*renderer).window).id;
     // An event filter may destroy the renderer. Do not touch it afterwards.
     SDL_PushEvent(&raw mut event);
-}
-
-pub(super) unsafe fn release_texture(*mut GLES2_RenderData data, *mut GLES2_TextureData texture) {
-    if (*texture).fbo != 0 {
-        (*data).glDeleteFramebuffers.unwrap_or_else(|| abort_process())(1, &raw const (*texture).fbo);
-        (*texture).fbo = 0;
-    }
-    for (name, owned) in [
-        (&raw mut (*texture).texture, !(*texture).texture_external),
-        (&raw mut (*texture).texture_v, (*texture).texture_v_external == 0),
-        (&raw mut (*texture).texture_u, (*texture).texture_u_external == 0),
-    ] {
-        if *name != 0 && owned {
-            (*data).glDeleteTextures.unwrap_or_else(|| abort_process())(1, name);
-        }
-        *name = 0;
-    }
-}
-
-// GL drops the objects on loss. Deleting the names also releases their
-// entries in Emscripten's handle tables. Use the same path on shutdown.
-pub(super) unsafe fn release(*mut GLES2_RenderData data) {
-    for id in &mut (*data).shader_id_cache {
-        if *id != 0 {
-            (*data).glDeleteShader.unwrap_or_else(|| abort_process())(*id);
-            *id = 0;
-        }
-    }
-    let mut program = (*data).program_cache.head;
-    while !program.is_null() {
-        let next = (*program).next;
-        (*data).glDeleteProgram.unwrap_or_else(|| abort_process())((*program).id);
-        SDL_free((*program).shader_params.cast());
-        SDL_free(program.cast());
-        program = next;
-    }
-    (*data).program_cache = core::mem::zeroed();
-    if let some(delete) = (*data).glDeleteBuffers {
-        delete(8, &raw const (*data).vertex_buffers as *const GLuint);
-    }
-    (*data).vertex_buffers = [0; 8];
-    (*data).vertex_buffer_size = [0; 8];
-    (*data).current_vertex_buffer = 0;
-}
-
-pub(super) unsafe fn initialize(*mut GLES2_RenderData data) {
-    let mut framebuffer = 0;
-    (*data).glGenBuffers.unwrap_or_else(|| abort_process())(
-        8, &raw mut (*data).vertex_buffers as *mut GLuint,
-    );
-    (*data).glGetIntegerv.unwrap_or_else(|| abort_process())(
-        GL_FRAMEBUFFER_BINDING as GLenum, &raw mut framebuffer,
-    );
-    (*data).window_framebuffer = framebuffer as GLuint;
-    let disable = (*data).glDisable.unwrap_or_else(|| abort_process());
-    if SDL_GL_ExtensionSupported(c"GL_EXT_sRGB_write_control".as_ptr()) {
-        disable(GL_FRAMEBUFFER_SRGB as GLenum);
-    }
-    disable(GL_DEPTH_TEST as GLenum);
-    disable(GL_CULL_FACE as GLenum);
-    (*data).glActiveTexture.unwrap_or_else(|| abort_process())(GL_TEXTURE0 as GLenum);
-    let store = (*data).glPixelStorei.unwrap_or_else(|| abort_process());
-    store(GL_PACK_ALIGNMENT as GLenum, 1);
-    store(GL_UNPACK_ALIGNMENT as GLenum, 1);
-    let enable = (*data).glEnableVertexAttribArray.unwrap_or_else(|| abort_process());
-    enable(GLES2_ATTRIBUTE_POSITION as GLuint);
-    enable(GLES2_ATTRIBUTE_COLOR as GLuint);
-    (*data).glDisableVertexAttribArray.unwrap_or_else(|| abort_process())(
-        GLES2_ATTRIBUTE_TEXCOORD as GLuint,
-    );
-    (*data).glClearColor.unwrap_or_else(|| abort_process())(1.0, 1.0, 1.0, 1.0);
-    (*data).drawstate.clear_color = SDL_FColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    (*data).drawstate.projection[3][0] = -1.0;
-    (*data).drawstate.projection[3][3] = 1.0;
 }
 
 unsafe fn restore(*mut SDL_Renderer renderer, *mut GLES2_RenderData data) -> bool {

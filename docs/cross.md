@@ -468,6 +468,18 @@ and 9, OpenGL, OpenGL ES 2, Vulkan, GPU and software. Linux starts at
 OpenGL, Android at OpenGL ES 2, and the browser uses OpenGL ES 2 and
 software. Android keeps its activity lock and window visibility handling.
 
+One [OpenGL ES 2 backend](../port/adapter/SDL_render_gles2.rv) handles
+all four platforms. Android binds its 57 functions directly to GLES.
+Windows, Linux and the browser look up the same names on the active
+context. If an Android surface goes away, cleanup can still free CPU
+storage without making GL calls on another context.
+
+WebGL uploads vertices through a ring of eight buffers. On context loss
+[the browser adapter](../port/adapter/web_gles_recovery.rv) releases the
+old names while keeping outstanding streaming locks valid. On restore it
+uses the same state setup as a new renderer. The browser test interrupts
+two frames and forces a framebuffer error during a third recovery.
+
 The [smoke test](../tests/smoke.c) draws a 5 × 5 texture into a 19 × 13
 target and checks every pixel twice, with a stretched center and a tiled
 center. For the larger comparison against SDL see

@@ -287,6 +287,39 @@ a zeroed best mode. A result of 0 skips the candidate, 1 replaces the best
 mode and sets `found`, and 2 ends the search. A height mismatch can skip
 a mode without ending the search because a narrower display may be taller.
 
+## Check OpenGL ES 2 color conversion
+
+The [selection test](../tests/gles.rv) runs without opening a window.
+It uses the SDL pixel format constants and checks which fragment program
+the renderer selects for a window or a texture target. The portable
+[selectors](../port/src/gles.rv) accept the numeric SDL values.
+
+- `sdl_gles_source(format, target)` uses target 0 for the window.
+  The result identifies a GLES2 image source. Zero means unsupported.
+- `sdl_gles_factor(factor)` and `sdl_gles_equation(operation)` translate
+  individual fields of an SDL blend mode. Invalid fields return
+  `GL_INVALID_ENUM` (0x0500). Zero is a valid factor.
+
+```sh
+python3 tools/client.py build/client tests/gles.rv -o build/client/selector
+build/client/selector
+```
+
+For [readback and cleanup](../tests/gles_renderer.rv), use a desktop
+session that supports an OpenGL ES 2 context. A hidden window is enough.
+
+```sh
+python3 tools/client.py build/client tests/gles_renderer.rv -o build/client/colors
+build/client/colors
+```
+
+The test passes a caller-owned cube map where the renderer requires a
+2D texture. It checks that creation fails without deleting the caller's
+GL name. It then reads three pixels for each of 20 combinations of
+RGBA, BGRA, RGBX and BGRX sources and destinations, including the
+window. Use `--colors-only` for a comparison that skips the deliberate
+attachment error.
+
 ## Check GPU texture sizes without a device
 
 Linux, Windows, Android and the web use one [GPU command module](../port/adapter/SDL_gpu_commands.rv).

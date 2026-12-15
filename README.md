@@ -176,6 +176,8 @@ On Unix the [time driver](port/adapter/rv_systime.h) reads UTC components from R
 
 [Event routing](port/src/events.rv) maps the SDL event type to its category and the location of its window ID. The [native adapter](port/adapter/rv_categories.rv) checks the union layout at compile time. Finger events and pinch gestures have distinct fields. SDL 3.4.14 sets the window ID for a pinch but its lookup misses that field. This fork returns the window that received the gesture.
 
+The [OpenGL ES 2 renderer](port/adapter/SDL_render_gles2.rv) and its [shader source](port/adapter/SDL_shaders_gles2.rv) are shared by the desktop, Android and browser builds. The [portable selectors](port/src/gles.rv) map pixel formats to fragment programs and SDL blending to GL operations. See [how to check conversion and error handling](docs/direct.md#check-opengl-es-2-color-conversion).
+
 [Fullscreen modes](port/src/display_modes.rv) sort by size, color depth, pixel layout, refresh rate and density. The [shared window code](port/adapter/SDL_video.rv) walks the sorted list and keeps the driver's original mode data. A request can exclude high-density modes. The [desktop test](docs/direct.md#verify-fullscreen-and-opengl) reads pixels on both sides of a fullscreen transition.
 
 [Window events](port/src/window_events.rv) update focus, visibility, occlusion, display and fullscreen state. A duplicate resize can still require a pixel size check. A move or resize updates the saved windowed and floating rectangles when appropriate, including when a duplicate notification is suppressed. SDL runs early and normal watchers and looks up the window again before calling a platform hook, since a watcher can close the window.
