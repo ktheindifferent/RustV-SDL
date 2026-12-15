@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/audio/SDL_audioqueue.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/audio/SDL_audioqueue.c (all targets).
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -26,12 +26,18 @@ use super::abort_process;
 unsafe extern "C" {
     fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
-    fn SDL_malloc_REAL(usize size) -> *mut c_void;
-    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
-    fn SDL_free_REAL(*mut c_void mem);
-    fn SDL_aligned_alloc_REAL(usize alignment, usize size) -> *mut c_void;
-    fn SDL_aligned_free_REAL(*mut c_void mem);
-    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
+    #[link_name = api_name!(SDL_malloc)]
+    fn SDL_malloc(usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_calloc)]
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_free)]
+    fn SDL_free(*mut c_void mem);
+    #[link_name = api_name!(SDL_aligned_alloc)]
+    fn SDL_aligned_alloc(usize alignment, usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_aligned_free)]
+    fn SDL_aligned_free(*mut c_void mem);
+    #[link_name = api_name!(SDL_SetError)]
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
     fn ConvertAudio(
         c_int num_frames,
         *const c_void src,
@@ -51,7 +57,8 @@ unsafe extern "C" {
         *const c_int channel_map_a,
         *const c_int channel_map_b,
     ) -> bool;
-    fn SDL_GetSIMDAlignment_REAL() -> usize;
+    #[link_name = api_name!(SDL_GetSIMDAlignment)]
+    fn SDL_GetSIMDAlignment() -> usize;
     fn rv_sdl_queue_append(
         RustV_Buffer p_dst,
         int p_used,
@@ -130,7 +137,7 @@ pub struct rv_SdlQueuePart {
 unsafe extern "C" fn AllocNewMemoryPoolBlock(
     *const SDL_MemoryPool pool,
 ) -> *mut c_void {
-    return SDL_malloc_REAL((*pool).block_size);
+    return SDL_malloc((*pool).block_size);
 }
 unsafe extern "C" fn AllocMemoryPoolBlock(mut *mut SDL_MemoryPool pool) -> *mut c_void {
     if (*pool).num_free == 0usize {
@@ -151,7 +158,7 @@ unsafe extern "C" fn FreeMemoryPoolBlock(
         (*pool).free_blocks = block;
         (*pool).num_free = (*pool).num_free.wrapping_add(1);
     } else {
-        SDL_free_REAL(block);
+        SDL_free(block);
     };
 }
 unsafe extern "C" fn DestroyMemoryPool(mut *mut SDL_MemoryPool pool) {
@@ -160,7 +167,7 @@ unsafe extern "C" fn DestroyMemoryPool(mut *mut SDL_MemoryPool pool) {
     (*pool).num_free = 0usize;
     while !block.is_null() {
         let next: *mut c_void = *(block as *mut *mut c_void);
-        SDL_free_REAL(block);
+        SDL_free(block);
         block = next;
     }
 }
@@ -195,12 +202,12 @@ pub unsafe extern "C" fn SDL_DestroyAudioQueue(mut *mut SDL_AudioQueue queue) {
     SDL_ClearAudioQueue(queue);
     DestroyMemoryPool(&raw mut (*queue).track_pool);
     DestroyMemoryPool(&raw mut (*queue).chunk_pool);
-    SDL_aligned_free_REAL((*queue).history_buffer as *mut c_void);
-    SDL_free_REAL(queue as *mut c_void);
+    SDL_aligned_free((*queue).history_buffer as *mut c_void);
+    SDL_free(queue as *mut c_void);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_CreateAudioQueue(usize chunk_size) -> *mut SDL_AudioQueue {
-    let mut queue: *mut SDL_AudioQueue = SDL_calloc_REAL(
+    let mut queue: *mut SDL_AudioQueue = SDL_calloc(
         1usize,
         core::mem::size_of::<SDL_AudioQueue>() as usize,
     ) as *mut SDL_AudioQueue;
@@ -407,6 +414,8 @@ unsafe extern "C" fn WriteToAudioTrack(
     (*track).tail = (*track).tail.wrapping_add(n);
     return n;
 }
+// Bound host allocations in pointer-sized units. Queue kernels receive
+// unsigned 64-bit lengths, including when the host uses Wasm32 offsets.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_WriteToAudioQueue(
     *mut SDL_AudioQueue queue,
@@ -419,9 +428,9 @@ pub unsafe extern "C" fn SDL_WriteToAudioQueue(
         return true;
     }
     if queue.is_null() || spec.is_null() || data.is_null()
-        || len > (SDL_SIZE_MAX as usize).wrapping_div(2usize)
+        || len > isize::MAX as usize
     {
-        return SDL_SetError_REAL(c"Invalid audio write".as_ptr());
+        return SDL_SetError(c"Invalid audio write".as_ptr());
     }
     let layout: rv_SdlChannels = rv_SdlChannels {
         p_format: (*spec).format as int,
@@ -429,10 +438,10 @@ pub unsafe extern "C" fn SDL_WriteToAudioQueue(
     };
     let size: usize = (*queue).chunk_pool.block_size;
     if size < core::mem::size_of::<*mut c_void>() as usize
-        || size > (SDL_SIZE_MAX as usize).wrapping_div(2usize)
+        || size > isize::MAX as usize
         || rv_sdl_queue_history_size(layout, 1u64, size as int) > size as int
     {
-        return SDL_SetError_REAL(c"Audio frame does not fit in a queue chunk".as_ptr());
+        return SDL_SetError(c"Audio frame does not fit in a queue chunk".as_ptr());
     }
     let mut tail: *mut SDL_AudioTrack = (*queue).tail;
     if !tail.is_null()
@@ -451,7 +460,7 @@ pub unsafe extern "C" fn SDL_WriteToAudioQueue(
         let n_0: usize = WriteToAudioTrack(next, data, len) as usize;
         if n_0 == 0 {
             DestroyAudioTrack(queue, next);
-            return SDL_SetError_REAL(c"Could not append to audio queue".as_ptr());
+            return SDL_SetError(c"Could not append to audio queue".as_ptr());
         }
         SDL_AddTrackToAudioQueue(queue, next);
         data = data.offset(n_0 as isize);
@@ -476,11 +485,11 @@ pub unsafe extern "C" fn SDL_NextAudioQueueIter(
             total as int,
             (*t).head as int,
             (*t).tail as int,
-            SDL_SIZE_MAX as int,
+            usize::MAX as int,
         ) as usize;
-        *flushed = total != SDL_SIZE_MAX as usize && (*t).flushed as c_int != 0;
+        *flushed = total != usize::MAX && (*t).flushed as c_int != 0;
         t = (*t).next;
-        if !(!t.is_null() && !*flushed && total != SDL_SIZE_MAX as usize) {
+        if !(!t.is_null() && !*flushed && total != usize::MAX) {
             break;
         }
     }
@@ -491,12 +500,12 @@ pub unsafe extern "C" fn SDL_NextAudioQueueIter(
 pub unsafe extern "C" fn SDL_GetAudioQueueQueued(*mut SDL_AudioQueue queue) -> usize {
     let mut total: usize = 0usize;
     let mut t: *const SDL_AudioTrack = (*queue).head;
-    while !t.is_null() && total < SDL_SIZE_MAX as usize {
+    while !t.is_null() && total < usize::MAX {
         total = rv_sdl_queue_count(
             total as int,
             (*t).head as int,
             (*t).tail as int,
-            SDL_SIZE_MAX as int,
+            usize::MAX as int,
         ) as usize;
         t = (*t).next;
     }
@@ -518,20 +527,20 @@ pub unsafe extern "C" fn SDL_ResetAudioQueueHistory(
     let size: int = rv_sdl_queue_history_size(
         layout,
         frames as int,
-        (SDL_SIZE_MAX as int).wrapping_div(2u64),
+        isize::MAX as int,
     ) as int;
-    if size > (SDL_SIZE_MAX as int).wrapping_div(2u64) {
-        return SDL_SetError_REAL(c"Invalid audio history size".as_ptr());
+    if size > isize::MAX as int {
+        return SDL_SetError(c"Invalid audio history size".as_ptr());
     }
     if size > (*queue).history_capacity as int {
-        let memory: *mut u8 = SDL_aligned_alloc_REAL(
-            SDL_GetSIMDAlignment_REAL(),
+        let memory: *mut u8 = SDL_aligned_alloc(
+            SDL_GetSIMDAlignment(),
             size as usize,
         ) as *mut u8;
         if memory.is_null() {
             return false;
         }
-        SDL_aligned_free_REAL((*queue).history_buffer as *mut c_void);
+        SDL_aligned_free((*queue).history_buffer as *mut c_void);
         (*queue).history_buffer = memory;
         (*queue).history_capacity = size as usize;
     }
@@ -543,7 +552,7 @@ pub unsafe extern "C" fn SDL_ResetAudioQueueHistory(
     return rv_sdl_queue_reset(history, spec.format as int) != 0;
 }
 unsafe extern "C" fn rv_queue_error(*const c_char reason) -> *const u8 {
-    SDL_SetError_REAL(c"%s".as_ptr(), reason);
+    SDL_SetError(c"%s".as_ptr(), reason);
     return core::ptr::null::<u8>();
 }
 unsafe extern "C" fn rv_queue_take(
@@ -562,7 +571,7 @@ unsafe extern "C" fn rv_queue_take(
         };
         let out: RustV_Buffer = RustV_Buffer {
             data: scratch.offset(copied as isize),
-            size: (len as int).wrapping_sub(copied as int),
+            size: len.wrapping_sub(copied) as int,
         };
         let step: rv_SdlQueuePart = rv_sdl_queue_part(
             out,
@@ -665,7 +674,7 @@ pub unsafe extern "C" fn SDL_ReadFromAudioQueue(
         (*first).head as int,
         (*first).tail as int,
         gain,
-        (SDL_SIZE_MAX as int).wrapping_div(2u64),
+        isize::MAX as int,
     ) as rv_SdlQueueWindow;
     if window.p_frames == 0 {
         return rv_queue_error(c"Invalid audio queue window".as_ptr());
@@ -707,7 +716,7 @@ pub unsafe extern "C" fn SDL_ReadFromAudioQueue(
         return rv_queue_error(c"Missing audio queue buffer".as_ptr());
     }
     if window.p_present.wrapping_add(window.p_future)
-        > ((*first).tail as int).wrapping_sub((*first).head as int)
+        > (*first).tail.wrapping_sub((*first).head) as int
     {
         let mut available: int = 0u64;
         let mut t: *mut SDL_AudioTrack = first;
@@ -716,7 +725,7 @@ pub unsafe extern "C" fn SDL_ReadFromAudioQueue(
                 available as int,
                 (*t).head as int,
                 (*t).tail as int,
-                SDL_SIZE_MAX as int,
+                usize::MAX as int,
             ) as int;
             let status: int = rv_sdl_queue_ready(
                 available as int,

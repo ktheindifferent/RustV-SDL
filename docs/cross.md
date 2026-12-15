@@ -370,6 +370,21 @@ match SDL's direct browser and Android calls and the Windows dynamic dispatch ta
 Pointer limits follow the target address space. On Win64 a pointer is 64 bits
 and a C `long` is 32 bits.
 
+### Audio streams and devices
+
+The same [device implementation](../port/adapter/SDL_audio.rv) manages
+stream bindings, playback, capture, hotplug and shutdown on every target.
+Each build selects its own drivers. Windows uses WASAPI and DirectSound.
+Android uses AAudio and OpenSL ES. The browser uses Web Audio. All three
+also support disk and dummy output. Win64 worker threads use the Windows
+C runtime's start and end functions.
+
+The [audio check](../tests/audio_device.c) compares channel order, gain
+and the lifetime of borrowed buffers. It runs without an audio device
+under Node. Native tests also initialize and shut down dummy playback
+twice. These checks do not exercise a physical output or microphone.
+For stereo rate conversion, see the [RustV client](direct.md#stream-a-second-of-stereo-audio).
+
 ### Android library
 
 Use the [standalone RustV APK tests](direct.md#build-a-local-android-app) to

@@ -9,8 +9,11 @@ from slice_probe import build_slice_probe
 from software_records import ROOT, fallback, cc
 
 
-def build_probe(build, source, path, flags):
-    config, = build.glob("include-config-*/build_config/SDL_build_config.h")
+def build_probe(build, reference, source, path, flags):
+    # Direct builds omit the private headers. Use the matching reference
+    # configuration in that case. The overlay supplies its own configuration.
+    pattern = "include-config-*/build_config/SDL_build_config.h"
+    config, = list(build.glob(pattern)) or reference.glob(pattern)
     subprocess.run([*cc, "-I", ROOT / "upstream/include", "-I", ROOT / "upstream/src",
                     "-I", build / "rustv", "-I", config.parent, *flags, ROOT / source,
                     build / "libSDL3.a", "-lm", "-ldl", "-pthread", "-o", path], check=True)
@@ -29,7 +32,7 @@ def run(directory, reference, port, sanitize, compiler):
     for name, build in [("SDL", reference), ("RustV-SDL", port)]:
         probe = directory / "route"
         extra = ["-DREFERENCE"] if build == reference else flags
-        build_probe(build, "tests/audio_route.c", probe, extra)
+        build_probe(build, reference, "tests/audio_route.c", probe, extra)
         for kind, system in [("default", env), ("scalar", dict(env, SDL_CPU_FEATURE_MASK="-all"))]:
             print(f"{name} {kind}", flush=True)
             subprocess.run([probe], check=True, timeout=90, env=system)
@@ -37,7 +40,7 @@ def run(directory, reference, port, sanitize, compiler):
     # Exercise the internal queue with unaligned chunk sizes. The target
     # also checks private API failures outside the normal stream contract.
     probe = directory / "queue"
-    build_probe(port, "tests/audio_queue.c", probe, flags)
+    build_probe(port, reference, "tests/audio_queue.c", probe, flags)
     subprocess.run([probe], check=True, timeout=30, env=env)
     if compiler:
         binary = directory / "queue-probe"

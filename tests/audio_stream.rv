@@ -1,0 +1,91 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Compare a clocked stereo stream with one-shot conversion. This only
+//! uses the SDL3 bindings and never opens the system's default device.
+use sdl3_sys::everything::*;
+use std::ffi::CStr;
+use std::mem::size_of_val;
+use std::ptr::null_mut;
+
+type Frame = [f32; 2];
+
+#[track_caller]
+fn check(bool value) {
+    if !value {
+        let error = unsafe { CStr::from_ptr(SDL_GetError()) };
+        panic!("Audio stream: {}", error.to_string_lossy());
+    }
+}
+
+fn reference(&SDL_AudioSpec source, &SDL_AudioSpec target, &[Frame] pcm) -> list<u8> {
+    let mut bytes = null_mut();
+    let mut length = 0;
+    unsafe {
+        check(SDL_ConvertAudioSamples(
+            source, pcm.as_ptr().cast(), size_of_val(pcm) as i32, target, &mut bytes, &mut length,
+        ));
+        assert!(length > 0 && !bytes.is_null());
+        let result = std::slice::from_raw_parts(bytes, length as usize).to_vec();
+        SDL_free(bytes.cast());
+        result
+    }
+}
+
+fn drain(*mut SDL_AudioStream stream, &mut list<u8> output) {
+    let mut block = [[0.0_f32; 2]; 137];
+    let capacity = size_of_val(&block) as i32;
+    loop {
+        let bytes = unsafe { SDL_GetAudioStreamData(stream, block.as_mut_ptr().cast(), capacity) };
+        check(bytes >= 0);
+        if bytes == 0 {
+            return;
+        }
+        assert!(bytes <= capacity && bytes % 8 == 0);
+        for pair in &block[..bytes as usize / 8] {
+            output.extend_from_slice(&pair[0].to_ne_bytes());
+            output.extend_from_slice(&pair[1].to_ne_bytes());
+        }
+    }
+}
+
+fn compare(i32 from, i32 to) {
+    let source = SDL_AudioSpec { format: SDL_AUDIO_F32, channels: 2, freq: from };
+    let target = SDL_AudioSpec { format: SDL_AUDIO_F32, channels: 2, freq: to };
+    let samples: list<Frame> = (0..from).map(|i| {
+        [((i % 41) - 20) as f32 / 32.0, ((i % 17) - 8) as f32 / 16.0]
+    }).collect();
+    let expected = reference(&source, &target, &samples);
+    for ticks in [60, 120, 144] {
+        let mut output = Vec::with_capacity(len(expected));
+        unsafe {
+            let stream = SDL_CreateAudioStream(&source, &target);
+            check(!stream.is_null());
+            let mut start = 0;
+            for tick in 1..=ticks {
+                let end = ((tick * from + ticks / 2) / ticks) as usize;
+                let block = &samples[start..end];
+                check(SDL_PutAudioStreamData(stream, block.as_ptr().cast(), size_of_val(block) as i32));
+                drain(stream, &mut output);
+                start = end;
+            }
+            // A resampler needs the next few samples to finish a block.
+            // Flush only once, after the last input frame of the recording.
+            check(SDL_FlushAudioStream(stream));
+            drain(stream, &mut output);
+            assert_eq!(SDL_GetAudioStreamAvailable(stream), 0);
+            SDL_DestroyAudioStream(stream);
+        }
+        assert_eq!(output.len(), expected.len(), "{from} Hz to {to} Hz at {ticks} Hz");
+        if let some(i) = output.iter().zip(&expected).position(|(a, b)| a != b) {
+            panic!("{from} Hz to {to} Hz at {ticks} Hz differed in frame {}", i / 8);
+        }
+    }
+    println!("{from} Hz to {to} Hz matched {} stereo frames at 60, 120 and 144 ticks/s", expected.len() / 8);
+}
+
+fn main() {
+    for (from, to) in [(44_100, 48_000), (48_000, 44_100), (8_000, 48_000),
+                       (96_000, 22_050), (48_000, 48_000)] {
+        compare(from, to);
+    }
+}

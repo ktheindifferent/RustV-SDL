@@ -188,6 +188,14 @@ unsafe extern "C" {
     static mut PULSEAUDIO_bootstrap: AudioBootStrap;
     static mut ALSA_bootstrap: AudioBootStrap;
     static mut SNDIO_bootstrap: AudioBootStrap;
+    #[cfg(target_os = "android")]
+    static mut AAUDIO_bootstrap: AudioBootStrap;
+    #[cfg(target_os = "android")]
+    static mut OPENSLES_bootstrap: AudioBootStrap;
+    #[cfg(target_os = "windows")]
+    static mut WASAPI_bootstrap: AudioBootStrap;
+    #[cfg(target_os = "windows")]
+    static mut DSOUND_bootstrap: AudioBootStrap;
     static mut DISKAUDIO_bootstrap: AudioBootStrap;
     static mut DUMMYAUDIO_bootstrap: AudioBootStrap;
     #[link_name = api_name!(SDL_GetSIMDAlignment)]
@@ -440,27 +448,39 @@ pub const DEFAULT_AUDIO_PLAYBACK_CHANNELS: c_int = 2i32;
 pub const DEFAULT_AUDIO_PLAYBACK_FREQUENCY: c_int = 44100i32;
 pub const DEFAULT_AUDIO_RECORDING_CHANNELS: c_int = 1i32;
 pub const DEFAULT_AUDIO_RECORDING_FREQUENCY: c_int = 44100i32;
+// The same logical device and mixing code runs above these backend lists.
+// The null sentinel is excluded from the deduplicated driver table.
 #[cfg(target_os = "emscripten")]
-static mut bootstrap: [*const AudioBootStrap; 4] = [
+const DRIVER_COUNT: usize = 3;
+#[cfg(any(target_os = "windows", target_os = "android"))]
+const DRIVER_COUNT: usize = 4;
+#[cfg(target_os = "linux")]
+const DRIVER_COUNT: usize = 7;
+static mut bootstrap: [*const AudioBootStrap; DRIVER_COUNT + 1] = [
+    #[cfg(target_os = "emscripten")]
     &raw const EMSCRIPTENAUDIO_bootstrap,
+    #[cfg(target_os = "windows")]
+    &raw const WASAPI_bootstrap,
+    #[cfg(target_os = "windows")]
+    &raw const DSOUND_bootstrap,
+    #[cfg(target_os = "android")]
+    &raw const AAUDIO_bootstrap,
+    #[cfg(target_os = "android")]
+    &raw const OPENSLES_bootstrap,
+    #[cfg(target_os = "linux")]
+    &raw const PIPEWIRE_PREFERRED_bootstrap,
+    #[cfg(target_os = "linux")]
+    &raw const PULSEAUDIO_bootstrap,
+    #[cfg(target_os = "linux")]
+    &raw const PIPEWIRE_bootstrap,
+    #[cfg(target_os = "linux")]
+    &raw const ALSA_bootstrap,
+    #[cfg(target_os = "linux")]
+    &raw const SNDIO_bootstrap,
     &raw const DISKAUDIO_bootstrap,
     &raw const DUMMYAUDIO_bootstrap,
     core::ptr::null(),
 ];
-#[cfg(not(target_os = "emscripten"))]
-static mut bootstrap: [*const AudioBootStrap; 8] = unsafe {
-    [
-        &raw const PIPEWIRE_PREFERRED_bootstrap as *mut AudioBootStrap
-            as *const AudioBootStrap,
-        &raw const PULSEAUDIO_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
-        &raw const PIPEWIRE_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
-        &raw const ALSA_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
-        &raw const SNDIO_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
-        &raw const DISKAUDIO_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
-        &raw const DUMMYAUDIO_bootstrap as *mut AudioBootStrap as *const AudioBootStrap,
-        core::ptr::null::<AudioBootStrap>(),
-    ]
-};
 static mut current_audio: SDL_AudioDriver = SDL_AudioDriver {
     name: core::ptr::null::<c_char>(),
     desc: core::ptr::null::<c_char>(),
@@ -502,10 +522,6 @@ static mut current_audio: SDL_AudioDriver = SDL_AudioDriver {
     recording_device_count: SDL_AtomicInt { value: 0 },
     shutting_down: SDL_AtomicInt { value: 0 },
 };
-#[cfg(target_os = "emscripten")]
-const DRIVER_COUNT: usize = 3;
-#[cfg(not(target_os = "emscripten"))]
-const DRIVER_COUNT: usize = 7;
 static mut deduped_bootstrap: [*const AudioBootStrap; DRIVER_COUNT] =
     [core::ptr::null(); DRIVER_COUNT];
 #[unsafe(export_name = api_name!(SDL_GetNumAudioDrivers))]
@@ -768,7 +784,7 @@ unsafe extern "C" fn ZombieRecordDevice(
     *mut c_void buffer,
     c_int buflen,
 ) -> c_int {
-    memset(buffer, (*device).silence_value, buflen as usize);
+    memset(buffer as *mut c_void, (*device).silence_value, buflen as usize);
     return buflen;
 }
 unsafe extern "C" fn ZombieFlushRecording(*mut SDL_AudioDevice device) {}
@@ -2720,6 +2736,19 @@ unsafe extern "C" fn OpenPhysicalAudioDevice(
             &raw mut threadname as *mut c_char,
             core::mem::size_of::<[c_char; 64]>() as usize,
         );
+        // A Windows worker must enter and leave the same CRT as the caller.
+        #[cfg(target_os = "windows")]
+        let (begin, end) = {
+            unsafe extern "C" {
+                fn _beginthreadex(*mut c_void security, c_uint size, _beginthreadex_proc_type entry,
+                                   *mut c_void arg, c_uint flags, *mut c_uint id) -> usize;
+                fn _endthreadex(c_uint result) -> !;
+            }
+            (core::mem::transmute::<*const (), SDL_FunctionPointer>(_beginthreadex as *const ()),
+             core::mem::transmute::<*const (), SDL_FunctionPointer>(_endthreadex as *const ()))
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (begin, end) = (none(), none());
         (*device).thread = SDL_CreateThreadRuntime(
             if (*device).recording as c_int != 0 {
                 some(RecordingAudioThread as unsafe extern "C" fn(*mut c_void) -> c_int)
@@ -2728,14 +2757,8 @@ unsafe extern "C" fn OpenPhysicalAudioDevice(
             },
             &raw mut threadname as *mut c_char,
             device as *mut c_void,
-            core::mem::transmute::<
-                *mut c_void,
-                SDL_FunctionPointer,
-            >(core::ptr::null_mut::<c_void>()),
-            core::mem::transmute::<
-                *mut c_void,
-                SDL_FunctionPointer,
-            >(core::ptr::null_mut::<c_void>()),
+            begin,
+            end,
         );
         if (*device).thread.is_null() {
             ClosePhysicalAudioDevice(device);
@@ -3707,4 +3730,44 @@ pub const SDL_HINT_AUDIO_FORMAT: [c_char; 17] = unsafe {
 };
 pub const SDL_HINT_AUDIO_FREQUENCY: [c_char; 20] = unsafe {
     core::mem::transmute::<[u8; 20], [c_char; 20]>(*b"SDL_AUDIO_FREQUENCY\0")
+};
+
+// Keep both pointer widths aligned with SDL_sysaudio.h.
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<SDL_AudioDevice>() == 132);
+    assert!(align_of::<SDL_AudioDevice>() == 4);
+    assert!(offset_of!(SDL_AudioDevice, chmap) == 64);
+    assert!(offset_of!(SDL_AudioDevice, thread) == 116);
+    assert!(offset_of!(SDL_AudioDevice, hidden) == 124);
+    assert!(size_of::<SDL_AudioDriver>() == 120);
+    assert!(align_of::<SDL_AudioDriver>() == 4);
+    assert!(offset_of!(SDL_AudioDriver, existing_streams) == 80);
+    assert!(size_of::<SDL_LogicalAudioDevice>() == 40);
+    assert!(size_of::<SDL_AudioStream>() == 160);
+    assert!(align_of::<SDL_AudioStream>() == 8);
+    assert!(offset_of!(SDL_AudioStream, src_spec) == 24);
+    assert!(offset_of!(SDL_AudioStream, dst_spec) == 36);
+    assert!(offset_of!(SDL_AudioStream, gain) == 60);
+    assert!(offset_of!(SDL_AudioStream, queue) == 64);
+    assert!(offset_of!(SDL_AudioStream, resample_offset) == 120);
+    assert!(offset_of!(SDL_AudioStream, bound_device) == 140);
+};
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<SDL_AudioDevice>() == 216);
+    assert!(align_of::<SDL_AudioDevice>() == 8);
+    assert!(offset_of!(SDL_AudioDevice, chmap) == 112);
+    assert!(offset_of!(SDL_AudioDevice, thread) == 184);
+    assert!(offset_of!(SDL_AudioDevice, hidden) == 200);
+    assert!(size_of::<SDL_AudioDriver>() == 216);
+    assert!(align_of::<SDL_AudioDriver>() == 8);
+    assert!(offset_of!(SDL_AudioDriver, existing_streams) == 160);
+    assert!(size_of::<SDL_AudioStream>() == 232);
+    assert!(align_of::<SDL_AudioStream>() == 8);
+    assert!(offset_of!(SDL_AudioStream, src_spec) == 48);
+    assert!(offset_of!(SDL_AudioStream, dst_spec) == 60);
+    assert!(offset_of!(SDL_AudioStream, gain) == 92);
 };

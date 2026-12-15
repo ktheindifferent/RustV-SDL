@@ -171,6 +171,33 @@ checked-in RustV modules.
 python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
 ```
 
+## Stream a second of stereo audio
+
+Build with the native bindings as above. Run the [streaming client](../tests/audio_stream.rv)
+to compare five input and output rate pairs, including 44,100 to 48,000 Hz.
+No audio device is required.
+
+```sh
+python3 tools/client.py build/client tests/audio_stream.rv -O -o build/client/audio_stream
+build/client/audio_stream
+```
+
+An `SDL_AudioSpec` describes each end of the stream. This example uses two
+`SDL_AUDIO_F32` channels and passes **bytes** to `SDL_PutAudioStreamData`.
+Each stereo pair occupies eight bytes. At 44,100 Hz and 120 updates per
+second the input alternates between 368 and 367 frames. The client reads
+up to 137 frames at a time and compares every byte with `SDL_ConvertAudioSamples`.
+
+Read until `SDL_GetAudioStreamData` returns zero. The filter needs some
+future samples when the rates differ. Flush once at the end of the recording,
+then read the remaining samples. Flushing after each update would insert
+artificial boundaries into a continuous recording.
+
+If you use `SDL_PutAudioStreamDataNoCopy`, retain each buffer until its
+release callback runs. A queue reporting zero bytes can still hold samples
+for the next filter window. The [C test](../tests/audio_device.c) checks
+both early clearing and stream destruction.
+
 ## Check GPU texture sizes without a device
 
 Linux, Windows, Android and the web use one [GPU command module](../port/adapter/SDL_gpu_commands.rv).

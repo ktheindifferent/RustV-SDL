@@ -46,6 +46,19 @@ also works on a headless host. The Linux ABI test runs both libraries
 through all block sizes, storage layouts and pixel-format aliases without
 loading a Vulkan driver.
 
+The [audio device layer](../port/adapter/SDL_audio.rv) shares its stream
+and buffer ownership code with Windows, Android and the web. Run the
+[headless client](direct.md#stream-a-second-of-stereo-audio) to check the
+sample stream directly. To check the queue against the upstream library,
+build the matching upstream reference and run
+
+```sh
+python3 tests/audio_queue.py build/reference build/linux --sanitize --compiler "$RUSTV_COMPILER"
+```
+
+With the direct build, the C probe uses the matching reference build's
+private SDL configuration. The overlay build provides its own.
+
 The Linux audio drivers are separate RustV compilation units for [ALSA](../port/adapter/alsa.rv), [PulseAudio](../port/adapter/pulse.rv), [sndio](../port/adapter/sndio.rv) and [PipeWire](../port/adapter/pipewire.rv). The PipeWire driver retains the notices for the inline PipeWire and SPA routines. The [image implementation](../port/adapter/SDL_stb.rv) includes SDL's adaptations of stb_image and miniz. The [CPU probe](../port/adapter/SDL_cpuinfo.rv) uses x86-64 intrinsics and honors `SDL_CPU_FEATURE_MASK`.
 
 [Streams](../port/adapter/streams.rv) and [Surface](../port/adapter/surface.rv) replace all the executable code in their earlier partial overlays. Their C translation units verify function types and record layouts at compile time against the real headers. The [C contracts](../port/adapter/rv_contract.h) pair with RustV size, alignment and offset checks. [I/O](../port/adapter/io.rv), [logging](../port/adapter/logging.rv), [D-Bus](../port/adapter/dbus.rv), HID, rendering and public dispatch share the [RustV variadic definitions](../port/adapter/varargs.rv). The [configure probe](../port/cmake/Variadic.cmake) checks the selected backend for native C variadic syntax, typed access, copying, size and alignment. Public entry points forward to the selected provider. Long formatted messages retry with a fresh list. The tests compare mixed integer and floating-point calls, wide strings, log output and rendered text.
