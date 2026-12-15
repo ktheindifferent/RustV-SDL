@@ -15,10 +15,11 @@ const timers = process.argv[3] === "--timers";
 const recovery = process.argv[3] === "--recovery";
 const context = process.argv[3] === "--context";
 const gamepad = process.argv[3] === "--gamepad";
+const storage = process.argv[3] === "--storage";
 const camera = process.argv[3] === "--camera";
 const audio = process.argv[3] === "--audio";
-if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery || context || audio || camera || gamepad))) {
-  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery|--context|--audio|--camera|--gamepad]");
+if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery || context || audio || camera || gamepad || storage))) {
+  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery|--context|--audio|--camera|--gamepad|--storage]");
 }
 const stem = basename(html, extname(html));
 const origin = "https://sdl.test";
@@ -119,6 +120,9 @@ try {
     if (contacts && /^(Contact |Pressure |Tilt |Pen )/.test(message.text())) trace.push(message.text());
     if (message.text() === "Relative mouse focus passed") ranProbe = true;
     if (message.text() === "Timer callbacks passed") ranProbe = true;
+    if (storage && message.text() === "Storage callbacks, files, directories, globs and title overrides passed") {
+      ranProbe = true;
+    }
     if (gamepad && message.text() === "Browser gamepad passed") ranProbe = true;
     if (camera && message.text() === "Browser camera devices passed") ranProbe = true;
     if (audio && message.text() === "Web Audio devices passed") ranProbe = true;
@@ -315,7 +319,7 @@ try {
         window.dropOn("canvas", "second", "same.txt"),
       ];
     }), [false, true, true]);
-  } else if (!focus && !timers && !audio && !camera && !gamepad) {
+  } else if (!focus && !timers && !audio && !camera && !gamepad && !storage) {
     await check([48, 208, 191]);
     await canvas.click();
     await check([255, 168, 91]);
@@ -395,6 +399,9 @@ try {
       ["dragover", "drop", "dragend", "dragleave"].every(type =>
         canvas.dispatchEvent(new Event(type, { cancelable: true }))))), true);
     console.log("Four contexts, retained pixels, window-local files, late reads and shutdown passed");
+  } else if (storage) {
+    assert.equal(ranProbe, true, "Expected the storage probe");
+    console.log("Storage callbacks and the in-memory filesystem passed");
   } else if (gamepad) {
     assert.equal(ranProbe, true, "Expected the gamepad probe");
     console.log("Held controls, hotplug, 64 buttons, two rumble modes and rejections passed");

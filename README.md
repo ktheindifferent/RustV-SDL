@@ -154,6 +154,8 @@ The port corrects two SDL 3.4.14 behaviors. Contiguous float input used to bypas
 
 The [memory adapter](port/adapter/rv_memory_io.h) owns SDL properties and allocator calls. To keep a dynamic buffer after closing the stream, retrieve its pointer, clear `SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER` and close immediately. Free the bytes with `SDL_free`. Platform file descriptors and custom callback dispatch remain in SDL.
 
+[File and user storage](docs/direct.md#save-files-and-read-game-assets) use [one interface](port/adapter/SDL_storage.rv) across Linux, Windows, Android and the browser. [Portable RustV](port/src/storage.rv) selects drivers in hint order, checks entry names and computes native root separators. The [filesystem provider](port/adapter/SDL_genericstorage.rv) handles writable saves and read-only game assets. Linux and Windows share the [Steam provider](port/adapter/SDL_steamstorage.rv).
+
 [Whole-file transfers](port/src/io_file.rv) drive `SDL_LoadFile_IO` and `SDL_SaveFile_IO`. RustV tracks the number of bytes already transferred across short callbacks and waits on `SDL_IO_STATUS_NOT_READY`. This corrects a 3.4.14 bug where saving `ABCDEFGH` two bytes at a time produced `ABCDCDCD`. An invalid save or a failed final flush returns `false`. A failed read now discards an incomplete result and reports zero bytes. Success includes a trailing zero outside the reported size.
 
 [WAVE input](port/src/wave_scan.rv) replaces `src/audio/SDL_wave.c`. The same scanner reads a file inside an SDL stream or an immutable byte slice. It asks for up to eight header bytes at a time, skips unknown chunks with RIFF padding, limits the number of chunks and leaves the next record available to the caller. The [stream adapter](port/adapter/rv_wave.rv) handles seeks, partial reads, allocation, SDL hints and stream ownership.
@@ -281,9 +283,12 @@ cmake --build build/reference --target testautomation SDL3-static
 
 The SDK uses static SDL3 on Linux. For the reference tests a shared build also provides a way to compare two independent implementations from a single test program. No LanternEngine or application sources are needed to build the reference library.
 
-Six native RustV probes exercise the SDK's checked slices for [audio queues](tests/audio_queue.rv),
+Native RustV probes exercise the SDK's checked slices for [audio queues](tests/audio_queue.rv),
 [streamed clips](tests/clip_stream.rv), [WAVE playback](tests/wave.rv), [stream I/O](tests/io_stream.rv),
-[bitmaps](tests/bmp.rv) and [video strips](tests/frame.rv). The [shared test helper](tests/slice_probe.py)
+[bitmaps](tests/bmp.rv), [video strips](tests/frame.rv), [event deadlines](tests/event_deadline.rv),
+[display modes](tests/display_modes.rv), [surface layout](tests/surface_layout.rv),
+[texture grids](tests/texture_grid.rv), [virtual gamepads](tests/virtual_gamepad.rv)
+and [storage](tests/storage_plan.rv). The [shared test helper](tests/slice_probe.py)
 generates the slice API, lowers each probe with the same RustV driver and invokes
 the host `rustc` with integer overflow checks enabled. Generated code stays in
 a temporary directory. The C programs still test the public SDL ABI separately.

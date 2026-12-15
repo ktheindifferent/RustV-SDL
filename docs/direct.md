@@ -171,6 +171,61 @@ checked-in RustV modules.
 python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
 ```
 
+## Save files and read game assets
+
+Open a directory you control with `SDL_OpenFileStorage` for a writable
+file tree. To read a packaged asset directory, pass it as the override
+to `SDL_OpenTitleStorage`. To use the current player's save directory,
+call `SDL_OpenUserStorage` with an organization and an application name.
+Keep the same handle until the operation finishes. Some providers need
+time to initialize, so check `SDL_StorageReady` during updates. Close each
+handle with `SDL_CloseStorage`, including when a later operation fails.
+
+Inside a container, use names such as `slots/first.sav`. Join components
+with forward slashes on every platform. Create directories before writing.
+`SDL_ReadStorageFile` and `SDL_WriteStorageFile` transfer the requested
+number of bytes. Check `SDL_GetStorageFileSize` and apply the application's
+size limit before allocating a read buffer. Free the array returned by
+`SDL_GlobStorageDirectory` with one call to `SDL_free`.
+
+The [RustV storage client](../tests/storage.rv) writes a binary save,
+copies and renames it, enumerates its folder, checks a case-insensitive
+glob, then reopens the tree as read-only title storage. It also checks
+custom callbacks, including a delayed ready signal. Run the [Linux
+check](../tests/storage.py) from the repository root. It creates a fresh
+temporary directory and checks that the client removed its test files.
+Both profiles support this test.
+
+```sh
+cmake -S port/cmake -B build/saves -G Ninja \
+  -DRUSTV_SDL_TARGET=linux -DRUSTV_SDL_BINDINGS=ON
+python3 tests/storage.py build/saves --compiler "$RUSTV_COMPILER"
+```
+
+The [portable module](../port/src/storage.rv) treats a native directory
+and a name inside the storage tree differently. A Windows drive prefix
+can make the native directory absolute. Android can start at the app's
+asset root. Within the tree, a backslash or a complete `.` or `..` component
+fails before the provider callback runs. A dot in `.save` is valid.
+
+To select a provider, use `SDL_STORAGE_TITLE_DRIVER` or
+`SDL_STORAGE_USER_DRIVER` before opening a handle. The client tries the
+comma-separated names in order. The generic driver is available on every
+target. Desktop builds can also try Steam user storage if the runtime is
+installed. The test uses temporary local files and requires no account.
+
+In a browser this probe uses Emscripten's in-memory filesystem. Closing
+and reopening a file tests a read within the same session. For saves that
+survive a reload, use a persistent store in your application. With the
+[browser build](#run-the-same-app-in-a-browser) and Playwright ready,
+run the same RustV client in both browsers.
+
+```sh
+python3 tools/client.py build/browser tests/storage.rv -O -o build/browser/storage.html
+node tests/web_client.mjs build/browser/storage.html --storage
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/storage.html --storage
+```
+
 ## Check the clipboard and drop events
 
 On Linux, use the direct client build with bindings from above.

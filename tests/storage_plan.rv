@@ -1,0 +1,78 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Compare all roots and storage entry names against byte-slice rules.
+include!(env!("RUSTV_SLICES"));
+use rustv::*;
+
+fn check_name(&[u8] path) {
+    let relative = path.split(|ch| *ch == b'/').any(|part| part == b"." || part == b"..");
+    let error = if path.contains(&b'\\') { 1 } else if relative { 2 } else { 0 };
+    assert_eq!(rv_sdl_storage_path(path), error, "path {path:?}");
+    for (windows, android) in [(false, false), (false, true), (true, false)] {
+        for title in [true, false] {
+            let plan = rv_sdl_storage_base(path, windows, android, title);
+            let drive = matches!(path, [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
+            let absolute = path.starts_with(b"/") || (windows && (path.starts_with(b"\\") || drive));
+            let prepend = !path.is_empty() && !absolute && !title && !android;
+            let separator = !path.is_empty() && !path.ends_with(b"/") &&
+                (!(windows || title) || !path.ends_with(b"\\"));
+            assert_eq!((plan.p_prepend, plan.p_separator), (prepend, separator),
+                "root {path:?}, windows={windows}, android={android}, title={title}");
+        }
+    }
+}
+
+fn names(&mut [u8] buf, usize at) -> usize {
+    check_name(&buf[..at]);
+    let mut n = 1;
+    if at < buf.len() {
+        for ch in b"./\\:Lz4\xff" {
+            buf[at] = *ch;
+            n += names(buf, at + 1);
+        }
+    }
+    n
+}
+
+fn drivers(&[u8] hint) {
+    for steam in [true, false] {
+        let mut expected = Vec::new();
+        if hint.is_empty() {
+            if steam { expected.push(2); }
+            expected.push(1);
+        } else {
+            for name in hint.split(|ch| *ch == b',') {
+                if steam && name.eq_ignore_ascii_case(b"steam") { expected.push(2); }
+                if name.eq_ignore_ascii_case(b"generic") { expected.push(1); }
+            }
+        }
+        let mut at = 0;
+        for kind in expected {
+            let choice = rv_sdl_storage_driver(hint, at, steam);
+            assert_eq!(choice.p_kind, kind);
+            assert!(choice.p_next > at);
+            at = choice.p_next;
+        }
+        assert_eq!(rv_sdl_storage_driver(hint, at, steam).p_kind, 0);
+        assert_eq!(rv_sdl_storage_driver(hint, u64::MAX, steam).p_kind, 0);
+    }
+}
+
+fn main() {
+    let mut buffer = [0; 6];
+    let count = names(&mut buffer, 0);
+    assert_eq!(count, 299593);
+    let words = ["", "Steam", "gEnERic", "STEAM", "generic", ",", " generic", "generics", "steam ", "none", "保存"];
+    let mut hints = 0;
+    drivers(b"");
+    drivers(b"generic,\xff,STEAM");
+    for a in words {
+        for b in words {
+            for c in words {
+                drivers(format!("{a},{b},{c}").as_bytes());
+                hints += 1;
+            }
+        }
+    }
+    println!("{count} entry names, {} roots and {} driver lists passed", count * 6, (hints + 2) * 2);
+}

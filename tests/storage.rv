@@ -1,0 +1,188 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! A file tree created under the current directory. Run this in an empty,
+//! writable sandbox. No user storage or window is required.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::ptr::{null, null_mut};
+
+unsafe fn error() -> text {
+    unsafe {
+        CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned()
+    }
+}
+
+#[derive(Default)]
+struct Memory {
+    bool active,
+    u32 closed,
+    u32 reads,
+}
+
+unsafe extern "C" fn ready(*mut c_void data) -> bool {
+    unsafe {
+        (*data.cast::<Memory>()).active
+    }
+}
+
+unsafe extern "C" fn close(*mut c_void data) -> bool {
+    unsafe {
+        (*data.cast::<Memory>()).closed += 1;
+        true
+    }
+}
+
+unsafe extern "C" fn read(*mut c_void data, *const c_char name, *mut c_void bytes, int size) -> bool {
+    unsafe {
+        (*data.cast::<Memory>()).reads += 1;
+        if size != 1 || CStr::from_ptr(name) != c"slot/.save" { return false; }
+        *bytes.cast::<u8>() = 42;
+        true
+    }
+}
+
+unsafe fn callbacks() {
+    unsafe {
+        let mut memory = Memory::default();
+        let data = (&raw mut memory).cast();
+        let mut iface = SDL_StorageInterface::default();
+        iface.version -= 1;
+        assert!(SDL_OpenStorage(&iface, data).is_null());
+        iface.version += 1;
+        iface.ready = some(ready);
+        iface.close = some(close);
+        iface.read_file = some(read);
+        let storage = SDL_OpenStorage(&iface, data);
+        assert!(!storage.is_null(), "{}", error());
+        // The storage owns a copy of the callback table.
+        iface.read_file = none();
+        assert!(iface.read_file.is_none());
+        assert!(!SDL_StorageReady(storage));
+        memory.active = true;
+        assert!(SDL_StorageReady(storage));
+        let mut value = 0u8;
+        let output = (&raw mut value).cast();
+        for path in [c".", c"..", c"./x", c"slot/.", c"slot/..", c"slot/../x", c"slot//./x"] {
+            assert!(!SDL_ReadStorageFile(storage, path.as_ptr(), output, 1));
+            assert_eq!(error(), "Relative paths not permitted");
+        }
+        for path in [c"slot\\x", c"../slot\\x"] {
+            assert!(!SDL_ReadStorageFile(storage, path.as_ptr(), output, 1));
+            assert!(error().starts_with("Windows-style path separators"));
+        }
+        assert!(!SDL_ReadStorageFile(storage, null(), output, 1));
+        assert!(!SDL_ReadStorageFile(storage, c"slot/.save".as_ptr(), null_mut(), 1));
+        assert_eq!(memory.reads, 0);
+        assert!(SDL_ReadStorageFile(storage, c"slot/.save".as_ptr(), output, 1));
+        assert_eq!((value, memory.reads), (42, 1));
+        assert!(!SDL_WriteStorageFile(storage, c"x".as_ptr(), output, 1));
+        assert!(SDL_CloseStorage(storage));
+        assert_eq!(memory.closed, 1);
+    }
+}
+
+unsafe extern "C" fn collect(
+    *mut c_void user, *const c_char dir, *const c_char name,
+) -> SDL_EnumerationResult {
+    unsafe {
+        let rows = &mut *user.cast::<Vec<text>>();
+        let parent = CStr::from_ptr(dir).to_string_lossy();
+        let entry = CStr::from_ptr(name).to_string_lossy();
+        rows.push(format!("{parent}{entry}"));
+        SDL_ENUM_CONTINUE
+    }
+}
+
+unsafe fn entries(*mut SDL_Storage tree, *const c_char path) -> list<text> {
+    unsafe {
+        let mut rows = Vec::<String>::new();
+        assert!(SDL_EnumerateStorageDirectory(tree, path, Some(collect), (&raw mut rows).cast()), "{}", error());
+        rows.sort();
+        rows
+    }
+}
+
+unsafe fn check_file(*mut SDL_Storage tree, &CStr file, &[u8] expected) {
+    unsafe {
+        let mut size = 0;
+        assert!(SDL_GetStorageFileSize(tree, file.as_ptr(), &raw mut size), "{}", error());
+        assert_eq!(size as usize, expected.len());
+        let mut output = vec![0; expected.len()];
+        assert!(SDL_ReadStorageFile(tree, file.as_ptr(), output.as_mut_ptr().cast(), size));
+        assert_eq!(output.as_slice(), expected);
+    }
+}
+
+unsafe fn disk() {
+    unsafe {
+        let root = format!("storage-{}", std::process::id());
+        std::fs::create_dir(&root).unwrap();
+        let base = CString::new(root.as_bytes()).unwrap();
+        let slash = CString::new(format!("{root}/")).unwrap();
+        let payload = b"\0save\xff\x01\0data";
+        let first = c"slots/first.SAV";
+        let second = c"slots/second.sav";
+        let renamed = c"slots/final.sav";
+        let tree = SDL_OpenFileStorage(base.as_ptr());
+        assert!(!tree.is_null(), "{}", error());
+        assert!(SDL_StorageReady(tree));
+        assert!(SDL_CreateStorageDirectory(tree, c"slots".as_ptr()), "{}", error());
+        assert!(SDL_WriteStorageFile(tree, first.as_ptr(), payload.as_ptr().cast(), payload.len() as u64));
+        check_file(tree, first, payload);
+        assert!(SDL_CopyStorageFile(tree, first.as_ptr(), second.as_ptr()));
+        assert!(!SDL_CopyStorageFile(tree, first.as_ptr(), c"slots/./bad".as_ptr()));
+        assert!(!SDL_RenameStoragePath(tree, c"slots/../bad".as_ptr(), renamed.as_ptr()));
+        assert!(SDL_RenameStoragePath(tree, second.as_ptr(), renamed.as_ptr()));
+        let mut size = u64::MAX;
+        assert!(!SDL_GetStorageFileSize(tree, second.as_ptr(), &raw mut size));
+        assert_eq!(size, 0);
+        assert_eq!(entries(tree, null()), ["slots"]);
+        assert_eq!(entries(tree, c"slots".as_ptr()), ["slots/final.sav", "slots/first.SAV"]);
+        let mut count = -1;
+        let found = SDL_GlobStorageDirectory(tree, null(), c"slots/*.sav".as_ptr(),
+            SDL_GLOB_CASEINSENSITIVE, &raw mut count);
+        assert!(!found.is_null(), "{}", error());
+        assert_eq!(count, 2);
+        let mut matches = [CStr::from_ptr(*found), CStr::from_ptr(*found.add(1))];
+        matches.sort();
+        assert_eq!(matches, [renamed, first]);
+        assert!((*found.add(2)).is_null());
+        SDL_free(found.cast());
+        assert!(SDL_CloseStorage(tree));
+
+        assert!(SDL_SetHint(SDL_HINT_STORAGE_TITLE_DRIVER, c"missing".as_ptr()));
+        assert!(SDL_OpenTitleStorage(base.as_ptr(), SDL_PropertiesID(0)).is_null());
+        assert_eq!(error(), "missing not available");
+        assert!(SDL_SetHint(SDL_HINT_STORAGE_USER_DRIVER, c"missing".as_ptr()));
+        assert!(SDL_OpenUserStorage(c"test".as_ptr(), c"sample".as_ptr(), SDL_PropertiesID(0)).is_null());
+        assert_eq!(error(), "missing not available");
+        SDL_ResetHint(SDL_HINT_STORAGE_USER_DRIVER);
+        assert!(SDL_SetHint(SDL_HINT_STORAGE_TITLE_DRIVER, c"none,,GeNeRiC,".as_ptr()));
+        for path in [&base, &slash] {
+            let title = SDL_OpenTitleStorage(path.as_ptr(), SDL_PropertiesID(0));
+            assert!(!title.is_null(), "{}", error());
+            check_file(title, renamed, payload);
+            assert!(!SDL_RemoveStoragePath(title, first.as_ptr()));
+            assert!(!SDL_WriteStorageFile(title, renamed.as_ptr(), payload.as_ptr().cast(), 1));
+            assert!(SDL_CloseStorage(title));
+        }
+        SDL_ResetHint(SDL_HINT_STORAGE_TITLE_DRIVER);
+        let tree = SDL_OpenFileStorage(slash.as_ptr());
+        assert!(!tree.is_null(), "{}", error());
+        check_file(tree, renamed, payload);
+        assert!(SDL_RemoveStoragePath(tree, renamed.as_ptr()));
+        assert!(SDL_RemoveStoragePath(tree, first.as_ptr()));
+        assert!(SDL_RemoveStoragePath(tree, c"slots".as_ptr()));
+        assert!(SDL_CloseStorage(tree));
+        std::fs::remove_dir(root).unwrap();
+    }
+}
+
+fn main() {
+    unsafe {
+        callbacks();
+        disk();
+        SDL_Quit();
+    }
+    println!("Storage callbacks, files, directories, globs and title overrides passed");
+}

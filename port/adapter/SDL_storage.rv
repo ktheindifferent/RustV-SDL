@@ -32,22 +32,6 @@ unsafe extern "C" {
     fn SDL_free(*mut c_void mem);
     #[link_name = api_name!(SDL_strlen)]
     fn SDL_strlen(*const c_char str) -> usize;
-    #[link_name = api_name!(SDL_strchr)]
-    fn SDL_strchr(*const c_char str, c_int c) -> *mut c_char;
-    #[link_name = api_name!(SDL_strcmp)]
-    fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
-    #[link_name = api_name!(SDL_strncmp)]
-    fn SDL_strncmp(
-        *const c_char str1,
-        *const c_char str2,
-        usize maxlen,
-    ) -> c_int;
-    #[link_name = api_name!(SDL_strncasecmp)]
-    fn SDL_strncasecmp(
-        *const c_char str1,
-        *const c_char str2,
-        usize maxlen,
-    ) -> c_int;
     #[link_name = api_name!(SDL_SetError)]
     fn SDL_SetError(*const c_char fmt, ...) -> bool;
     #[link_name = api_name!(SDL_GetHint)]
@@ -55,6 +39,7 @@ unsafe extern "C" {
     fn SDL_DebugLogBackend(*const c_char subsystem, *const c_char backend);
     static mut GENERIC_titlebootstrap: TitleStorageBootStrap;
     static mut GENERIC_userbootstrap: UserStorageBootStrap;
+    #[cfg(any(target_os = "linux", windows))]
     static mut STEAM_userbootstrap: UserStorageBootStrap;
     fn GENERIC_OpenFileStorage(*const c_char path) -> *mut SDL_Storage;
     fn SDL_InternalGlobDirectory(
@@ -67,199 +52,114 @@ unsafe extern "C" {
         *mut c_void userdata,
     ) -> *mut *mut c_char;
 }
-pub const SDL_HINT_STORAGE_TITLE_DRIVER: [c_char; 25] = unsafe {
-    core::mem::transmute::<[u8; 25], [c_char; 25]>(*b"SDL_STORAGE_TITLE_DRIVER\0")
-};
-pub const SDL_HINT_STORAGE_USER_DRIVER: [c_char; 24] = unsafe {
-    core::mem::transmute::<[u8; 24], [c_char; 24]>(*b"SDL_STORAGE_USER_DRIVER\0")
-};
-static mut titlebootstrap: [*mut TitleStorageBootStrap; 2] = unsafe {
-    [
-        &raw const GENERIC_titlebootstrap as *mut TitleStorageBootStrap,
-        core::ptr::null::<TitleStorageBootStrap>() as *mut TitleStorageBootStrap,
-    ]
-};
-#[cfg(target_os = "emscripten")]
-static mut userbootstrap: [*mut UserStorageBootStrap; 2] =
-    [&raw mut GENERIC_userbootstrap, core::ptr::null_mut()];
-#[cfg(not(target_os = "emscripten"))]
-static mut userbootstrap: [*mut UserStorageBootStrap; 3] = unsafe {
-    [
-        &raw const STEAM_userbootstrap as *mut UserStorageBootStrap,
-        &raw const GENERIC_userbootstrap as *mut UserStorageBootStrap,
-        core::ptr::null::<UserStorageBootStrap>() as *mut UserStorageBootStrap,
-    ]
-};
-unsafe extern "C" fn ValidateStoragePath(*const c_char path) -> bool {
-    if !SDL_strchr(path, '\\' as i32).is_null() {
-        return SDL_SetError(
-            b"Windows-style path separators ('\\') not permitted, use '/' instead.\0"
-                as *const u8 as *const c_char,
-        );
-    }
-    let mut ptr: *const c_char = core::ptr::null::<c_char>();
-    let mut prev: *const c_char = path;
-    loop {
-        ptr = SDL_strchr(prev, '/' as i32);
-        if ptr.is_null() {
-            break;
-        }
-        if SDL_strncmp(prev, c"./".as_ptr(), 2usize) == 0i32
-            || SDL_strncmp(prev, c"../".as_ptr(), 3usize) == 0i32
-        {
-            return SDL_SetError(c"Relative paths not permitted".as_ptr());
-        }
-        prev = ptr.offset(1i32 as isize);
-    }
-    if SDL_strcmp(prev, c".".as_ptr()) == 0i32
-        || SDL_strcmp(prev, c"..".as_ptr()) == 0i32
-    {
-        return SDL_SetError(c"Relative paths not permitted".as_ptr());
-    }
-    return true;
+// SDL's generic and Steam drivers both use fixed, ASCII names. Keep
+// the driver callbacks and the hint lifetime in the native layer.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct StorageView {
+    *const u8 data,
+    int size,
 }
-#[unsafe(export_name = api_name!(SDL_OpenTitleStorage))]
-pub unsafe extern "C" fn SDL_OpenTitleStorage(
-    *const c_char r#override,
+
+#[repr(C)]
+pub(super) struct StorageBase {
+    pub bool prepend,
+    pub bool separator,
+}
+
+#[repr(C)]
+struct StorageDriver {
+    int kind,
+    int next,
+}
+
+unsafe extern "C" {
+    fn rv_sdl_storage_path(StorageView name) -> int;
+    fn rv_sdl_storage_base(StorageView root, bool windows, bool android, bool title) -> StorageBase;
+    fn rv_sdl_storage_driver(StorageView hint, int offset, bool steam) -> StorageDriver;
+}
+
+unsafe fn view(*const c_char name) -> StorageView {
+    let size = if name.is_null() { 0 } else { SDL_strlen(name) as int };
+    StorageView { data: name.cast(), size }
+}
+
+pub(super) unsafe fn storage_base(*const c_char root, bool title) -> StorageBase {
+    rv_sdl_storage_base(view(root), cfg!(windows), cfg!(target_os = "android"), title)
+}
+
+unsafe fn valid_path(*const c_char path) -> bool {
+    match rv_sdl_storage_path(view(path)) {
+        1 => SDL_SetError(c"Windows-style path separators ('\\') not permitted, use '/' instead.".as_ptr()),
+        2 => SDL_SetError(c"Relative paths not permitted".as_ptr()),
+        _ => true,
+    }
+}
+
+unsafe fn open_driver(
+    bool title,
+    *const c_char first,
+    *const c_char app,
     SDL_PropertiesID props,
 ) -> *mut SDL_Storage {
-    let mut storage: *mut SDL_Storage = core::ptr::null_mut::<SDL_Storage>();
-    let mut i: c_int = 0i32;
-    let driver_name: *const c_char = SDL_GetHint(
-        SDL_HINT_STORAGE_TITLE_DRIVER.as_ptr(),
-    );
-    if !driver_name.is_null() && *driver_name as c_int != 0i32 {
-        let mut driver_attempt: *const c_char = driver_name;
-        while !driver_attempt.is_null() && *driver_attempt as c_int != 0i32
-            && storage.is_null()
-        {
-            let driver_attempt_end: *const c_char = SDL_strchr(
-                driver_attempt,
-                ',' as i32,
-            );
-            let driver_attempt_len: usize = if !driver_attempt_end.is_null() {
-                driver_attempt_end.offset_from(driver_attempt) as c_long as usize
-            } else {
-                SDL_strlen(driver_attempt)
-            };
-            i = 0i32;
-            while !{ titlebootstrap[i as usize] }.is_null() {
-                if driver_attempt_len
-                    == SDL_strlen((*titlebootstrap[i as usize]).name)
-                    && SDL_strncasecmp(
-                        (*titlebootstrap[i as usize]).name,
-                        driver_attempt,
-                        driver_attempt_len,
-                    ) == 0i32
-                {
-                    storage = (*titlebootstrap[i as usize])
-                        .create
-                        .unwrap_or_else(|| abort_process())(r#override, props);
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            driver_attempt = if !driver_attempt_end.is_null() {
-                driver_attempt_end.offset(1i32 as isize)
-            } else {
-                core::ptr::null::<c_char>()
-            };
-        }
+    let (hint, label) = if title {
+        (c"SDL_STORAGE_TITLE_DRIVER", c"title_storage")
     } else {
-        i = 0i32;
-        while !{ titlebootstrap[i as usize] }.is_null() {
-            storage = (*titlebootstrap[i as usize])
-                .create
-                .unwrap_or_else(|| abort_process())(r#override, props);
-            if !storage.is_null() {
-                break;
-            }
-            i += 1;
+        (c"SDL_STORAGE_USER_DRIVER", c"user_storage")
+    };
+    let preference = SDL_GetHint(hint.as_ptr());
+    let drivers = view(preference);
+    let mut offset = 0;
+    let steam = !title && cfg!(any(target_os = "linux", windows));
+    loop {
+        let choice = rv_sdl_storage_driver(drivers, offset, steam);
+        if choice.kind == 0 { break; }
+        offset = choice.next;
+        let (name, storage) = if title {
+            let driver = &raw const GENERIC_titlebootstrap;
+            let create = (*driver).create.unwrap_or_else(|| abort_process());
+            ((*driver).name, create(first, props))
+        } else {
+            let generic = &raw const GENERIC_userbootstrap;
+            #[cfg(any(target_os = "linux", windows))]
+            let driver = if choice.kind == 2 { &raw const STEAM_userbootstrap } else { generic };
+            #[cfg(not(any(target_os = "linux", windows)))]
+            let driver = generic;
+            let create = (*driver).create.unwrap_or_else(|| abort_process());
+            ((*driver).name, create(first, app, props))
+        };
+        if !storage.is_null() {
+            SDL_DebugLogBackend(label.as_ptr(), name);
+            return storage;
         }
     }
-    if !storage.is_null() {
-        SDL_DebugLogBackend(
-            c"title_storage".as_ptr(),
-            (*titlebootstrap[i as usize]).name,
-        );
-    } else if !driver_name.is_null() {
-        SDL_SetError(c"%s not available".as_ptr(), driver_name);
-    } else {
+    if !preference.is_null() {
+        SDL_SetError(c"%s not available".as_ptr(), preference);
+    } else if title {
         SDL_SetError(c"No available title storage driver".as_ptr());
+    } else {
+        SDL_SetError(c"No available user storage driver".as_ptr());
     }
-    return storage;
+    core::ptr::null_mut()
 }
+
+#[unsafe(export_name = api_name!(SDL_OpenTitleStorage))]
+pub unsafe extern "C" fn SDL_OpenTitleStorage(
+    *const c_char root,
+    SDL_PropertiesID props,
+) -> *mut SDL_Storage {
+    open_driver(true, root, core::ptr::null(), props)
+}
+
 #[unsafe(export_name = api_name!(SDL_OpenUserStorage))]
 pub unsafe extern "C" fn SDL_OpenUserStorage(
     *const c_char org,
     *const c_char app,
     SDL_PropertiesID props,
 ) -> *mut SDL_Storage {
-    let mut storage: *mut SDL_Storage = core::ptr::null_mut::<SDL_Storage>();
-    let mut i: c_int = 0i32;
-    let driver_name: *const c_char = SDL_GetHint(
-        SDL_HINT_STORAGE_USER_DRIVER.as_ptr(),
-    );
-    if !driver_name.is_null() && *driver_name as c_int != 0i32 {
-        let mut driver_attempt: *const c_char = driver_name;
-        while !driver_attempt.is_null() && *driver_attempt as c_int != 0i32
-            && storage.is_null()
-        {
-            let driver_attempt_end: *const c_char = SDL_strchr(
-                driver_attempt,
-                ',' as i32,
-            );
-            let driver_attempt_len: usize = if !driver_attempt_end.is_null() {
-                driver_attempt_end.offset_from(driver_attempt) as c_long as usize
-            } else {
-                SDL_strlen(driver_attempt)
-            };
-            i = 0i32;
-            while !{ userbootstrap[i as usize] }.is_null() {
-                if driver_attempt_len
-                    == SDL_strlen((*userbootstrap[i as usize]).name)
-                    && SDL_strncasecmp(
-                        (*userbootstrap[i as usize]).name,
-                        driver_attempt,
-                        driver_attempt_len,
-                    ) == 0i32
-                {
-                    storage = (*userbootstrap[i as usize])
-                        .create
-                        .unwrap_or_else(|| abort_process())(org, app, props);
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            driver_attempt = if !driver_attempt_end.is_null() {
-                driver_attempt_end.offset(1i32 as isize)
-            } else {
-                core::ptr::null::<c_char>()
-            };
-        }
-    } else {
-        i = 0i32;
-        while !{ userbootstrap[i as usize] }.is_null() {
-            storage = (*userbootstrap[i as usize])
-                .create
-                .unwrap_or_else(|| abort_process())(org, app, props);
-            if !storage.is_null() {
-                break;
-            }
-            i += 1;
-        }
-    }
-    if !storage.is_null() {
-        SDL_DebugLogBackend(c"user_storage".as_ptr(), (*userbootstrap[i as usize]).name);
-    } else if !driver_name.is_null() {
-        SDL_SetError(c"%s not available".as_ptr(), driver_name);
-    } else {
-        SDL_SetError(c"No available user storage driver".as_ptr());
-    }
-    return storage;
+    open_driver(false, org, app, props)
 }
+
 #[unsafe(export_name = api_name!(SDL_OpenFileStorage))]
 pub unsafe extern "C" fn SDL_OpenFileStorage(
     *const c_char path,
@@ -367,7 +267,7 @@ pub unsafe extern "C" fn SDL_ReadStorageFile(
             c"path".as_ptr(),
         );
     }
-    if !ValidateStoragePath(path) {
+    if !valid_path(path) {
         return false;
     }
     if length > 0u64 && destination.is_null() {
@@ -405,7 +305,7 @@ pub unsafe extern "C" fn SDL_WriteStorageFile(
             c"path".as_ptr(),
         );
     }
-    if !ValidateStoragePath(path) {
+    if !valid_path(path) {
         return false;
     }
     if length > 0u64 && source.is_null() {
@@ -441,7 +341,7 @@ pub unsafe extern "C" fn SDL_CreateStorageDirectory(
             c"path".as_ptr(),
         );
     }
-    if !ValidateStoragePath(path) {
+    if !valid_path(path) {
         return false;
     }
     if is_none((*storage).iface.mkdir) {
@@ -465,7 +365,7 @@ pub unsafe extern "C" fn SDL_EnumerateStorageDirectory(
     if path.is_null() {
         path = c"".as_ptr();
     }
-    if !ValidateStoragePath(path) {
+    if !valid_path(path) {
         return false
     } else if is_none((*storage).iface.enumerate) {
         return SDL_SetError(c"That operation is not supported".as_ptr())
@@ -494,7 +394,7 @@ pub unsafe extern "C" fn SDL_RemoveStoragePath(
             c"path".as_ptr(),
         );
     }
-    if !ValidateStoragePath(path) {
+    if !valid_path(path) {
         return false;
     }
     if is_none((*storage).iface.remove) {
@@ -526,10 +426,10 @@ pub unsafe extern "C" fn SDL_RenameStoragePath(
             c"newpath".as_ptr(),
         );
     }
-    if !ValidateStoragePath(oldpath) {
+    if !valid_path(oldpath) {
         return false;
     }
-    if !ValidateStoragePath(newpath) {
+    if !valid_path(newpath) {
         return false;
     }
     if is_none((*storage).iface.rename) {
@@ -561,10 +461,10 @@ pub unsafe extern "C" fn SDL_CopyStorageFile(
             c"newpath".as_ptr(),
         );
     }
-    if !ValidateStoragePath(oldpath) {
+    if !valid_path(oldpath) {
         return false;
     }
-    if !ValidateStoragePath(newpath) {
+    if !valid_path(newpath) {
         return false;
     }
     if is_none((*storage).iface.copy) {
@@ -601,7 +501,7 @@ pub unsafe extern "C" fn SDL_GetStoragePathInfo(
             c"path".as_ptr(),
         );
     }
-    if !ValidateStoragePath(path) {
+    if !valid_path(path) {
         return false;
     }
     if is_none((*storage).iface.info) {
@@ -664,7 +564,7 @@ pub unsafe extern "C" fn SDL_GlobStorageDirectory(
     if path.is_null() {
         path = c"".as_ptr();
     }
-    if !ValidateStoragePath(path) {
+    if !valid_path(path) {
         return core::ptr::null_mut::<*mut c_char>();
     }
     return SDL_InternalGlobDirectory(

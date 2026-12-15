@@ -22,6 +22,7 @@ use rust native;
 */
 
 use super::layout::*;
+use super::SDL_storage::storage_base;
 use super::abort_process;
 unsafe extern "C" {
     #[link_name = api_name!(SDL_free)]
@@ -94,7 +95,13 @@ unsafe extern "C" fn GENERIC_INTERNAL_CreateFullPath(
     *const c_char base,
     *const c_char relative,
 ) -> *mut c_char {
-    let rel: *const c_char = relative;
+    // Android's packaged assets are relative to the configured base.
+    let rel = if cfg!(target_os = "android") && !relative.is_null() &&
+        (*relative as u8 == b'/' || *relative as u8 == b'\\') {
+        relative.add(1)
+    } else {
+        relative
+    };
     let mut result: *mut c_char = core::ptr::null_mut::<c_char>();
     SDL_asprintf(
         &raw mut result,
@@ -114,14 +121,23 @@ unsafe extern "C" fn GENERIC_EnumerateDirectory(
     *const c_char fname,
 ) -> SDL_EnumerationResult {
     let wrap_data: *const GenericEnumerateData = userdata as *mut GenericEnumerateData;
-    dirname = dirname.offset((*wrap_data).base_len as isize);
-    return (*wrap_data)
-        .real_callback
-        .unwrap_or_else(|| abort_process())(
-        (*wrap_data).real_userdata,
-        dirname,
-        fname,
-    );
+    dirname = dirname.add((*wrap_data).base_len);
+    let callback = (*wrap_data).real_callback.unwrap_or_else(|| abort_process());
+    #[cfg(windows)]
+    {
+        // Keep the platform's enumeration buffer untouched. The storage
+        // callback and SDL's recursive glob both expect a final slash.
+        let n = SDL_strlen(dirname);
+        if n != 0 && *dirname.add(n - 1) as u8 == b'\\' {
+            let copy = SDL_strdup(dirname);
+            if copy.is_null() { return SDL_ENUM_FAILURE; }
+            *copy.add(n - 1) = b'/' as c_char;
+            let result = callback((*wrap_data).real_userdata, copy, fname);
+            SDL_free(copy.cast());
+            return result;
+        }
+    }
+    callback((*wrap_data).real_userdata, dirname, fname)
 }
 unsafe extern "C" fn GENERIC_EnumerateStorageDirectory(
     *mut c_void userdata,
@@ -363,15 +379,12 @@ unsafe extern "C" fn GENERIC_Title_Create(
     if !r#override.is_null() {
         let slen: usize = SDL_strlen(r#override) as usize;
         if slen > 0usize {
-            let need_sep: bool = *r#override.offset(slen.wrapping_sub(1usize) as isize)
-                as c_int != '/' as i32
-                && *r#override.offset(slen.wrapping_sub(1usize) as isize) as c_int
-                    != '\\' as i32;
+            let need_sep = storage_base(r#override, true).separator;
             if SDL_asprintf(
                 &raw mut basepath,
                 c"%s%s".as_ptr(),
                 r#override,
-                (if need_sep as c_int != 0 { c"/".as_ptr() } else { c"".as_ptr() }),
+                if need_sep { c"/".as_ptr() } else { c"".as_ptr() },
             ) == -(1i32)
             {
                 return core::ptr::null_mut::<SDL_Storage>();
@@ -594,20 +607,16 @@ pub unsafe extern "C" fn GENERIC_OpenFileStorage(
     let mut basepath: *mut c_char = core::ptr::null_mut::<c_char>();
     let mut prepend: *mut c_char = core::ptr::null_mut::<c_char>();
     if path.is_null() || *path == 0 {
-        path = c"/".as_ptr();
+        path = if cfg!(windows) { c"C:/".as_ptr() }
+            else if cfg!(target_os = "android") { c"./".as_ptr() }
+            else { c"/".as_ptr() };
     }
-    let mut is_absolute: bool = *path.offset(0i32 as isize) as c_int == '/' as i32;
-    if !is_absolute {
+    let plan = storage_base(path, false);
+    if plan.prepend {
         prepend = SDL_GetCurrentDirectory();
-        if prepend.is_null() {
-            return core::ptr::null_mut::<SDL_Storage>();
-        }
+        if prepend.is_null() { return core::ptr::null_mut(); }
     }
-    let len: usize = SDL_strlen(path) as usize;
-    let mut appended_separator: *const c_char = c"".as_ptr();
-    if *path.offset(len.wrapping_sub(1usize) as isize) as c_int != '/' as i32 {
-        appended_separator = c"/".as_ptr();
-    }
+    let appended_separator = if plan.separator { c"/".as_ptr() } else { c"".as_ptr() };
     let rc: c_int = SDL_asprintf(
         &raw mut basepath,
         c"%s%s%s".as_ptr(),
