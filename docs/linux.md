@@ -83,6 +83,19 @@ A full Linux desktop build selects [controller drivers](../port/adapter/controll
 
 The smaller build used by LanternEngine selects [Minimal](../port/adapter/minimal.rv) for subsystems disabled by `sdl3-sys`. It shares the joystick implementation and event pump with the full build. Device tables, polling and API responses follow the enabled features. The library can still receive events from the Linux joystick backend. Disabled cameras and haptics stay disabled. [Inactive.cmake](../port/cmake/Inactive.cmake) also omits sources that would otherwise produce empty objects on this target.
 
+Linux, Android, Windows and WebAssembly share the same [controller
+table](../port/adapter/controller_type.rv). It contains the release's 570
+entries, including two duplicate IDs. Equal IDs keep their original
+order so the first match wins. A `SDL_GAMECONTROLLERTYPE` override
+changes the reported type and keeps the device name. For example, set
+`SDL_GAMECONTROLLERTYPE=0x0f0d/0x00ed=PS4` before starting the client.
+
+The [native ABI check](../tests/native_abi.py) links a
+[probe](../tests/controller_types.c) to each static library. It reads the
+device IDs from the reference header, checks neighboring and unknown
+IDs and compares the two libraries with mixed case and duplicate hints.
+The direct build does not need the reference header.
+
 For a deterministic comparison without a physical controller, run `python3 tests/gamepad.py build/reference build/port/upstream`. This attaches a virtual device, exercises axes, buttons and hats, then disconnects it. The [binding check](../tests/binding.py) distinguishes the full and smaller configurations and verifies that the selected objects in the application match those built by SDL.
 
 ## Editing the drivers

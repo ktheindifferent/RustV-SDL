@@ -187,21 +187,39 @@ def compare_fallback_math(reference, port):
     print("Matched all 728,024 fallback math values bit for bit")
 
 
+def static_probe(headers, directory, source, binary):
+    # Direct builds have no C headers. Use the pinned SDL release headers.
+    config, = headers.glob("include-config-*/build_config/SDL_build_config.h")
+    test = Path(__file__).with_name(source).resolve()
+    src = test.parents[1] / "upstream"
+    subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O1",
+                    "-Wall", "-Wextra", "-Werror", "-I", config.parent,
+                    "-I", src / "include", "-I", src / "src", test,
+                    directory / "libSDL3.a", "-lm", "-ldl", "-pthread", "-o", binary],
+                   check=True)
+
+
+def compare_controllers(reference, port):
+    with TemporaryDirectory() as temp:
+        def capture(directory):
+            binary = Path(temp) / "controllers"
+            static_probe(reference, directory, "controller_types.c", binary)
+            return subprocess.check_output([binary], timeout=30).splitlines()
+
+        old, new = capture(reference), capture(port)
+        if len(old) != len(new) or len(old) < 1700:
+            raise AssertionError(f"controller probe lengths {len(old)}, {len(new)}")
+        for i, (expected, got) in enumerate(zip(old, new)):
+            if expected != got:
+                raise AssertionError(f"controller row {i}: expected {expected!r}, got {got!r}")
+        print(f"{len(old)} controller lookups match SDL including names and overrides")
+
+
 def compare_dynamic(reference, port, direct=False):
     with TemporaryDirectory() as temp:
         def capture(directory):
-            # The direct build has no C headers. The probe is a client,
-            # so compile it against the original release configuration.
-            headers = reference if direct else directory
-            config, = headers.glob("include-config-*/build_config/SDL_build_config.h")
-            test = Path(__file__).with_name("dynamic.c").resolve()
-            src = test.parents[1] / "upstream"
             binary = Path(temp) / "dynamic"
-            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O1",
-                            "-Wall", "-Wextra", "-Werror", "-I", config.parent,
-                            "-I", src / "include", "-I", src / "src", test,
-                            directory / "libSDL3.a", "-lm", "-ldl", "-pthread", "-o", binary],
-                           check=True)
+            static_probe(reference if direct else directory, directory, "dynamic.c", binary)
             env = os.environ.copy()
             env.pop("SDL3_DYNAMIC_API", None)
             provider = str((reference / "libSDL3.so").resolve())
@@ -354,6 +372,7 @@ def main():
     compare_wayland_loader(args.reference, args.port)
     compare_variadic(args.reference, args.port)
     compare_dynamic(args.reference, args.port, args.direct)
+    compare_controllers(args.reference, args.port)
     compare_desktop(args.reference, args.port)
     if args.cpu_runner:
         compare_cpu_models(args.reference, args.port, args.cpu_runner)
