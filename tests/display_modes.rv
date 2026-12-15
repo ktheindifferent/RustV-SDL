@@ -1,0 +1,55 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+include!(env!("RUSTV_SLICES"));
+use rustv::*;
+
+fn main() {
+    let rgb565 = 0x15151002;
+    let xrgb8888 = 0x16161804;
+    let rgba8888 = 0x16462004;
+    let base = rv_SdlDisplayMode(1920, 1080, xrgb8888, 60.0, 1.0);
+    let mut modes: list<rv_SdlDisplayMode> = list![];
+    for (w, h) in [(3840, 2160), (1920, 1200), (1920, 1080), (1280, 720), (720, 1280)] {
+        for format in [rgba8888, xrgb8888, rgb565, 0x32595559, 0x30313050, 0x3231564e] {
+            for rate in [144.0, 120.0, 60.0, 59.94] {
+                for density in [1.0, 1.5, 2.0] {
+                    push(modes, rv_SdlDisplayMode(w, h, format, rate, density));
+                }
+            }
+        }
+    }
+    // Check all ordered pairs against independent lexicographic keys.
+    let mut count = 0;
+    for a in &modes {
+        for b in &modes {
+            let key = |m: &rv_SdlDisplayMode| {
+                let bits = if m.p_format >> 28 == 1 { m.p_format >> 8 & 255 } else { 0 };
+                (m.p_width, m.p_height, bits, m.p_format >> 16 & 15,
+                    (m.p_refresh * 100.0) as i32, -((m.p_density * 100.0) as i32))
+            };
+            let order = rv_sdl_compare_modes(*a, *b);
+            assert_eq!(order.cmp(&0), key(b).cmp(&key(a)));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 129_600);
+    let pick = |candidate| rv_sdl_choose_mode(1280, 720, 60.0, false, true, base, candidate);
+    assert_eq!(pick(rv_SdlDisplayMode { p_width: 1000, ..base }), 2);
+    assert_eq!(pick(rv_SdlDisplayMode { p_height: 480, ..base }), 0);
+    assert_eq!(pick(rv_SdlDisplayMode { p_height: 1200, ..base }), 0);
+    assert_eq!(pick(rv_SdlDisplayMode { p_format: rgb565, ..base }), 0);
+    assert_eq!(pick(rv_SdlDisplayMode { p_format: rgba8888, ..base }), 1);
+    assert_eq!(pick(rv_SdlDisplayMode { p_refresh: 59.94, ..base }), 0);
+    assert_eq!(pick(rv_SdlDisplayMode { p_density: 1.5, ..base }), 0);
+    assert_eq!(pick(rv_SdlDisplayMode { p_width: 1280, p_height: 720, ..base }), 1);
+    let hd = rv_SdlDisplayMode { p_density: 2.0, ..base };
+    assert_eq!(rv_sdl_choose_mode(0, 0, 60.0, true, false, base, hd), 1);
+    assert_eq!(rv_sdl_choose_mode(0, 0, 60.0, false, false, base, hd), 0);
+    for format in [0x32595559, 0x59565955, 0x55595659, 0x30313050] {
+        let pair = rv_SdlDisplayMode { p_format: format, ..base };
+        let planar = rv_SdlDisplayMode { p_format: 0x3231564e, ..base };
+        assert_eq!(rv_sdl_choose_mode(100, 100, 60.0, true, true, pair, planar), 0);
+        assert_eq!(rv_sdl_choose_mode(100, 100, 60.0, true, true, planar, pair), 1);
+    }
+    println!("Matched {count} mode comparisons and 18 fullscreen decisions");
+}

@@ -396,6 +396,24 @@ including every pixel outside the destination rectangle. See the
 [panel comparisons](direct.md#draw-a-resizable-texture-panel) for more
 coverage of clipping, filtering and draw order.
 
+### Windows and fullscreen displays
+
+The [video module](../port/adapter/SDL_video.rv) shares window creation,
+display selection, fullscreen changes, focus and graphics contexts. Linux
+keeps its Wayland preference and resets progress indicators on creation.
+Win32 applies the minimized state during creation. Android consults the
+activity before minimizing a fullscreen window on focus loss. Emscripten
+defaults to a software window framebuffer and reports that EGL entry
+points are unavailable. Android and the browser start with an ES profile.
+
+The [mode test](../tests/display_modes.c) installs 288 modes in a dummy
+display. It checks duplicate insertion, list ordering, selection and the
+fields returned for 2,048 requests. It includes a 60000/1001 Hz rate,
+portrait and square screens and a resolution available only at high
+density. Cross-checks compare the resulting transcript with SDL built for
+the same target. For desktop graphics, see the
+[fullscreen test](direct.md#verify-fullscreen-and-opengl).
+
 ### Input and window events
 
 Linux, Windows, Android and Emscripten use the same

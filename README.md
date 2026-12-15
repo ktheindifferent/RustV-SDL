@@ -176,6 +176,8 @@ On Unix the [time driver](port/adapter/rv_systime.h) reads UTC components from R
 
 [Event routing](port/src/events.rv) maps the SDL event type to its category and the location of its window ID. The [native adapter](port/adapter/rv_categories.rv) checks the union layout at compile time. Finger events and pinch gestures have distinct fields. SDL 3.4.14 sets the window ID for a pinch but its lookup misses that field. This fork returns the window that received the gesture.
 
+[Fullscreen modes](port/src/display_modes.rv) sort by size, color depth, pixel layout, refresh rate and density. The [shared window code](port/adapter/SDL_video.rv) walks the sorted list and keeps the driver's original mode data. A request can exclude high-density modes. The [desktop test](docs/direct.md#verify-fullscreen-and-opengl) reads pixels on both sides of a fullscreen transition.
+
 [Window events](port/src/window_events.rv) update focus, visibility, occlusion, display and fullscreen state. A duplicate resize can still require a pixel size check. A move or resize updates the saved windowed and floating rectangles when appropriate, including when a duplicate notification is suppressed. SDL runs early and normal watchers and looks up the window again before calling a platform hook, since a watcher can close the window.
 
 [Event queue decisions](port/src/event_queue.rv) separate peeking, counting and removal. A poll stops at the last pending poll boundary. RustV also selects event mask bits, joystick dependencies and the range of custom event IDs. The host still owns the linked entries, lock, atomic counter and event memory. A reservation must fit entirely in the remaining range. An oversized request returns zero without consuming any IDs.
@@ -303,7 +305,7 @@ python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.s
 python3 tests/pen.py build/reference build/port/upstream
 python3 tests/ticks.py build/reference build/port/upstream --sanitize
 python3 tests/calendar.py build/reference build/port/upstream --sanitize
-python3 tests/events.py build/reference build/port/upstream --sanitize
+python3 tests/events.py build/reference build/port/upstream --sanitize --compiler "$RUSTV_COMPILER"
 python3 tests/event_queue.py build/reference build/port/upstream --sanitize --compiler "$RUSTV_COMPILER"
 python3 tests/touch.py build/reference build/port/upstream
 python3 tests/mouse.py build/reference build/port/upstream

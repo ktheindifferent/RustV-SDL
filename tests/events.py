@@ -7,6 +7,7 @@ import tempfile
 import subprocess
 
 from software_records import ROOT, fallback, cc, run
+from slice_probe import build_slice_probe
 
 
 def main():
@@ -14,6 +15,7 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("port", type=Path)
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--compiler", type=Path, help="check portable display mode ordering and selection")
     parser.add_argument("--window", action="store_true",
                         help="also exercise two windows on the current display with a window manager")
     args = parser.parse_args()
@@ -38,8 +40,18 @@ def main():
                  *fallback(port, "software", port / "rustv/fallback/rv_categories.c"), *fallback(port, "streams", port / "rustv/RustV_windowevents.c")]
     with tempfile.TemporaryDirectory() as d:
         stock, trial = Path(d) / "stock", Path(d) / "port"
+        if args.compiler:
+            selector = Path(d) / "modes"
+            build_slice_probe(args.compiler, "display_modes", selector)
+            subprocess.run([selector], check=True)
+        run(stock, base, "display_modes")
+        run(trial, port, "display_modes", reference=base)
+        transcript = trial.read_bytes()
+        if stock.read_bytes() != transcript or b"of 2048 fullscreen requests from 288 modes (" not in transcript:
+            raise AssertionError("Fullscreen display selection differs from the reference")
+        print(transcript.decode().strip())
         run(stock, base, "events", ["-DREFERENCE"])
-        run(trial, port, "events", flags)
+        run(trial, port, "events", flags, reference=base)
         counts = {}
         with stock.open("rb") as a, trial.open("rb") as b:
             for i, (left, right) in enumerate(zip_longest(a, b), start=1):

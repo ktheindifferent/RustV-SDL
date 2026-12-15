@@ -260,6 +260,33 @@ python3 tests/surface.py build/reference/libSDL3.so build/linux/libSDL3.so \
   --cases 50000 --compiler "$RUSTV_COMPILER"
 ```
 
+## Verify fullscreen and OpenGL
+
+The [fullscreen test](../tests/display_window.rv) uses the same native
+bindings as an application. Run in a desktop session with a window manager
+that accepts fullscreen changes. The test opens a small resizable window,
+checks the color channels reported by the current context and reads back
+a pixel before, during and after fullscreen. The optional second run needs
+an OpenGL ES 2 context.
+
+```sh
+python3 tools/client.py build/client tests/display_window.rv -o build/client/window
+build/client/window
+build/client/window --es
+```
+
+Use a normal desktop shell for Wayland. A kiosk shell can force every
+window to stay fullscreen. With Xvfb, start a window manager supporting
+`_NET_WM_STATE_FULLSCREEN`.
+
+The [portable selector](../port/src/display_modes.rv) also works without
+a window. `sdl_compare_modes` orders a list with the widest modes first.
+For a zero requested refresh rate, pass the desktop rate to
+`sdl_choose_mode`. Walk the sorted list with `found` initially false and
+a zeroed best mode. A result of 0 skips the candidate, 1 replaces the best
+mode and sets `found`, and 2 ends the search. A height mismatch can skip
+a mode without ending the search because a narrower display may be taller.
+
 ## Check GPU texture sizes without a device
 
 Linux, Windows, Android and the web use one [GPU command module](../port/adapter/SDL_gpu_commands.rv).

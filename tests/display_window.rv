@@ -1,0 +1,90 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise SDL's GL and window APIs in a private desktop session.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_void};
+
+fn require(bool valid) {
+    if !valid {
+        let error = unsafe { CStr::from_ptr(SDL_GetError()) };
+        panic!("SDL error: {}", error.to_string_lossy());
+    }
+}
+
+fn attribute(SDL_GLAttr name) -> i32 {
+    let mut value = -1;
+    require(unsafe { SDL_GL_GetAttribute(name, &mut value) });
+    value
+}
+
+fn draw(*mut SDL_Window window, bool fullscreen) {
+    unsafe {
+        require(SDL_SetWindowFullscreen(window, fullscreen));
+        require(SDL_SyncWindow(window));
+        let flags = SDL_GetWindowFlags(window);
+        assert_eq!(flags.0 & SDL_WINDOW_FULLSCREEN.0 != 0, fullscreen);
+        let (mut w, mut h) = (0, 0);
+        require(SDL_GetWindowSizeInPixels(window, &mut w, &mut h));
+        assert!(w > 0 && h > 0);
+
+        // Resolve these from the current context on every pass. A platform
+        // can change its drawable when switching between window states.
+        let color: unsafe extern "system" fn(f32, f32, f32, f32) =
+            std::mem::transmute(SDL_GL_GetProcAddress(c"glClearColor".as_ptr()).unwrap());
+        let gl_clear: unsafe extern "system" fn(u32) =
+            std::mem::transmute(SDL_GL_GetProcAddress(c"glClear".as_ptr()).unwrap());
+        let read: unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, *mut c_void) =
+            std::mem::transmute(SDL_GL_GetProcAddress(c"glReadPixels".as_ptr()).unwrap());
+        let rgb = if fullscreen { [31u8, 159, 223] } else { [239, 143, 63] };
+        color(rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0, 1.0);
+        gl_clear(0x4000); // GL_COLOR_BUFFER_BIT
+        let mut pixel = [0u8; 4];
+        read(0, 0, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast()); // RGBA8
+        for i in 0..3 {
+            assert!(rgb[i].abs_diff(pixel[i]) <= 1, "{rgb:?} vs {pixel:?}");
+        }
+        require(SDL_GL_SwapWindow(window));
+        println!("fullscreen {fullscreen}, {w} x {h}, {pixel:?}");
+    }
+}
+
+fn main() {
+    let es = std::env::args().any(|arg| arg == "--es");
+    unsafe {
+        require(SDL_Init(SDL_INIT_VIDEO));
+        let driver = CStr::from_ptr(SDL_GetCurrentVideoDriver()).to_string_lossy();
+        let display = SDL_GetPrimaryDisplay();
+        let desktop = SDL_GetDesktopDisplayMode(display);
+        require(!desktop.is_null());
+        let mut selected: SDL_DisplayMode = std::mem::zeroed();
+        if SDL_GetClosestFullscreenDisplayMode(display, 320, 180, 0.0, true, &mut selected) {
+            assert_eq!(selected.displayID.0, display.0);
+            assert!(selected.w >= 320 && selected.h >= 180);
+        }
+        SDL_GL_ResetAttributes();
+        if es {
+            require(SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES.0));
+            require(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2));
+            require(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0));
+        }
+        let window = SDL_CreateWindow(c"RustV display check".as_ptr(), 320, 180,
+            SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+        require(!window.is_null());
+        let context = SDL_GL_CreateContext(window);
+        require(!context.is_null());
+        require(SDL_GL_MakeCurrent(window, context));
+        assert_eq!(SDL_GL_GetCurrentContext(), context);
+        assert_eq!(SDL_GL_GetCurrentWindow(), window);
+        let red = attribute(SDL_GL_RED_SIZE);
+        let green = attribute(SDL_GL_GREEN_SIZE);
+        let blue = attribute(SDL_GL_BLUE_SIZE);
+        let alpha = attribute(SDL_GL_ALPHA_SIZE);
+        assert_eq!(attribute(SDL_GL_BUFFER_SIZE), red + green + blue + alpha);
+        assert!(red >= 8 && green >= 8 && blue >= 8);
+        println!("{driver}, ES {es}, RGBA bits {red} {green} {blue} {alpha}");
+        for full in [false, true, false] { draw(window, full); }
+        require(SDL_GL_DestroyContext(context));
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
+}

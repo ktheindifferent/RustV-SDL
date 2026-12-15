@@ -227,6 +227,12 @@ def compare_descriptions(old, new):
     print(new.splitlines()[-1].decode())
 
 
+def compare_modes(old, new):
+    if old != new or b"of 2048 fullscreen requests from 288 modes (" not in new:
+        raise AssertionError(f"Display mode selection differs: {old!r} {new!r}")
+    print(new.decode().strip())
+
+
 def compare_virtual(old, new):
     left = old.splitlines()
     right = new.splitlines()
@@ -269,6 +275,9 @@ def wasm_probes(reference, port):
         for source in ("gpu_formats", "audio_device", "gamepad_hints", "key_hints"):
             for archive, name in ((reference, "stock_" + source), (port, source)):
                 subprocess.run(["node", link(archive, source, name)], check=True, timeout=60)
+        compare_modes(*(subprocess.check_output(
+            ["node", link(archive, "display_modes", name)], timeout=60)
+            for archive, name in ((reference, "stock_modes"), (port, "modes"))))
         compare_descriptions(*(subprocess.check_output(
             ["node", link(archive, "event_description", name)], timeout=60)
             for archive, name in ((reference, "stock_events"), (port, "events"))))
@@ -310,7 +319,7 @@ def windows_probes(reference, port, runner):
                             TEST / (source + ".c"), archive, *libraries, "-o", binary],
                            check=True)
             env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
-            if source in ("virtual_gamepad", "event_description"):
+            if source in ("virtual_gamepad", "event_description", "display_modes"):
                 return subprocess.check_output([runner, binary], cwd=work, env=env, timeout=180)
             subprocess.run([runner, binary, *args], cwd=work, env=env, check=True, timeout=180)
             if source == "dynamic":
@@ -323,6 +332,8 @@ def windows_probes(reference, port, runner):
         run(port, "native_abi", "abi")
         run(port, "smoke", "renderer")
         run(port, "variadic", "variadic")
+        compare_modes(run(reference, "display_modes", "stock_modes"),
+                      run(port, "display_modes", "modes"))
         compare_descriptions(run(reference, "event_description", "stock_events"),
                              run(port, "event_description", "events"))
         compare_virtual(run(reference, "virtual_gamepad", "stock_virtual"),
