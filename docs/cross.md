@@ -375,6 +375,37 @@ match SDL's direct browser and Android calls and the Windows dynamic dispatch ta
 Pointer limits follow the target address space. On Win64 a pointer is 64 bits
 and a C `long` is 32 bits.
 
+### Input and window events
+
+Linux, Windows, Android and Emscripten use the same
+[keyboard](../port/adapter/RustV_keyboard.rv), [keymap](../port/adapter/RustV_keymap.rv),
+[mouse](../port/adapter/RustV_mouse.rv), [pen](../port/adapter/RustV_pen.rv),
+[touch](../port/adapter/RustV_touch.rv) and [window event](../port/adapter/RustV_windowevents.rv)
+code. The drivers still receive platform events. Windows reads its system
+double-click interval and checks the video thread for mouse capture.
+Android keeps the input connection across focus changes and enables
+mouse-to-touch synthesis by default. The browser reads contact pressure
+on its event thread.
+
+[Key lookup checks](../tests/key_hints.c) install layouts on the dummy
+video driver. They check both event keycodes and raw layout lookups with
+and without Num Lock, Shift and the `SDL_KEYCODE_OPTIONS` hint. The
+cross-platform runners exercise these checks against both archives.
+For longer keyboard, mouse, pen and touch comparisons on Linux, pass
+the upstream SDL build and a direct or overlay build.
+
+```sh
+for input in keyboard mouse pen touch
+do
+    python3 "tests/$input.py" "$reference" "$ported"
+done
+```
+
+The direct build has no SDL configure step. The probes compile against
+the matching upstream configuration headers and link each archive in
+turn. The mouse probe also uses the generated RustV header to check
+fractional movement and click timing at the thresholds.
+
 ### Two-dimensional rendering
 
 The [shared renderer](../port/adapter/RustV_render.rv) selects backends

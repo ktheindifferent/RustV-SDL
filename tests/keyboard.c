@@ -119,6 +119,60 @@ static void layouts(void)
     SDL_SetKeymap(NULL, false);
 }
 
+// Keep the first matching letter significant. A later Latin character
+// must not undo a Thai choice and vice versa. Exercise both boundaries.
+static void layout_hints(void)
+{
+    static const SDL_Keycode letters[][4] = {
+        { 'a', 'b', 'c', 'd' },
+        { 0x400, 0x401, 0x402, 0x403 },
+        { 0xe00, 'b', 'c', 'd' },
+        { 0xff, 0xe7f, 0x400, 0x403 },
+        { 0x100, 0x101, 0xe7f, 'd' },
+        { 0xdff, 0xe80, 0x100, 0xff },
+        { 0xdff, 0xe80, 0x100, 0x400 },
+        { 0x400, 0x401, 0x402, 0xe01 },
+    };
+    static const char *hints[] = {
+        NULL, "", "none", "latin_letters", "french_numbers", "hide_numpad",
+        "hide_numpad,latin_letters,french_numbers", "NONE", "unknown",
+        "prefixhide_numpadsuffix", "french_numbersnone", "nonetheless,latin_letters",
+        "latin_letters,none,hide_numpad", "french_numbers french_numbers"
+    };
+    for (size_t lang = 0; lang < SDL_arraysize(letters); ++lang) {
+        // One French row, then ten rows with a single plain digit,
+        // then ten rows with one non-digit under Shift.
+        for (int row = 0; row <= 20; ++row) {
+            SDL_Keymap *map = SDL_CreateKeymap(true);
+            REQUIRE(map);
+            for (int i = 0; i < 4; ++i) {
+                SDL_SetKeymapEntry(map, (SDL_Scancode)(SDL_SCANCODE_A + i), SDL_KMOD_NONE, letters[lang][i]);
+            }
+            for (int i = 0; i < 10; ++i) {
+                SDL_Scancode code = (SDL_Scancode)(SDL_SCANCODE_1 + i);
+                SDL_SetKeymapEntry(map, code, SDL_KMOD_NONE, (SDL_Keycode)(row == i + 1 ? '9' : (0x1200 + i)));
+                SDL_SetKeymapEntry(map, code, SDL_KMOD_LSHIFT, (SDL_Keycode)(row == i + 11 ? ':' : '0' + i));
+            }
+            SDL_SetKeymap(map, false);
+            for (size_t j = 0; j < SDL_arraysize(hints); ++j) {
+                if (hints[j]) {
+                    REQUIRE(SDL_SetHint(SDL_HINT_KEYCODE_OPTIONS, hints[j]));
+                } else {
+                    SDL_ResetHint(SDL_HINT_KEYCODE_OPTIONS);
+                }
+                for (int scan = SDL_SCANCODE_A; scan <= SDL_SCANCODE_KP_PERIOD; ++scan) {
+                    note(SDL_GetKeyFromScancode((SDL_Scancode)scan, SDL_KMOD_NONE, true));
+                    note(SDL_GetKeyFromScancode((SDL_Scancode)scan, SDL_KMOD_NUM, true));
+                    note(SDL_GetKeyFromScancode((SDL_Scancode)scan, SDL_KMOD_LSHIFT, false));
+                }
+            }
+            finish("hints", (int)lang * 21 + row);
+        }
+    }
+    SDL_ResetHint(SDL_HINT_KEYCODE_OPTIONS);
+    SDL_SetKeymap(NULL, false);
+}
+
 static int events(void)
 {
     SDL_Event event;
@@ -166,6 +220,7 @@ int main(void)
     SDL_SetKeymap(NULL, false);
     default_map();
     layouts();
+    layout_hints();
     int count = events();
     REQUIRE(count > 10000);
     printf("events %d\n", count);

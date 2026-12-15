@@ -27,7 +27,10 @@ def compare(name, description):
         binary = Path(t) / name
 
         def run(build):
-            config, = build.glob("include-config-*/build_config/SDL_build_config.h")
+            # Direct archives have no SDL configure step. Build the same
+            # client against the reference headers, as in native_abi.py.
+            headers = base if (build / "rustv-sdl.toml").is_file() else build
+            config, = headers.glob("include-config-*/build_config/SDL_build_config.h")
             probe = ["-DCHECK_RUSTV", "-I", build / "rustv"] if build == port else []
             subprocess.run([*cc, *probe, "-I", ROOT / "upstream/include", "-I", ROOT / "upstream/src",
                             "-I", config.parent, ROOT / f"tests/{name}.c", build / "libSDL3.a",

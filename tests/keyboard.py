@@ -35,5 +35,6 @@ with tempfile.TemporaryDirectory() as t:
         raise SystemExit(f"unequal trace lengths {len(expected)} and {len(actual)}")
     assert sum(line.startswith(b"default ") for line in actual) == 512
     assert sum(line.startswith(b"custom ") for line in actual) == 32
+    assert sum(line.startswith(b"hints ") for line in actual) == 8 * 21
     assert sum(line.startswith(b"unicode ") for line in actual) == 272
-    print(f"33,554,432 default key lookups, 32 custom layouts, Unicode and {int(actual[-1].split()[1])} events matched")
+    print(f"33,554,432 default key lookups, 32 custom layouts, 168 maps with 14 hints each, Unicode and {int(actual[-1].split()[1])} events matched")
