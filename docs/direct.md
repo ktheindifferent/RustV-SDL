@@ -625,6 +625,14 @@ check the permanent loss event and cleanup.
 The [timer probe](../tests/web_timers.rv) runs inside the browser callback
 loop. It tests rescheduling, cancellation inside a callback, a timer that
 starts a second timer and long delays that must still be pending at shutdown.
+The [audio probe](../tests/web_audio.rv) opens SDL playback and recording
+streams in a [simulated audio graph](../tests/web_audio.mjs). It checks a
+failed open, delayed and denied media requests, stereo samples in both
+directions, and callbacks queued before a close. It also checks that the
+last close releases the context and that each input track stops once.
+The fixture replaces the browser's device API before the test starts.
+It never asks for access to a microphone.
+
 Build the probes without `-O` as well to keep Emscripten's runtime assertions.
 Use `--failure` with the contact probe to check an intentional application
 error. The page should report it and the test should pass.
@@ -642,6 +650,8 @@ python3 tools/client.py build/browser tests/web_recovery.rv -O -o build/browser/
 node tests/web_client.mjs build/browser/recovery.html --recovery
 python3 tools/client.py build/browser tests/web_context.rv -O -o build/browser/context.html
 node tests/web_client.mjs build/browser/context.html --context
+python3 tools/client.py build/browser tests/web_audio.rv -O -o build/browser/audio.html
+node tests/web_client.mjs build/browser/audio.html --audio
 ```
 
 ## Build a local Android app

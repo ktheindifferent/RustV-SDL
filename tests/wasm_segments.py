@@ -113,6 +113,26 @@ def check_scripts(reference, port):
     if len(scoped) != 2:
         raise AssertionError("Expected two window-scoped drag scripts")
     expected.update((b"em_asm", script) for script in scoped)
+    # Verify the six replaced audio programs against SDL before checking
+    # the RustV archive. The availability checks and rate query stay exact.
+    audio = {
+        "fadcabfa2a384c9dd9ceda9b9de39e18a4d769075817727899e9c5a17288c6b5",
+        "651b0f845bf7dd79752ff8b5be2cfa25a0f3865d3a2d7143c33ca99a50612a5d",
+        "1d51d796f9edd7c404786f4dc27982eb8147f4af109e605ebef0b649eb6208c2",
+        "e33896e647e194c6baa20d58249e79e0c1a3a2e2dfad087fc1ebd67fccd3fb86",
+        "20fc3387dbe4a29b121144bfc865f6d26c0b0a303d4fc7147aab7f366a2ce06a",
+        "ded9a755191817501430fd26730bbcd08ca70ca7b105b183a97cc39b9dc7287c",
+    }
+    selected = Counter({key: count for key, count in expected.items()
+                        if key[0] == b"em_asm" and sha256(key[1]).hexdigest() in audio})
+    if len(selected) != 6 or sum(selected.values()) != 6:
+        raise AssertionError("Check the reference Web Audio programs")
+    expected -= selected
+    programs = re.findall(rb'audio_script!\(__rustv_em_asm_[123467], r#"(.*?)"#\)',
+                          path.with_name("web_SDL_emscriptenaudio.rv").read_bytes(), re.DOTALL)
+    if len(programs) != 6:
+        raise AssertionError("Expected six Web Audio programs")
+    expected.update((b"em_asm", program) for program in programs)
     if expected != current:
         for diff, label in ((expected - current, "Missing"), (current - expected, "Extra")):
             for (name, text), count in diff.items():

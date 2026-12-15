@@ -563,8 +563,18 @@ dependencies. The browser backend still uses these scripts to call web APIs.
 The [comparison](../tests/wasm_segments.py) checks every snippet against the
 same SDL build. It accounts for three dummy audio timers replaced by typed
 Emscripten calls and checks one specific change to the pointer callback.
-That callback copies the pressure field before the pen-only axes. No other
-bytes in the embedded scripts or library dependencies may change.
+That callback copies the pressure field before the pen-only axes. The test
+also pins the two upstream drag handlers and six Web Audio programs by
+digest. It compares their replacements with the RustV sources byte for
+byte, including whitespace. All other scripts and dependencies must match.
+
+The [Web Audio backend](../port/adapter/web_SDL_emscriptenaudio.rv)
+uses a shared audio context and one registration per open direction. SDL
+plays interleaved f32 frames and records from the browser's per-channel
+buffers. While waiting for permission it records silence. A late stream
+is stopped if its registration has already closed, even when another
+device opened at the same address. Closing playback leaves a live capture
+running and vice versa. Closing the last device releases the context.
 
 The [RustV browser driver](../port/adapter/web_SDL_emscriptenevents.rv)
 passes finger pressure through to SDL. In the 3.4.14 snapshot this field is

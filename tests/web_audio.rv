@@ -1,0 +1,138 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise the real SDL stream code with deterministic browser nodes.
+//! The fixture replaces mediaDevices before this program may open a device.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr::null_mut;
+
+unsafe extern "C" {
+    fn emscripten_run_script_int(*const c_char source) -> i32;
+}
+
+fn script(&CStr code) -> bool {
+    unsafe { emscripten_run_script_int(code.as_ptr()) == 1 }
+}
+
+struct Stream(*mut SDL_AudioStream);
+
+impl Drop for Stream {
+    fn drop(&mut self) { unsafe { SDL_DestroyAudioStream(self.0); } }
+}
+
+fn open(SDL_AudioDeviceID device) -> option<Stream> {
+    let spec = SDL_AudioSpec { format: SDL_AUDIO_F32, channels: 2, freq: 48000 };
+    unsafe {
+        let stream = SDL_OpenAudioDeviceStream(device, &spec, none(), null_mut());
+        if stream.is_null() { return none(); }
+        let owned = Stream(stream);
+        assert!(SDL_ResumeAudioStreamDevice(stream));
+        some(owned)
+    }
+}
+
+fn play(&Stream output) {
+    let data = list![[0.25f32, -0.5]; 8192];
+    unsafe {
+        assert!(SDL_PutAudioStreamData(output.0, data.as_ptr().cast(), 8192 * 8));
+        let before = SDL_GetAudioStreamQueued(output.0);
+        assert!(script(c"audioTest('output')"));
+        assert!(SDL_GetAudioStreamQueued(output.0) < before);
+    }
+}
+
+fn samples(&Stream capture, [f32; 2] expected) {
+    unsafe {
+        let bytes = SDL_GetAudioStreamAvailable(capture.0);
+        assert!(bytes >= 512 && bytes % 8 == 0);
+        let mut data = list![[0.0f32; 2]; bytes as usize / 8];
+        assert_eq!(SDL_GetAudioStreamData(capture.0, data.as_mut_ptr().cast(), bytes), bytes);
+        assert!(data.iter().all(|pair| *pair == expected));
+    }
+}
+
+struct Probe {
+    Stream output,
+    option<Stream> capture,
+    u32 polls,
+    bool denied,
+}
+
+unsafe extern "C" fn start(
+    *mut *mut c_void state, i32 _argc, *mut *mut c_char _argv,
+) -> SDL_AppResult {
+    if !script(c"typeof audioTest === 'function' && audioTest('ready')") {
+        return SDL_APP_FAILURE;
+    }
+    unsafe {
+        assert!(SDL_SetHint(c"SDL_AUDIO_DRIVER".as_ptr(), c"emscripten".as_ptr()));
+        assert!(SDL_Init(SDL_INIT_AUDIO));
+        assert_eq!(CStr::from_ptr(SDL_GetCurrentAudioDriver()), c"emscripten");
+    }
+    assert!(script(c"audioTest('failContext')"));
+    assert!(open(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK).is_none());
+    assert!(script(c"audioTest('failProcessor')"));
+    assert!(open(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK).is_none());
+    assert!(script(c"audioTest('closed')"));
+
+    let previous = open(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK).unwrap();
+    assert!(script(c"audioTest('keepOutput')"));
+    drop(previous);
+    assert!(script(c"audioTest('closed')"));
+    let output = open(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK).unwrap();
+    assert!(script(c"audioTest('staleOutput')"));
+    play(&output);
+
+    let old = open(SDL_AUDIO_DEVICE_DEFAULT_RECORDING).unwrap();
+    assert!(script(c"audioTest('silence')"));
+    samples(&old, [0.0, 0.0]);
+    drop(old);
+    let capture = open(SDL_AUDIO_DEVICE_DEFAULT_RECORDING).unwrap();
+    assert!(script(c"audioTest('grantBoth')"));
+    let probe = Probe { output, capture: some(capture), polls: 0, denied: false };
+    unsafe { *state = Box::into_raw(Box::new(probe)).cast(); }
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn iterate(*mut c_void state) -> SDL_AppResult {
+    let probe = unsafe { &mut *state.cast::<Probe>() };
+    probe.polls += 1;
+    if probe.polls > 600 { return SDL_APP_FAILURE; }
+    if !probe.denied {
+        if !script(c"audioTest('record')") { return SDL_APP_CONTINUE; }
+        samples(probe.capture.as_ref().unwrap(), [-0.25, 0.75]);
+        play(&probe.output);
+        probe.denied = true;
+        // Dropping the stream stops its track. Reopen in the same context
+        // and invoke the old handler only after the new stream is live.
+        drop(probe.capture.take());
+        probe.capture = open(SDL_AUDIO_DEVICE_DEFAULT_RECORDING);
+        assert!(probe.capture.is_some());
+        assert!(script(c"audioTest('deny')"));
+        return SDL_APP_CONTINUE;
+    }
+    if !script(c"audioTest('denied')") { return SDL_APP_CONTINUE; }
+    samples(probe.capture.as_ref().unwrap(), [0.0, 0.0]);
+    SDL_APP_SUCCESS
+}
+
+unsafe extern "C" fn event(*mut c_void _state, *mut SDL_Event _data) -> SDL_AppResult {
+    SDL_APP_CONTINUE
+}
+
+unsafe extern "C" fn finish(*mut c_void state, SDL_AppResult status) {
+    if !state.is_null() {
+        unsafe { drop(Box::from_raw(state.cast::<Probe>())); }
+    }
+    if status == SDL_APP_SUCCESS {
+        assert!(script(c"audioTest('closed')"));
+        println!("Web Audio devices passed");
+    }
+}
+
+fn main() {
+    let status = unsafe {
+        SDL_EnterAppMainCallbacks(0, null_mut(), some(start), some(iterate), some(event), some(finish))
+    };
+    assert_eq!(status, 0);
+}
