@@ -21,6 +21,7 @@ const checks = new Map([
   ["--asyncio", "Async writes, final read, deferred closes and 32 file loads passed"],
   ["--properties", "Property values, enumeration, copies and cleanup passed"],
   ["--hints", "Hint priorities, environment and notifications passed"],
+  ["--environment", "Environment snapshots, storage and process variables passed"],
 ]);
 const expectedOutput = checks.get(process.argv[3]);
 const camera = process.argv[3] === "--camera";

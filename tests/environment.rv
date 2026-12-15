@@ -1,0 +1,147 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Validate independent SDL environments and snapshot ownership.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, CString, c_char};
+use std::ptr::{null, null_mut};
+
+unsafe fn variable(*mut SDL_Environment env, &CStr name, &CStr expected) {
+    unsafe {
+        let found = SDL_GetEnvironmentVariable(env, name.as_ptr());
+        assert!(!found.is_null(), "{name:?}");
+        assert_eq!(CStr::from_ptr(found), expected);
+    }
+}
+
+unsafe fn check_block(*mut *mut c_char block, mut list<String> expected) {
+    unsafe {
+        assert!(!block.is_null());
+        let mut actual = list![];
+        let mut cursor = block.add(len(expected) + 1).cast::<c_char>();
+        for i in 0..len(expected) {
+            let row = *block.add(i);
+            assert_eq!(row, cursor);
+            let text = CStr::from_ptr(row);
+            cursor = cursor.add(len(text.to_bytes_with_nul()));
+            push(actual, text.to_str().unwrap().to_owned());
+        }
+        assert!((*block.add(expected.len())).is_null());
+        SDL_free(block.cast());
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+    }
+}
+
+unsafe fn isolated() {
+    unsafe {
+        let env = SDL_CreateEnvironment(false);
+        assert!(!env.is_null());
+        check_block(SDL_GetEnvironmentVariables(env), list![]);
+        let key = c"RUSTV_Ü_水";
+        for bad in [null(), c"".as_ptr(), c"=".as_ptr(), c"a=b".as_ptr()] {
+            assert!(!SDL_SetEnvironmentVariable(env, bad, c"x".as_ptr(), true));
+            assert!(!SDL_UnsetEnvironmentVariable(env, bad));
+        }
+        assert!(!SDL_SetEnvironmentVariable(env, key.as_ptr(), null(), true));
+        assert!(SDL_GetEnvironmentVariables(null_mut()).is_null());
+        assert!(SDL_SetEnvironmentVariable(env, key.as_ptr(), c"é=ø=".as_ptr(), true));
+        assert!(SDL_SetEnvironmentVariable(env, key.as_ptr(), c"skip".as_ptr(), false));
+        variable(env, key, c"é=ø=");
+        let held = SDL_GetEnvironmentVariable(env, key.as_ptr());
+        let mut expected = list!["RUSTV_Ü_水=é=ø=".to_owned()];
+        for i in 0..2048 {
+            let name = CString::new(format!("RV_{i}")).unwrap();
+            let text = if i % 2 == 0 { "" } else { "a=b" };
+            let value = CString::new(text).unwrap();
+            assert!(SDL_SetEnvironmentVariable(env, name.as_ptr(), value.as_ptr(), false));
+            push(expected, format!("RV_{i}={text}"));
+        }
+        let snapshot = SDL_GetEnvironmentVariables(env);
+        assert!(SDL_SetEnvironmentVariable(env, key.as_ptr(), c"".as_ptr(), true));
+        variable(env, key, c"");
+        for i in 0..2048 {
+            let name = CString::new(format!("RV_{i}")).unwrap();
+            assert!(SDL_UnsetEnvironmentVariable(env, name.as_ptr()));
+            assert!(SDL_UnsetEnvironmentVariable(env, name.as_ptr()));
+            assert!(SDL_GetEnvironmentVariable(env, name.as_ptr()).is_null());
+        }
+        check_block(SDL_GetEnvironmentVariables(env), list!["RUSTV_Ü_水=".to_owned()]);
+        SDL_DestroyEnvironment(env);
+        assert_eq!(CStr::from_ptr(held), c"é=ø=");
+        check_block(snapshot, expected);
+    }
+}
+
+unsafe fn process() {
+    unsafe {
+        let key = c"RUSTV_SDL_ENVIRONMENT_CLIENT";
+        let name = key.as_ptr();
+        let env = SDL_GetEnvironment();
+        assert!(!env.is_null());
+        SDL_DestroyEnvironment(env);
+        assert_eq!(env, SDL_GetEnvironment());
+        assert_eq!(SDL_setenv_unsafe(name, c"first=value".as_ptr(), 1), 0);
+        assert_eq!(SDL_setenv_unsafe(name, c"ignored".as_ptr(), 0), 0);
+        variable(env, key, c"first=value");
+        assert_eq!(CStr::from_ptr(SDL_getenv_unsafe(name)), c"first=value");
+        let populated = SDL_CreateEnvironment(true);
+        assert!(!populated.is_null());
+        variable(populated, key, c"first=value");
+        assert!(SDL_SetEnvironmentVariable(env, name, c"local".as_ptr(), true));
+        assert_eq!(CStr::from_ptr(SDL_getenv(name)), c"local");
+        assert_eq!(CStr::from_ptr(SDL_getenv_unsafe(name)), c"first=value");
+        assert_eq!(SDL_unsetenv_unsafe(name), 0);
+        assert!(SDL_getenv(name).is_null());
+        assert!(SDL_getenv_unsafe(name).is_null());
+        variable(populated, key, c"first=value");
+        SDL_DestroyEnvironment(populated);
+    }
+}
+
+#[cfg(all(not(reference), not(target_os = "emscripten")))]
+fn first_access() {
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let mut threads = list![];
+    for i in 0..8 {
+        let start = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            start.wait();
+            let env = unsafe { SDL_GetEnvironment() };
+            assert!(!env.is_null());
+            let key = CString::new(format!("RUSTV_SDL_SAMPLE_{i}")).unwrap();
+            unsafe {
+                for _ in 0..256 {
+                    assert!(SDL_SetEnvironmentVariable(env, key.as_ptr(), c"value".as_ptr(), true));
+                    variable(env, &key, c"value");
+                    let block = SDL_GetEnvironmentVariables(env);
+                    assert!(!block.is_null());
+                    SDL_free(block.cast());
+                    assert!(SDL_UnsetEnvironmentVariable(env, key.as_ptr()));
+                }
+                SDL_CleanupTLS();
+            }
+            env as usize
+        });
+        push(threads, worker);
+    }
+    for worker in threads {
+        assert_eq!(worker.join().unwrap(), unsafe { SDL_GetEnvironment() } as usize);
+    }
+}
+
+fn main() {
+    #[cfg(all(not(reference), not(target_os = "emscripten")))]
+    if std::env::args().any(|arg| arg == "--threads") {
+        first_access();
+        unsafe { SDL_Quit(); }
+        println!("Eight concurrent readers and writers shared one environment");
+        return;
+    }
+    unsafe {
+        isolated();
+        process();
+        SDL_Quit();
+    }
+    println!("Environment snapshots, storage and process variables passed");
+}

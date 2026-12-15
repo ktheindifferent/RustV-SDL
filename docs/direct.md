@@ -362,6 +362,35 @@ node tests/web_client.mjs build/browser/hints.html --hints
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/hints.html --hints
 ```
 
+## Use an isolated environment
+
+Create an empty table with SDL_CreateEnvironment(false) or pass true
+to copy the process variables. Use SDL_SetEnvironmentVariable with
+overwrite set to false to keep an existing value. Names are nonempty
+and cannot contain an equals sign. Values may be empty or include
+additional equals signs. An isolated table is independent of the
+process and the cache returned by SDL_GetEnvironment.
+
+SDL_GetEnvironmentVariables copies the current table to a null-terminated
+list of name=value strings. The snapshot remains usable after the table
+changes or is destroyed. Release the whole list with one SDL_free.
+Use SDL_DestroyEnvironment on tables you created yourself.
+
+The [client](../tests/environment.rv) checks 2,049 entries, names
+outside ASCII, the lifetime of the copied list and process updates.
+Run it in a separate process. The optional native concurrency check
+starts eight threads together on their first lookup and verifies that
+all eight share one SDL environment.
+
+```sh
+python3 tools/client.py build/saves tests/environment.rv -O -o build/saves/environment
+build/saves/environment
+build/saves/environment --threads
+python3 tools/client.py build/browser tests/environment.rv -O -o build/browser/environment.html
+node tests/web_client.mjs build/browser/environment.html --environment
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/environment.html --environment
+```
+
 ## Check the clipboard and drop events
 
 On Linux, use the direct client build with bindings from above.
