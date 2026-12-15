@@ -508,6 +508,53 @@ node tests/web_client.mjs build/browser/locale.html --locale
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/locale.html --locale
 ```
 
+## Search and copy text
+
+`SDL_strnstr` limits the search to a byte count. `SDL_wcsnstr` counts
+`wchar_t` units, two bytes on Windows and four on the other supported
+targets. Both return a pointer into the original input. An empty needle
+matches at the start. Copy the result with `SDL_strdup` or `SDL_wcsdup`
+if it has to outlive that buffer and release the copy with `SDL_free`.
+
+For example, look for a label inside the first field of a record.
+
+```rust
+use rust native;
+use sdl3_sys::everything::*;
+use std::ffi::CStr;
+
+fn main() {
+    let record = c"shoreline,forest";
+    unsafe {
+        let hit = SDL_strnstr(record.as_ptr(), c"line".as_ptr(), 9);
+        assert!(!hit.is_null());
+        // The bound controls the search. The original string still continues.
+        assert_eq!(CStr::from_ptr(hit), c"line,forest");
+        assert!(SDL_strnstr(record.as_ptr(), c"forest".as_ptr(), 9).is_null());
+    }
+}
+```
+
+To copy a prefix of valid UTF-8, pass the full output capacity, including
+the terminator, to `SDL_utf8strlcpy`. The result counts bytes written
+before the terminator and the prefix ends on a character boundary.
+`SDL_StepUTF8` moves a read cursor forward and decreases the remaining
+byte count. Keep the original start pointer for `SDL_StepBackUTF8`.
+
+```sh
+python3 tools/client.py build/saves tests/text.rv -O -o build/saves/text
+build/saves/text
+python3 tools/client.py build/browser tests/text.rv -O -o build/browser/text.html
+node tests/web_client.mjs build/browser/text.html --text
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/text.html --text
+```
+
+With a Linux reference build available, run
+`python3 tests/strings.py build/reference/libSDL3.so build/saves/libSDL3.so --compiler "$RUSTV_COMPILER"`.
+This adds [checked-slice tests](../tests/text_search.rv) for narrow and wide
+strings with embedded zero units, unaligned input, repeated prefixes and
+matches at the last possible position.
+
 ## Convert encoded text
 
 Use `SDL_iconv_string` when the whole input is available. Give it the

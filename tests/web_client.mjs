@@ -23,6 +23,7 @@ const checks = new Map([
   ["--properties", "Property values, enumeration, copies and cleanup passed"],
   ["--hints", "Hint priorities, environment and notifications passed"],
   ["--environment", "Environment snapshots, storage and process variables passed"],
+  ["--text", "Text cursors, bounded search and wide strings passed"],
   ["--encoding", "Character conversion, restart and terminators passed"],
   ["--locale", "Locale ordering, countries and independent snapshots passed"],
   ["--stream", "Stream ownership, endian values and short transfers passed"],

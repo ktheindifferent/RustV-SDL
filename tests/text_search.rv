@@ -1,0 +1,61 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+// Checked-slice substring search against a deliberately simple oracle.
+include!(env!("RUSTV_SLICES"));
+use rustv::*;
+
+fn compare(&[u8] text, &[u8] key, usize width) {
+    let expected = if key.is_empty() {
+        0
+    } else {
+        text.windows(len(key)).step_by(width).position(|v| v == key)
+            .map_or(len(text) + 1, |i| i * width)
+    };
+    let result = rv_sdl_text_find(text, key, width as int);
+    assert_eq!(result as usize, expected, "width {width}, key {key:x?}, text {text:x?}");
+}
+
+fn binary(usize n) -> list<u8> {
+    // Everything below the leading set bit is a symbol, including zero.
+    (0..n.ilog2()).map(|i| ((n >> i) & 1) as u8).collect()
+}
+
+fn main() {
+    let mut cases = 0;
+    for h in 1..2048 {
+        let text = binary(h);
+        for k in 1..256 {
+            compare(&text, &binary(k), 1);
+            cases += 1;
+        }
+    }
+
+    let mut state = 0xcafe0003u32;
+    for width in [1usize, 2, 4] {
+        for i in 0..100000 {
+            let mut input = [0u8; 401];
+            let alphabet = if i % 5 == 0 { 256 } else { 2 + i % 5 };
+            let units = (state >> 7) as usize % 100 + 1;
+            let begin = width - 1;
+            let text = &mut input[1..1 + units * width];
+            for j in 0..units {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                text[j * width + begin] = ((state >> 16) % alphabet) as u8;
+            }
+            let n = state as usize % (units + 1);
+            let start = (state >> 16) as usize % (units - n + 1);
+            let mut key = text[start * width..(start + n) * width].to_vec();
+            if i % 2 == 0 && n > 0 { key[(n - 1) * width + begin] ^= 1; }
+            compare(text, &key, width);
+            cases += 1;
+        }
+        let mut long = vec![0u8; 1000000 * width];
+        let mut tail = vec![0u8; 16384 * width];
+        *tail.last_mut().unwrap() = 1;
+        assert_eq!(rv_sdl_text_find(&long, &tail, width as u64), long.len() as u64 + 1);
+        *long.last_mut().unwrap() = 1;
+        assert_eq!(rv_sdl_text_find(&long, &tail, width as u64), (long.len() - tail.len()) as u64);
+        cases += 2;
+    }
+    println!("{cases} exact searches across 8, 16 and 32 bit units passed");
+}

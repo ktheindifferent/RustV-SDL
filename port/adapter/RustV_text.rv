@@ -1,0 +1,363 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/stdlib/SDL_string.c.
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use core::ptr::null_mut;
+
+// C wide strings count wchar_t units. The portable routines receive byte
+// extents for either the 16-bit Windows or the 32-bit Unix and web ABI.
+#[cfg(target_os = "linux")]
+type wchar_t = i32;
+const WIDE: usize = core::mem::size_of::<wchar_t>();
+
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlRune {
+    pub int p_code,
+    pub int p_bytes,
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct rv_SdlFold {
+    pub int p_first,
+    pub int p_second,
+    pub int p_third,
+}
+
+unsafe extern "C" {
+    #[link_name = api_name!(SDL_strlen)]
+    fn byte_len(*const c_char src) -> usize;
+    #[link_name = api_name!(SDL_strnlen)]
+    fn byte_limit(*const c_char src, usize limit) -> usize;
+    #[link_name = api_name!(SDL_wcslen)]
+    fn wide_len(*const wchar_t src) -> usize;
+    #[link_name = api_name!(SDL_wcsnlen)]
+    fn wide_limit(*const wchar_t src, usize limit) -> usize;
+    #[link_name = api_name!(SDL_malloc)]
+    fn allocate(usize size) -> *mut c_void;
+    fn rv_sdl_case_fold(int p_code) -> rv_SdlFold;
+    fn rv_sdl_text_ascii(RustV_Buffer p_text, bool p_upper) -> int;
+    fn rv_sdl_text_break(RustV_View p_text, RustV_View p_set) -> int;
+    fn rv_sdl_text_case_compare(
+        RustV_View p_left,
+        RustV_View p_right,
+        int p_width,
+    ) -> i64;
+    fn rv_sdl_text_case_find(RustV_View p_text, RustV_View p_key) -> int;
+    fn rv_sdl_text_character(RustV_View p_text, int p_code, bool p_reverse) -> int;
+    fn rv_sdl_text_compare(
+        RustV_View p_a,
+        RustV_View p_b,
+        int p_width,
+        bool p_signed_wide,
+    ) -> i64;
+    fn rv_sdl_text_copy(
+        RustV_Buffer p_output,
+        RustV_View p_text,
+        int p_width,
+        bool p_utf8,
+    ) -> int;
+    fn rv_sdl_text_find(RustV_View p_text, RustV_View p_key, int p_width) -> int;
+    fn rv_sdl_text_integer(
+        RustV_Buffer p_dst,
+        int p_magnitude,
+        bool p_negative,
+        int p_radix,
+    ) -> int;
+    fn rv_sdl_text_reverse(RustV_Buffer p_text) -> int;
+    fn rv_sdl_ucs4_to_utf8(int p_code, RustV_Buffer p_dst) -> int;
+    fn rv_sdl_utf8_back(RustV_View p_text) -> rv_SdlRune;
+    fn rv_sdl_utf8_length(RustV_View p_text) -> int;
+    fn rv_sdl_utf8_next(RustV_View p_text) -> rv_SdlRune;
+}
+
+unsafe fn bytes(*const c_char src, usize limit) -> RustV_View {
+    let n = if limit == usize::MAX { byte_len(src) } else { byte_limit(src, limit) };
+    RustV_View { data: src.cast(), size: n as int }
+}
+
+unsafe fn wide(*const wchar_t src, usize limit) -> RustV_View {
+    let n = if limit == usize::MAX { wide_len(src) } else { wide_limit(src, limit) };
+    RustV_View { data: src.cast(), size: (n * WIDE) as int }
+}
+
+fn buffer(*mut u8 data, usize size) -> RustV_Buffer {
+    RustV_Buffer { data, size: size as int }
+}
+
+#[unsafe(export_name = api_name!(SDL_UCS4ToUTF8))]
+pub unsafe extern "C" fn SDL_UCS4ToUTF8(u32 code, *mut c_char dst) -> *mut c_char {
+    if dst.is_null() { return null_mut(); }
+    dst.add(rv_sdl_ucs4_to_utf8(code as int, buffer(dst.cast(), 4)) as usize)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_CaseFoldUnicode(u32 code, *mut u32 dst) -> c_int {
+    let fold = rv_sdl_case_fold(code as int);
+    *dst = fold.p_first as u32;
+    if fold.p_second == 0 { return 1; }
+    *dst.add(1) = fold.p_second as u32;
+    if fold.p_third == 0 { return 2; }
+    *dst.add(2) = fold.p_third as u32;
+    3
+}
+
+#[unsafe(export_name = api_name!(SDL_StepUTF8))]
+pub unsafe extern "C" fn SDL_StepUTF8(*mut *const c_char cursor, *mut usize left) -> u32 {
+    let limit = if left.is_null() { 4 } else { (*left).min(4) };
+    if limit == 0 { return 0; }
+    let rune = rv_sdl_utf8_next(bytes(*cursor, limit));
+    if rune.p_bytes != 0 {
+        *cursor = (*cursor).add(rune.p_bytes as usize);
+        if !left.is_null() { *left -= rune.p_bytes as usize; }
+    }
+    rune.p_code as u32
+}
+
+#[unsafe(export_name = api_name!(SDL_StepBackUTF8))]
+pub unsafe extern "C" fn SDL_StepBackUTF8(*const c_char start, *mut *const c_char cursor) -> u32 {
+    if cursor.is_null() || *cursor <= start { return 0; }
+    let view = RustV_View { data: start.cast(), size: (*cursor).offset_from(start) as int };
+    let rune = rv_sdl_utf8_back(view);
+    *cursor = (*cursor).sub(rune.p_bytes as usize);
+    rune.p_code as u32
+}
+
+#[unsafe(export_name = api_name!(SDL_utf8strlen))]
+pub unsafe extern "C" fn SDL_utf8strlen(*const c_char text) -> usize {
+    SDL_utf8strnlen(text, usize::MAX)
+}
+
+#[unsafe(export_name = api_name!(SDL_utf8strnlen))]
+pub unsafe extern "C" fn SDL_utf8strnlen(*const c_char text, usize limit) -> usize {
+    rv_sdl_utf8_length(bytes(text, limit)) as usize
+}
+
+#[unsafe(export_name = api_name!(SDL_utf8strlcpy))]
+pub unsafe extern "C" fn SDL_utf8strlcpy(*mut c_char dst, *const c_char src, usize size) -> usize {
+    if size == 0 { return 0; }
+    rv_sdl_text_copy(buffer(dst.cast(), size), bytes(src, usize::MAX), 1, true) as usize
+}
+
+#[unsafe(export_name = api_name!(SDL_strlcpy))]
+pub unsafe extern "C" fn SDL_strlcpy(*mut c_char dst, *const c_char src, usize size) -> usize {
+    rv_sdl_text_copy(buffer(dst.cast(), size), bytes(src, usize::MAX), 1, false) as usize
+}
+
+#[unsafe(export_name = api_name!(SDL_wcslcpy))]
+pub unsafe extern "C" fn SDL_wcslcpy(*mut wchar_t dst, *const wchar_t src, usize size) -> usize {
+    let source = wide(src, usize::MAX);
+    let capacity = size.min(source.size as usize / WIDE + 1);
+    rv_sdl_text_copy(buffer(dst.cast(), capacity * WIDE), source, WIDE as int, false) as usize
+}
+
+#[unsafe(export_name = api_name!(SDL_strlcat))]
+pub unsafe extern "C" fn SDL_strlcat(*mut c_char dst, *const c_char src, usize size) -> usize {
+    let used = if size == 0 { 0 } else { byte_limit(dst, size) };
+    if used == size { return used.wrapping_add(byte_len(src)); }
+    used.wrapping_add(SDL_strlcpy(dst.add(used), src, size - used))
+}
+
+#[unsafe(export_name = api_name!(SDL_wcslcat))]
+pub unsafe extern "C" fn SDL_wcslcat(*mut wchar_t dst, *const wchar_t src, usize size) -> usize {
+    let used = if size == 0 { 0 } else { wide_limit(dst, size) };
+    if used == size { return used.wrapping_add(wide_len(src)); }
+    used.wrapping_add(SDL_wcslcpy(dst.add(used), src, size - used))
+}
+
+unsafe fn duplicate(RustV_View src, usize width) -> *mut c_void {
+    let some(size) = (src.size as usize).checked_add(width) else { return null_mut(); };
+    let copy = allocate(size);
+    if !copy.is_null() {
+        rv_sdl_text_copy(buffer(copy.cast(), size), src, width as int, false);
+    }
+    copy
+}
+
+#[unsafe(export_name = api_name!(SDL_strdup))]
+pub unsafe extern "C" fn SDL_strdup(*const c_char text) -> *mut c_char {
+    SDL_strndup(text, usize::MAX)
+}
+
+#[unsafe(export_name = api_name!(SDL_strndup))]
+pub unsafe extern "C" fn SDL_strndup(*const c_char text, usize limit) -> *mut c_char {
+    duplicate(bytes(text, limit), 1).cast()
+}
+
+#[unsafe(export_name = api_name!(SDL_wcsdup))]
+pub unsafe extern "C" fn SDL_wcsdup(*const wchar_t text) -> *mut wchar_t {
+    duplicate(wide(text, usize::MAX), WIDE).cast()
+}
+
+#[unsafe(export_name = api_name!(SDL_strrev))]
+pub unsafe extern "C" fn SDL_strrev(*mut c_char text) -> *mut c_char {
+    rv_sdl_text_reverse(buffer(text.cast(), byte_len(text)));
+    text
+}
+
+#[unsafe(export_name = api_name!(SDL_strupr))]
+pub unsafe extern "C" fn SDL_strupr(*mut c_char text) -> *mut c_char {
+    rv_sdl_text_ascii(buffer(text.cast(), byte_len(text)), true);
+    text
+}
+
+#[unsafe(export_name = api_name!(SDL_strlwr))]
+pub unsafe extern "C" fn SDL_strlwr(*mut c_char text) -> *mut c_char {
+    rv_sdl_text_ascii(buffer(text.cast(), byte_len(text)), false);
+    text
+}
+
+// Searching for a zero byte can select the terminator. For substring
+// searches the portable routine likewise accepts an empty needle.
+unsafe fn locate(RustV_View text, int offset) -> *mut c_char {
+    if offset > text.size { return null_mut(); }
+    text.data.add(offset as usize).cast_mut().cast()
+}
+
+#[unsafe(export_name = api_name!(SDL_strchr))]
+pub unsafe extern "C" fn SDL_strchr(*const c_char text, c_int ch) -> *mut c_char {
+    let src = bytes(text, usize::MAX);
+    locate(src, rv_sdl_text_character(src, ch as u8 as int, false))
+}
+
+#[unsafe(export_name = api_name!(SDL_strrchr))]
+pub unsafe extern "C" fn SDL_strrchr(*const c_char text, c_int ch) -> *mut c_char {
+    let src = bytes(text, usize::MAX);
+    locate(src, rv_sdl_text_character(src, ch as u8 as int, true))
+}
+
+#[unsafe(export_name = api_name!(SDL_strpbrk))]
+pub unsafe extern "C" fn SDL_strpbrk(*const c_char text, *const c_char set) -> *mut c_char {
+    let src = bytes(text, usize::MAX);
+    let offset = rv_sdl_text_break(src, bytes(set, usize::MAX));
+    if offset < src.size { locate(src, offset) } else { null_mut() }
+}
+
+#[unsafe(export_name = api_name!(SDL_strnstr))]
+pub unsafe extern "C" fn SDL_strnstr(*const c_char text, *const c_char key, usize limit) -> *mut c_char {
+    let src = bytes(text, limit);
+    locate(src, rv_sdl_text_find(src, bytes(key, usize::MAX), 1))
+}
+
+#[unsafe(export_name = api_name!(SDL_strstr))]
+pub unsafe extern "C" fn SDL_strstr(*const c_char text, *const c_char key) -> *mut c_char {
+    SDL_strnstr(text, key, usize::MAX)
+}
+
+#[unsafe(export_name = api_name!(SDL_wcsnstr))]
+pub unsafe extern "C" fn SDL_wcsnstr(*const wchar_t text, *const wchar_t key, usize limit) -> *mut wchar_t {
+    let src = wide(text, limit);
+    locate(src, rv_sdl_text_find(src, wide(key, usize::MAX), WIDE as int)).cast()
+}
+
+#[unsafe(export_name = api_name!(SDL_wcsstr))]
+pub unsafe extern "C" fn SDL_wcsstr(*const wchar_t text, *const wchar_t key) -> *mut wchar_t {
+    SDL_wcsnstr(text, key, usize::MAX)
+}
+
+#[unsafe(export_name = api_name!(SDL_strcasestr))]
+pub unsafe extern "C" fn SDL_strcasestr(*const c_char text, *const c_char key) -> *mut c_char {
+    let src = bytes(text, usize::MAX);
+    let needle = bytes(key, usize::MAX);
+    let offset = rv_sdl_text_case_find(src, needle);
+    if offset < src.size || needle.size == 0 { locate(src, offset) } else { null_mut() }
+}
+
+#[unsafe(export_name = api_name!(SDL_strncmp))]
+pub unsafe extern "C" fn SDL_strncmp(*const c_char a, *const c_char b, usize limit) -> c_int {
+    rv_sdl_text_compare(bytes(a, limit), bytes(b, limit), 1, false) as c_int
+}
+
+#[unsafe(export_name = api_name!(SDL_strcmp))]
+pub unsafe extern "C" fn SDL_strcmp(*const c_char a, *const c_char b) -> c_int {
+    SDL_strncmp(a, b, usize::MAX)
+}
+
+#[unsafe(export_name = api_name!(SDL_strncasecmp))]
+pub unsafe extern "C" fn SDL_strncasecmp(*const c_char a, *const c_char b, usize limit) -> c_int {
+    rv_sdl_text_case_compare(bytes(a, limit), bytes(b, limit), 1) as c_int
+}
+
+#[unsafe(export_name = api_name!(SDL_strcasecmp))]
+pub unsafe extern "C" fn SDL_strcasecmp(*const c_char a, *const c_char b) -> c_int {
+    SDL_strncasecmp(a, b, usize::MAX)
+}
+
+#[unsafe(export_name = api_name!(SDL_wcsncmp))]
+pub unsafe extern "C" fn SDL_wcsncmp(*const wchar_t a, *const wchar_t b, usize limit) -> c_int {
+    rv_sdl_text_compare(wide(a, limit), wide(b, limit), WIDE as int, !cfg!(target_os = "windows")) as c_int
+}
+
+#[unsafe(export_name = api_name!(SDL_wcscmp))]
+pub unsafe extern "C" fn SDL_wcscmp(*const wchar_t a, *const wchar_t b) -> c_int {
+    SDL_wcsncmp(a, b, usize::MAX)
+}
+
+#[unsafe(export_name = api_name!(SDL_wcsncasecmp))]
+pub unsafe extern "C" fn SDL_wcsncasecmp(*const wchar_t a, *const wchar_t b, usize limit) -> c_int {
+    rv_sdl_text_case_compare(wide(a, limit), wide(b, limit), WIDE as int) as c_int
+}
+
+#[unsafe(export_name = api_name!(SDL_wcscasecmp))]
+pub unsafe extern "C" fn SDL_wcscasecmp(*const wchar_t a, *const wchar_t b) -> c_int {
+    SDL_wcsncasecmp(a, b, usize::MAX)
+}
+
+// The C functions have no capacity parameter. Use the actual result length
+// for the final copy. A caller formatting zero only needs two bytes.
+unsafe fn integer(*mut c_char dst, int magnitude, bool negative, c_int radix) -> *mut c_char {
+    let mut scratch = [0u8; 66];
+    let result = rv_sdl_text_integer(buffer(scratch.as_mut_ptr(), len(scratch)), magnitude, negative, radix as int);
+    core::ptr::copy_nonoverlapping(scratch.as_ptr(), dst.cast(), result as usize + 1);
+    dst
+}
+
+#[unsafe(export_name = api_name!(SDL_itoa))]
+pub unsafe extern "C" fn SDL_itoa(c_int value, *mut c_char dst, c_int radix) -> *mut c_char {
+    integer(dst, value.unsigned_abs() as int, value < 0, radix)
+}
+
+#[unsafe(export_name = api_name!(SDL_uitoa))]
+pub unsafe extern "C" fn SDL_uitoa(c_uint value, *mut c_char dst, c_int radix) -> *mut c_char {
+    integer(dst, value as int, false, radix)
+}
+
+#[unsafe(export_name = api_name!(SDL_ltoa))]
+pub unsafe extern "C" fn SDL_ltoa(c_long value, *mut c_char dst, c_int radix) -> *mut c_char {
+    integer(dst, value.unsigned_abs() as int, value < 0, radix)
+}
+
+#[unsafe(export_name = api_name!(SDL_ultoa))]
+pub unsafe extern "C" fn SDL_ultoa(c_ulong value, *mut c_char dst, c_int radix) -> *mut c_char {
+    integer(dst, value as int, false, radix)
+}
+
+#[unsafe(export_name = api_name!(SDL_lltoa))]
+pub unsafe extern "C" fn SDL_lltoa(c_longlong value, *mut c_char dst, c_int radix) -> *mut c_char {
+    integer(dst, value.unsigned_abs() as int, value < 0, radix)
+}
+
+#[unsafe(export_name = api_name!(SDL_ulltoa))]
+pub unsafe extern "C" fn SDL_ulltoa(c_ulonglong value, *mut c_char dst, c_int radix) -> *mut c_char {
+    integer(dst, value as int, false, radix)
+}

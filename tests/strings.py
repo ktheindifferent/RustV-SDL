@@ -4,9 +4,12 @@ import argparse
 import ctypes as c
 from pathlib import Path
 import random
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from compare import Compare
+from slice_probe import build_slice_probe
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from casefold import mappings  # noqa: E402
@@ -162,7 +165,13 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("port", type=Path)
     parser.add_argument("--cases", type=int, default=1000)
+    parser.add_argument("--compiler", type=Path, help="also verify portable 8-, 16- and 32-bit search")
     args = parser.parse_args()
+    if args.compiler:
+        with TemporaryDirectory(prefix="rustv-search-") as work:
+            executable = Path(work) / "search"
+            build_slice_probe(args.compiler, "text_search", executable)
+            subprocess.run([executable], check=True)
     test = Compare(args.reference, args.port)
     bind(test)
     rng = random.Random(0x53444C)
