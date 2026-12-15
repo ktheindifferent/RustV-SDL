@@ -402,6 +402,14 @@ and the next stroke after the browser interrupts the tip or eraser. Use
 when `tfinger.dx` and `tfinger.dy` are both zero. A browser or device
 without a pressure sensor can still report a constant value.
 
+For resizable windows, the [browser driver](../port/adapter/web_SDL_emscriptenvideo.rv)
+checks the current canvas backing size before assigning the new dimensions.
+Even a redundant width assignment can erase the last frame of an idle game.
+Repeated matching resize notifications now leave those pixels alone.
+When the size really changes, handle `SDL_EVENT_WINDOW_RESIZED` or
+`SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED` and present again. The recovery
+test sends four identical notifications and two explicit window sizes.
+
 When the browser resets an SDL-owned GLES2 renderer, the driver requests
 WebGL restoration. Keep polling events. Input can still arrive and draws
 are discarded while the device is unavailable. After

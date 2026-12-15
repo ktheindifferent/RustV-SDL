@@ -171,6 +171,34 @@ try {
     await page.keyboard.press("Escape");
   } else if (recovery) {
     await check([48, 208, 191]);
+    // A resize notification need not resize the drawing buffer. Setting
+    // either dimension again erases an idle app's last composited frame.
+    const changes = await canvas.evaluate(async element => {
+      const writes = [];
+      const observer = new MutationObserver(records => {
+        for (const row of records) writes.push(row.attributeName);
+      });
+      observer.observe(element, { attributeFilter: ["width", "height"] });
+      for (let i = 0; i < 4; i++) {
+        window.dispatchEvent(new Event("resize"));
+        await new Promise(requestAnimationFrame);
+      }
+      observer.disconnect();
+      return writes;
+    });
+    assert.deepEqual(changes, [], "SDL cleared an unchanged backing store");
+    await check([48, 208, 191]);
+    console.log("Idle frame survived four matching resize events");
+    // A real size change must still reach the backing store. The texture
+    // remains locked across both changes and the first WebGL interruption.
+    for (const [key, width, height] of [["r", 384, 216], ["t", 320, 180]]) {
+      await page.keyboard.press(key);
+      await page.waitForFunction(([w, h]) => {
+        const element = document.getElementById("canvas");
+        return element.width === w && element.height === h;
+      }, [width, height]);
+    }
+    console.log("Explicit SDL window sizes reached the canvas");
     async function interrupt(fail) {
       await canvas.evaluate(async (element, fail) => {
         const gl = element.getContext("webgl2") || element.getContext("webgl");
