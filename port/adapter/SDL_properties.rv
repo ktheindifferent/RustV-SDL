@@ -24,7 +24,6 @@ use rust native;
 use super::layout::*;
 use super::abort_process;
 unsafe extern "C" {
-    fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
     #[link_name = api_name!(SDL_malloc)]
     fn SDL_malloc(usize size) -> *mut c_void;
     #[link_name = api_name!(SDL_calloc)]
@@ -43,8 +42,6 @@ unsafe extern "C" {
     ) -> c_longlong;
     #[link_name = api_name!(SDL_asprintf)]
     fn SDL_asprintf(*mut *mut c_char strp, *const c_char fmt, ...) -> c_int;
-    #[link_name = api_name!(SDL_round)]
-    fn SDL_round(c_double x) -> c_double;
     #[link_name = api_name!(SDL_CompareAndSwapAtomicU32)]
     fn SDL_CompareAndSwapAtomicU32(
         *mut SDL_AtomicU32 a,
@@ -390,11 +387,12 @@ unsafe extern "C" fn CopyOneProperty(
         (*data).result = false;
         return true;
     }
-    memcpy(
-        dst_property as *mut c_void,
-        src_property as *const c_void,
-        core::mem::size_of::<SDL_Property>() as usize,
-    );
+    // A formatted number belongs to one property. Let the destination
+    // lazily format its own copy, independently of the source lifetime.
+    dst_property.write(SDL_Property {
+        string_storage: core::ptr::null_mut(),
+        ..*src_property
+    });
     if (*src_property).r#type as c_uint == SDL_PROPERTY_TYPE_STRING as c_int as c_uint {
         (*dst_property).value.string_value = SDL_strdup(
             (*src_property).value.string_value,
@@ -427,58 +425,26 @@ pub unsafe extern "C" fn SDL_CopyProperties(
     SDL_PropertiesID src,
     SDL_PropertiesID dst,
 ) -> bool {
-    if src == 0 {
+    let from = lookup(src);
+    if from.is_null() {
         return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"src".as_ptr());
     }
-    if dst == 0 {
+    let into = lookup(dst);
+    if into.is_null() {
         return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"dst".as_ptr());
     }
-    let mut src_properties: *mut SDL_Properties = core::ptr::null_mut::<
-        SDL_Properties,
-    >();
-    let mut dst_properties: *mut SDL_Properties = core::ptr::null_mut::<
-        SDL_Properties,
-    >();
-    SDL_FindInHashTable(
-        SDL_properties,
-        src as usize as *const c_void,
-        &raw mut src_properties as *mut *const c_void,
-    );
-    if src_properties.is_null() {
-        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"src".as_ptr());
-    }
-    SDL_FindInHashTable(
-        SDL_properties,
-        dst as usize as *const c_void,
-        &raw mut dst_properties as *mut *const c_void,
-    );
-    if dst_properties.is_null() {
-        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"dst".as_ptr());
-    }
-    let mut result: bool = true;
-    SDL_LockMutex((*src_properties).lock);
-    SDL_LockMutex((*dst_properties).lock);
-    let mut data: CopyOnePropertyData = CopyOnePropertyData {
-        dst_properties: dst_properties,
-        result: true,
-    };
-    SDL_IterateHashTable(
-        (*src_properties).props,
-        some(
-            CopyOneProperty
-                as unsafe extern "C" fn(
-                    *mut c_void,
-                    *const SDL_HashTable,
-                    *const c_void,
-                    *const c_void,
-                ) -> bool,
-        ),
-        &raw mut data as *mut c_void,
-    );
-    result = data.result;
-    SDL_UnlockMutex((*dst_properties).lock);
-    SDL_UnlockMutex((*src_properties).lock);
-    return result;
+    // Never modify a hash table while iterating over the same entries.
+    if from == into { return true; }
+    // Copies in opposite directions must acquire the same pair of locks
+    // in the same order, regardless of which group is the destination.
+    let (first, second) = if src < dst { (from, into) } else { (into, from) };
+    SDL_LockMutex((*first).lock);
+    SDL_LockMutex((*second).lock);
+    let mut data = CopyOnePropertyData { dst_properties: into, result: true };
+    SDL_IterateHashTable((*from).props, some(CopyOneProperty), (&raw mut data).cast());
+    SDL_UnlockMutex((*second).lock);
+    SDL_UnlockMutex((*first).lock);
+    data.result
 }
 #[unsafe(export_name = api_name!(SDL_LockProperties))]
 pub unsafe extern "C" fn SDL_LockProperties(SDL_PropertiesID props) -> bool {
@@ -763,300 +729,136 @@ pub unsafe extern "C" fn SDL_HasProperty(
     return SDL_GetPropertyType(props, name) as c_uint
         != SDL_PROPERTY_TYPE_INVALID as c_int as c_uint;
 }
+// Only the active union field is read. Keep the lookup, conversion and
+// any string-cache write within a single critical section.
+#[derive(Copy, Clone)]
+#[repr(C)]
+struct Scalar {
+    i64 whole,
+    f32 decimal,
+    bool truth,
+}
+
+unsafe extern "C" {
+    fn rv_sdl_number_property(i64 value) -> Scalar;
+    fn rv_sdl_float_property(f32 value) -> Scalar;
+    fn rv_sdl_boolean_property(bool value) -> Scalar;
+}
+
+unsafe fn scalar(*const SDL_Property property) -> option<Scalar> {
+    match (*property).r#type {
+        SDL_PROPERTY_TYPE_NUMBER => some(rv_sdl_number_property((*property).value.number_value)),
+        SDL_PROPERTY_TYPE_FLOAT => some(rv_sdl_float_property((*property).value.float_value)),
+        SDL_PROPERTY_TYPE_BOOLEAN => some(rv_sdl_boolean_property((*property).value.boolean_value)),
+        _ => none(),
+    }
+}
+
+unsafe fn lookup(SDL_PropertiesID props) -> *mut SDL_Properties {
+    let mut found = core::ptr::null::<c_void>();
+    if props != 0 && !SDL_properties.is_null() {
+        SDL_FindInHashTable(SDL_properties, props as usize as *const c_void, &raw mut found);
+    }
+    found.cast_mut().cast()
+}
+
+unsafe fn read_property<T>(
+    SDL_PropertiesID props,
+    *const c_char name,
+    T fallback,
+    impl FnOnce(*mut SDL_Property) -> T read,
+) -> T {
+    if name.is_null() || *name == 0 { return fallback; }
+    let group = lookup(props);
+    if group.is_null() { return fallback; }
+    let mut item = core::ptr::null::<c_void>();
+    SDL_LockMutex((*group).lock);
+    let result = if SDL_FindInHashTable((*group).props, name.cast(), &raw mut item) {
+        read(item.cast_mut().cast())
+    } else { fallback };
+    SDL_UnlockMutex((*group).lock);
+    result
+}
+
 #[unsafe(export_name = api_name!(SDL_GetPropertyType))]
 pub unsafe extern "C" fn SDL_GetPropertyType(
-    SDL_PropertiesID props,
-    *const c_char name,
+    SDL_PropertiesID props, *const c_char name,
 ) -> SDL_PropertyType {
-    let mut properties: *mut SDL_Properties = core::ptr::null_mut::<SDL_Properties>();
-    let mut r#type: SDL_PropertyType = SDL_PROPERTY_TYPE_INVALID;
-    if props == 0 {
-        return SDL_PROPERTY_TYPE_INVALID;
-    }
-    if name.is_null() || *name == 0 {
-        return SDL_PROPERTY_TYPE_INVALID;
-    }
-    SDL_FindInHashTable(
-        SDL_properties,
-        props as usize as *const c_void,
-        &raw mut properties as *mut *const c_void,
-    );
-    if properties.is_null() {
-        return SDL_PROPERTY_TYPE_INVALID;
-    }
-    SDL_LockMutex((*properties).lock);
-    let mut property: *mut SDL_Property = core::ptr::null_mut::<SDL_Property>();
-    if SDL_FindInHashTable(
-        (*properties).props,
-        name as *const c_void,
-        &raw mut property as *mut *const c_void,
-    ) {
-        r#type = (*property).r#type;
-    }
-    SDL_UnlockMutex((*properties).lock);
-    return r#type;
+    read_property(props, name, SDL_PROPERTY_TYPE_INVALID, |p| (*p).r#type)
 }
+
 #[unsafe(export_name = api_name!(SDL_GetPointerProperty))]
 pub unsafe extern "C" fn SDL_GetPointerProperty(
-    SDL_PropertiesID props,
-    *const c_char name,
-    *mut c_void default_value,
+    SDL_PropertiesID props, *const c_char name, *mut c_void fallback,
 ) -> *mut c_void {
-    let mut properties: *mut SDL_Properties = core::ptr::null_mut::<SDL_Properties>();
-    let mut value: *mut c_void = default_value;
-    if props == 0 {
-        return value;
-    }
-    if name.is_null() || *name == 0 {
-        return value;
-    }
-    SDL_FindInHashTable(
-        SDL_properties,
-        props as usize as *const c_void,
-        &raw mut properties as *mut *const c_void,
-    );
-    if properties.is_null() {
-        return value;
-    }
-    SDL_LockMutex((*properties).lock);
-    let mut property: *mut SDL_Property = core::ptr::null_mut::<SDL_Property>();
-    if SDL_FindInHashTable(
-        (*properties).props,
-        name as *const c_void,
-        &raw mut property as *mut *const c_void,
-    ) {
-        if (*property).r#type as c_uint == SDL_PROPERTY_TYPE_POINTER as c_int as c_uint {
-            value = (*property).value.pointer_value;
-        }
-    }
-    SDL_UnlockMutex((*properties).lock);
-    return value;
+    read_property(props, name, fallback, |p| {
+        if (*p).r#type == SDL_PROPERTY_TYPE_POINTER { (*p).value.pointer_value } else { fallback }
+    })
 }
+
 #[unsafe(export_name = api_name!(SDL_GetStringProperty))]
 pub unsafe extern "C" fn SDL_GetStringProperty(
-    SDL_PropertiesID props,
-    *const c_char name,
-    *const c_char default_value,
+    SDL_PropertiesID props, *const c_char name, *const c_char fallback,
 ) -> *const c_char {
-    let mut properties: *mut SDL_Properties = core::ptr::null_mut::<SDL_Properties>();
-    let mut value: *const c_char = default_value;
-    if props == 0 {
-        return value;
-    }
-    if name.is_null() || *name == 0 {
-        return value;
-    }
-    SDL_FindInHashTable(
-        SDL_properties,
-        props as usize as *const c_void,
-        &raw mut properties as *mut *const c_void,
-    );
-    if properties.is_null() {
-        return value;
-    }
-    SDL_LockMutex((*properties).lock);
-    let mut property: *mut SDL_Property = core::ptr::null_mut::<SDL_Property>();
-    if SDL_FindInHashTable(
-        (*properties).props,
-        name as *const c_void,
-        &raw mut property as *mut *const c_void,
-    ) {
-        match (*property).r#type as c_uint {
-            2 => {
-                value = (*property).value.string_value;
+    read_property(props, name, fallback, |p| {
+        match (*p).r#type {
+            SDL_PROPERTY_TYPE_STRING => (*p).value.string_value.cast_const(),
+            SDL_PROPERTY_TYPE_BOOLEAN => {
+                if (*p).value.boolean_value { c"true".as_ptr() } else { c"false".as_ptr() }
             }
-            3 => {
-                if !(*property).string_storage.is_null() {
-                    value = (*property).string_storage;
-                } else {
-                    SDL_asprintf(
-                        &raw mut (*property).string_storage,
-                        c"%lld".as_ptr(),
-                        (*property).value.number_value as c_longlong,
-                    );
-                    if !(*property).string_storage.is_null() {
-                        value = (*property).string_storage;
+            SDL_PROPERTY_TYPE_NUMBER | SDL_PROPERTY_TYPE_FLOAT => {
+                if (*p).string_storage.is_null() {
+                    let out = &raw mut (*p).string_storage;
+                    if (*p).r#type == SDL_PROPERTY_TYPE_NUMBER {
+                        SDL_asprintf(out, c"%lld".as_ptr(), (*p).value.number_value as c_longlong);
+                    } else {
+                        SDL_asprintf(out, c"%f".as_ptr(), (*p).value.float_value as c_double);
                     }
                 }
+                if (*p).string_storage.is_null() { fallback } else { (*p).string_storage.cast_const() }
             }
-            4 => {
-                if !(*property).string_storage.is_null() {
-                    value = (*property).string_storage;
-                } else {
-                    SDL_asprintf(
-                        &raw mut (*property).string_storage,
-                        c"%f".as_ptr(),
-                        (*property).value.float_value as c_double,
-                    );
-                    if !(*property).string_storage.is_null() {
-                        value = (*property).string_storage;
-                    }
-                }
-            }
-            5 => {
-                value = if (*property).value.boolean_value as c_int != 0 {
-                    c"true".as_ptr()
-                } else {
-                    c"false".as_ptr()
-                };
-            }
-            _ => {}
+            _ => fallback,
         }
-    }
-    SDL_UnlockMutex((*properties).lock);
-    return value;
+    })
 }
+
 #[unsafe(export_name = api_name!(SDL_GetNumberProperty))]
 pub unsafe extern "C" fn SDL_GetNumberProperty(
-    SDL_PropertiesID props,
-    *const c_char name,
-    i64 default_value,
+    SDL_PropertiesID props, *const c_char name, i64 fallback,
 ) -> i64 {
-    let mut properties: *mut SDL_Properties = core::ptr::null_mut::<SDL_Properties>();
-    let mut value: i64 = default_value;
-    if props == 0 {
-        return value;
-    }
-    if name.is_null() || *name == 0 {
-        return value;
-    }
-    SDL_FindInHashTable(
-        SDL_properties,
-        props as usize as *const c_void,
-        &raw mut properties as *mut *const c_void,
-    );
-    if properties.is_null() {
-        return value;
-    }
-    SDL_LockMutex((*properties).lock);
-    let mut property: *mut SDL_Property = core::ptr::null_mut::<SDL_Property>();
-    if SDL_FindInHashTable(
-        (*properties).props,
-        name as *const c_void,
-        &raw mut property as *mut *const c_void,
-    ) {
-        match (*property).r#type as c_uint {
-            2 => {
-                value = SDL_strtoll(
-                    (*property).value.string_value,
-                    core::ptr::null_mut::<*mut c_char>(),
-                    0i32,
-                ) as i64;
-            }
-            3 => {
-                value = (*property).value.number_value;
-            }
-            4 => {
-                value = SDL_round((*property).value.float_value as c_double) as i64;
-            }
-            5 => {
-                value = (*property).value.boolean_value as i64;
-            }
-            _ => {}
+    read_property(props, name, fallback, |p| {
+        if (*p).r#type == SDL_PROPERTY_TYPE_STRING {
+            SDL_strtoll((*p).value.string_value, core::ptr::null_mut(), 0) as i64
+        } else {
+            scalar(p).map_or(fallback, |value| value.whole)
         }
-    }
-    SDL_UnlockMutex((*properties).lock);
-    return value;
+    })
 }
+
 #[unsafe(export_name = api_name!(SDL_GetFloatProperty))]
 pub unsafe extern "C" fn SDL_GetFloatProperty(
-    SDL_PropertiesID props,
-    *const c_char name,
-    c_float default_value,
+    SDL_PropertiesID props, *const c_char name, c_float fallback,
 ) -> c_float {
-    let mut properties: *mut SDL_Properties = core::ptr::null_mut::<SDL_Properties>();
-    let mut value: c_float = default_value;
-    if props == 0 {
-        return value;
-    }
-    if name.is_null() || *name == 0 {
-        return value;
-    }
-    SDL_FindInHashTable(
-        SDL_properties,
-        props as usize as *const c_void,
-        &raw mut properties as *mut *const c_void,
-    );
-    if properties.is_null() {
-        return value;
-    }
-    SDL_LockMutex((*properties).lock);
-    let mut property: *mut SDL_Property = core::ptr::null_mut::<SDL_Property>();
-    if SDL_FindInHashTable(
-        (*properties).props,
-        name as *const c_void,
-        &raw mut property as *mut *const c_void,
-    ) {
-        match (*property).r#type as c_uint {
-            2 => {
-                value = SDL_atof((*property).value.string_value) as c_float;
-            }
-            3 => {
-                value = (*property).value.number_value as c_float;
-            }
-            4 => {
-                value = (*property).value.float_value;
-            }
-            5 => {
-                value = (*property).value.boolean_value as u8 as c_float;
-            }
-            _ => {}
+    read_property(props, name, fallback, |p| {
+        if (*p).r#type == SDL_PROPERTY_TYPE_STRING {
+            SDL_atof((*p).value.string_value) as c_float
+        } else {
+            scalar(p).map_or(fallback, |value| value.decimal)
         }
-    }
-    SDL_UnlockMutex((*properties).lock);
-    return value;
+    })
 }
+
 #[unsafe(export_name = api_name!(SDL_GetBooleanProperty))]
 pub unsafe extern "C" fn SDL_GetBooleanProperty(
-    SDL_PropertiesID props,
-    *const c_char name,
-    bool default_value,
+    SDL_PropertiesID props, *const c_char name, bool fallback,
 ) -> bool {
-    let mut properties: *mut SDL_Properties = core::ptr::null_mut::<SDL_Properties>();
-    let mut value: bool = if default_value as c_int != 0 { true_0 } else { false_0 }
-        != 0;
-    if props == 0 {
-        return value;
-    }
-    if name.is_null() || *name == 0 {
-        return value;
-    }
-    SDL_FindInHashTable(
-        SDL_properties,
-        props as usize as *const c_void,
-        &raw mut properties as *mut *const c_void,
-    );
-    if properties.is_null() {
-        return value;
-    }
-    SDL_LockMutex((*properties).lock);
-    let mut property: *mut SDL_Property = core::ptr::null_mut::<SDL_Property>();
-    if SDL_FindInHashTable(
-        (*properties).props,
-        name as *const c_void,
-        &raw mut property as *mut *const c_void,
-    ) {
-        match (*property).r#type as c_uint {
-            2 => {
-                value = SDL_GetStringBoolean(
-                    (*property).value.string_value,
-                    default_value,
-                );
-            }
-            3 => {
-                value = (*property).value.number_value != 0i64;
-            }
-            4 => {
-                value = (*property).value.float_value != 0.0f32;
-            }
-            5 => {
-                value = (*property).value.boolean_value;
-            }
-            _ => {}
+    read_property(props, name, fallback, |p| {
+        if (*p).r#type == SDL_PROPERTY_TYPE_STRING {
+            SDL_GetStringBoolean((*p).value.string_value, fallback)
+        } else {
+            scalar(p).map_or(fallback, |value| value.truth)
         }
-    }
-    SDL_UnlockMutex((*properties).lock);
-    return value;
+    })
 }
 #[unsafe(export_name = api_name!(SDL_ClearProperty))]
 pub unsafe extern "C" fn SDL_ClearProperty(

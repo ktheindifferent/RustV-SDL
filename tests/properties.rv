@@ -1,0 +1,165 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Scalar conversion, ownership, enumeration and shared property groups.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr::{null, null_mut};
+
+unsafe extern "C" fn removed(*mut c_void visits, *mut c_void value) {
+    unsafe {
+        if !value.is_null() { *visits.cast::<u32>() += 1; }
+    }
+}
+
+unsafe extern "C" fn seen(*mut c_void visits, SDL_PropertiesID group, *const c_char name) {
+    unsafe {
+        if SDL_HasProperty(group, name) {
+            *visits.cast::<u32>() += 1;
+        }
+    }
+}
+
+unsafe fn scalars(SDL_PropertiesID props) {
+    let key = c"scale".as_ptr();
+    unsafe {
+        for n in [i64::MIN, -16777217, -1, 0, 1, 16777217, i64::MAX] {
+            assert!(SDL_SetNumberProperty(props, key, n));
+            assert!(SDL_GetPropertyType(props, key) == SDL_PROPERTY_TYPE_NUMBER);
+            assert_eq!(SDL_GetNumberProperty(props, key, 42), n);
+            assert_eq!(SDL_GetFloatProperty(props, key, -7.0), n as f32);
+            assert_eq!(SDL_GetBooleanProperty(props, key, n == 0), n != 0);
+        }
+        for n in [-3.5f32, -0.5, -0.0, 0.0, 0.499, 0.5, 1.5, 99.125] {
+            assert!(SDL_SetFloatProperty(props, key, n));
+            assert!(SDL_GetPropertyType(props, key) == SDL_PROPERTY_TYPE_FLOAT);
+            assert_eq!(SDL_GetNumberProperty(props, key, 42), n.round() as i64);
+            assert_eq!(SDL_GetFloatProperty(props, key, -7.0).to_bits(), n.to_bits());
+            assert_eq!(SDL_GetBooleanProperty(props, key, n == 0.0), n != 0.0);
+        }
+        for b in [false, true] {
+            assert!(SDL_SetBooleanProperty(props, key, b));
+            assert_eq!(SDL_GetNumberProperty(props, key, 42), b as i64);
+            assert_eq!(SDL_GetFloatProperty(props, key, -7.0), b as u8 as f32);
+            assert_eq!(SDL_GetBooleanProperty(props, key, !b), b);
+            assert_eq!(CStr::from_ptr(SDL_GetStringProperty(props, key, null())),
+                       if b { c"true" } else { c"false" });
+        }
+        assert!(SDL_SetStringProperty(props, key, c"0x2A".as_ptr()));
+        assert_eq!(SDL_GetNumberProperty(props, key, 7), 42);
+        assert!(SDL_SetStringProperty(props, key, c"-3.125".as_ptr()));
+        assert_eq!(SDL_GetFloatProperty(props, key, 7.0), -3.125);
+        assert!(SDL_SetStringProperty(props, key, c"false".as_ptr()));
+        assert!(!SDL_GetBooleanProperty(props, key, true));
+        assert!(SDL_ClearProperty(props, key));
+        assert!(!SDL_HasProperty(props, key));
+        assert_eq!(SDL_GetNumberProperty(props, key, -9), -9);
+        assert_eq!(SDL_GetFloatProperty(props, key, 9.5), 9.5);
+        assert!(SDL_GetBooleanProperty(props, key, true));
+        assert!(SDL_GetStringProperty(props, key, null()).is_null());
+    }
+}
+
+unsafe fn copies(bool source_first) {
+    unsafe {
+        let src = SDL_CreateProperties();
+        let dst = SDL_CreateProperties();
+        assert!(src != 0 && dst != 0 && src != dst);
+        let mut visits = 0u32;
+        let mut sample = 15i32;
+        let value = (&raw mut sample).cast();
+        let user = (&raw mut visits).cast();
+        let owned = c"owned".as_ptr();
+        let plain = c"plain".as_ptr();
+        let title = c"本".as_ptr();
+        let number = c"score".as_ptr();
+        let decimal = c"ratio".as_ptr();
+        assert!(SDL_SetPointerPropertyWithCleanup(src, owned, value, Some(removed), user));
+        assert!(SDL_SetPointerProperty(src, plain, value));
+        assert!(SDL_SetPointerPropertyWithCleanup(dst, title, value, Some(removed), user));
+        assert!(SDL_SetStringProperty(src, title, c"音".as_ptr()));
+        assert!(SDL_SetNumberProperty(src, number, -1234567890123));
+        assert!(SDL_SetFloatProperty(src, decimal, 0.125));
+        assert!(SDL_SetBooleanProperty(dst, c"extra".as_ptr(), true));
+        #[cfg(not(reference))]
+        {
+            for key in [number, decimal] {
+                let formatted = SDL_GetStringProperty(src, key, null());
+                assert!(!formatted.is_null());
+                assert_eq!(SDL_GetStringProperty(src, key, null()), formatted);
+            }
+            assert!(SDL_CopyProperties(src, src));
+            assert_eq!(visits, 0);
+        }
+        assert!(SDL_CopyProperties(src, dst));
+        assert_eq!(visits, 1);
+        assert!(!SDL_HasProperty(dst, owned));
+        assert_eq!(SDL_GetPointerProperty(dst, plain, null_mut()), value);
+        assert_eq!(SDL_GetNumberProperty(dst, plain, -2), -2);
+        assert!(SDL_GetBooleanProperty(dst, c"extra".as_ptr(), false));
+        for key in [title, number, decimal] {
+            let a = SDL_GetStringProperty(src, key, null());
+            let b = SDL_GetStringProperty(dst, key, null());
+            assert!(!a.is_null() && !b.is_null() && a != b);
+            assert_eq!(CStr::from_ptr(a), CStr::from_ptr(b));
+        }
+        let mut count = 0u32;
+        assert!(SDL_LockProperties(dst));
+        assert!(SDL_EnumerateProperties(dst, Some(seen), (&raw mut count).cast()));
+        SDL_UnlockProperties(dst);
+        assert_eq!(count, 5);
+        let (first, last) = if source_first { (src, dst) } else { (dst, src) };
+        assert!(SDL_SetNumberProperty(first, number, 42));
+        assert!(SDL_ClearProperty(first, decimal));
+        SDL_DestroyProperties(first);
+        assert_eq!(visits, if source_first { 2 } else { 1 });
+        assert_eq!(CStr::from_ptr(SDL_GetStringProperty(last, number, null())), c"-1234567890123");
+        assert_eq!(CStr::from_ptr(SDL_GetStringProperty(last, decimal, null())), c"0.125000");
+        assert_eq!(CStr::from_ptr(SDL_GetStringProperty(last, title, null())), c"音");
+        SDL_DestroyProperties(last);
+        assert_eq!(visits, 2);
+    }
+}
+
+#[cfg(all(not(reference), not(target_os = "emscripten")))]
+fn concurrent_copies() {
+    let left = unsafe { SDL_CreateProperties() };
+    let right = unsafe { SDL_CreateProperties() };
+    unsafe {
+        assert!(SDL_SetBooleanProperty(left, c"left".as_ptr(), true));
+        assert!(SDL_SetBooleanProperty(right, c"right".as_ptr(), true));
+    }
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let start = &start;
+        for (from, to) in [(left, right), (right, left)] {
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..512 { assert!(unsafe { SDL_CopyProperties(from, to) }); }
+            });
+        }
+    });
+    unsafe {
+        for group in [left, right] {
+            assert!(SDL_GetBooleanProperty(group, c"left".as_ptr(), false));
+            assert!(SDL_GetBooleanProperty(group, c"right".as_ptr(), false));
+            SDL_DestroyProperties(group);
+        }
+    }
+}
+
+fn main() {
+    unsafe {
+        let global = SDL_GetGlobalProperties();
+        assert!(global != 0 && global == SDL_GetGlobalProperties());
+        let props = SDL_CreateProperties();
+        assert!(props != 0);
+        scalars(props);
+        SDL_DestroyProperties(props);
+        copies(true);
+        copies(false);
+        #[cfg(all(not(reference), not(target_os = "emscripten")))]
+        concurrent_copies();
+        SDL_Quit();
+    }
+    println!("Property values, enumeration, copies and cleanup passed");
+}

@@ -296,6 +296,43 @@ node tests/web_client.mjs build/browser/asyncio.html --asyncio
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/asyncio.html --asyncio
 ```
 
+## Copy a set of properties
+
+An SDL property group can carry settings for a window, renderer or
+asset. Keep its ID until the operation using it has finished. A call
+to `SDL_CopyProperties(from, to)` merges entries into `to`. It replaces
+matching names and keeps unrelated settings.
+
+A property with a cleanup callback stays with its original owner. An
+ordinary pointer still points at the same data in both groups. Keep
+that data alive until both users are done. Strings are copied. Each
+group formats and caches its own number and float strings, so replacing
+one value or destroying the source leaves the other group usable.
+
+The [shared adapter](../port/adapter/SDL_properties.rv) takes the group
+locks in ID order when copying and treats copying a group into itself
+as a successful no-op. The [portable module](../port/src/properties.rv)
+converts numbers, floats and booleans. For example, asking for the number
+stored in a float property rounds `-3.5` to `-4`.
+
+The [client](../tests/properties.rv) checks enumeration, cleanup
+callbacks, independent text storage, both destruction orders and
+opposite-direction copies on threaded targets. With a direct Linux
+build that includes bindings, run it from the repository root.
+
+```sh
+python3 tools/client.py build/saves tests/properties.rv -O -o build/saves/properties
+build/saves/properties
+```
+
+For a single-threaded browser, use the browser build above.
+
+```sh
+python3 tools/client.py build/browser tests/properties.rv -O -o build/browser/properties.html
+node tests/web_client.mjs build/browser/properties.html --properties
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/properties.html --properties
+```
+
 ## Check the clipboard and drop events
 
 On Linux, use the direct client build with bindings from above.
