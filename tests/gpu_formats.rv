@@ -5,6 +5,8 @@ use rust native;
 use sdl3_sys::everything::*;
 
 unsafe extern "C" {
+    fn rv_sdl_format_pixel_size(int format) -> int;
+    fn rv_sdl_gpu_transfer_size(int width, int height, int bytes) -> int;
     fn rv_sdl_gpu_block_bytes(int format) -> int;
     fn rv_sdl_gpu_storage_write(int format) -> int;
     fn rv_sdl_gpu_texture_size(int format, int width, int height, int layers) -> int;
@@ -12,6 +14,32 @@ unsafe extern "C" {
 
 fn main() {
     unsafe {
+        for (format, bytes) in [
+            (SDL_PIXELFORMAT_UNKNOWN, 0),
+            (SDL_PIXELFORMAT_INDEX8, 1),
+            (SDL_PIXELFORMAT_RGB565, 2),
+            (SDL_PIXELFORMAT_RGB24, 3),
+            (SDL_PIXELFORMAT_RGBA32, 4),
+            (SDL_PIXELFORMAT_RGBA64, 8),
+            (SDL_PIXELFORMAT_RGBA128_FLOAT, 16),
+            (SDL_PIXELFORMAT_P010, 2),
+            (SDL_PIXELFORMAT_NV12, 1),
+            (SDL_PIXELFORMAT_YUY2, 2),
+        ] {
+            assert_eq!(rv_sdl_format_pixel_size(format.0 as u64), bytes);
+        }
+        // Allocations must fit a Uint32 even for 64-bit clients. Avoid a
+        // multiply until the three inputs have been checked individually.
+        let sizes = [0, 1, 2, 3, 17, 1024, 4097, 65535, 65536, 0x7fff_ffff, 0xffff_ffff, u64::MAX];
+        for width in sizes {
+            for height in sizes {
+                for bytes in [0, 1, 2, 3, 4, 8, 16, 0xffff_ffff, u64::MAX] {
+                    let exact = (width as u128 * height as u128).saturating_mul(bytes as u128);
+                    let expected = u32::try_from(exact).unwrap_or(0);
+                    assert_eq!(rv_sdl_gpu_transfer_size(width, height, bytes), expected as u64);
+                }
+            }
+        }
         let mut writable = 0;
         for format in 1..=104 {
             let gpu = SDL_GPUTextureFormat(format as _);

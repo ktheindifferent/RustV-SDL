@@ -24,6 +24,7 @@ const checks = new Map([
   ["--environment", "Environment snapshots, storage and process variables passed"],
   ["--locale", "Locale ordering, countries and independent snapshots passed"],
   ["--stream", "Stream ownership, endian values and short transfers passed"],
+  ["--gpu-formats", "Verified 104 formats, 38 writable formats and invalid values"],
 ]);
 const expectedOutput = checks.get(process.argv[3]);
 const camera = process.argv[3] === "--camera";

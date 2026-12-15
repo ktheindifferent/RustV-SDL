@@ -791,7 +791,12 @@ For Win64, pass the Windows build directory and a `.exe` output to
 
 ### Check the built-in 2D GPU renderer
 
-The [GPU renderer](../port/adapter/SDL_shaders_gpu.rv) shares seven
+The [GPU renderer](../port/adapter/SDL_render_gpu.rv) uses the same
+transfer, command and drawing code on Linux, Windows and Android.
+Texture updates and readback use [checked RustV sizes](../port/src/gpu_format.rv)
+before requesting a 32-bit staging allocation. A failed vertex buffer
+resize preserves the existing pair of buffers. The [shader loader](../port/adapter/SDL_shaders_gpu.rv)
+shares seven
 SPIR-V programs across Linux, Windows and Android. Windows also embeds
 their DXIL variants. Each renderer owns its three vertex and four
 fragment handles. A fifth fragment slot belongs to the application.
@@ -813,13 +818,24 @@ This driver uses Vulkan itself to manage the swapchain, pipelines, textures
 and readback. Linux, Windows and Android share its implementation. Android
 also rebuilds the rendering resources on `SDL_EVENT_WINDOW_RESTORED`.
 
-Each run draws a point, a solid rectangle, an RGB texture and a translucent
-RGBA texture to a 48 × 32 target. It reads every channel, presents the
-image and repeats with a new renderer on the same window. A successful
+Each run draws 5,000 points at one location to grow the vertex buffer,
+then draws a solid rectangle, two padded static textures, a locked
+texture and a two-color indexed image. It checks every channel of the
+48 × 32 target, presents it and repeats with a new renderer on the same window. A successful
 run checks 3,072 pixels. When comparing builds on headless Weston with
 the GL renderer, use a fresh compositor for each executable. In our
 Radeon test a second client could lose the display when Weston exited
 with status 139, even with two copies of unmodified SDL.
+
+To exercise failure and recovery without a GPU on Linux, run the
+[transfer test](../tests/gpu_transfer.rv). It uses the same renderer
+module with an in-memory driver. It checks the lifetime of surfaces,
+passes, transfer buffers, mappings and fences when an operation fails.
+Add `--valgrind` to check the process for invalid accesses and leaks.
+
+```sh
+python3 tests/gpu_transfer.py "$RUSTV_COMPILER"
+```
 
 The following checks use the original release headers in `upstream/`.
 They run without a window, GPU or installed SDL. Use a C compiler in

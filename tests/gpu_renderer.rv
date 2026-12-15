@@ -34,12 +34,55 @@ unsafe fn tile(
     unsafe {
         let image = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STATIC, 2, 2);
         check(!image.is_null());
-        let pixels = [rgba; 4];
-        check(SDL_UpdateTexture(image, null(), pixels.as_ptr().cast(), 8));
+        let pixels = [[rgba, rgba, [0xab; 4]]; 2];
+        check(SDL_UpdateTexture(image, null(), pixels.as_ptr().cast(), 12));
         check(SDL_SetTextureBlendMode(image, SDL_BLENDMODE_NONE));
         let dst = SDL_FRect { x, y: 16.0, w: 12.0, h: 9.0 };
         check(SDL_RenderTexture(renderer, image, null(), &dst));
         image
+    }
+}
+
+// A streaming lock, an indexed image with row padding and a large vertex
+// batch hit different staging buffers from the two static textures.
+unsafe fn patches(*mut SDL_Renderer renderer, u8 shade) -> (*mut SDL_Texture, *mut SDL_Texture) {
+    unsafe {
+        let stream = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, 5, 4);
+        check(!stream.is_null());
+        let mut data = null_mut();
+        let mut pitch = 0;
+        check(SDL_LockTexture(stream, null(), &raw mut data, &raw mut pitch));
+        assert!(!data.is_null() && pitch >= 20);
+        for y in 0..4u8 {
+            let row = data.cast::<u8>().add(y as usize * pitch as usize);
+            for x in 0..5u8 {
+                let pixel = [shade, 10 + x, 80 + y, 255];
+                std::ptr::copy_nonoverlapping(pixel.as_ptr(), row.add(x as usize * 4), 4);
+            }
+        }
+        SDL_UnlockTexture(stream);
+        check(SDL_SetTextureBlendMode(stream, SDL_BLENDMODE_NONE));
+        let dst = SDL_FRect { x: 36.0, y: 4.0, w: 5.0, h: 4.0 };
+        check(SDL_RenderTexture(renderer, stream, null(), &dst));
+
+        let indexed = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_INDEX8, SDL_TEXTUREACCESS_STATIC, 5, 4);
+        check(!indexed.is_null());
+        let palette = SDL_CreatePalette(2);
+        check(!palette.is_null());
+        let colors = [
+            SDL_Color { r: 40, g: shade, b: 90, a: 255 },
+            SDL_Color { r: 60, g: 72, b: shade, a: 255 },
+        ];
+        check(SDL_SetPaletteColors(palette, colors.as_ptr(), 0, 2));
+        check(SDL_SetTexturePalette(indexed, palette));
+        SDL_DestroyPalette(palette);
+        let rows: [u8; 32] = std::array::from_fn(|i| ((i % 8 + i / 8) % 2) as u8);
+        check(SDL_UpdateTexture(indexed, null(), rows.as_ptr().cast(), 8));
+        check(SDL_SetTextureBlendMode(indexed, SDL_BLENDMODE_NONE));
+        check(SDL_SetTextureScaleMode(indexed, SDL_SCALEMODE_NEAREST));
+        let dst = SDL_FRect { x: 36.0, y: 10.0, w: 5.0, h: 4.0 };
+        check(SDL_RenderTexture(renderer, indexed, null(), &dst));
+        (stream, indexed)
     }
 }
 
@@ -49,6 +92,9 @@ fn expected(i32 x, i32 y, u8 shade) -> [u8; 4] {
         (6..=18, 4..=10) => [shade, 64, 128, 255],
         (2..=13, 16..=24) => [120, 32, shade, 255],
         (22..=33, 16..=24) => [22, shade, 144, 93],
+        (36..=40, 4..=7) => [shade, (x - 36 + 10) as u8, (y - 4 + 80) as u8, 255],
+        (36..=40, 10..=13) if (x + y) % 2 == 0 => [40, shade, 90, 255],
+        (36..=40, 10..=13) => [60, 72, shade, 255],
         _ => [12, 18, 24, 255],
     }
 }
@@ -78,12 +124,14 @@ unsafe fn draw(*mut SDL_Window window, u8 shade, bool vulkan) {
         check(SDL_SetRenderDrawColor(renderer, 12, 18, 24, 255));
         check(SDL_RenderClear(renderer));
         check(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255));
-        check(SDL_RenderPoint(renderer, 2.0, 2.0));
+        let points = vec![SDL_FPoint { x: 2.0, y: 2.0 }; 5000];
+        check(SDL_RenderPoints(renderer, points.as_ptr(), points.len() as i32));
         check(SDL_SetRenderDrawColor(renderer, shade, 64, 128, 255));
         let rect = SDL_FRect { x: 6.0, y: 4.0, w: 13.0, h: 7.0 };
         check(SDL_RenderFillRect(renderer, &rect));
         let rgb = tile(renderer, SDL_PIXELFORMAT_RGBX32, [120, 32, shade, 0], 2.0);
         let rgba = tile(renderer, SDL_PIXELFORMAT_RGBA32, [22, shade, 144, 93], 22.0);
+        let (stream, indexed) = patches(renderer, shade);
         let pixels = SDL_RenderReadPixels(renderer, null());
         check(!pixels.is_null());
         assert_eq!(((*pixels).w, (*pixels).h), (WIDTH, HEIGHT));
@@ -99,6 +147,8 @@ unsafe fn draw(*mut SDL_Window window, u8 shade, bool vulkan) {
         check(SDL_SetTextureBlendMode(target, SDL_BLENDMODE_NONE));
         check(SDL_RenderTexture(renderer, target, null(), null()));
         check(SDL_RenderPresent(renderer));
+        SDL_DestroyTexture(stream);
+        SDL_DestroyTexture(indexed);
         SDL_DestroyTexture(rgb);
         SDL_DestroyTexture(rgba);
         SDL_DestroyTexture(target);

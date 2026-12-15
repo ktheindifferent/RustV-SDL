@@ -1,0 +1,280 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Use a small in-memory GPU device to test failure paths in the actual driver.
+#![allow(nonstandard_style, dead_code, unused, unsafe_op_in_unsafe_fn)]
+include!(env!("RUSTV_SLICES"));
+
+#[macro_use]
+mod api_names { include!(env!("RUSTV_API_NAMES")); }
+mod layout { include!(env!("RUSTV_VIDEO_LAYOUT")); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_sdl_format_pixel_size(int format) -> int {
+    rustv::rv_sdl_format_pixel_size(format)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_sdl_gpu_transfer_size(int w, int h, int bytes) -> int {
+    rustv::rv_sdl_gpu_transfer_size(w, h, bytes)
+}
+
+mod renderer {
+    include!(env!("RUSTV_SDL_RENDER_GPU"));
+    use std::ptr::{null_mut, NonNull};
+
+    #[derive(Default, Copy, Clone, PartialEq, Debug)]
+    enum Failure {
+        #[default]
+        None, Allocate, Map, Pass, Buffer, Submit, Wait, Acquire, Surface,
+    }
+
+    #[derive(Default)]
+    struct Device {
+        Failure fault,
+        usize transfers,
+        usize buffers,
+        usize passes,
+        usize maps,
+        usize fences,
+        usize surfaces,
+        list<u8> pixels,
+    }
+
+    impl Device {
+        fn drained(&self) {
+            assert_eq!((self.transfers, self.buffers, self.passes, self.maps,
+                        self.fences, self.surfaces), (0, 0, 0, 0, 0, 0), "{:?}", self.fault);
+        }
+    }
+
+    fn token<T>() -> *mut T { NonNull::<T>::dangling().as_ptr() }
+    // The renderer does not pass its device to surface or pass creation.
+    // This program runs one driver at a time, all on the calling thread.
+    static mut DRIVER: *mut Device = null_mut();
+
+    #[unsafe(export_name = api_name!(SDL_SetError))]
+    unsafe extern "C" fn error(*const c_char _fmt, _args: ...) -> bool { false }
+
+    #[unsafe(export_name = api_name!(SDL_CreateGPUTransferBuffer))]
+    unsafe extern "C" fn create(
+        *mut SDL_GPUDevice _device, *const SDL_GPUTransferBufferCreateInfo info,
+    ) -> *mut SDL_GPUTransferBuffer {
+        if (*DRIVER).fault == Failure::Allocate { return null_mut(); }
+        assert!((*info).size > 0 && (*info).size <= 256);
+        (*DRIVER).transfers += 1;
+        Box::into_raw(Box::new([0u8; 256])).cast()
+    }
+
+    #[unsafe(export_name = api_name!(SDL_ReleaseGPUTransferBuffer))]
+    unsafe extern "C" fn release(*mut SDL_GPUDevice _device, *mut SDL_GPUTransferBuffer buffer) {
+        (*DRIVER).transfers -= 1;
+        assert_eq!((*DRIVER).maps, 0);
+        drop(Box::from_raw(buffer.cast::<[u8; 256]>()));
+    }
+
+    #[unsafe(export_name = api_name!(SDL_CreateGPUBuffer))]
+    unsafe extern "C" fn create_vertices(
+        *mut SDL_GPUDevice _device, *const SDL_GPUBufferCreateInfo _info,
+    ) -> *mut SDL_GPUBuffer {
+        if (*DRIVER).fault == Failure::Buffer { return null_mut(); }
+        (*DRIVER).buffers += 1;
+        Box::into_raw(Box::new(0u8)).cast()
+    }
+
+    #[unsafe(export_name = api_name!(SDL_ReleaseGPUBuffer))]
+    unsafe extern "C" fn release_vertices(*mut SDL_GPUDevice _device, *mut SDL_GPUBuffer buffer) {
+        (*DRIVER).buffers -= 1;
+        drop(Box::from_raw(buffer.cast::<u8>()));
+    }
+
+    #[unsafe(export_name = api_name!(SDL_MapGPUTransferBuffer))]
+    unsafe extern "C" fn map(
+        *mut SDL_GPUDevice _device, *mut SDL_GPUTransferBuffer buffer, bool _cycle,
+    ) -> *mut c_void {
+        if (*DRIVER).fault == Failure::Map { return null_mut(); }
+        (*DRIVER).maps += 1;
+        buffer.cast()
+    }
+
+    #[unsafe(export_name = api_name!(SDL_UnmapGPUTransferBuffer))]
+    unsafe extern "C" fn unmap(*mut SDL_GPUDevice _device, *mut SDL_GPUTransferBuffer buffer) {
+        assert!(!buffer.is_null());
+        (*DRIVER).maps -= 1;
+    }
+
+    #[unsafe(export_name = api_name!(SDL_AcquireGPUCommandBuffer))]
+    unsafe extern "C" fn acquire(*mut SDL_GPUDevice _device) -> *mut SDL_GPUCommandBuffer {
+        if (*DRIVER).fault == Failure::Acquire { null_mut() } else { token() }
+    }
+
+    #[unsafe(export_name = api_name!(SDL_BeginGPUCopyPass))]
+    unsafe extern "C" fn begin(*mut SDL_GPUCommandBuffer commands) -> *mut SDL_GPUCopyPass {
+        assert!(!commands.is_null());
+        if (*DRIVER).fault == Failure::Pass { return null_mut(); }
+        (*DRIVER).passes += 1;
+        token()
+    }
+
+    #[unsafe(export_name = api_name!(SDL_EndGPUCopyPass))]
+    unsafe extern "C" fn end(*mut SDL_GPUCopyPass pass) {
+        assert!(!pass.is_null());
+        (*DRIVER).passes -= 1;
+    }
+
+    #[unsafe(export_name = api_name!(SDL_UploadToGPUTexture))]
+    unsafe extern "C" fn upload(
+        *mut SDL_GPUCopyPass pass, *const SDL_GPUTextureTransferInfo src,
+        *const SDL_GPUTextureRegion dst, bool _cycle,
+    ) {
+        assert_eq!((*DRIVER).passes, 1);
+        let size = ((*dst).w * (*dst).h * 4) as usize;
+        let data = (*src).transfer_buffer.cast::<u8>();
+        (*DRIVER).pixels = std::slice::from_raw_parts(data, size).to_vec();
+    }
+
+    #[unsafe(export_name = api_name!(SDL_UploadToGPUBuffer))]
+    unsafe extern "C" fn vertices(
+        *mut SDL_GPUCopyPass pass, *const SDL_GPUTransferBufferLocation src,
+        *const SDL_GPUBufferRegion dst, bool _cycle,
+    ) {
+        assert_eq!((*DRIVER).passes, 1);
+        assert!(!(*dst).buffer.is_null() && !(*src).transfer_buffer.is_null());
+    }
+
+    #[unsafe(export_name = api_name!(SDL_DownloadFromGPUTexture))]
+    unsafe extern "C" fn download(
+        *mut SDL_GPUCopyPass pass, *const SDL_GPUTextureRegion src, *const SDL_GPUTextureTransferInfo dst,
+    ) {
+        assert_eq!((*DRIVER).passes, 1);
+        let bytes = &(*DRIVER).pixels;
+        assert_eq!(((*src).w * (*src).h * 4) as usize, bytes.len());
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), (*dst).transfer_buffer.cast(), bytes.len());
+    }
+
+    #[unsafe(export_name = api_name!(SDL_SubmitGPUCommandBufferAndAcquireFence))]
+    unsafe extern "C" fn submit(*mut SDL_GPUCommandBuffer commands) -> *mut SDL_GPUFence {
+        assert!(!commands.is_null());
+        if (*DRIVER).fault == Failure::Submit { return null_mut(); }
+        (*DRIVER).fences += 1;
+        token()
+    }
+
+    #[unsafe(export_name = api_name!(SDL_WaitForGPUFences))]
+    unsafe extern "C" fn wait(
+        *mut SDL_GPUDevice _device, bool all, *const *mut SDL_GPUFence fences, u32 count,
+    ) -> bool {
+        assert!(all && count == 1 && !(*fences).is_null());
+        (*DRIVER).fault != Failure::Wait
+    }
+
+    #[unsafe(export_name = api_name!(SDL_ReleaseGPUFence))]
+    unsafe extern "C" fn release_fence(*mut SDL_GPUDevice _device, *mut SDL_GPUFence fence) {
+        assert!(!fence.is_null());
+        (*DRIVER).fences -= 1;
+    }
+
+    #[unsafe(export_name = api_name!(SDL_GetPixelFormatFromGPUTextureFormat))]
+    unsafe extern "C" fn rgba(SDL_GPUTextureFormat _format) -> SDL_PixelFormat {
+        SDL_PIXELFORMAT_RGBA32
+    }
+
+    #[unsafe(export_name = api_name!(SDL_CreateSurface))]
+    unsafe extern "C" fn make_surface(c_int w, c_int h, SDL_PixelFormat format) -> *mut SDL_Surface {
+        if (*DRIVER).fault == Failure::Surface { return null_mut(); }
+        (*DRIVER).surfaces += 1;
+        let mut surface = Box::new(std::mem::zeroed::<SDL_Surface>());
+        surface.format = format;
+        surface.w = w;
+        surface.h = h;
+        surface.pitch = w * 4 + 3;
+        surface.pixels = Box::into_raw(Box::new([0xabu8; 256])).cast();
+        Box::into_raw(surface)
+    }
+
+    #[unsafe(export_name = api_name!(SDL_DestroySurface))]
+    unsafe extern "C" fn destroy(*mut SDL_Surface surface) {
+        (*DRIVER).surfaces -= 1;
+        let wrapper = Box::from_raw(surface);
+        drop(Box::from_raw(wrapper.pixels.cast::<[u8; 256]>()));
+    }
+
+    pub unsafe fn test() {
+        let mut device = Device::default();
+        DRIVER = &raw mut device;
+        let mut data = std::mem::zeroed::<GPU_RenderData>();
+        let mut renderer = std::mem::zeroed::<SDL_Renderer>();
+        renderer.internal = (&raw mut data).cast();
+        data.device = token();
+        let mut storage = std::mem::zeroed::<GPU_TextureData>();
+        storage.texture = token();
+        let mut texture = std::mem::zeroed::<SDL_Texture>();
+        texture.format = SDL_PIXELFORMAT_RGBA32;
+        texture.internal = (&raw mut storage).cast();
+        let mut pixels: [u8; 30] = std::array::from_fn(|i| i as u8);
+        let rect = SDL_Rect { x: 0, y: 0, w: 3, h: 2 };
+        let area = &raw const rect;
+        let render = &raw mut renderer;
+        let tex = &raw mut texture;
+        let bytes = pixels.as_mut_ptr();
+        for fault in [Failure::Acquire, Failure::Pass, Failure::Allocate, Failure::Map] {
+            device.fault = fault;
+            assert!(!GPU_UpdateTexture(render, tex, area, bytes.cast(), 15));
+            device.drained();
+        }
+        device.fault = Failure::None;
+        let huge = SDL_Rect { x: 0, y: 0, w: 65536, h: 65536 };
+        assert!(!GPU_UpdateTexture(render, tex, &huge, bytes.cast(), 262144));
+        assert!(GPU_RenderReadPixels(render, &huge).is_null());
+        device.drained();
+        // The second row starts three bytes after the end of the first.
+        assert!(GPU_UpdateTexture(render, tex, area, bytes.add(15).cast(), -15));
+        let expected = [&pixels[15..27], &pixels[..12]].concat();
+        assert_eq!(device.pixels, expected);
+        device.drained();
+
+        for fault in [Failure::Allocate, Failure::Pass, Failure::Submit, Failure::Wait,
+                      Failure::Acquire, Failure::Surface, Failure::Map] {
+            device.fault = fault;
+            assert!(GPU_RenderReadPixels(render, area).is_null(), "{fault:?}");
+            device.drained();
+            device.fault = Failure::None;
+            let result = GPU_RenderReadPixels(render, area);
+            assert!(!result.is_null());
+            let rows = std::slice::from_raw_parts((*result).pixels.cast::<u8>(), 30);
+            assert_eq!(&rows[..12], &expected[..12]);
+            assert_eq!(&rows[15..27], &expected[12..]);
+            assert_eq!(&rows[12..15], &[0xab; 3]);
+            assert_eq!(&rows[27..], &[0xab; 3]);
+            destroy(result);
+            device.drained();
+        }
+
+        let gpu = &raw mut data;
+        assert!(InitVertexBuffer(gpu, 8));
+        let prior = data.vertices;
+        for fault in [Failure::Buffer, Failure::Allocate] {
+            device.fault = fault;
+            assert!(!UploadVertices(gpu, bytes.cast(), 12));
+            assert_eq!(data.vertices.buffer, prior.buffer);
+            assert_eq!(data.vertices.transfer_buf, prior.transfer_buf);
+            assert_eq!(data.vertices.buffer_size, 8);
+            assert!(UploadVertices(gpu, bytes.cast(), 8));
+        }
+        for fault in [Failure::Map, Failure::Pass] {
+            device.fault = fault;
+            assert!(!UploadVertices(gpu, bytes.cast(), 12));
+        }
+        device.fault = Failure::None;
+        assert!(!UploadVertices(gpu, bytes.cast(), usize::MAX));
+        assert!(UploadVertices(gpu, bytes.cast(), 12));
+        ReleaseVertexBuffer(gpu);
+        ReleaseVertexBuffer(gpu);
+        device.drained();
+        DRIVER = null_mut();
+    }
+}
+
+fn main() {
+    unsafe { renderer::test(); }
+    println!("Checked GPU transfer failures, recovery, row padding and vertex resize");
+}
