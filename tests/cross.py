@@ -221,6 +221,12 @@ def cross_check(target, reference, port, bindings):
         print(f"Matched {len(objects)} RustV objects in {binding.name}")
 
 
+def compare_descriptions(old, new):
+    if not old or old != new or not old.splitlines()[-1].startswith(b"Read 8463 event descriptions"):
+        raise AssertionError("Missing or different SDL event descriptions")
+    print(new.splitlines()[-1].decode())
+
+
 def compare_virtual(old, new):
     left = old.splitlines()
     right = new.splitlines()
@@ -263,6 +269,9 @@ def wasm_probes(reference, port):
         for source in ("gpu_formats", "audio_device", "gamepad_hints", "key_hints"):
             for archive, name in ((reference, "stock_" + source), (port, source)):
                 subprocess.run(["node", link(archive, source, name)], check=True, timeout=60)
+        compare_descriptions(*(subprocess.check_output(
+            ["node", link(archive, "event_description", name)], timeout=60)
+            for archive, name in ((reference, "stock_events"), (port, "events"))))
         compare_virtual(*(subprocess.check_output(
             ["node", link(archive, "virtual_gamepad", name)], timeout=60)
             for archive, name in ((reference, "stock_virtual"), (port, "virtual"))))
@@ -301,7 +310,7 @@ def windows_probes(reference, port, runner):
                             TEST / (source + ".c"), archive, *libraries, "-o", binary],
                            check=True)
             env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
-            if source == "virtual_gamepad":
+            if source in ("virtual_gamepad", "event_description"):
                 return subprocess.check_output([runner, binary], cwd=work, env=env, timeout=180)
             subprocess.run([runner, binary, *args], cwd=work, env=env, check=True, timeout=180)
             if source == "dynamic":
@@ -314,6 +323,8 @@ def windows_probes(reference, port, runner):
         run(port, "native_abi", "abi")
         run(port, "smoke", "renderer")
         run(port, "variadic", "variadic")
+        compare_descriptions(run(reference, "event_description", "stock_events"),
+                             run(port, "event_description", "events"))
         compare_virtual(run(reference, "virtual_gamepad", "stock_virtual"),
                         run(port, "virtual_gamepad", "virtual"))
         for source in ("gpu_formats", "audio_device", "gamepad_hints", "key_hints"):

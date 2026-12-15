@@ -180,6 +180,8 @@ On Unix the [time driver](port/adapter/rv_systime.h) reads UTC components from R
 
 [Event queue decisions](port/src/event_queue.rv) separate peeking, counting and removal. A poll stops at the last pending poll boundary. RustV also selects event mask bits, joystick dependencies and the range of custom event IDs. The host still owns the linked entries, lock, atomic counter and event memory. A reservation must fit entirely in the remaining range. An oversized request returns zero without consuming any IDs.
 
+The [shared event pump](port/adapter/RustV_events.rv) keeps a single queue implementation for Linux, Windows, Android and Emscripten. `sdl_event_poll_interval` picks the earliest periodic update for open devices, enumeration, trays and desktop bus messages. `sdl_event_delay` subtracts the time since the original call and caps the wait at that interval. Maintenance wakes cannot extend a finite timeout. [Android](docs/cross.md#input-and-window-events) can sleep until a lifecycle notification without polling the video driver.
+
 [Touch input](port/src/touch.rv) tracks the finger that drives the pointer across devices. It maps normalized positions to window pixels, accounts for the synthetic mouse and pen hints, and handles repeated downs, missing downs, contact cancellation and pressure changes. SDL retains its device list, recursive lock and event queue.
 
 [Mouse input](port/src/mouse.rv) applies pointer gain, accumulates fractional motion, clips against the window or a smaller mouse rectangle, tracks click distance and computes smooth and whole wheel steps. The SDL adapter calls platform transforms and forwards the results through the regular queue.
@@ -302,7 +304,7 @@ python3 tests/pen.py build/reference build/port/upstream
 python3 tests/ticks.py build/reference build/port/upstream --sanitize
 python3 tests/calendar.py build/reference build/port/upstream --sanitize
 python3 tests/events.py build/reference build/port/upstream --sanitize
-python3 tests/event_queue.py build/reference build/port/upstream --sanitize
+python3 tests/event_queue.py build/reference build/port/upstream --sanitize --compiler "$RUSTV_COMPILER"
 python3 tests/touch.py build/reference build/port/upstream
 python3 tests/mouse.py build/reference build/port/upstream
 python3 tests/keyboard.py build/reference build/port/upstream
@@ -360,7 +362,7 @@ The [calendar tests](tests/calendar.py) cover eight complete 400-year cycles inc
 
 The [event tests](tests/events.py) compare 65,539 type values, 307,200 window state transitions, queue ordering and both watcher priorities. They check six pinch lookups against the actual target in two windows. With a window manager, pass `--window` to also exercise focus transfer, maximize, minimize, restore, fullscreen and the exact size after returning to windowed mode. The other cases use dummy drivers.
 
-The [queue tests](tests/event_queue.py) compare every event mask, gamepad dependencies and 30,000 mixed queue operations. They also check that rejecting a 32,769-ID request leaves the pool intact. Eight threads allocate all 32,768 IDs with no overlap in each of sixteen fresh processes. With `--sanitize` both test scripts instrument the probe and any fallback C code. When DBus is part of the SDL build, the queue probe uses `pkg-config` for its include paths.
+The [queue tests](tests/event_queue.py) compare [8,463 event descriptions](tests/event_description.c), 3,168 device polling deadlines, every event mask, gamepad dependencies and 30,000 mixed queue operations. They also check that rejecting a 32,769-ID request leaves the pool intact. Eight threads allocate all 32,768 IDs with no overlap in each of sixteen fresh processes. With `--sanitize` both test scripts instrument the probe and any fallback C code. When DBus is part of the SDL build, the queue probe uses `pkg-config` for its include paths.
 
 The [touch probe](tests/touch.py) compares complete contact and synthetic pointer events for eight combinations of the mouse, pen and touch hints. It checks which finger records survive after each step, including contacts with identical low bits on two devices.
 

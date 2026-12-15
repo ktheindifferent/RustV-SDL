@@ -408,6 +408,21 @@ Android keeps the input connection across focus changes and enables
 mouse-to-touch synthesis by default. The browser reads contact pressure
 on its event thread.
 
+The same [event pump](../port/adapter/RustV_events.rv) handles queue
+storage, main-thread callbacks, watchers and logging. Linux pumps Udev
+and D-Bus. Windows and Linux wake the selected window through the video
+driver. Emscripten starts its single-threaded queue without creating a
+mutex. Android sleeps on the lifecycle queue. A poll boundary must not
+wake that queue. The main callback loop checks for pending work before
+blocking, including notifications that an app callback already consumed.
+
+[Event descriptions](../tests/event_description.c) check the public
+text and byte counts against SDL, including a timestamp above 2^53,
+signed fields, Unicode, unknown events and short buffers. The script uses
+the matching target and C library for each comparison. Run the Linux
+[queue probe](../tests/event_queue.py) with `--compiler "$RUSTV_COMPILER"`
+to check the portable timeout rules as well.
+
 [Key lookup checks](../tests/key_hints.c) install layouts on the dummy
 video driver. They check both event keycodes and raw layout lookups with
 and without Num Lock, Shift and the `SDL_KEYCODE_OPTIONS` hint. The

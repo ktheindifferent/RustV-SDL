@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/events/SDL_events.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/events/SDL_events.c.
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -22,60 +22,113 @@ use rust native;
 */
 
 use super::layout::*;
+#[cfg(not(target_os = "linux"))]
+use super::shared_input_layout::*;
 use super::abort_process;
-#[repr(C)]
-pub struct _XDisplay {
-    [u8; 0] _private,
+
+// SDL 3.4.14 uses the target C library's unsigned 64-bit format.
+// The only variable part of each format string is this specifier.
+#[cfg(target_os = "windows")]
+macro_rules! event_u64 { () => { "%I64u" }; }
+#[cfg(target_os = "emscripten")]
+macro_rules! event_u64 { () => { "%llu" }; }
+#[cfg(not(any(target_os = "windows", target_os = "emscripten")))]
+macro_rules! event_u64 { () => { "%lu" }; }
+macro_rules! event_format {
+    ($first:literal $(, $next:literal)+) => {
+        concat!($first, $(event_u64!(), $next,)+ "\0").as_ptr().cast::<c_char>()
+    };
 }
+
+#[cfg(target_os = "android")]
+unsafe extern "C" {
+    fn Android_SendLifecycleEvent(SDL_AndroidLifecycleEvent event);
+    fn Android_InitEvents();
+    fn Android_PumpEvents(i64 timeoutNS);
+    fn Android_QuitEvents();
+}
+
 unsafe extern "C" {
     fn memcpy(*mut c_void __dest, *const c_void __src, usize __n) -> *mut c_void;
-    fn SDL_malloc_REAL(usize size) -> *mut c_void;
-    fn SDL_calloc_REAL(usize nmemb, usize size) -> *mut c_void;
-    fn SDL_free_REAL(*mut c_void mem);
-    fn SDL_strlcpy_REAL(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
-    fn SDL_strdup_REAL(*const c_char str) -> *mut c_char;
-    fn SDL_atoi_REAL(*const c_char str) -> c_int;
-    fn SDL_snprintf_REAL(
+    #[link_name = api_name!(SDL_malloc)]
+    fn SDL_malloc(usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_calloc)]
+    fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_free)]
+    fn SDL_free(*mut c_void mem);
+    #[link_name = api_name!(SDL_strlcpy)]
+    fn SDL_strlcpy(*mut c_char dst, *const c_char src, usize maxlen) -> usize;
+    #[link_name = api_name!(SDL_strdup)]
+    fn SDL_strdup(*const c_char str) -> *mut c_char;
+    #[link_name = api_name!(SDL_atoi)]
+    fn SDL_atoi(*const c_char str) -> c_int;
+    #[link_name = api_name!(SDL_snprintf)]
+    fn SDL_snprintf(
         *mut c_char text,
         usize maxlen,
         *const c_char fmt,
         ...
     ) -> c_int;
-    fn SDL_CompareAndSwapAtomicInt_REAL(
+    #[link_name = api_name!(SDL_CompareAndSwapAtomicInt)]
+    fn SDL_CompareAndSwapAtomicInt(
         *mut SDL_AtomicInt a,
         c_int oldval,
         c_int newval,
     ) -> bool;
-    fn SDL_SetAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
-    fn SDL_GetAtomicInt_REAL(*mut SDL_AtomicInt a) -> c_int;
-    fn SDL_AddAtomicInt_REAL(*mut SDL_AtomicInt a, c_int v) -> c_int;
-    fn SDL_SetAtomicPointer_REAL(*mut *mut c_void a, *mut c_void v) -> *mut c_void;
-    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
-    fn SDL_ClearError_REAL() -> bool;
-    fn SDL_GetTLS_REAL(*mut SDL_TLSID id) -> *mut c_void;
-    fn SDL_SetTLS_REAL(
+    #[link_name = api_name!(SDL_SetAtomicInt)]
+    fn SDL_SetAtomicInt(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    #[link_name = api_name!(SDL_GetAtomicInt)]
+    fn SDL_GetAtomicInt(*mut SDL_AtomicInt a) -> c_int;
+    #[link_name = api_name!(SDL_AddAtomicInt)]
+    fn SDL_AddAtomicInt(*mut SDL_AtomicInt a, c_int v) -> c_int;
+    #[link_name = api_name!(SDL_SetAtomicPointer)]
+    fn SDL_SetAtomicPointer(*mut *mut c_void a, *mut c_void v) -> *mut c_void;
+    #[link_name = api_name!(SDL_SetError)]
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    #[link_name = api_name!(SDL_ClearError)]
+    fn SDL_ClearError() -> bool;
+    #[link_name = api_name!(SDL_GetTLS)]
+    fn SDL_GetTLS(*mut SDL_TLSID id) -> *mut c_void;
+    #[link_name = api_name!(SDL_SetTLS)]
+    fn SDL_SetTLS(
         *mut SDL_TLSID id,
         *const c_void value,
         SDL_TLSDestructorCallback destructor,
     ) -> bool;
-    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
-    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
-    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
-    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
-    fn SDL_CreateSemaphore_REAL(u32 initial_value) -> *mut SDL_Semaphore;
-    fn SDL_DestroySemaphore_REAL(*mut SDL_Semaphore sem);
-    fn SDL_WaitSemaphore_REAL(*mut SDL_Semaphore sem);
-    fn SDL_SignalSemaphore_REAL(*mut SDL_Semaphore sem);
+    #[link_name = api_name!(SDL_CreateMutex)]
+    fn SDL_CreateMutex() -> *mut SDL_Mutex;
+    #[link_name = api_name!(SDL_LockMutex)]
+    fn SDL_LockMutex(*mut SDL_Mutex mutex);
+    #[link_name = api_name!(SDL_UnlockMutex)]
+    fn SDL_UnlockMutex(*mut SDL_Mutex mutex);
+    #[link_name = api_name!(SDL_DestroyMutex)]
+    fn SDL_DestroyMutex(*mut SDL_Mutex mutex);
+    #[link_name = api_name!(SDL_CreateSemaphore)]
+    fn SDL_CreateSemaphore(u32 initial_value) -> *mut SDL_Semaphore;
+    #[link_name = api_name!(SDL_DestroySemaphore)]
+    fn SDL_DestroySemaphore(*mut SDL_Semaphore sem);
+    #[link_name = api_name!(SDL_WaitSemaphore)]
+    fn SDL_WaitSemaphore(*mut SDL_Semaphore sem);
+    #[link_name = api_name!(SDL_SignalSemaphore)]
+    fn SDL_SignalSemaphore(*mut SDL_Semaphore sem);
+    #[cfg(not(target_os = "android"))]
     fn SDL_GetVideoDevice() -> *mut SDL_VideoDevice;
     fn SDL_ToggleDragAndDropSupport();
-    fn SDL_UpdateSensors_REAL();
-    fn SDL_UpdateJoysticks_REAL();
+    #[link_name = api_name!(SDL_UpdateSensors)]
+    fn SDL_UpdateSensors();
+    #[link_name = api_name!(SDL_UpdateJoysticks)]
+    fn SDL_UpdateJoysticks();
     fn SDL_UpdateCursorAnimation();
-    fn SDL_Log_REAL(*const c_char fmt, ...);
-    fn SDL_GetTicksNS_REAL() -> int;
-    fn SDL_DelayNS_REAL(int ns);
-    fn SDL_WasInit_REAL(SDL_InitFlags flags) -> SDL_InitFlags;
-    fn SDL_IsMainThread_REAL() -> bool;
+    #[link_name = api_name!(SDL_Log)]
+    fn SDL_Log(*const c_char fmt, ...);
+    #[link_name = api_name!(SDL_GetTicksNS)]
+    fn SDL_GetTicksNS() -> int;
+    #[link_name = api_name!(SDL_DelayNS)]
+    fn SDL_DelayNS(int ns);
+    #[link_name = api_name!(SDL_WasInit)]
+    fn SDL_WasInit(SDL_InitFlags flags) -> SDL_InitFlags;
+    #[link_name = api_name!(SDL_IsMainThread)]
+    fn SDL_IsMainThread() -> bool;
     fn SDL_ReleaseAutoReleaseKeys();
     fn SDL_SendPendingPenProximity();
     fn SDL_InitWindowEventWatch();
@@ -102,22 +155,30 @@ unsafe extern "C" {
     fn SDL_GetStringBoolean(*const c_char value, bool default_value) -> bool;
     fn SDL_UpdateAudio();
     fn SDL_UpdateCamera();
-    fn SDL_GetHint_REAL(*const c_char name) -> *const c_char;
-    fn SDL_AddHintCallback_REAL(
+    #[link_name = api_name!(SDL_GetHint)]
+    fn SDL_GetHint(*const c_char name) -> *const c_char;
+    #[link_name = api_name!(SDL_AddHintCallback)]
+    fn SDL_AddHintCallback(
         *const c_char name,
         SDL_HintCallback callback,
         *mut c_void userdata,
     ) -> bool;
-    fn SDL_RemoveHintCallback_REAL(
+    #[link_name = api_name!(SDL_RemoveHintCallback)]
+    fn SDL_RemoveHintCallback(
         *const c_char name,
         SDL_HintCallback callback,
         *mut c_void userdata,
     );
+    #[cfg(target_os = "linux")]
     fn SDL_UDEV_Poll();
     fn SDL_JoysticksOpened() -> bool;
     fn SDL_SensorsOpened() -> bool;
+    #[cfg(any(target_os = "linux", target_os = "emscripten"))]
     fn SDL_HasActiveTrays() -> bool;
+    #[cfg(target_os = "linux")]
     fn SDL_DBus_PumpEvents();
+    fn rv_sdl_event_poll_interval(bool watches, bool opened, bool sensors, bool tray, bool dbus) -> i64;
+    fn rv_sdl_event_delay(i64 timeout, int elapsed, i64 interval) -> i64;
     fn rv_sdl_event_base(int p_used, int p_count) -> int;
     fn rv_sdl_event_bit(int p_kind) -> rv_SdlEventBit;
     fn rv_sdl_event_read(
@@ -131,7 +192,8 @@ unsafe extern "C" {
         int p_bits,
         bool p_enabled,
     ) -> rv_SdlEventToggle;
-    fn SDL_UpdateTrays_REAL();
+    #[link_name = api_name!(SDL_UpdateTrays)]
+    fn SDL_UpdateTrays();
 }
 pub type SDL_TLSDestructorCallback = option<unsafe extern "C" fn(*mut c_void)>;
 pub const SDL_MOUSEWHEEL_NORMAL: SDL_MouseWheelDirection = 0;
@@ -208,497 +270,22 @@ pub struct SDL2_SysWMmsg {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub union SDL2_SysWMmsg_Msg {
-    pub x11: SDL2_SysWMmsg_Msg_X11,
+    // Only the size and alignment matter when copying a legacy message.
+    // Xlib defines XEvent with a pad of 24 C longs.
+    #[cfg(target_os = "linux")]
+    pub x11: [c_long; 24],
+    #[cfg(target_os = "windows")]
+    pub win: SDL2_SysWMmsg_Msg_Win,
     pub dummy: c_int,
 }
+#[cfg(target_os = "windows")]
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct SDL2_SysWMmsg_Msg_X11 {
-    pub XEvent event,
-}
-pub type XEvent = _XEvent;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union _XEvent {
-    pub r#type: c_int,
-    pub xany: XAnyEvent,
-    pub xkey: XKeyEvent,
-    pub xbutton: XButtonEvent,
-    pub xmotion: XMotionEvent,
-    pub xcrossing: XCrossingEvent,
-    pub xfocus: XFocusChangeEvent,
-    pub xexpose: XExposeEvent,
-    pub xgraphicsexpose: XGraphicsExposeEvent,
-    pub xnoexpose: XNoExposeEvent,
-    pub xvisibility: XVisibilityEvent,
-    pub xcreatewindow: XCreateWindowEvent,
-    pub xdestroywindow: XDestroyWindowEvent,
-    pub xunmap: XUnmapEvent,
-    pub xmap: XMapEvent,
-    pub xmaprequest: XMapRequestEvent,
-    pub xreparent: XReparentEvent,
-    pub xconfigure: XConfigureEvent,
-    pub xgravity: XGravityEvent,
-    pub xresizerequest: XResizeRequestEvent,
-    pub xconfigurerequest: XConfigureRequestEvent,
-    pub xcirculate: XCirculateEvent,
-    pub xcirculaterequest: XCirculateRequestEvent,
-    pub xproperty: XPropertyEvent,
-    pub xselectionclear: XSelectionClearEvent,
-    pub xselectionrequest: XSelectionRequestEvent,
-    pub xselection: XSelectionEvent,
-    pub xcolormap: XColormapEvent,
-    pub xclient: XClientMessageEvent,
-    pub xmapping: XMappingEvent,
-    pub xerror: XErrorEvent,
-    pub xkeymap: XKeymapEvent,
-    pub xgeneric: XGenericEvent,
-    pub xcookie: XGenericEventCookie,
-    pub pad: [c_long; 24],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XGenericEventCookie {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub c_int extension,
-    pub c_int evtype,
-    pub c_uint cookie,
-    pub *mut c_void data,
-}
-pub type Display = _XDisplay;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XGenericEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub c_int extension,
-    pub c_int evtype,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XKeymapEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub [c_char; 32] key_vector,
-}
-pub type Window = XID;
-pub type XID = c_ulong;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XErrorEvent {
-    pub c_int r#type,
-    pub *mut Display display,
-    pub XID resourceid,
-    pub c_ulong serial,
-    pub c_uchar error_code,
-    pub c_uchar request_code,
-    pub c_uchar minor_code,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XMappingEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub c_int request,
-    pub c_int first_keycode,
-    pub c_int count,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XClientMessageEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub Atom message_type,
-    pub c_int format,
-    pub XClientMessageEvent_Data data,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union XClientMessageEvent_Data {
-    pub b: [c_char; 20],
-    pub s: [c_short; 10],
-    pub l: [c_long; 5],
-}
-pub type Atom = c_ulong;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XColormapEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub Colormap colormap,
-    pub c_int new,
-    pub c_int state,
-}
-pub type Colormap = XID;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XSelectionEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window requestor,
-    pub Atom selection,
-    pub Atom target,
-    pub Atom property,
-    pub Time time,
-}
-pub type Time = c_ulong;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XSelectionRequestEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window owner,
-    pub Window requestor,
-    pub Atom selection,
-    pub Atom target,
-    pub Atom property,
-    pub Time time,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XSelectionClearEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub Atom selection,
-    pub Time time,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XPropertyEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub Atom atom,
-    pub Time time,
-    pub c_int state,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XCirculateRequestEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window parent,
-    pub Window window,
-    pub c_int place,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XCirculateEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window event,
-    pub Window window,
-    pub c_int place,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XConfigureRequestEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window parent,
-    pub Window window,
-    pub c_int x,
-    pub c_int y,
-    pub c_int width,
-    pub c_int height,
-    pub c_int border_width,
-    pub Window above,
-    pub c_int detail,
-    pub c_ulong value_mask,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XResizeRequestEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub c_int width,
-    pub c_int height,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XGravityEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window event,
-    pub Window window,
-    pub c_int x,
-    pub c_int y,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XConfigureEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window event,
-    pub Window window,
-    pub c_int x,
-    pub c_int y,
-    pub c_int width,
-    pub c_int height,
-    pub c_int border_width,
-    pub Window above,
-    pub c_int override_redirect,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XReparentEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window event,
-    pub Window window,
-    pub Window parent,
-    pub c_int x,
-    pub c_int y,
-    pub c_int override_redirect,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XMapRequestEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window parent,
-    pub Window window,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XMapEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window event,
-    pub Window window,
-    pub c_int override_redirect,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XUnmapEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window event,
-    pub Window window,
-    pub c_int from_configure,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XDestroyWindowEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window event,
-    pub Window window,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XCreateWindowEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window parent,
-    pub Window window,
-    pub c_int x,
-    pub c_int y,
-    pub c_int width,
-    pub c_int height,
-    pub c_int border_width,
-    pub c_int override_redirect,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XVisibilityEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub c_int state,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XNoExposeEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Drawable drawable,
-    pub c_int major_code,
-    pub c_int minor_code,
-}
-pub type Drawable = XID;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XGraphicsExposeEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Drawable drawable,
-    pub c_int x,
-    pub c_int y,
-    pub c_int width,
-    pub c_int height,
-    pub c_int count,
-    pub c_int major_code,
-    pub c_int minor_code,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XExposeEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub c_int x,
-    pub c_int y,
-    pub c_int width,
-    pub c_int height,
-    pub c_int count,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XFocusChangeEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub c_int mode,
-    pub c_int detail,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XCrossingEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub Window root,
-    pub Window subwindow,
-    pub Time time,
-    pub c_int x,
-    pub c_int y,
-    pub c_int x_root,
-    pub c_int y_root,
-    pub c_int mode,
-    pub c_int detail,
-    pub c_int same_screen,
-    pub c_int focus,
-    pub c_uint state,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XMotionEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub Window root,
-    pub Window subwindow,
-    pub Time time,
-    pub c_int x,
-    pub c_int y,
-    pub c_int x_root,
-    pub c_int y_root,
-    pub c_uint state,
-    pub c_char is_hint,
-    pub c_int same_screen,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XButtonEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub Window root,
-    pub Window subwindow,
-    pub Time time,
-    pub c_int x,
-    pub c_int y,
-    pub c_int x_root,
-    pub c_int y_root,
-    pub c_uint state,
-    pub c_uint button,
-    pub c_int same_screen,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XKeyEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
-    pub Window root,
-    pub Window subwindow,
-    pub Time time,
-    pub c_int x,
-    pub c_int y,
-    pub c_int x_root,
-    pub c_int y_root,
-    pub c_uint state,
-    pub c_uint keycode,
-    pub c_int same_screen,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct XAnyEvent {
-    pub c_int r#type,
-    pub c_ulong serial,
-    pub c_int send_event,
-    pub *mut Display display,
-    pub Window window,
+pub struct SDL2_SysWMmsg_Msg_Win {
+    pub HWND hwnd,
+    pub UINT msg,
+    pub WPARAM wParam,
+    pub LPARAM lParam,
 }
 pub type SDL2_SYSWM_TYPE = c_uint;
 #[derive(Copy, Clone)]
@@ -747,8 +334,8 @@ pub type RustV_events_Layout_5 = c_uint;
 pub const SDL_INIT_JOYSTICK: c_uint = 0x200u32;
 pub const SDL_INIT_EVENTS: c_uint = 0x4000u32;
 pub const SDL_INIT_SENSOR: c_uint = 0x8000u32;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_SetEventEnabled_REAL(u32 r#type, bool enabled) {
+#[unsafe(export_name = api_name!(SDL_SetEventEnabled))]
+pub unsafe extern "C" fn SDL_SetEventEnabled(u32 r#type, bool enabled) {
     let bit: rv_SdlEventBit = rv_sdl_event_bit(r#type as int) as rv_SdlEventBit;
     let mut page: *mut *mut SDL_DisabledEventBlock = (&raw mut SDL_disabled_events
         as *mut *mut SDL_DisabledEventBlock)
@@ -767,7 +354,7 @@ pub unsafe extern "C" fn SDL_SetEventEnabled_REAL(u32 r#type, bool enabled) {
         return;
     }
     if (*page).is_null() {
-        *page = SDL_calloc_REAL(
+        *page = SDL_calloc(
             1usize,
             core::mem::size_of::<SDL_DisabledEventBlock>() as usize,
         ) as *mut SDL_DisabledEventBlock;
@@ -775,13 +362,13 @@ pub unsafe extern "C" fn SDL_SetEventEnabled_REAL(u32 r#type, bool enabled) {
     if !(*page).is_null() {
         (**page).bits[bit.p_word as usize] = toggle.p_bits as u32;
         if toggle.p_flush {
-            SDL_FlushEvent_REAL(r#type);
+            SDL_FlushEvent(r#type);
         }
         let mut sources: u32 = toggle.p_sources as u32;
         let mut i: u32 = 0u32;
         while sources != 0 {
             if sources & 1u32 != 0 {
-                SDL_SetEventEnabled_REAL(
+                SDL_SetEventEnabled(
                     (SDL_EVENT_JOYSTICK_AXIS_MOTION as c_int as u32).wrapping_add(i),
                     true,
                 );
@@ -794,22 +381,22 @@ pub unsafe extern "C" fn SDL_SetEventEnabled_REAL(u32 r#type, bool enabled) {
         SDL_ToggleDragAndDropSupport();
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_EventEnabled_REAL(u32 r#type) -> bool {
+#[unsafe(export_name = api_name!(SDL_EventEnabled))]
+pub unsafe extern "C" fn SDL_EventEnabled(u32 r#type) -> bool {
     let bit: rv_SdlEventBit = rv_sdl_event_bit(r#type as int) as rv_SdlEventBit;
     let page: *const SDL_DisabledEventBlock = SDL_disabled_events[bit.p_page as usize];
     return page.is_null() || (*page).bits[bit.p_word as usize] & bit.p_mask as u32 == 0;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_RegisterEvents_REAL(c_int numevents) -> u32 {
+#[unsafe(export_name = api_name!(SDL_RegisterEvents))]
+pub unsafe extern "C" fn SDL_RegisterEvents(c_int numevents) -> u32 {
     loop {
-        let used: c_int = SDL_GetAtomicInt_REAL(&raw mut SDL_userevents) as c_int;
+        let used: c_int = SDL_GetAtomicInt(&raw mut SDL_userevents) as c_int;
         let base: u32 = rv_sdl_event_base(used as u32 as int, numevents as u32 as int)
             as u32;
         if base == 0 {
             return 0u32;
         }
-        if SDL_CompareAndSwapAtomicInt_REAL(
+        if SDL_CompareAndSwapAtomicInt(
             &raw mut SDL_userevents,
             used,
             used + numevents,
@@ -851,31 +438,31 @@ static mut SDL_EventQ: RustV_events_Layout_1 = RustV_events_Layout_1 {
 unsafe extern "C" fn SDL_CleanupTemporaryMemory(*mut c_void data) {
     let state: *mut SDL_TemporaryMemoryState = data as *mut SDL_TemporaryMemoryState;
     SDL_FreeTemporaryMemory();
-    SDL_free_REAL(state as *mut c_void);
+    SDL_free(state as *mut c_void);
 }
 unsafe extern "C" fn SDL_GetTemporaryMemoryState(
     bool create,
 ) -> *mut SDL_TemporaryMemoryState {
-    let mut state: *mut SDL_TemporaryMemoryState = SDL_GetTLS_REAL(
+    let mut state: *mut SDL_TemporaryMemoryState = SDL_GetTLS(
         &raw mut SDL_temporary_memory,
     ) as *mut SDL_TemporaryMemoryState;
     if state.is_null() {
         if !create {
             return core::ptr::null_mut::<SDL_TemporaryMemoryState>();
         }
-        state = SDL_calloc_REAL(
+        state = SDL_calloc(
             1usize,
             core::mem::size_of::<SDL_TemporaryMemoryState>() as usize,
         ) as *mut SDL_TemporaryMemoryState;
         if state.is_null() {
             return core::ptr::null_mut::<SDL_TemporaryMemoryState>();
         }
-        if !SDL_SetTLS_REAL(
+        if !SDL_SetTLS(
             &raw mut SDL_temporary_memory,
             state as *const c_void,
             some(SDL_CleanupTemporaryMemory as unsafe extern "C" fn(*mut c_void)),
         ) {
-            SDL_free_REAL(state as *mut c_void);
+            SDL_free(state as *mut c_void);
             return core::ptr::null_mut::<SDL_TemporaryMemoryState>();
         }
     }
@@ -932,9 +519,9 @@ unsafe extern "C" fn SDL_FreeTemporaryMemoryEntry(
     bool free_data,
 ) {
     if free_data {
-        SDL_free_REAL((*entry).memory);
+        SDL_free((*entry).memory);
     }
-    SDL_free_REAL(entry as *mut c_void);
+    SDL_free(entry as *mut c_void);
 }
 unsafe extern "C" fn SDL_LinkTemporaryMemoryToEvent(
     mut *mut SDL_EventEntry event,
@@ -1053,7 +640,7 @@ unsafe extern "C" fn SDL_FreeLater(mut *mut c_void memory) -> *mut c_void {
     if state.is_null() {
         return memory;
     }
-    let mut entry: *mut SDL_TemporaryMemory = SDL_malloc_REAL(
+    let mut entry: *mut SDL_TemporaryMemory = SDL_malloc(
         core::mem::size_of::<SDL_TemporaryMemory>() as usize,
     ) as *mut SDL_TemporaryMemory;
     if entry.is_null() {
@@ -1065,14 +652,14 @@ unsafe extern "C" fn SDL_FreeLater(mut *mut c_void memory) -> *mut c_void {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_AllocateTemporaryMemory(usize size) -> *mut c_void {
-    return SDL_FreeLater(SDL_malloc_REAL(size));
+    return SDL_FreeLater(SDL_malloc(size));
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_CreateTemporaryString(
     *const c_char string,
 ) -> *const c_char {
     if !string.is_null() {
-        return SDL_FreeLater(SDL_strdup_REAL(string) as *mut c_void) as *const c_char;
+        return SDL_FreeLater(SDL_strdup(string) as *mut c_void) as *const c_char;
     }
     return core::ptr::null::<c_char>();
 }
@@ -1125,7 +712,7 @@ unsafe extern "C" fn SDL_PollSentinelChanged(
     *const c_char oldValue,
     *const c_char hint,
 ) {
-    SDL_SetEventEnabled_REAL(
+    SDL_SetEventEnabled(
         SDL_EVENT_POLL_SENTINEL as c_int as u32,
         SDL_GetStringBoolean(hint, true),
     );
@@ -1138,27 +725,27 @@ unsafe extern "C" fn SDL_EventLoggingChanged(
     *const c_char hint,
 ) {
     SDL_EventLoggingVerbosity = if !hint.is_null() && *hint as c_int != 0 {
-        if SDL_atoi_REAL(hint) < 0i32 {
+        if SDL_atoi(hint) < 0i32 {
             0i32
-        } else if SDL_atoi_REAL(hint) > 3i32 {
+        } else if SDL_atoi(hint) > 3i32 {
             3i32
         } else {
-            SDL_atoi_REAL(hint)
+            SDL_atoi(hint)
         }
     } else {
         0i32
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
+#[unsafe(export_name = api_name!(SDL_GetEventDescription))]
+pub unsafe extern "C" fn SDL_GetEventDescription(
     *const SDL_Event event,
     mut *mut c_char buf,
     c_int buflen,
 ) -> c_int {
     if event.is_null() {
-        return SDL_snprintf_REAL(buf, buflen as usize, c"(null)".as_ptr());
+        return SDL_snprintf(buf, buflen as usize, c"(null)".as_ptr());
     }
-    static mut pen_axisnames: [*const c_char; 7] = [
+    let pen_axisnames: [*const c_char; 7] = [
         c"PRESSURE".as_ptr(),
         c"XTILT".as_ptr(),
         c"YTILT".as_ptr(),
@@ -1167,812 +754,174 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
         c"SLIDER".as_ptr(),
         c"TANGENTIAL_PRESSURE".as_ptr(),
     ];
-    let mut name: [c_char; 64] = [0; 64];
-    let mut details: [c_char; 128] = [0; 128];
-    name[0i32 as usize] = '\0' as i32 as c_char;
-    details[0i32 as usize] = '\0' as i32 as c_char;
-    if (*event).r#type >= SDL_EVENT_USER as c_int as u32
-        && (*event).r#type <= SDL_EVENT_LAST as c_int as u32
-    {
-        let mut plusstr: [c_char; 16] = [0; 16];
-        SDL_strlcpy_REAL(
-            &raw mut name as *mut c_char,
-            c"SDL_EVENT_USER".as_ptr(),
-            core::mem::size_of::<[c_char; 64]>() as usize,
-        );
-        if (*event).r#type > SDL_EVENT_USER as c_int as u32 {
-            SDL_snprintf_REAL(
-                &raw mut plusstr as *mut c_char,
-                core::mem::size_of::<[c_char; 16]>() as usize,
-                c"+%u".as_ptr(),
-                ((*event).r#type as c_uint)
-                    .wrapping_sub(SDL_EVENT_USER as c_int as c_uint),
-            );
-        } else {
-            plusstr[0i32 as usize] = '\0' as i32 as c_char;
+    let kind = (*event).r#type;
+    let name = match kind {
+        0 => c"SDL_EVENT_FIRST",
+        256 => c"SDL_EVENT_QUIT",
+        257 => c"SDL_EVENT_TERMINATING",
+        258 => c"SDL_EVENT_LOW_MEMORY",
+        259 => c"SDL_EVENT_WILL_ENTER_BACKGROUND",
+        260 => c"SDL_EVENT_DID_ENTER_BACKGROUND",
+        261 => c"SDL_EVENT_WILL_ENTER_FOREGROUND",
+        262 => c"SDL_EVENT_DID_ENTER_FOREGROUND",
+        263 => c"SDL_EVENT_LOCALE_CHANGED",
+        264 => c"SDL_EVENT_SYSTEM_THEME_CHANGED",
+        337 => c"SDL_EVENT_DISPLAY_ORIENTATION",
+        338 => c"SDL_EVENT_DISPLAY_ADDED",
+        339 => c"SDL_EVENT_DISPLAY_REMOVED",
+        340 => c"SDL_EVENT_DISPLAY_MOVED",
+        341 => c"SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED",
+        342 => c"SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED",
+        343 => c"SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED",
+        344 => c"SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED",
+        514 => c"SDL_EVENT_WINDOW_SHOWN",
+        515 => c"SDL_EVENT_WINDOW_HIDDEN",
+        516 => c"SDL_EVENT_WINDOW_EXPOSED",
+        517 => c"SDL_EVENT_WINDOW_MOVED",
+        518 => c"SDL_EVENT_WINDOW_RESIZED",
+        519 => c"SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED",
+        520 => c"SDL_EVENT_WINDOW_METAL_VIEW_RESIZED",
+        521 => c"SDL_EVENT_WINDOW_MINIMIZED",
+        522 => c"SDL_EVENT_WINDOW_MAXIMIZED",
+        523 => c"SDL_EVENT_WINDOW_RESTORED",
+        524 => c"SDL_EVENT_WINDOW_MOUSE_ENTER",
+        525 => c"SDL_EVENT_WINDOW_MOUSE_LEAVE",
+        526 => c"SDL_EVENT_WINDOW_FOCUS_GAINED",
+        527 => c"SDL_EVENT_WINDOW_FOCUS_LOST",
+        528 => c"SDL_EVENT_WINDOW_CLOSE_REQUESTED",
+        529 => c"SDL_EVENT_WINDOW_HIT_TEST",
+        530 => c"SDL_EVENT_WINDOW_ICCPROF_CHANGED",
+        531 => c"SDL_EVENT_WINDOW_DISPLAY_CHANGED",
+        532 => c"SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED",
+        533 => c"SDL_EVENT_WINDOW_SAFE_AREA_CHANGED",
+        534 => c"SDL_EVENT_WINDOW_OCCLUDED",
+        535 => c"SDL_EVENT_WINDOW_ENTER_FULLSCREEN",
+        536 => c"SDL_EVENT_WINDOW_LEAVE_FULLSCREEN",
+        537 => c"SDL_EVENT_WINDOW_DESTROYED",
+        538 => c"SDL_EVENT_WINDOW_HDR_STATE_CHANGED",
+        768 => c"SDL_EVENT_KEY_DOWN",
+        769 => c"SDL_EVENT_KEY_UP",
+        770 => c"SDL_EVENT_TEXT_EDITING",
+        771 => c"SDL_EVENT_TEXT_INPUT",
+        772 => c"SDL_EVENT_KEYMAP_CHANGED",
+        773 => c"SDL_EVENT_KEYBOARD_ADDED",
+        774 => c"SDL_EVENT_KEYBOARD_REMOVED",
+        775 => c"SDL_EVENT_TEXT_EDITING_CANDIDATES",
+        776 => c"SDL_EVENT_SCREEN_KEYBOARD_SHOWN",
+        777 => c"SDL_EVENT_SCREEN_KEYBOARD_HIDDEN",
+        1024 => c"SDL_EVENT_MOUSE_MOTION",
+        1025 => c"SDL_EVENT_MOUSE_BUTTON_DOWN",
+        1026 => c"SDL_EVENT_MOUSE_BUTTON_UP",
+        1027 => c"SDL_EVENT_MOUSE_WHEEL",
+        1028 => c"SDL_EVENT_MOUSE_ADDED",
+        1029 => c"SDL_EVENT_MOUSE_REMOVED",
+        1536 => c"SDL_EVENT_JOYSTICK_AXIS_MOTION",
+        1537 => c"SDL_EVENT_JOYSTICK_BALL_MOTION",
+        1538 => c"SDL_EVENT_JOYSTICK_HAT_MOTION",
+        1539 => c"SDL_EVENT_JOYSTICK_BUTTON_DOWN",
+        1540 => c"SDL_EVENT_JOYSTICK_BUTTON_UP",
+        1541 => c"SDL_EVENT_JOYSTICK_ADDED",
+        1542 => c"SDL_EVENT_JOYSTICK_REMOVED",
+        1543 => c"SDL_EVENT_JOYSTICK_BATTERY_UPDATED",
+        1544 => c"SDL_EVENT_JOYSTICK_UPDATE_COMPLETE",
+        1616 => c"SDL_EVENT_GAMEPAD_AXIS_MOTION",
+        1617 => c"SDL_EVENT_GAMEPAD_BUTTON_DOWN",
+        1618 => c"SDL_EVENT_GAMEPAD_BUTTON_UP",
+        1619 => c"SDL_EVENT_GAMEPAD_ADDED",
+        1620 => c"SDL_EVENT_GAMEPAD_REMOVED",
+        1621 => c"SDL_EVENT_GAMEPAD_REMAPPED",
+        1622 => c"SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN",
+        1623 => c"SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION",
+        1624 => c"SDL_EVENT_GAMEPAD_TOUCHPAD_UP",
+        1625 => c"SDL_EVENT_GAMEPAD_SENSOR_UPDATE",
+        1626 => c"SDL_EVENT_GAMEPAD_UPDATE_COMPLETE",
+        1627 => c"SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED",
+        1792 => c"SDL_EVENT_FINGER_DOWN",
+        1793 => c"SDL_EVENT_FINGER_UP",
+        1794 => c"SDL_EVENT_FINGER_MOTION",
+        1795 => c"SDL_EVENT_FINGER_CANCELED",
+        1808 => c"SDL_EVENT_PINCH_BEGIN",
+        1809 => c"SDL_EVENT_PINCH_UPDATE",
+        1810 => c"SDL_EVENT_PINCH_END",
+        2304 => c"SDL_EVENT_CLIPBOARD_UPDATE",
+        4096 => c"SDL_EVENT_DROP_FILE",
+        4097 => c"SDL_EVENT_DROP_TEXT",
+        4098 => c"SDL_EVENT_DROP_BEGIN",
+        4099 => c"SDL_EVENT_DROP_COMPLETE",
+        4100 => c"SDL_EVENT_DROP_POSITION",
+        4352 => c"SDL_EVENT_AUDIO_DEVICE_ADDED",
+        4353 => c"SDL_EVENT_AUDIO_DEVICE_REMOVED",
+        4354 => c"SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED",
+        4608 => c"SDL_EVENT_SENSOR_UPDATE",
+        4864 => c"SDL_EVENT_PEN_PROXIMITY_IN",
+        4865 => c"SDL_EVENT_PEN_PROXIMITY_OUT",
+        4866 => c"SDL_EVENT_PEN_DOWN",
+        4867 => c"SDL_EVENT_PEN_UP",
+        4868 => c"SDL_EVENT_PEN_BUTTON_DOWN",
+        4869 => c"SDL_EVENT_PEN_BUTTON_UP",
+        4870 => c"SDL_EVENT_PEN_MOTION",
+        4871 => c"SDL_EVENT_PEN_AXIS",
+        5120 => c"SDL_EVENT_CAMERA_DEVICE_ADDED",
+        5121 => c"SDL_EVENT_CAMERA_DEVICE_REMOVED",
+        5122 => c"SDL_EVENT_CAMERA_DEVICE_APPROVED",
+        5123 => c"SDL_EVENT_CAMERA_DEVICE_DENIED",
+        8192 => c"SDL_EVENT_RENDER_TARGETS_RESET",
+        8193 => c"SDL_EVENT_RENDER_DEVICE_RESET",
+        8194 => c"SDL_EVENT_RENDER_DEVICE_LOST",
+        32512 => {
+            if !buf.is_null() && buflen > 0 { *buf = 0; }
+            return 0;
         }
-        SDL_snprintf_REAL(
-            &raw mut details as *mut c_char,
-            core::mem::size_of::<[c_char; 128]>() as usize,
-            c"%s (timestamp=%lu windowid=%u code=%d data1=%p data2=%p)".as_ptr(),
-            &raw mut plusstr as *mut c_char,
-            (*event).user.timestamp,
-            (*event).user.windowID as c_uint,
-            (*event).user.code as c_int,
-            (*event).user.data1,
-            (*event).user.data2,
-        );
-    }
-    match (*event).r#type {
+        32768..=65535 => c"SDL_EVENT_USER",
+        65536..=u32::MAX => c"USER",
+        _ => c"UNKNOWN",
+    };
+    let mut details: [c_char; 128] = [0; 128];
+    match kind {
         0 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_FIRST".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_strlcpy_REAL(
-                &raw mut details as *mut c_char,
+            SDL_strlcpy(
+                details.as_mut_ptr(),
                 c" (THIS IS PROBABLY A BUG!)".as_ptr(),
-                core::mem::size_of::<[c_char; 128]>() as usize,
+                len(details),
             );
         }
         256 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_QUIT".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu)".as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", ")"),
                 (*event).quit.timestamp,
             );
         }
-        257 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_TERMINATING".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        258 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_LOW_MEMORY".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        259 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WILL_ENTER_BACKGROUND".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        260 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DID_ENTER_BACKGROUND".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        261 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WILL_ENTER_FOREGROUND".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        262 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DID_ENTER_FOREGROUND".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        263 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_LOCALE_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        264 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_SYSTEM_THEME_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        772 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_KEYMAP_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        2304 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_CLIPBOARD_UPDATE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        8192 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_RENDER_TARGETS_RESET".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu event=%s windowid=%u)".as_ptr(),
-                (*event).display.timestamp,
-                &raw mut name as *mut c_char,
-                (*event).render.windowID as c_uint,
-            );
-        }
-        8193 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_RENDER_DEVICE_RESET".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu event=%s windowid=%u)".as_ptr(),
-                (*event).display.timestamp,
-                &raw mut name as *mut c_char,
-                (*event).render.windowID as c_uint,
-            );
-        }
-        8194 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_RENDER_DEVICE_LOST".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu event=%s windowid=%u)".as_ptr(),
-                (*event).display.timestamp,
-                &raw mut name as *mut c_char,
-                (*event).render.windowID as c_uint,
-            );
-        }
-        337 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DISPLAY_ORIENTATION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu display=%u event=%s data1=%d, data2=%d)".as_ptr(),
+        337..=344 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " display=%u event=%s data1=%d, data2=%d)"),
                 (*event).display.timestamp,
                 (*event).display.displayID as c_uint,
-                &raw mut name as *mut c_char,
+                name.as_ptr(),
                 (*event).display.data1 as c_int,
                 (*event).display.data2 as c_int,
             );
         }
-        338 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DISPLAY_ADDED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu display=%u event=%s data1=%d, data2=%d)".as_ptr(),
-                (*event).display.timestamp,
-                (*event).display.displayID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).display.data1 as c_int,
-                (*event).display.data2 as c_int,
-            );
-        }
-        339 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DISPLAY_REMOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu display=%u event=%s data1=%d, data2=%d)".as_ptr(),
-                (*event).display.timestamp,
-                (*event).display.displayID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).display.data1 as c_int,
-                (*event).display.data2 as c_int,
-            );
-        }
-        340 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DISPLAY_MOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu display=%u event=%s data1=%d, data2=%d)".as_ptr(),
-                (*event).display.timestamp,
-                (*event).display.displayID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).display.data1 as c_int,
-                (*event).display.data2 as c_int,
-            );
-        }
-        341 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu display=%u event=%s data1=%d, data2=%d)".as_ptr(),
-                (*event).display.timestamp,
-                (*event).display.displayID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).display.data1 as c_int,
-                (*event).display.data2 as c_int,
-            );
-        }
-        342 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu display=%u event=%s data1=%d, data2=%d)".as_ptr(),
-                (*event).display.timestamp,
-                (*event).display.displayID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).display.data1 as c_int,
-                (*event).display.data2 as c_int,
-            );
-        }
-        343 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu display=%u event=%s data1=%d, data2=%d)".as_ptr(),
-                (*event).display.timestamp,
-                (*event).display.displayID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).display.data1 as c_int,
-                (*event).display.data2 as c_int,
-            );
-        }
-        344 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu display=%u event=%s data1=%d, data2=%d)".as_ptr(),
-                (*event).display.timestamp,
-                (*event).display.displayID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).display.data1 as c_int,
-                (*event).display.data2 as c_int,
-            );
-        }
-        514 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_SHOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
+        514..=538 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u event=%s data1=%d data2=%d)"),
                 (*event).window.timestamp,
                 (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
+                name.as_ptr(),
                 (*event).window.data1 as c_int,
                 (*event).window.data2 as c_int,
             );
         }
-        515 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_HIDDEN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        516 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_EXPOSED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        517 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_MOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        518 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_RESIZED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        519 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        520 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_METAL_VIEW_RESIZED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        521 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_MINIMIZED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        522 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_MAXIMIZED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        523 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_RESTORED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        524 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_MOUSE_ENTER".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        525 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_MOUSE_LEAVE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        526 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_FOCUS_GAINED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        527 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_FOCUS_LOST".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        528 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_CLOSE_REQUESTED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        529 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_HIT_TEST".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        530 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_ICCPROF_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        531 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_DISPLAY_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        532 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        533 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_SAFE_AREA_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        534 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_OCCLUDED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        535 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_ENTER_FULLSCREEN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        536 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_LEAVE_FULLSCREEN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        537 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_DESTROYED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        538 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_WINDOW_HDR_STATE_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u event=%s data1=%d data2=%d)".as_ptr(),
-                (*event).window.timestamp,
-                (*event).window.windowID as c_uint,
-                &raw mut name as *mut c_char,
-                (*event).window.data1 as c_int,
-                (*event).window.data2 as c_int,
-            );
-        }
-        773 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_KEYBOARD_ADDED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u)".as_ptr(),
-                (*event).kdevice.timestamp,
-                (*event).kdevice.which as c_uint,
-            );
-        }
-        774 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_KEYBOARD_REMOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u)".as_ptr(),
-                (*event).kdevice.timestamp,
-                (*event).kdevice.which as c_uint,
-            );
-        }
-        768 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_KEY_DOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u state=%s repeat=%s scancode=%u keycode=%u mod=0x%x)"
-                    .as_ptr(),
-                (*event).key.timestamp,
-                (*event).key.windowID as c_uint,
-                (*event).key.which as c_uint,
-                if (*event).key.down as c_int != 0 {
-                    c"pressed".as_ptr()
-                } else {
-                    c"released".as_ptr()
-                },
-                if (*event).key.repeat as c_int != 0 {
-                    c"true".as_ptr()
-                } else {
-                    c"false".as_ptr()
-                },
-                (*event).key.scancode as c_uint,
-                (*event).key.key as c_uint,
-                (*event).key.r#mod as c_uint,
-            );
-        }
-        769 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_KEY_UP".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u state=%s repeat=%s scancode=%u keycode=%u mod=0x%x)"
-                    .as_ptr(),
+        768 | 769 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u state=%s repeat=%s scancode=%u keycode=%u mod=0x%x)"),
                 (*event).key.timestamp,
                 (*event).key.windowID as c_uint,
                 (*event).key.which as c_uint,
@@ -1992,15 +941,10 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
             );
         }
         770 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_TEXT_EDITING".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u text='%s' start=%d length=%d)".as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u text='%s' start=%d length=%d)"),
                 (*event).edit.timestamp,
                 (*event).edit.windowID as c_uint,
                 (*event).edit.text,
@@ -2008,91 +952,41 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
                 (*event).edit.length as c_int,
             );
         }
-        775 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_TEXT_EDITING_CANDIDATES".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
+        771 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u text='%s')"),
+                (*event).text.timestamp,
+                (*event).text.windowID as c_uint,
+                (*event).text.text,
             );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u num_candidates=%d selected_candidate=%d)"
-                    .as_ptr(),
+        }
+        773 | 774 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%u)"),
+                (*event).kdevice.timestamp,
+                (*event).kdevice.which as c_uint,
+            );
+        }
+        775 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u num_candidates=%d selected_candidate=%d)"),
                 (*event).edit_candidates.timestamp,
                 (*event).edit_candidates.windowID as c_uint,
                 (*event).edit_candidates.num_candidates as c_int,
                 (*event).edit_candidates.selected_candidate as c_int,
             );
         }
-        771 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_TEXT_INPUT".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u text='%s')".as_ptr(),
-                (*event).text.timestamp,
-                (*event).text.windowID as c_uint,
-                (*event).text.text,
-            );
-        }
-        776 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_SCREEN_KEYBOARD_SHOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        777 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_SCREEN_KEYBOARD_HIDDEN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-        }
-        1028 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_MOUSE_ADDED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u)".as_ptr(),
-                (*event).mdevice.timestamp,
-                (*event).mdevice.which as c_uint,
-            );
-        }
-        1029 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_MOUSE_REMOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u)".as_ptr(),
-                (*event).mdevice.timestamp,
-                (*event).mdevice.which as c_uint,
-            );
-        }
         1024 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_MOUSE_MOTION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u state=%u x=%g y=%g xrel=%g yrel=%g)"
-                    .as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u state=%u x=%g y=%g xrel=%g yrel=%g)"),
                 (*event).motion.timestamp,
                 (*event).motion.windowID as c_uint,
                 (*event).motion.which as c_uint,
@@ -2103,42 +997,11 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
                 (*event).motion.yrel as c_double,
             );
         }
-        1025 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_MOUSE_BUTTON_DOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u button=%u state=%s clicks=%u x=%g y=%g)"
-                    .as_ptr(),
-                (*event).button.timestamp,
-                (*event).button.windowID as c_uint,
-                (*event).button.which as c_uint,
-                (*event).button.button as c_uint,
-                if (*event).button.down as c_int != 0 {
-                    c"pressed".as_ptr()
-                } else {
-                    c"released".as_ptr()
-                },
-                (*event).button.clicks as c_uint,
-                (*event).button.x as c_double,
-                (*event).button.y as c_double,
-            );
-        }
-        1026 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_MOUSE_BUTTON_UP".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u button=%u state=%s clicks=%u x=%g y=%g)"
-                    .as_ptr(),
+        1025 | 1026 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u button=%u state=%s clicks=%u x=%g y=%g)"),
                 (*event).button.timestamp,
                 (*event).button.windowID as c_uint,
                 (*event).button.which as c_uint,
@@ -2154,16 +1017,10 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
             );
         }
         1027 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_MOUSE_WHEEL".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u x=%g y=%g integer_x=%d integer_y=%d direction=%s)"
-                    .as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u x=%g y=%g integer_x=%d integer_y=%d direction=%s)"),
                 (*event).wheel.timestamp,
                 (*event).wheel.windowID as c_uint,
                 (*event).wheel.which as c_uint,
@@ -2180,16 +1037,20 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
                 },
             );
         }
-        1536 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_AXIS_MOTION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
+        1028 | 1029 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%u)"),
+                (*event).mdevice.timestamp,
+                (*event).mdevice.which as c_uint,
             );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d axis=%u value=%d)".as_ptr(),
+        }
+        1536 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d axis=%u value=%d)"),
                 (*event).jaxis.timestamp,
                 (*event).jaxis.which as c_int,
                 (*event).jaxis.axis as c_uint,
@@ -2197,15 +1058,10 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
             );
         }
         1537 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_BALL_MOTION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d ball=%u xrel=%d yrel=%d)".as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d ball=%u xrel=%d yrel=%d)"),
                 (*event).jball.timestamp,
                 (*event).jball.which as c_int,
                 (*event).jball.ball as c_uint,
@@ -2214,31 +1070,21 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
             );
         }
         1538 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_HAT_MOTION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d hat=%u value=%u)".as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d hat=%u value=%u)"),
                 (*event).jhat.timestamp,
                 (*event).jhat.which as c_int,
                 (*event).jhat.hat as c_uint,
                 (*event).jhat.value as c_uint,
             );
         }
-        1539 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_BUTTON_DOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d button=%u state=%s)".as_ptr(),
+        1539 | 1540 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d button=%u state=%s)"),
                 (*event).jbutton.timestamp,
                 (*event).jbutton.which as c_int,
                 (*event).jbutton.button as c_uint,
@@ -2249,110 +1095,42 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
                 },
             );
         }
-        1540 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_BUTTON_UP".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d button=%u state=%s)".as_ptr(),
-                (*event).jbutton.timestamp,
-                (*event).jbutton.which as c_int,
-                (*event).jbutton.button as c_uint,
-                if (*event).jbutton.down as c_int != 0 {
-                    c"pressed".as_ptr()
-                } else {
-                    c"released".as_ptr()
-                },
+        1541 | 1542 | 1544 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d)"),
+                (*event).jdevice.timestamp,
+                (*event).jdevice.which as c_int,
             );
         }
         1543 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_BATTERY_UPDATED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d state=%u percent=%d)".as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d state=%u percent=%d)"),
                 (*event).jbattery.timestamp,
                 (*event).jbattery.which as c_int,
                 (*event).jbattery.state as c_int,
                 (*event).jbattery.percent,
             );
         }
-        1541 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_ADDED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d)".as_ptr(),
-                (*event).jdevice.timestamp,
-                (*event).jdevice.which as c_int,
-            );
-        }
-        1542 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_REMOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d)".as_ptr(),
-                (*event).jdevice.timestamp,
-                (*event).jdevice.which as c_int,
-            );
-        }
-        1544 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_JOYSTICK_UPDATE_COMPLETE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d)".as_ptr(),
-                (*event).jdevice.timestamp,
-                (*event).jdevice.which as c_int,
-            );
-        }
         1616 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_AXIS_MOTION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d axis=%u value=%d)".as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d axis=%u value=%d)"),
                 (*event).gaxis.timestamp,
                 (*event).gaxis.which as c_int,
                 (*event).gaxis.axis as c_uint,
                 (*event).gaxis.value as c_int,
             );
         }
-        1617 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_BUTTON_DOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d button=%u state=%s)".as_ptr(),
+        1617 | 1618 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d button=%u state=%s)"),
                 (*event).gbutton.timestamp,
                 (*event).gbutton.which as c_int,
                 (*event).gbutton.button as c_uint,
@@ -2363,147 +1141,20 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
                 },
             );
         }
-        1618 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_BUTTON_UP".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d button=%u state=%s)".as_ptr(),
-                (*event).gbutton.timestamp,
-                (*event).gbutton.which as c_int,
-                (*event).gbutton.button as c_uint,
-                if (*event).gbutton.down as c_int != 0 {
-                    c"pressed".as_ptr()
-                } else {
-                    c"released".as_ptr()
-                },
-            );
-        }
-        1619 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_ADDED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d)".as_ptr(),
+        1619..=1621 | 1626 | 1627 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d)"),
                 (*event).gdevice.timestamp,
                 (*event).gdevice.which as c_int,
             );
         }
-        1620 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_REMOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d)".as_ptr(),
-                (*event).gdevice.timestamp,
-                (*event).gdevice.which as c_int,
-            );
-        }
-        1621 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_REMAPPED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d)".as_ptr(),
-                (*event).gdevice.timestamp,
-                (*event).gdevice.which as c_int,
-            );
-        }
-        1626 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_UPDATE_COMPLETE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d)".as_ptr(),
-                (*event).gdevice.timestamp,
-                (*event).gdevice.which as c_int,
-            );
-        }
-        1627 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d)".as_ptr(),
-                (*event).gdevice.timestamp,
-                (*event).gdevice.which as c_int,
-            );
-        }
-        1622 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d touchpad=%d finger=%d x=%f y=%f pressure=%f)"
-                    .as_ptr(),
-                (*event).gtouchpad.timestamp,
-                (*event).gtouchpad.which as c_int,
-                (*event).gtouchpad.touchpad as c_int,
-                (*event).gtouchpad.finger as c_int,
-                (*event).gtouchpad.x as c_double,
-                (*event).gtouchpad.y as c_double,
-                (*event).gtouchpad.pressure as c_double,
-            );
-        }
-        1624 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_TOUCHPAD_UP".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d touchpad=%d finger=%d x=%f y=%f pressure=%f)"
-                    .as_ptr(),
-                (*event).gtouchpad.timestamp,
-                (*event).gtouchpad.which as c_int,
-                (*event).gtouchpad.touchpad as c_int,
-                (*event).gtouchpad.finger as c_int,
-                (*event).gtouchpad.x as c_double,
-                (*event).gtouchpad.y as c_double,
-                (*event).gtouchpad.pressure as c_double,
-            );
-        }
-        1623 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d touchpad=%d finger=%d x=%f y=%f pressure=%f)"
-                    .as_ptr(),
+        1622..=1624 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d touchpad=%d finger=%d x=%f y=%f pressure=%f)"),
                 (*event).gtouchpad.timestamp,
                 (*event).gtouchpad.which as c_int,
                 (*event).gtouchpad.touchpad as c_int,
@@ -2514,35 +1165,23 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
             );
         }
         1625 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_GAMEPAD_SENSOR_UPDATE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d sensor=%d data[0]=%f data[1]=%f data[2]=%f)"
-                    .as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d sensor=%d data[0]=%f data[1]=%f data[2]=%f)"),
                 (*event).gsensor.timestamp,
                 (*event).gsensor.which as c_int,
                 (*event).gsensor.sensor as c_int,
-                (*event).gsensor.data[0i32 as usize] as c_double,
-                (*event).gsensor.data[1i32 as usize] as c_double,
-                (*event).gsensor.data[2i32 as usize] as c_double,
+                (*event).gsensor.data[0] as c_double,
+                (*event).gsensor.data[1] as c_double,
+                (*event).gsensor.data[2] as c_double,
             );
         }
-        1792 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_FINGER_DOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu touchid=%lu fingerid=%lu x=%f y=%f dx=%f dy=%f pressure=%f)"
-                    .as_ptr(),
+        1792..=1795 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " touchid=", " fingerid=", " x=%f y=%f dx=%f dy=%f pressure=%f)"),
                 (*event).tfinger.timestamp,
                 (*event).tfinger.touchID,
                 (*event).tfinger.fingerID,
@@ -2553,122 +1192,71 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
                 (*event).tfinger.pressure as c_double,
             );
         }
-        1793 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_FINGER_UP".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu touchid=%lu fingerid=%lu x=%f y=%f dx=%f dy=%f pressure=%f)"
-                    .as_ptr(),
-                (*event).tfinger.timestamp,
-                (*event).tfinger.touchID,
-                (*event).tfinger.fingerID,
-                (*event).tfinger.x as c_double,
-                (*event).tfinger.y as c_double,
-                (*event).tfinger.dx as c_double,
-                (*event).tfinger.dy as c_double,
-                (*event).tfinger.pressure as c_double,
-            );
-        }
-        1795 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_FINGER_CANCELED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu touchid=%lu fingerid=%lu x=%f y=%f dx=%f dy=%f pressure=%f)"
-                    .as_ptr(),
-                (*event).tfinger.timestamp,
-                (*event).tfinger.touchID,
-                (*event).tfinger.fingerID,
-                (*event).tfinger.x as c_double,
-                (*event).tfinger.y as c_double,
-                (*event).tfinger.dx as c_double,
-                (*event).tfinger.dy as c_double,
-                (*event).tfinger.pressure as c_double,
-            );
-        }
-        1794 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_FINGER_MOTION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu touchid=%lu fingerid=%lu x=%f y=%f dx=%f dy=%f pressure=%f)"
-                    .as_ptr(),
-                (*event).tfinger.timestamp,
-                (*event).tfinger.touchID,
-                (*event).tfinger.fingerID,
-                (*event).tfinger.x as c_double,
-                (*event).tfinger.y as c_double,
-                (*event).tfinger.dx as c_double,
-                (*event).tfinger.dy as c_double,
-                (*event).tfinger.pressure as c_double,
-            );
-        }
-        1808 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PINCH_BEGIN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu scale=%f)".as_ptr(),
+        1808..=1810 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " scale=%f)"),
                 (*event).pinch.timestamp,
                 (*event).pinch.scale as c_double,
             );
         }
-        1809 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PINCH_UPDATE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu scale=%f)".as_ptr(),
-                (*event).pinch.timestamp,
-                (*event).pinch.scale as c_double,
+        4096..=4100 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (data='%s' timestamp=", " windowid=%u x=%f y=%f)"),
+                (*event).drop.data,
+                (*event).drop.timestamp,
+                (*event).drop.windowID as c_uint,
+                (*event).drop.x as c_double,
+                (*event).drop.y as c_double,
             );
         }
-        1810 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PINCH_END".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu scale=%f)".as_ptr(),
-                (*event).pinch.timestamp,
-                (*event).pinch.scale as c_double,
+        4352..=4354 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%u recording=%s)"),
+                (*event).adevice.timestamp,
+                (*event).adevice.which as c_uint,
+                if (*event).adevice.recording as c_int != 0 {
+                    c"true".as_ptr()
+                } else {
+                    c"false".as_ptr()
+                },
             );
         }
-        4866 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PEN_DOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
+        4608 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%d data[0]=%f data[1]=%f data[2]=%f data[3]=%f data[4]=%f data[5]=%f)"),
+                (*event).sensor.timestamp,
+                (*event).sensor.which as c_int,
+                (*event).sensor.data[0] as c_double,
+                (*event).sensor.data[1] as c_double,
+                (*event).sensor.data[2] as c_double,
+                (*event).sensor.data[3] as c_double,
+                (*event).sensor.data[4] as c_double,
+                (*event).sensor.data[5] as c_double,
             );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u pen_state=%u x=%g y=%g eraser=%s state=%s)"
-                    .as_ptr(),
+        }
+        4864 | 4865 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u)"),
+                (*event).pproximity.timestamp,
+                (*event).pproximity.windowID as c_uint,
+                (*event).pproximity.which as c_uint,
+            );
+        }
+        4866 | 4867 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u pen_state=%u x=%g y=%g eraser=%s state=%s)"),
                 (*event).ptouch.timestamp,
                 (*event).ptouch.windowID as c_uint,
                 (*event).ptouch.which as c_uint,
@@ -2687,76 +1275,43 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
                 },
             );
         }
-        4867 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PEN_UP".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u pen_state=%u x=%g y=%g eraser=%s state=%s)"
-                    .as_ptr(),
-                (*event).ptouch.timestamp,
-                (*event).ptouch.windowID as c_uint,
-                (*event).ptouch.which as c_uint,
-                (*event).ptouch.pen_state as c_uint,
-                (*event).ptouch.x as c_double,
-                (*event).ptouch.y as c_double,
-                if (*event).ptouch.eraser as c_int != 0 {
-                    c"yes".as_ptr()
-                } else {
-                    c"no".as_ptr()
-                },
-                if (*event).ptouch.down as c_int != 0 {
+        4868 | 4869 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u pen_state=%u x=%g y=%g button=%u state=%s)"),
+                (*event).pbutton.timestamp,
+                (*event).pbutton.windowID as c_uint,
+                (*event).pbutton.which as c_uint,
+                (*event).pbutton.pen_state as c_uint,
+                (*event).pbutton.x as c_double,
+                (*event).pbutton.y as c_double,
+                (*event).pbutton.button as c_uint,
+                if (*event).pbutton.down as c_int != 0 {
                     c"down".as_ptr()
                 } else {
                     c"up".as_ptr()
                 },
             );
         }
-        4864 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PEN_PROXIMITY_IN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u)".as_ptr(),
-                (*event).pproximity.timestamp,
-                (*event).pproximity.windowID as c_uint,
-                (*event).pproximity.which as c_uint,
-            );
-        }
-        4865 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PEN_PROXIMITY_OUT".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u)".as_ptr(),
-                (*event).pproximity.timestamp,
-                (*event).pproximity.windowID as c_uint,
-                (*event).pproximity.which as c_uint,
+        4870 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u pen_state=%u x=%g y=%g)"),
+                (*event).pmotion.timestamp,
+                (*event).pmotion.windowID as c_uint,
+                (*event).pmotion.which as c_uint,
+                (*event).pmotion.pen_state as c_uint,
+                (*event).pmotion.x as c_double,
+                (*event).pmotion.y as c_double,
             );
         }
         4871 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PEN_AXIS".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u pen_state=%u x=%g y=%g axis=%s value=%g)"
-                    .as_ptr(),
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " windowid=%u which=%u pen_state=%u x=%g y=%g axis=%s value=%g)"),
                 (*event).paxis.timestamp,
                 (*event).paxis.windowID as c_uint,
                 (*event).paxis.which as c_uint,
@@ -2775,331 +1330,56 @@ pub unsafe extern "C" fn SDL_GetEventDescription_REAL(
                 (*event).paxis.value as c_double,
             );
         }
-        4870 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PEN_MOTION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u pen_state=%u x=%g y=%g)".as_ptr(),
-                (*event).pmotion.timestamp,
-                (*event).pmotion.windowID as c_uint,
-                (*event).pmotion.which as c_uint,
-                (*event).pmotion.pen_state as c_uint,
-                (*event).pmotion.x as c_double,
-                (*event).pmotion.y as c_double,
-            );
-        }
-        4868 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PEN_BUTTON_DOWN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u pen_state=%u x=%g y=%g button=%u state=%s)"
-                    .as_ptr(),
-                (*event).pbutton.timestamp,
-                (*event).pbutton.windowID as c_uint,
-                (*event).pbutton.which as c_uint,
-                (*event).pbutton.pen_state as c_uint,
-                (*event).pbutton.x as c_double,
-                (*event).pbutton.y as c_double,
-                (*event).pbutton.button as c_uint,
-                if (*event).pbutton.down as c_int != 0 {
-                    c"down".as_ptr()
-                } else {
-                    c"up".as_ptr()
-                },
-            );
-        }
-        4869 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_PEN_BUTTON_UP".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu windowid=%u which=%u pen_state=%u x=%g y=%g button=%u state=%s)"
-                    .as_ptr(),
-                (*event).pbutton.timestamp,
-                (*event).pbutton.windowID as c_uint,
-                (*event).pbutton.which as c_uint,
-                (*event).pbutton.pen_state as c_uint,
-                (*event).pbutton.x as c_double,
-                (*event).pbutton.y as c_double,
-                (*event).pbutton.button as c_uint,
-                if (*event).pbutton.down as c_int != 0 {
-                    c"down".as_ptr()
-                } else {
-                    c"up".as_ptr()
-                },
-            );
-        }
-        4096 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DROP_FILE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (data='%s' timestamp=%lu windowid=%u x=%f y=%f)".as_ptr(),
-                (*event).drop.data,
-                (*event).drop.timestamp,
-                (*event).drop.windowID as c_uint,
-                (*event).drop.x as c_double,
-                (*event).drop.y as c_double,
-            );
-        }
-        4097 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DROP_TEXT".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (data='%s' timestamp=%lu windowid=%u x=%f y=%f)".as_ptr(),
-                (*event).drop.data,
-                (*event).drop.timestamp,
-                (*event).drop.windowID as c_uint,
-                (*event).drop.x as c_double,
-                (*event).drop.y as c_double,
-            );
-        }
-        4098 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DROP_BEGIN".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (data='%s' timestamp=%lu windowid=%u x=%f y=%f)".as_ptr(),
-                (*event).drop.data,
-                (*event).drop.timestamp,
-                (*event).drop.windowID as c_uint,
-                (*event).drop.x as c_double,
-                (*event).drop.y as c_double,
-            );
-        }
-        4099 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DROP_COMPLETE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (data='%s' timestamp=%lu windowid=%u x=%f y=%f)".as_ptr(),
-                (*event).drop.data,
-                (*event).drop.timestamp,
-                (*event).drop.windowID as c_uint,
-                (*event).drop.x as c_double,
-                (*event).drop.y as c_double,
-            );
-        }
-        4100 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_DROP_POSITION".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (data='%s' timestamp=%lu windowid=%u x=%f y=%f)".as_ptr(),
-                (*event).drop.data,
-                (*event).drop.timestamp,
-                (*event).drop.windowID as c_uint,
-                (*event).drop.x as c_double,
-                (*event).drop.y as c_double,
-            );
-        }
-        4352 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_AUDIO_DEVICE_ADDED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u recording=%s)".as_ptr(),
-                (*event).adevice.timestamp,
-                (*event).adevice.which as c_uint,
-                if (*event).adevice.recording as c_int != 0 {
-                    c"true".as_ptr()
-                } else {
-                    c"false".as_ptr()
-                },
-            );
-        }
-        4353 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_AUDIO_DEVICE_REMOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u recording=%s)".as_ptr(),
-                (*event).adevice.timestamp,
-                (*event).adevice.which as c_uint,
-                if (*event).adevice.recording as c_int != 0 {
-                    c"true".as_ptr()
-                } else {
-                    c"false".as_ptr()
-                },
-            );
-        }
-        4354 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u recording=%s)".as_ptr(),
-                (*event).adevice.timestamp,
-                (*event).adevice.which as c_uint,
-                if (*event).adevice.recording as c_int != 0 {
-                    c"true".as_ptr()
-                } else {
-                    c"false".as_ptr()
-                },
-            );
-        }
-        5120 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_CAMERA_DEVICE_ADDED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u)".as_ptr(),
+        5120..=5123 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " which=%u)"),
                 (*event).cdevice.timestamp,
                 (*event).cdevice.which as c_uint,
             );
         }
-        5121 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_CAMERA_DEVICE_REMOVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u)".as_ptr(),
-                (*event).cdevice.timestamp,
-                (*event).cdevice.which as c_uint,
+        8192..=8194 => {
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!(" (timestamp=", " event=%s windowid=%u)"),
+                (*event).display.timestamp,
+                name.as_ptr(),
+                (*event).render.windowID as c_uint,
             );
         }
-        5122 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_CAMERA_DEVICE_APPROVED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u)".as_ptr(),
-                (*event).cdevice.timestamp,
-                (*event).cdevice.which as c_uint,
-            );
-        }
-        5123 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_CAMERA_DEVICE_DENIED".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%u)".as_ptr(),
-                (*event).cdevice.timestamp,
-                (*event).cdevice.which as c_uint,
-            );
-        }
-        4608 => {
-            SDL_strlcpy_REAL(
-                &raw mut name as *mut c_char,
-                c"SDL_EVENT_SENSOR_UPDATE".as_ptr(),
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            );
-            SDL_snprintf_REAL(
-                &raw mut details as *mut c_char,
-                core::mem::size_of::<[c_char; 128]>() as usize,
-                c" (timestamp=%lu which=%d data[0]=%f data[1]=%f data[2]=%f data[3]=%f data[4]=%f data[5]=%f)"
-                    .as_ptr(),
-                (*event).sensor.timestamp,
-                (*event).sensor.which as c_int,
-                (*event).sensor.data[0i32 as usize] as c_double,
-                (*event).sensor.data[1i32 as usize] as c_double,
-                (*event).sensor.data[2i32 as usize] as c_double,
-                (*event).sensor.data[3i32 as usize] as c_double,
-                (*event).sensor.data[4i32 as usize] as c_double,
-                (*event).sensor.data[5i32 as usize] as c_double,
-            );
-        }
-        32512 => {}
-        _ => {
-            if name[0i32 as usize] == 0 {
-                if (*event).r#type >= SDL_EVENT_USER as c_int as u32 {
-                    SDL_strlcpy_REAL(
-                        &raw mut name as *mut c_char,
-                        c"USER".as_ptr(),
-                        core::mem::size_of::<[c_char; 64]>() as usize,
-                    );
-                } else {
-                    SDL_strlcpy_REAL(
-                        &raw mut name as *mut c_char,
-                        c"UNKNOWN".as_ptr(),
-                        core::mem::size_of::<[c_char; 64]>() as usize,
-                    );
-                }
-                SDL_snprintf_REAL(
-                    &raw mut details as *mut c_char,
-                    core::mem::size_of::<[c_char; 128]>() as usize,
-                    c" 0x%x".as_ptr(),
-                    (*event).r#type as c_uint,
+        257..=264 | 772 | 776 | 777 | 2304 => {}
+        32768..=65535 => {
+            let mut plusstr: [c_char; 16] = [0; 16];
+            if kind > SDL_EVENT_USER {
+                SDL_snprintf(
+                    &raw mut plusstr as *mut c_char,
+                    core::mem::size_of::<[c_char; 16]>() as usize,
+                    c"+%u".as_ptr(),
+                    (kind)
+                        .wrapping_sub(SDL_EVENT_USER as c_int as c_uint),
                 );
+            } else {
+                plusstr[0] = '\0' as i32 as c_char;
             }
+            SDL_snprintf(
+                details.as_mut_ptr(),
+                len(details),
+                event_format!("%s (timestamp=", " windowid=%u code=%d data1=%p data2=%p)"),
+                &raw mut plusstr as *mut c_char,
+                (*event).user.timestamp,
+                (*event).user.windowID as c_uint,
+                (*event).user.code as c_int,
+                (*event).user.data1,
+                (*event).user.data2,
+            );
+        }
+        _ => {
+            SDL_snprintf(details.as_mut_ptr(), len(details), c" 0x%x".as_ptr(), kind);
         }
     }
-    let mut retval: c_int = 0i32;
-    if name[0i32 as usize] != 0 {
-        retval = SDL_snprintf_REAL(
-            buf,
-            buflen as usize,
-            c"%s%s".as_ptr(),
-            &raw mut name as *mut c_char,
-            &raw mut details as *mut c_char,
-        );
-    } else if !buf.is_null() && buflen > 0i32 {
-        *buf = '\0' as i32 as c_char;
-    }
-    return retval;
+    SDL_snprintf(buf, buflen as usize, c"%s%s".as_ptr(), name.as_ptr(), details.as_ptr())
 }
 unsafe extern "C" fn SDL_LogEvent(*const SDL_Event event) {
     if event.is_null() {
@@ -3122,24 +1402,24 @@ unsafe extern "C" fn SDL_LogEvent(*const SDL_Event event) {
         return;
     }
     let mut buf: [c_char; 256] = [0; 256];
-    let rc: c_int = SDL_GetEventDescription_REAL(
+    let rc: c_int = SDL_GetEventDescription(
         event,
         &raw mut buf as *mut c_char,
         core::mem::size_of::<[c_char; 256]>() as c_int,
     ) as c_int;
     if buf[0i32 as usize] != 0 {
-        SDL_Log_REAL(c"SDL EVENT: %s".as_ptr(), &raw mut buf as *mut c_char);
+        SDL_Log(c"SDL EVENT: %s".as_ptr(), &raw mut buf as *mut c_char);
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_StopEventLoop() {
-    let report: *const c_char = SDL_GetHint_REAL(c"SDL_EVENT_QUEUE_STATISTICS".as_ptr());
+    let report: *const c_char = SDL_GetHint(c"SDL_EVENT_QUEUE_STATISTICS".as_ptr());
     let mut i: c_int = 0;
     let mut entry: *mut SDL_EventEntry = core::ptr::null_mut::<SDL_EventEntry>();
-    SDL_LockMutex_REAL(SDL_EventQ.lock);
+    SDL_LockMutex(SDL_EventQ.lock);
     SDL_EventQ.active = false;
-    if !report.is_null() && SDL_atoi_REAL(report) != 0 {
-        SDL_Log_REAL(
+    if !report.is_null() && SDL_atoi(report) != 0 {
+        SDL_Log(
             c"SDL EVENT QUEUE: Maximum events in-flight: %d".as_ptr(),
             SDL_EventQ.max_events_seen,
         );
@@ -3148,27 +1428,27 @@ pub unsafe extern "C" fn SDL_StopEventLoop() {
     while !entry.is_null() {
         let next: *mut SDL_EventEntry = (*entry).next as *mut SDL_EventEntry;
         SDL_TransferTemporaryMemoryFromEvent(entry);
-        SDL_free_REAL(entry as *mut c_void);
+        SDL_free(entry as *mut c_void);
         entry = next;
     }
     entry = SDL_EventQ.free;
     while !entry.is_null() {
         let next_0: *mut SDL_EventEntry = (*entry).next as *mut SDL_EventEntry;
-        SDL_free_REAL(entry as *mut c_void);
+        SDL_free(entry as *mut c_void);
         entry = next_0;
     }
-    SDL_SetAtomicInt_REAL(&raw mut SDL_EventQ.count, 0i32);
+    SDL_SetAtomicInt(&raw mut SDL_EventQ.count, 0i32);
     SDL_EventQ.max_events_seen = 0i32;
     SDL_EventQ.head = core::ptr::null_mut::<SDL_EventEntry>();
     SDL_EventQ.tail = core::ptr::null_mut::<SDL_EventEntry>();
     SDL_EventQ.free = core::ptr::null_mut::<SDL_EventEntry>();
-    SDL_SetAtomicInt_REAL(&raw mut SDL_sentinel_pending, 0i32);
+    SDL_SetAtomicInt(&raw mut SDL_sentinel_pending, 0i32);
     i = 0i32;
     while (i as usize)
         < (core::mem::size_of::<[*mut SDL_DisabledEventBlock; 256]>() as usize)
             .wrapping_div(core::mem::size_of::<*mut SDL_DisabledEventBlock>() as usize)
     {
-        SDL_free_REAL(SDL_disabled_events[i as usize] as *mut c_void);
+        SDL_free(SDL_disabled_events[i as usize] as *mut c_void);
         SDL_disabled_events[i as usize] = core::ptr::null_mut::<
             SDL_DisabledEventBlock,
         >();
@@ -3181,39 +1461,43 @@ pub unsafe extern "C" fn SDL_StopEventLoop() {
         lock = SDL_EventQ.lock;
         SDL_EventQ.lock = core::ptr::null_mut::<SDL_Mutex>();
     }
-    SDL_UnlockMutex_REAL(lock);
+    SDL_UnlockMutex(lock);
     if !lock.is_null() {
-        SDL_DestroyMutex_REAL(lock);
+        SDL_DestroyMutex(lock);
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_StartEventLoop() -> bool {
-    if { SDL_EventQ.lock }.is_null() {
-        SDL_EventQ.lock = SDL_CreateMutex_REAL();
+    #[cfg(not(target_os = "emscripten"))]
+    {
         if { SDL_EventQ.lock }.is_null() {
+            SDL_EventQ.lock = SDL_CreateMutex();
+            if { SDL_EventQ.lock }.is_null() {
+                return false;
+            }
+        }
+        SDL_LockMutex(SDL_EventQ.lock);
+        if !SDL_InitEventWatchList(&raw mut SDL_event_watchers) {
+            SDL_UnlockMutex(SDL_EventQ.lock);
             return false;
         }
     }
-    SDL_LockMutex_REAL(SDL_EventQ.lock);
-    if !SDL_InitEventWatchList(&raw mut SDL_event_watchers) {
-        SDL_UnlockMutex_REAL(SDL_EventQ.lock);
-        return false;
-    }
     SDL_InitWindowEventWatch();
     SDL_EventQ.active = true;
-    SDL_UnlockMutex_REAL(SDL_EventQ.lock);
+    #[cfg(not(target_os = "emscripten"))]
+    SDL_UnlockMutex(SDL_EventQ.lock);
     return true;
 }
 unsafe extern "C" fn SDL_AddEvent(mut *mut SDL_Event event) -> c_int {
     let mut entry: *mut SDL_EventEntry = core::ptr::null_mut::<SDL_EventEntry>();
-    let initial_count: c_int = SDL_GetAtomicInt_REAL(&raw mut SDL_EventQ.count) as c_int;
+    let initial_count: c_int = SDL_GetAtomicInt(&raw mut SDL_EventQ.count) as c_int;
     let mut final_count: c_int = 0;
     if initial_count >= SDL_MAX_QUEUED_EVENTS {
-        SDL_SetError_REAL(c"Event queue is full (%d events)".as_ptr(), initial_count);
+        SDL_SetError(c"Event queue is full (%d events)".as_ptr(), initial_count);
         return 0i32;
     }
     if { SDL_EventQ.free }.is_null() {
-        entry = SDL_malloc_REAL(core::mem::size_of::<SDL_EventEntry>() as usize)
+        entry = SDL_malloc(core::mem::size_of::<SDL_EventEntry>() as usize)
             as *mut SDL_EventEntry;
         if entry.is_null() {
             return 0i32;
@@ -3231,7 +1515,7 @@ unsafe extern "C" fn SDL_AddEvent(mut *mut SDL_Event event) -> c_int {
         core::mem::size_of::<SDL_Event>() as usize,
     );
     if (*event).r#type == SDL_EVENT_POLL_SENTINEL as c_int as u32 {
-        SDL_AddAtomicInt_REAL(&raw mut SDL_sentinel_pending, 1i32);
+        SDL_AddAtomicInt(&raw mut SDL_sentinel_pending, 1i32);
     }
     (*entry).memory = core::ptr::null_mut::<SDL_TemporaryMemory>();
     SDL_TransferTemporaryMemoryToEvent(entry);
@@ -3246,7 +1530,7 @@ unsafe extern "C" fn SDL_AddEvent(mut *mut SDL_Event event) -> c_int {
         (*entry).prev = core::ptr::null_mut::<SDL_EventEntry>();
         (*entry).next = core::ptr::null_mut::<SDL_EventEntry>();
     }
-    final_count = SDL_AddAtomicInt_REAL(&raw mut SDL_EventQ.count, 1i32) + 1i32;
+    final_count = SDL_AddAtomicInt(&raw mut SDL_EventQ.count, 1i32) + 1i32;
     if final_count > SDL_EventQ.max_events_seen {
         SDL_EventQ.max_events_seen = final_count;
     }
@@ -3268,18 +1552,23 @@ unsafe extern "C" fn SDL_CutEvent(mut *mut SDL_EventEntry entry) {
         SDL_EventQ.tail = (*entry).prev as *mut SDL_EventEntry;
     }
     if (*entry).event.r#type == SDL_EVENT_POLL_SENTINEL as c_int as u32 {
-        SDL_AddAtomicInt_REAL(&raw mut SDL_sentinel_pending, -(1i32));
+        SDL_AddAtomicInt(&raw mut SDL_sentinel_pending, -(1i32));
     }
     (*entry).next = SDL_EventQ.free as *mut SDL_EventEntry;
     SDL_EventQ.free = entry;
-    SDL_AddAtomicInt_REAL(&raw mut SDL_EventQ.count, -(1i32));
+    SDL_AddAtomicInt(&raw mut SDL_EventQ.count, -(1i32));
 }
+#[cfg(target_os = "android")]
+pub(super) unsafe extern "C" fn SDL_SendWakeupEvent() {
+    Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
+}
+#[cfg(not(target_os = "android"))]
 unsafe extern "C" fn SDL_SendWakeupEvent() {
     let mut _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
     if _this.is_null() || is_none((*_this).SendWakeupEvent) {
         return;
     }
-    let mut wakeup_window: *mut SDL_Window = SDL_SetAtomicPointer_REAL(
+    let mut wakeup_window: *mut SDL_Window = SDL_SetAtomicPointer(
         &raw mut (*_this).wakeup_window,
         NULL,
     ) as *mut SDL_Window;
@@ -3289,8 +1578,8 @@ unsafe extern "C" fn SDL_SendWakeupEvent() {
             .unwrap_or_else(|| abort_process())(_this, wakeup_window);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_PeepEvents_REAL(
+#[unsafe(export_name = api_name!(SDL_PeepEvents))]
+pub unsafe extern "C" fn SDL_PeepEvents(
     *mut SDL_Event events,
     c_int numevents,
     SDL_EventAction action,
@@ -3299,14 +1588,14 @@ pub unsafe extern "C" fn SDL_PeepEvents_REAL(
 ) -> c_int {
     return SDL_PeepEventsInternal(events, numevents, action, minType, maxType, false);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_HasEvent_REAL(u32 r#type) -> bool {
-    return SDL_HasEvents_REAL(r#type, r#type);
+#[unsafe(export_name = api_name!(SDL_HasEvent))]
+pub unsafe extern "C" fn SDL_HasEvent(u32 r#type) -> bool {
+    return SDL_HasEvents(r#type, r#type);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_HasEvents_REAL(u32 minType, u32 maxType) -> bool {
+#[unsafe(export_name = api_name!(SDL_HasEvents))]
+pub unsafe extern "C" fn SDL_HasEvents(u32 minType, u32 maxType) -> bool {
     let mut found: bool = false;
-    SDL_LockMutex_REAL(SDL_EventQ.lock);
+    SDL_LockMutex(SDL_EventQ.lock);
     if SDL_EventQ.active {
         let mut entry: *mut SDL_EventEntry = SDL_EventQ.head;
         while !entry.is_null() {
@@ -3319,21 +1608,21 @@ pub unsafe extern "C" fn SDL_HasEvents_REAL(u32 minType, u32 maxType) -> bool {
             }
         }
     }
-    SDL_UnlockMutex_REAL(SDL_EventQ.lock);
+    SDL_UnlockMutex(SDL_EventQ.lock);
     return found;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_FlushEvent_REAL(u32 r#type) {
-    SDL_FlushEvents_REAL(r#type, r#type);
+#[unsafe(export_name = api_name!(SDL_FlushEvent))]
+pub unsafe extern "C" fn SDL_FlushEvent(u32 r#type) {
+    SDL_FlushEvents(r#type, r#type);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_FlushEvents_REAL(u32 minType, u32 maxType) {
+#[unsafe(export_name = api_name!(SDL_FlushEvents))]
+pub unsafe extern "C" fn SDL_FlushEvents(u32 minType, u32 maxType) {
     let mut entry: *mut SDL_EventEntry = core::ptr::null_mut::<SDL_EventEntry>();
     let mut next: *mut SDL_EventEntry = core::ptr::null_mut::<SDL_EventEntry>();
     let mut r#type: u32 = 0;
-    SDL_LockMutex_REAL(SDL_EventQ.lock);
+    SDL_LockMutex(SDL_EventQ.lock);
     if !SDL_EventQ.active {
-        SDL_UnlockMutex_REAL(SDL_EventQ.lock);
+        SDL_UnlockMutex(SDL_EventQ.lock);
         return;
     }
     entry = SDL_EventQ.head;
@@ -3345,7 +1634,7 @@ pub unsafe extern "C" fn SDL_FlushEvents_REAL(u32 minType, u32 maxType) {
         }
         entry = next;
     }
-    SDL_UnlockMutex_REAL(SDL_EventQ.lock);
+    SDL_UnlockMutex(SDL_EventQ.lock);
 }
 static mut SDL_main_callbacks_lock: *mut SDL_Mutex = core::ptr::null::<SDL_Mutex>()
     as *mut SDL_Mutex;
@@ -3360,7 +1649,7 @@ unsafe extern "C" fn SDL_CreateMainThreadCallback(
     mut *mut c_void userdata,
     bool wait_complete,
 ) -> *mut SDL_MainThreadCallbackEntry {
-    let mut entry: *mut SDL_MainThreadCallbackEntry = SDL_malloc_REAL(
+    let mut entry: *mut SDL_MainThreadCallbackEntry = SDL_malloc(
         core::mem::size_of::<SDL_MainThreadCallbackEntry>() as usize,
     ) as *mut SDL_MainThreadCallbackEntry;
     if entry.is_null() {
@@ -3368,11 +1657,11 @@ unsafe extern "C" fn SDL_CreateMainThreadCallback(
     }
     (*entry).callback = callback;
     (*entry).userdata = userdata;
-    SDL_SetAtomicInt_REAL(&raw mut (*entry).state, SDL_MAIN_CALLBACK_WAITING as c_int);
+    SDL_SetAtomicInt(&raw mut (*entry).state, SDL_MAIN_CALLBACK_WAITING as c_int);
     if wait_complete {
-        (*entry).semaphore = SDL_CreateSemaphore_REAL(0u32);
+        (*entry).semaphore = SDL_CreateSemaphore(0u32);
         if (*entry).semaphore.is_null() {
-            SDL_free_REAL(entry as *mut c_void);
+            SDL_free(entry as *mut c_void);
             return core::ptr::null_mut::<SDL_MainThreadCallbackEntry>();
         }
     } else {
@@ -3385,72 +1674,72 @@ unsafe extern "C" fn SDL_DestroyMainThreadCallback(
     *mut SDL_MainThreadCallbackEntry entry,
 ) {
     if !(*entry).semaphore.is_null() {
-        SDL_DestroySemaphore_REAL((*entry).semaphore);
+        SDL_DestroySemaphore((*entry).semaphore);
     }
-    SDL_free_REAL(entry as *mut c_void);
+    SDL_free(entry as *mut c_void);
 }
 unsafe extern "C" fn SDL_InitMainThreadCallbacks() {
-    SDL_main_callbacks_lock = SDL_CreateMutex_REAL();
+    SDL_main_callbacks_lock = SDL_CreateMutex();
 }
 unsafe extern "C" fn SDL_QuitMainThreadCallbacks() {
     let mut entry: *mut SDL_MainThreadCallbackEntry = core::ptr::null_mut::<
         SDL_MainThreadCallbackEntry,
     >();
-    SDL_LockMutex_REAL(SDL_main_callbacks_lock);
+    SDL_LockMutex(SDL_main_callbacks_lock);
     entry = SDL_main_callbacks_head;
     SDL_main_callbacks_head = core::ptr::null_mut::<SDL_MainThreadCallbackEntry>();
     SDL_main_callbacks_tail = core::ptr::null_mut::<SDL_MainThreadCallbackEntry>();
-    SDL_UnlockMutex_REAL(SDL_main_callbacks_lock);
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
     while !entry.is_null() {
         let next: *mut SDL_MainThreadCallbackEntry = (*entry).next
             as *mut SDL_MainThreadCallbackEntry;
         if !(*entry).semaphore.is_null() {
-            SDL_SetAtomicInt_REAL(
+            SDL_SetAtomicInt(
                 &raw mut (*entry).state,
                 SDL_MAIN_CALLBACK_CANCELED as c_int,
             );
-            SDL_SignalSemaphore_REAL((*entry).semaphore);
+            SDL_SignalSemaphore((*entry).semaphore);
         } else {
             SDL_DestroyMainThreadCallback(entry);
         }
         entry = next;
     }
-    SDL_DestroyMutex_REAL(SDL_main_callbacks_lock);
+    SDL_DestroyMutex(SDL_main_callbacks_lock);
     SDL_main_callbacks_lock = core::ptr::null_mut::<SDL_Mutex>();
 }
 unsafe extern "C" fn SDL_RunMainThreadCallbacks() {
     let mut entry: *mut SDL_MainThreadCallbackEntry = core::ptr::null_mut::<
         SDL_MainThreadCallbackEntry,
     >();
-    SDL_LockMutex_REAL(SDL_main_callbacks_lock);
+    SDL_LockMutex(SDL_main_callbacks_lock);
     entry = SDL_main_callbacks_head;
     SDL_main_callbacks_head = core::ptr::null_mut::<SDL_MainThreadCallbackEntry>();
     SDL_main_callbacks_tail = core::ptr::null_mut::<SDL_MainThreadCallbackEntry>();
-    SDL_UnlockMutex_REAL(SDL_main_callbacks_lock);
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
     while !entry.is_null() {
         let next: *mut SDL_MainThreadCallbackEntry = (*entry).next
             as *mut SDL_MainThreadCallbackEntry;
         (*entry).callback.unwrap_or_else(|| abort_process())((*entry).userdata);
         if !(*entry).semaphore.is_null() {
-            SDL_SetAtomicInt_REAL(
+            SDL_SetAtomicInt(
                 &raw mut (*entry).state,
                 SDL_MAIN_CALLBACK_COMPLETE as c_int,
             );
-            SDL_SignalSemaphore_REAL((*entry).semaphore);
+            SDL_SignalSemaphore((*entry).semaphore);
         } else {
             SDL_DestroyMainThreadCallback(entry);
         }
         entry = next;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_RunOnMainThread_REAL(
+#[unsafe(export_name = api_name!(SDL_RunOnMainThread))]
+pub unsafe extern "C" fn SDL_RunOnMainThread(
     SDL_MainThreadCallback callback,
     *mut c_void userdata,
     bool wait_complete,
 ) -> bool {
-    if SDL_IsMainThread_REAL() as c_int != 0
-        || SDL_WasInit_REAL(SDL_INIT_EVENTS as SDL_InitFlags) == 0
+    if SDL_IsMainThread() as c_int != 0
+        || SDL_WasInit(SDL_INIT_EVENTS as SDL_InitFlags) == 0
     {
         callback.unwrap_or_else(|| abort_process())(userdata);
         return true;
@@ -3463,7 +1752,7 @@ pub unsafe extern "C" fn SDL_RunOnMainThread_REAL(
     if entry.is_null() {
         return false;
     }
-    SDL_LockMutex_REAL(SDL_main_callbacks_lock);
+    SDL_LockMutex(SDL_main_callbacks_lock);
     if !{ SDL_main_callbacks_tail }.is_null() {
         (*SDL_main_callbacks_tail).next = entry as *mut SDL_MainThreadCallbackEntry;
         SDL_main_callbacks_tail = entry;
@@ -3471,59 +1760,66 @@ pub unsafe extern "C" fn SDL_RunOnMainThread_REAL(
         SDL_main_callbacks_head = entry;
         SDL_main_callbacks_tail = entry;
     }
-    SDL_UnlockMutex_REAL(SDL_main_callbacks_lock);
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
     SDL_SendWakeupEvent();
     if !wait_complete {
         return true;
     }
-    SDL_WaitSemaphore_REAL((*entry).semaphore);
-    match SDL_GetAtomicInt_REAL(&raw mut (*entry).state) {
+    SDL_WaitSemaphore((*entry).semaphore);
+    match SDL_GetAtomicInt(&raw mut (*entry).state) {
         1 => {
             SDL_DestroyMainThreadCallback(entry);
             return true;
         }
         2 => {
             SDL_DestroyMainThreadCallback(entry);
-            return SDL_SetError_REAL(c"Callback canceled".as_ptr());
+            return SDL_SetError(c"Callback canceled".as_ptr());
         }
         _ => {
-            return SDL_SetError_REAL(c"Callback timed out".as_ptr());
+            return SDL_SetError(c"Callback timed out".as_ptr());
         }
     };
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_PumpEventMaintenance() {
+    #[cfg(target_os = "linux")]
     SDL_UDEV_Poll();
     SDL_UpdateAudio();
-    #[cfg(not(rv_no_camera))]
+    #[cfg(any(all(target_os = "linux", not(rv_no_camera)), rv_android_devices, rv_web_devices, rv_win_devices))]
     SDL_UpdateCamera();
-    #[cfg(not(rv_no_sensor))]
+    #[cfg(any(all(target_os = "linux", not(rv_no_sensor)), rv_android_devices, rv_web_devices, rv_win_devices))]
     if SDL_update_sensors {
-        SDL_UpdateSensors_REAL();
+        SDL_UpdateSensors();
     }
     if SDL_update_joysticks {
-        SDL_UpdateJoysticks_REAL();
+        SDL_UpdateJoysticks();
     }
     SDL_SendPendingPenProximity();
     SDL_UpdateCursorAnimation();
-    SDL_UpdateTrays_REAL();
+    SDL_UpdateTrays();
     SDL_SendPendingSignalEvents();
 }
 unsafe extern "C" fn SDL_PumpEventsInternal(bool push_sentinel) {
     SDL_FreeTemporaryMemory();
     SDL_ReleaseAutoReleaseKeys();
     SDL_RunMainThreadCallbacks();
+    #[cfg(target_os = "linux")]
     SDL_DBus_PumpEvents();
-    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
-    if !_this.is_null() {
-        (*_this).PumpEvents.unwrap_or_else(|| abort_process())(_this);
+    #[cfg(not(target_os = "android"))]
+    {
+        let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+        if !_this.is_null() {
+            (*_this).PumpEvents.unwrap_or_else(|| abort_process())(_this);
+        }
     }
+    #[cfg(target_os = "android")]
+    Android_PumpEvents(0);
     SDL_PumpEventMaintenance();
     if push_sentinel as c_int != 0
-        && SDL_EventEnabled_REAL(SDL_EVENT_POLL_SENTINEL as c_int as u32) as c_int != 0
+        && SDL_EventEnabled(SDL_EVENT_POLL_SENTINEL as c_int as u32) as c_int != 0
     {
         let mut sentinel: SDL_Event = SDL_Event { r#type: 0 };
-        if SDL_GetAtomicInt_REAL(&raw mut SDL_sentinel_pending) > 0i32 {
+        if SDL_GetAtomicInt(&raw mut SDL_sentinel_pending) > 0i32 {
             SDL_PeepEventsInternal(
                 &raw mut sentinel,
                 1i32,
@@ -3535,70 +1831,34 @@ unsafe extern "C" fn SDL_PumpEventsInternal(bool push_sentinel) {
         }
         sentinel.r#type = SDL_EVENT_POLL_SENTINEL as c_int as u32;
         sentinel.common.timestamp = 0u64;
-        SDL_PushEvent_REAL(&raw mut sentinel);
+        SDL_PushEvent(&raw mut sentinel);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_PumpEvents_REAL() {
+#[unsafe(export_name = api_name!(SDL_PumpEvents))]
+pub unsafe extern "C" fn SDL_PumpEvents() {
     SDL_PumpEventsInternal(false);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_PollEvent_REAL(*mut SDL_Event event) -> bool {
+#[unsafe(export_name = api_name!(SDL_PollEvent))]
+pub unsafe extern "C" fn SDL_PollEvent(*mut SDL_Event event) -> bool {
     return SDL_WaitEventTimeoutNS(event, 0i64);
 }
-unsafe extern "C" fn SDL_events_get_polling_interval() -> i64 {
-    let mut poll_intervalNS: i64 = 0x7fffffffffffffffi64;
-    if SDL_WasInit_REAL(SDL_INIT_JOYSTICK as SDL_InitFlags) != 0
-        && SDL_update_joysticks as c_int != 0
+#[cfg(not(target_os = "android"))]
+unsafe fn SDL_events_get_polling_interval() -> i64 {
+    let watches = SDL_WasInit(SDL_INIT_JOYSTICK) != 0 && SDL_update_joysticks;
+    let mut sensors = false;
+    #[cfg(any(all(target_os = "linux", not(rv_no_sensor)), rv_web_devices, rv_win_devices))]
     {
-        if SDL_JoysticksOpened() {
-            poll_intervalNS = (if (poll_intervalNS as int)
-                < (1i32 as int).wrapping_mul(1000000u64)
-            {
-                poll_intervalNS as int
-            } else {
-                (1i32 as int).wrapping_mul(1000000u64)
-            }) as i64;
-        } else {
-            poll_intervalNS = (if (poll_intervalNS as c_longlong)
-                < 3 as c_longlong * 1000000000 as c_longlong
-            {
-                poll_intervalNS as c_longlong
-            } else {
-                3 as c_longlong * 1000000000 as c_longlong
-            }) as i64;
-        }
+        sensors = SDL_WasInit(SDL_INIT_SENSOR) != 0 && SDL_update_sensors && SDL_SensorsOpened();
     }
-    #[cfg(not(rv_no_sensor))]
-    if SDL_WasInit_REAL(SDL_INIT_SENSOR as SDL_InitFlags) != 0
-        && SDL_update_sensors as c_int != 0 && SDL_SensorsOpened() as c_int != 0
+    let mut tray = false;
+    #[cfg(any(target_os = "linux", target_os = "emscripten"))]
     {
-        poll_intervalNS = (if (poll_intervalNS as int)
-            < (1i32 as int).wrapping_mul(1000000u64)
-        {
-            poll_intervalNS as int
-        } else {
-            (1i32 as int).wrapping_mul(1000000u64)
-        }) as i64;
+        tray = SDL_HasActiveTrays();
     }
-    if SDL_HasActiveTrays() {
-        poll_intervalNS = (if (poll_intervalNS as int)
-            < (50i32 as int).wrapping_mul(1000000u64)
-        {
-            poll_intervalNS as int
-        } else {
-            (50i32 as int).wrapping_mul(1000000u64)
-        }) as i64;
-    }
-    poll_intervalNS = (if (poll_intervalNS as c_longlong)
-        < 3 as c_longlong * 1000000000 as c_longlong
-    {
-        poll_intervalNS as c_longlong
-    } else {
-        3 as c_longlong * 1000000000 as c_longlong
-    }) as i64;
-    return poll_intervalNS;
+    rv_sdl_event_poll_interval(watches, watches && SDL_JoysticksOpened(), sensors, tray,
+                               cfg!(target_os = "linux"))
 }
+#[cfg(not(target_os = "android"))]
 unsafe extern "C" fn SDL_WaitEventTimeout_Device(
     mut *mut SDL_VideoDevice _this,
     mut *mut SDL_Window wakeup_window,
@@ -3606,12 +1866,11 @@ unsafe extern "C" fn SDL_WaitEventTimeout_Device(
     int start,
     i64 timeoutNS,
 ) -> c_int {
-    let mut loop_timeoutNS: i64 = timeoutNS;
     let poll_intervalNS: i64 = SDL_events_get_polling_interval();
     loop {
         let mut status: c_int = 0;
         SDL_PumpEventsInternal(true);
-        status = SDL_PeepEvents_REAL(
+        status = SDL_PeepEvents(
             event,
             1i32,
             SDL_GETEVENT,
@@ -3624,32 +1883,17 @@ unsafe extern "C" fn SDL_WaitEventTimeout_Device(
         if status > 0i32 {
             return 1i32;
         }
-        if timeoutNS > 0i64 {
-            let elapsed: i64 = SDL_GetTicksNS_REAL().wrapping_sub(start) as i64;
-            if elapsed >= timeoutNS {
-                return 0i32;
-            }
-            loop_timeoutNS = timeoutNS - elapsed;
-        }
-        if poll_intervalNS != 0x7fffffffffffffffi64 {
-            if loop_timeoutNS >= 0i64 {
-                loop_timeoutNS = if loop_timeoutNS < poll_intervalNS {
-                    loop_timeoutNS
-                } else {
-                    poll_intervalNS
-                };
-            } else {
-                loop_timeoutNS = poll_intervalNS;
-            }
-        }
-        SDL_SetAtomicPointer_REAL(
+        let elapsed = if timeoutNS > 0 { SDL_GetTicksNS().wrapping_sub(start) } else { 0 };
+        let loop_timeoutNS = rv_sdl_event_delay(timeoutNS, elapsed, poll_intervalNS);
+        if loop_timeoutNS == 0 { return 0; }
+        SDL_SetAtomicPointer(
             &raw mut (*_this).wakeup_window,
             wakeup_window as *mut c_void,
         );
         status = (*_this)
             .WaitEventTimeout
             .unwrap_or_else(|| abort_process())(_this, loop_timeoutNS);
-        SDL_SetAtomicPointer_REAL(&raw mut (*_this).wakeup_window, NULL);
+        SDL_SetAtomicPointer(&raw mut (*_this).wakeup_window, NULL);
         if status == 0i32 && poll_intervalNS != 0x7fffffffffffffffi64
             && loop_timeoutNS == poll_intervalNS
         {
@@ -3661,6 +1905,7 @@ unsafe extern "C" fn SDL_WaitEventTimeout_Device(
     }
     return 0i32;
 }
+#[cfg(not(target_os = "android"))]
 unsafe extern "C" fn SDL_find_active_window(
     *mut SDL_VideoDevice _this,
 ) -> *mut SDL_Window {
@@ -3673,12 +1918,12 @@ unsafe extern "C" fn SDL_find_active_window(
     }
     return core::ptr::null_mut::<SDL_Window>();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_WaitEvent_REAL(*mut SDL_Event event) -> bool {
+#[unsafe(export_name = api_name!(SDL_WaitEvent))]
+pub unsafe extern "C" fn SDL_WaitEvent(*mut SDL_Event event) -> bool {
     return SDL_WaitEventTimeoutNS(event, -(1i32) as i64);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_WaitEventTimeout_REAL(
+#[unsafe(export_name = api_name!(SDL_WaitEventTimeout))]
+pub unsafe extern "C" fn SDL_WaitEventTimeout(
     *mut SDL_Event event,
     i32 timeoutMS,
 ) -> bool {
@@ -3690,6 +1935,39 @@ pub unsafe extern "C" fn SDL_WaitEventTimeout_REAL(
     }
     return SDL_WaitEventTimeoutNS(event, timeoutNS);
 }
+// A worker can post main-thread work after SDL_RunMainThreadCallbacks took
+// its list but before Android_PumpEvents(0) drained the wake. Check the list
+// immediately before blocking. Work queued after the check posts a new wake.
+#[cfg(target_os = "android")]
+unsafe fn wait_for_android_event(i64 timeout) {
+    SDL_LockMutex(SDL_main_callbacks_lock);
+    let idle = { SDL_main_callbacks_head }.is_null();
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
+    if idle {
+        Android_PumpEvents(timeout);
+    }
+}
+
+// SDL_AppEvent receives lifecycle notifications synchronously. The watcher
+// can drain the queue, including QUIT, before the Android pump returns.
+// Only the main callback driver may count these notifications as work.
+// SDL_WaitEvent must keep waiting for a real event for its caller.
+#[cfg(target_os = "android")]
+pub(super) unsafe fn wait_for_main_callbacks() {
+    loop {
+        SDL_PumpEventsInternal(false);
+        if super::android_SDL_main_callbacks::take_notification()
+            || SDL_PeepEvents(
+                core::ptr::null_mut(), 1, SDL_GETEVENT,
+                SDL_EVENT_FIRST as u32, SDL_EVENT_LAST as u32,
+            ) != 0
+        {
+            return;
+        }
+        wait_for_android_event(-1);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_WaitEventTimeoutNS(
     *mut SDL_Event event,
@@ -3700,13 +1978,13 @@ pub unsafe extern "C" fn SDL_WaitEventTimeoutNS(
     let include_sentinel: bool = timeoutNS == 0i64;
     let mut result: c_int = 0;
     if timeoutNS > 0i64 {
-        start = SDL_GetTicksNS_REAL();
+        start = SDL_GetTicksNS();
         expiration = start.wrapping_add(timeoutNS as int);
     } else {
         start = 0u64;
         expiration = 0u64;
     }
-    if SDL_GetAtomicInt_REAL(&raw mut SDL_sentinel_pending) == 0i32 {
+    if SDL_GetAtomicInt(&raw mut SDL_sentinel_pending) == 0i32 {
         SDL_PumpEventsInternal(true);
     }
     result = SDL_PeepEventsInternal(
@@ -3755,25 +2033,28 @@ pub unsafe extern "C" fn SDL_WaitEventTimeoutNS(
     } else {
         return true
     }
-    let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
-    if !_this.is_null() && is_some((*_this).WaitEventTimeout)
-        && is_some((*_this).SendWakeupEvent)
+    #[cfg(not(target_os = "android"))]
     {
-        let wakeup_window: *mut SDL_Window = SDL_find_active_window(_this);
-        if !wakeup_window.is_null() {
-            result = SDL_WaitEventTimeout_Device(
-                _this,
-                wakeup_window,
-                event,
-                start,
-                timeoutNS,
-            );
-            if result > 0i32 { return true } else if result == 0i32 { return false }
+        let _this: *mut SDL_VideoDevice = SDL_GetVideoDevice();
+        if !_this.is_null() && is_some((*_this).WaitEventTimeout)
+            && is_some((*_this).SendWakeupEvent)
+        {
+            let wakeup_window: *mut SDL_Window = SDL_find_active_window(_this);
+            if !wakeup_window.is_null() {
+                result = SDL_WaitEventTimeout_Device(
+                    _this,
+                    wakeup_window,
+                    event,
+                    start,
+                    timeoutNS,
+                );
+                if result > 0i32 { return true } else if result == 0i32 { return false }
+            }
         }
     }
     loop {
         SDL_PumpEventsInternal(true);
-        if SDL_PeepEvents_REAL(
+        if SDL_PeepEvents(
             event,
             1i32,
             SDL_GETEVENT,
@@ -3783,19 +2064,17 @@ pub unsafe extern "C" fn SDL_WaitEventTimeoutNS(
         {
             return true;
         }
-        let mut delay: int = EVENT_POLL_INTERVAL_NS;
-        if timeoutNS > 0i64 {
-            let now: int = SDL_GetTicksNS_REAL();
-            if now >= expiration {
-                return false;
-            }
-            delay = if expiration.wrapping_sub(now) < delay {
-                expiration.wrapping_sub(now)
-            } else {
-                delay
-            };
-        }
-        SDL_DelayNS_REAL(delay);
+        let remaining = if timeoutNS > 0 {
+            let now = SDL_GetTicksNS();
+            if now >= expiration { return false; }
+            expiration - now
+        } else {
+            u64::MAX
+        };
+        #[cfg(target_os = "android")]
+        wait_for_android_event(remaining as i64);
+        #[cfg(not(target_os = "android"))]
+        SDL_DelayNS(remaining.min(EVENT_POLL_INTERVAL_NS));
     };
 }
 unsafe extern "C" fn SDL_CallEventWatchers(*mut SDL_Event event) -> bool {
@@ -3804,32 +2083,32 @@ unsafe extern "C" fn SDL_CallEventWatchers(*mut SDL_Event event) -> bool {
     }
     return SDL_DispatchEventWatchList(&raw mut SDL_event_watchers, event);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_PushEvent_REAL(mut *mut SDL_Event event) -> bool {
+#[unsafe(export_name = api_name!(SDL_PushEvent))]
+pub unsafe extern "C" fn SDL_PushEvent(mut *mut SDL_Event event) -> bool {
     if (*event).common.timestamp == 0 {
-        (*event).common.timestamp = SDL_GetTicksNS_REAL();
+        (*event).common.timestamp = SDL_GetTicksNS();
     }
     if !SDL_CallEventWatchers(event) {
-        SDL_ClearError_REAL();
+        SDL_ClearError();
         return false;
     }
-    if SDL_PeepEvents_REAL(event, 1i32, SDL_ADDEVENT, 0u32, 0u32) <= 0i32 {
+    if SDL_PeepEvents(event, 1i32, SDL_ADDEVENT, 0u32, 0u32) <= 0i32 {
         return false;
     }
     return true;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_SetEventFilter_REAL(
+#[unsafe(export_name = api_name!(SDL_SetEventFilter))]
+pub unsafe extern "C" fn SDL_SetEventFilter(
     mut SDL_EventFilter filter,
     mut *mut c_void userdata,
 ) {
     let mut event: *mut SDL_EventEntry = core::ptr::null_mut::<SDL_EventEntry>();
     let mut next: *mut SDL_EventEntry = core::ptr::null_mut::<SDL_EventEntry>();
-    SDL_LockMutex_REAL(SDL_event_watchers.lock);
+    SDL_LockMutex(SDL_event_watchers.lock);
     SDL_event_watchers.filter.callback = filter;
     SDL_event_watchers.filter.userdata = userdata;
     if is_some(filter) {
-        SDL_LockMutex_REAL(SDL_EventQ.lock);
+        SDL_LockMutex(SDL_EventQ.lock);
         event = SDL_EventQ.head;
         while !event.is_null() {
             next = (*event).next as *mut SDL_EventEntry;
@@ -3843,12 +2122,12 @@ pub unsafe extern "C" fn SDL_SetEventFilter_REAL(
             }
             event = next;
         }
-        SDL_UnlockMutex_REAL(SDL_EventQ.lock);
+        SDL_UnlockMutex(SDL_EventQ.lock);
     }
-    SDL_UnlockMutex_REAL(SDL_event_watchers.lock);
+    SDL_UnlockMutex(SDL_event_watchers.lock);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetEventFilter_REAL(
+#[unsafe(export_name = api_name!(SDL_GetEventFilter))]
+pub unsafe extern "C" fn SDL_GetEventFilter(
     mut *mut SDL_EventFilter filter,
     mut *mut *mut c_void userdata,
 ) -> bool {
@@ -3857,37 +2136,37 @@ pub unsafe extern "C" fn SDL_GetEventFilter_REAL(
         userdata: core::ptr::null::<c_void>() as *mut c_void,
         removed: false,
     };
-    SDL_LockMutex_REAL(SDL_event_watchers.lock);
+    SDL_LockMutex(SDL_event_watchers.lock);
     event_ok = SDL_event_watchers.filter;
-    SDL_UnlockMutex_REAL(SDL_event_watchers.lock);
+    SDL_UnlockMutex(SDL_event_watchers.lock);
     if !filter.is_null() {
         *filter = event_ok.callback;
     }
     if !userdata.is_null() {
         *userdata = event_ok.userdata;
     }
-    return if is_some(event_ok.callback) { true_0 } else { false_0 } != 0;
+    is_some(event_ok.callback)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_AddEventWatch_REAL(
+#[unsafe(export_name = api_name!(SDL_AddEventWatch))]
+pub unsafe extern "C" fn SDL_AddEventWatch(
     SDL_EventFilter filter,
     *mut c_void userdata,
 ) -> bool {
     return SDL_AddEventWatchList(&raw mut SDL_event_watchers, filter, userdata);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_RemoveEventWatch_REAL(
+#[unsafe(export_name = api_name!(SDL_RemoveEventWatch))]
+pub unsafe extern "C" fn SDL_RemoveEventWatch(
     SDL_EventFilter filter,
     *mut c_void userdata,
 ) {
     SDL_RemoveEventWatchList(&raw mut SDL_event_watchers, filter, userdata);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_FilterEvents_REAL(
+#[unsafe(export_name = api_name!(SDL_FilterEvents))]
+pub unsafe extern "C" fn SDL_FilterEvents(
     SDL_EventFilter filter,
     *mut c_void userdata,
 ) {
-    SDL_LockMutex_REAL(SDL_EventQ.lock);
+    SDL_LockMutex(SDL_EventQ.lock);
     let mut entry: *mut SDL_EventEntry = core::ptr::null_mut::<SDL_EventEntry>();
     let mut next: *mut SDL_EventEntry = core::ptr::null_mut::<SDL_EventEntry>();
     entry = SDL_EventQ.head;
@@ -3900,11 +2179,11 @@ pub unsafe extern "C" fn SDL_FilterEvents_REAL(
         }
         entry = next;
     }
-    SDL_UnlockMutex_REAL(SDL_EventQ.lock);
+    SDL_UnlockMutex(SDL_EventQ.lock);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_SendAppEvent(SDL_EventType eventType) {
-    if SDL_EventEnabled_REAL(eventType as u32) {
+    if SDL_EventEnabled(eventType as u32) {
         let mut event: SDL_Event = SDL_Event { r#type: 0 };
         event.r#type = eventType as u32;
         event.common.timestamp = 0u64;
@@ -3916,7 +2195,7 @@ pub unsafe extern "C" fn SDL_SendAppEvent(SDL_EventType eventType) {
                 SDL_CallEventWatchers(&raw mut event);
             }
             _ => {
-                SDL_PushEvent_REAL(&raw mut event);
+                SDL_PushEvent(&raw mut event);
             }
         }
     }
@@ -3935,7 +2214,9 @@ pub unsafe extern "C" fn SDL_SendSystemThemeChangedEvent() {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_InitEvents() -> bool {
-    SDL_AddHintCallback_REAL(
+    #[cfg(target_os = "android")]
+    Android_InitEvents();
+    SDL_AddHintCallback(
         SDL_HINT_AUTO_UPDATE_JOYSTICKS.as_ptr(),
         some(
             SDL_AutoUpdateJoysticksChanged
@@ -3948,8 +2229,8 @@ pub unsafe extern "C" fn SDL_InitEvents() -> bool {
         ),
         NULL,
     );
-    #[cfg(not(rv_no_sensor))]
-    SDL_AddHintCallback_REAL(
+    #[cfg(any(all(target_os = "linux", not(rv_no_sensor)), rv_android_devices, rv_web_devices, rv_win_devices))]
+    SDL_AddHintCallback(
         SDL_HINT_AUTO_UPDATE_SENSORS.as_ptr(),
         some(
             SDL_AutoUpdateSensorsChanged
@@ -3962,7 +2243,7 @@ pub unsafe extern "C" fn SDL_InitEvents() -> bool {
         ),
         NULL,
     );
-    SDL_AddHintCallback_REAL(
+    SDL_AddHintCallback(
         SDL_HINT_EVENT_LOGGING.as_ptr(),
         some(
             SDL_EventLoggingChanged
@@ -3975,7 +2256,7 @@ pub unsafe extern "C" fn SDL_InitEvents() -> bool {
         ),
         NULL,
     );
-    SDL_AddHintCallback_REAL(
+    SDL_AddHintCallback(
         SDL_HINT_POLL_SENTINEL.as_ptr(),
         some(
             SDL_PollSentinelChanged
@@ -3990,7 +2271,7 @@ pub unsafe extern "C" fn SDL_InitEvents() -> bool {
     );
     SDL_InitMainThreadCallbacks();
     if !SDL_StartEventLoop() {
-        SDL_RemoveHintCallback_REAL(
+        SDL_RemoveHintCallback(
             SDL_HINT_EVENT_LOGGING.as_ptr(),
             some(
                 SDL_EventLoggingChanged
@@ -4013,7 +2294,7 @@ pub unsafe extern "C" fn SDL_QuitEvents() {
     SDL_QuitQuit();
     SDL_StopEventLoop();
     SDL_QuitMainThreadCallbacks();
-    SDL_RemoveHintCallback_REAL(
+    SDL_RemoveHintCallback(
         SDL_HINT_POLL_SENTINEL.as_ptr(),
         some(
             SDL_PollSentinelChanged
@@ -4026,7 +2307,7 @@ pub unsafe extern "C" fn SDL_QuitEvents() {
         ),
         NULL,
     );
-    SDL_RemoveHintCallback_REAL(
+    SDL_RemoveHintCallback(
         SDL_HINT_EVENT_LOGGING.as_ptr(),
         some(
             SDL_EventLoggingChanged
@@ -4039,7 +2320,7 @@ pub unsafe extern "C" fn SDL_QuitEvents() {
         ),
         NULL,
     );
-    SDL_RemoveHintCallback_REAL(
+    SDL_RemoveHintCallback(
         SDL_HINT_AUTO_UPDATE_JOYSTICKS.as_ptr(),
         some(
             SDL_AutoUpdateJoysticksChanged
@@ -4052,8 +2333,8 @@ pub unsafe extern "C" fn SDL_QuitEvents() {
         ),
         NULL,
     );
-    #[cfg(not(rv_no_sensor))]
-    SDL_RemoveHintCallback_REAL(
+    #[cfg(any(all(target_os = "linux", not(rv_no_sensor)), rv_android_devices, rv_web_devices, rv_win_devices))]
+    SDL_RemoveHintCallback(
         SDL_HINT_AUTO_UPDATE_SENSORS.as_ptr(),
         some(
             SDL_AutoUpdateSensorsChanged
@@ -4066,6 +2347,8 @@ pub unsafe extern "C" fn SDL_QuitEvents() {
         ),
         NULL,
     );
+    #[cfg(target_os = "android")]
+    Android_QuitEvents();
 }
 pub const SDL_HINT_AUTO_UPDATE_JOYSTICKS: [c_char; 26] = unsafe {
     core::mem::transmute::<[u8; 26], [c_char; 26]>(*b"SDL_AUTO_UPDATE_JOYSTICKS\0")
@@ -4087,24 +2370,31 @@ unsafe extern "C" fn SDL_PeepEventsInternal(
     u32 maxType,
     bool include_sentinel,
 ) -> c_int {
-    let mut used: c_int = 0i32;
-    SDL_LockMutex_REAL(SDL_EventQ.lock);
+    let mut used: c_int = 0;
+    let mut wake = false;
+    SDL_LockMutex(SDL_EventQ.lock);
     if !SDL_EventQ.active {
         if action as c_uint == SDL_GETEVENT as c_int as c_uint {
-            SDL_SetError_REAL(c"The event system has been shut down".as_ptr());
+            SDL_SetError(c"The event system has been shut down".as_ptr());
         }
-        SDL_UnlockMutex_REAL(SDL_EventQ.lock);
+        SDL_UnlockMutex(SDL_EventQ.lock);
         return -(1i32);
     }
     if action as c_uint == SDL_ADDEVENT as c_int as c_uint {
         if events.is_null() {
-            SDL_UnlockMutex_REAL(SDL_EventQ.lock);
-            SDL_SetError_REAL(c"Parameter '%s' is invalid".as_ptr(), c"events".as_ptr());
+            SDL_UnlockMutex(SDL_EventQ.lock);
+            SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"events".as_ptr());
             return -(1i32);
         }
         let mut i: c_int = 0i32;
         while i < numevents {
-            used += SDL_AddEvent(events.offset(i as isize) as *mut SDL_Event);
+            let event = events.add(i as usize);
+            let added = SDL_AddEvent(event);
+            // The Android pump queues a boundary on each poll. Waking it
+            // for that boundary alone would cause an idle busy loop.
+            wake |= added > 0 && (!cfg!(target_os = "android")
+                || (*event).r#type != SDL_EVENT_POLL_SENTINEL as u32);
+            used += added;
             i += 1;
         }
     } else {
@@ -4123,7 +2413,7 @@ unsafe extern "C" fn SDL_PeepEventsInternal(
             let pending: u32 = if include_sentinel as c_int != 0
                 && r#type == SDL_EVENT_POLL_SENTINEL as c_int as u32
             {
-                SDL_GetAtomicInt_REAL(&raw mut SDL_sentinel_pending) as u32
+                SDL_GetAtomicInt(&raw mut SDL_sentinel_pending) as u32
             } else {
                 0u32
             };
@@ -4150,8 +2440,8 @@ unsafe extern "C" fn SDL_PeepEventsInternal(
             entry = next;
         }
     }
-    SDL_UnlockMutex_REAL(SDL_EventQ.lock);
-    if used != 0 && action as c_uint == SDL_ADDEVENT as c_int as c_uint {
+    SDL_UnlockMutex(SDL_EventQ.lock);
+    if wake {
         SDL_SendWakeupEvent();
     }
     return used;

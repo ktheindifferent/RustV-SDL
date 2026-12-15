@@ -7,7 +7,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from software_records import ROOT, fallback, run
+from software_records import ROOT, fallback, private_config, run
+from slice_probe import build_slice_probe
 
 
 def main():
@@ -15,6 +16,7 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("port", type=Path)
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--compiler", type=Path, help="check portable device polling deadlines")
     args = parser.parse_args()
     base, port = args.reference.resolve(), args.port.resolve()
     if (base / "libSDL3.a").samefile(port / "libSDL3.a"):
@@ -26,15 +28,24 @@ def main():
         # SDL's original hint callbacks ignore parameters, and its timer constants are unsigned.
         flags = ["-Wno-unused-parameter", "-Wno-sign-compare", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
                  "-I", ROOT / "upstream/src/events", "-I", ROOT / "port/adapter", *fallback(port, "streams", port / "rustv/RustV_events.c")]
-        config, = port.glob("include-config-*/build_config/SDL_build_config.h")
+        config = private_config(port, base)
         if "#define HAVE_DBUS_DBUS_H 1" in config.read_text():
             flags += shlex.split(subprocess.check_output(["pkg-config", "--cflags", "dbus-1"], text=True))
     with tempfile.TemporaryDirectory() as d:
         stock, trial = Path(d) / "stock", Path(d) / "port"
         binary = Path(d) / "event_queue"
+        if args.compiler:
+            deadline = Path(d) / "deadline"
+            build_slice_probe(args.compiler, "event_deadline", deadline)
+            subprocess.run([deadline], check=True)
+        run(stock, base, "event_description")
+        run(trial, port, "event_description", reference=base)
+        if not stock.stat().st_size or trial.read_bytes() != stock.read_bytes():
+            raise SystemExit("SDL_GetEventDescription transcript differs")
+        print(trial.read_text().splitlines()[-1])
         run(stock, base, "event_queue")
         baseline = subprocess.check_output([binary, "oversized"], timeout=10)
-        run(trial, port, "event_queue", flags)
+        run(trial, port, "event_queue", flags, reference=base)
         assert subprocess.check_output([binary, "oversized"], timeout=10) == b"0 32768\n"
         print("Oversized reservation then one ID, stock SDL returned", baseline.decode().strip(),
               "and RustV-SDL returned 0 32768")

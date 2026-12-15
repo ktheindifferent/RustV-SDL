@@ -163,7 +163,7 @@ def probes(reference, port, runner, compare_math):
         objects = platform_objects(work, reference.with_name("libSDL3.so"))
         checks = ["native_abi", "smoke", "variadic", "android_files", "desktop",
                   "gpu_formats", "audio_device", "gamepad_hints", "key_hints",
-                  "virtual_gamepad", "fallback_math"]
+                  "virtual_gamepad", "event_description", "fallback_math"]
         defined = subprocess.check_output(
             [ndk_tools() / "llvm-nm", "-g", "--defined-only", reference], text=True)
         if "PLATFORM_hid_open_path" in defined:
