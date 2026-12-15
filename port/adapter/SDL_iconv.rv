@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/stdlib/SDL_iconv.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/stdlib/SDL_iconv.c.
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -22,158 +22,212 @@ use rust native;
 */
 
 use super::layout::*;
-#[repr(C)]
-pub struct SDL_iconv_data_t {
-    [u8; 0] _private,
-}
+use core::ffi::CStr;
+use core::ptr::null_mut;
+
+const ERROR: usize = usize::MAX;
+const FULL: usize = ERROR - 1;
+const INVALID: usize = ERROR - 2;
+const INCOMPLETE: usize = ERROR - 3;
+
 unsafe extern "C" {
-    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
-    fn SDL_malloc_REAL(usize size) -> *mut c_void;
-    fn SDL_realloc_REAL(*mut c_void mem, usize size) -> *mut c_void;
-    fn SDL_free_REAL(*mut c_void mem);
-    fn iconv_close(iconv_t __cd) -> c_int;
-    fn iconv_open(*const c_char __tocode, *const c_char __fromcode) -> iconv_t;
-    fn iconv(
-        iconv_t __cd,
-        *mut *mut c_char __inbuf,
-        *mut usize __inbytesleft,
-        *mut *mut c_char __outbuf,
-        *mut usize __outbytesleft,
-    ) -> usize;
+    #[link_name = api_name!(SDL_malloc)]
+    fn allocate(usize bytes) -> *mut c_void;
+    #[link_name = api_name!(SDL_realloc)]
+    fn grow(*mut c_void ptr, usize bytes) -> *mut c_void;
+    #[link_name = api_name!(SDL_free)]
+    fn release(*mut c_void ptr);
+}
+
+// Only the built-in converter dereferences these handles. On Linux and
+// Emscripten the platform owns them and supplies additional code pages.
+#[repr(C)]
+pub struct Encoding {
+    c_int source,
+    c_int target,
+}
+type Converter = *mut Encoding;
+
+#[cfg(any(target_os = "linux", target_os = "emscripten"))]
+unsafe extern "C" {
+    fn iconv_open(*const c_char to, *const c_char from) -> Converter;
+    fn iconv_close(Converter cd) -> c_int;
+    fn iconv(Converter cd, *mut *const c_char input, *mut usize left,
+             *mut *mut c_char output, *mut usize space) -> usize;
     fn __errno_location() -> *mut c_int;
 }
-pub type ptrdiff_t = isize;
-pub type SDL_iconv_t = *mut SDL_iconv_data_t;
-pub type iconv_t = *mut c_void;
-pub const SDL_ICONV_ERROR: usize = -(1i32) as usize;
-pub const SDL_ICONV_E2BIG: usize = -(2i32) as usize;
-pub const SDL_ICONV_EILSEQ: usize = -(3i32) as usize;
-pub const SDL_ICONV_EINVAL: usize = -(4i32) as usize;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_iconv_open_REAL(
-    *const c_char tocode,
-    *const c_char fromcode,
-) -> SDL_iconv_t {
-    return iconv_open(tocode, fromcode) as usize as SDL_iconv_t;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_iconv_close_REAL(SDL_iconv_t cd) -> c_int {
-    if cd as usize == SDL_ICONV_ERROR {
-        return -(1i32);
+
+#[cfg(any(target_os = "windows", target_os = "android"))]
+unsafe fn locale_format() -> c_int {
+    unsafe extern "C" {
+        #[link_name = api_name!(SDL_getenv)]
+        fn locale_var(*const c_char name) -> *const c_char;
     }
-    return iconv_close(cd as usize as iconv_t);
+    for name in [c"LC_ALL", c"LC_CTYPE", c"LC_MESSAGES", c"LANG"] {
+        let raw = locale_var(name.as_ptr());
+        if raw.is_null() { continue; }
+        let lang = CStr::from_ptr(raw).to_bytes();
+        if lang.is_empty() || lang == b"C" { return 1; }
+        let tag = lang.splitn(2, |c| *c == b'.').last().unwrap_or_default();
+        return lookup(tag.split(|c| *c == b'@').next().unwrap_or_default());
+    }
+    1
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_iconv_REAL(
-    SDL_iconv_t cd,
-    *mut *const c_char inbuf,
-    *mut usize inbytesleft,
-    *mut *mut c_char outbuf,
-    *mut usize outbytesleft,
+
+#[cfg(any(target_os = "windows", target_os = "android"))]
+fn lookup(&[u8] name) -> c_int {
+    // Both targets are little endian. Android wchar_t is a 32-bit code unit.
+    let wide = if cfg!(target_os = "windows") { 6 } else { 13 };
+    let names: &[(&[u8], c_int)] = &[
+        (b"ASCII", 1), (b"US-ASCII", 1), (b"8859-1", 2), (b"ISO-8859-1", 2),
+        (b"WCHAR_T", wide), (b"UTF8", 3), (b"UTF-8", 3),
+        (b"UTF16", 4), (b"UTF-16", 4), (b"UTF16BE", 5), (b"UTF-16BE", 5),
+        (b"UTF16LE", 6), (b"UTF-16LE", 6), (b"UTF32", 7), (b"UTF-32", 7),
+        (b"UTF32BE", 8), (b"UTF-32BE", 8), (b"UTF32LE", 9), (b"UTF-32LE", 9),
+        (b"UCS2", 10), (b"UCS-2", 10), (b"UCS-2BE", 10), (b"UCS-2LE", 11),
+        (b"UCS-2-INTERNAL", 11), (b"UCS4", 12), (b"UCS-4", 12), (b"UCS-4BE", 12),
+        (b"UCS-4LE", 13), (b"UCS-4-INTERNAL", 13),
+    ];
+    for &(key, format) in names {
+        if name.eq_ignore_ascii_case(key) { return format; }
+    }
+    0
+}
+
+#[cfg(any(target_os = "windows", target_os = "android"))]
+unsafe fn encoding(*const c_char name) -> c_int {
+    if name.is_null() || *name == 0 { return locale_format(); }
+    lookup(CStr::from_ptr(name).to_bytes())
+}
+
+#[unsafe(export_name = api_name!(SDL_iconv_open))]
+pub unsafe extern "C" fn SDL_iconv_open(*const c_char to, *const c_char from) -> Converter {
+    #[cfg(any(target_os = "linux", target_os = "emscripten"))]
+    { iconv_open(to, from) }
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    {
+        let source = encoding(from);
+        let target = encoding(to);
+        if source == 0 || target == 0 { return ERROR as Converter; }
+        let cd = allocate(core::mem::size_of::<Encoding>()).cast::<Encoding>();
+        if cd.is_null() { return ERROR as Converter; }
+        cd.write(Encoding { source, target });
+        cd
+    }
+}
+
+#[unsafe(export_name = api_name!(SDL_iconv_close))]
+pub unsafe extern "C" fn SDL_iconv_close(Converter cd) -> c_int {
+    if cd as usize == ERROR { return -1; }
+    #[cfg(any(target_os = "linux", target_os = "emscripten"))]
+    { iconv_close(cd) }
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    {
+        release(cd.cast());
+        0
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "android"))]
+#[repr(C)]
+struct Conversion {
+    int source,
+    int target,
+    int consumed,
+    int written,
+    int total,
+    int status,
+}
+
+#[unsafe(export_name = api_name!(SDL_iconv))]
+pub unsafe extern "C" fn SDL_iconv(
+    Converter cd, *mut *const c_char input, *mut usize left, *mut *mut c_char output, *mut usize space,
 ) -> usize {
-    if cd as usize == SDL_ICONV_ERROR {
-        return SDL_ICONV_ERROR;
+    if cd as usize == ERROR { return ERROR; }
+    #[cfg(any(target_os = "linux", target_os = "emscripten"))]
+    {
+        let result = iconv(cd, input, left, output, space);
+        if result != ERROR { return result; }
+        // Emscripten uses WASI errno values. Linux uses the libc ones.
+        #[cfg(target_os = "emscripten")]
+        let (full, invalid, incomplete) = (1, 25, 28);
+        #[cfg(target_os = "linux")]
+        let (full, invalid, incomplete) = (7, 84, 22);
+        let reason = *__errno_location();
+        if reason == full { FULL }
+        else if reason == invalid { INVALID }
+        else if reason == incomplete { INCOMPLETE }
+        else { ERROR }
     }
-    let retCode: usize = iconv(
-        cd as usize as iconv_t,
-        inbuf as *mut c_void as *mut *mut c_char,
-        inbytesleft,
-        outbuf,
-        outbytesleft,
-    ) as usize;
-    if retCode == -(1i32) as usize {
-        match *__errno_location() {
-            E2BIG => return SDL_ICONV_E2BIG,
-            EILSEQ => return SDL_ICONV_EILSEQ,
-            EINVAL => return SDL_ICONV_EINVAL,
-            _ => return SDL_ICONV_ERROR,
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    {
+        unsafe extern "C" {
+            fn rv_sdl_convert_bytes(int from, int to, RustV_View src, RustV_Buffer dst) -> Conversion;
         }
+        if input.is_null() || (*input).is_null() { return 0; }
+        if output.is_null() || (*output).is_null() || space.is_null() || *space == 0 { return FULL; }
+        let n = if left.is_null() { 0 } else { *left };
+        let src = RustV_View { data: (*input).cast(), size: n as int };
+        let dst = RustV_Buffer { data: (*output).cast(), size: *space as int };
+        let step = rv_sdl_convert_bytes((*cd).source as int, (*cd).target as int, src, dst);
+        (*cd).source = step.source as c_int;
+        (*cd).target = step.target as c_int;
+        if step.consumed != 0 {
+            *input = (*input).add(step.consumed as usize);
+            *left -= step.consumed as usize;
+            *output = (*output).add(step.written as usize);
+            *space -= step.written as usize;
+        }
+        if step.status == 0 { step.total as usize } else { 0usize.wrapping_sub(step.status as usize) }
     }
-    return retCode;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_iconv_string_REAL(
-    mut *const c_char tocode,
-    mut *const c_char fromcode,
-    mut *const c_char inbuf,
-    mut usize inbytesleft,
+
+struct Descriptor(Converter);
+impl Drop for Descriptor {
+    fn drop(&mut self) { unsafe { SDL_iconv_close(self.0); } }
+}
+
+unsafe fn default_utf8(*const c_char name) -> *const c_char {
+    if name.is_null() || *name == 0 { c"UTF-8".as_ptr() } else { name }
+}
+
+#[unsafe(export_name = api_name!(SDL_iconv_string))]
+pub unsafe extern "C" fn SDL_iconv_string(
+    *const c_char to, *const c_char from, *const c_char bytes, usize size,
 ) -> *mut c_char {
-    let mut cd: SDL_iconv_t = core::ptr::null_mut::<SDL_iconv_data_t>();
-    let mut string: *mut c_char = core::ptr::null_mut::<c_char>();
-    let mut stringsize: usize = 0;
-    let mut outbuf: *mut c_char = core::ptr::null_mut::<c_char>();
-    let mut outbytesleft: usize = 0;
-    let mut retCode: usize = 0usize;
-    if tocode.is_null() || *tocode == 0 {
-        tocode = c"UTF-8".as_ptr();
-    }
-    if fromcode.is_null() || *fromcode == 0 {
-        fromcode = c"UTF-8".as_ptr();
-    }
-    cd = SDL_iconv_open_REAL(tocode, fromcode);
-    if cd == -(1i32) as SDL_iconv_t {
-        return core::ptr::null_mut::<c_char>();
-    }
-    stringsize = inbytesleft;
-    string = SDL_malloc_REAL(
-        stringsize.wrapping_add(core::mem::size_of::<u32>() as usize),
-    ) as *mut c_char;
-    if string.is_null() {
-        SDL_iconv_close_REAL(cd);
-        return core::ptr::null_mut::<c_char>();
-    }
-    outbuf = string;
-    outbytesleft = stringsize;
-    memset(outbuf as *mut c_void, 0i32, core::mem::size_of::<u32>() as usize);
-    while inbytesleft > 0usize {
-        let oldinbytesleft: usize = inbytesleft;
-        retCode = SDL_iconv_REAL(
-            cd,
-            &raw mut inbuf,
-            &raw mut inbytesleft,
-            &raw mut outbuf,
-            &raw mut outbytesleft,
-        );
-        match retCode {
-            SDL_ICONV_E2BIG => {
-                let diff: ptrdiff_t = outbuf.offset_from(string) as c_long as ptrdiff_t;
-                let oldstring: *mut c_char = string;
-                stringsize = stringsize.wrapping_mul(2usize);
-                string = SDL_realloc_REAL(
-                    string as *mut c_void,
-                    stringsize.wrapping_add(core::mem::size_of::<u32>() as usize),
-                ) as *mut c_char;
-                if string.is_null() {
-                    SDL_free_REAL(oldstring as *mut c_void);
-                    SDL_iconv_close_REAL(cd);
-                    return core::ptr::null_mut::<c_char>();
-                }
-                outbuf = string.offset(diff as isize);
-                outbytesleft = stringsize.wrapping_sub(diff as usize);
-                memset(
-                    outbuf as *mut c_void,
-                    0i32,
-                    core::mem::size_of::<u32>() as usize,
-                );
-                continue;
-            }
-            SDL_ICONV_EILSEQ => {
-                inbuf = inbuf.offset(1);
-                inbytesleft = inbytesleft.wrapping_sub(1);
-            }
-            SDL_ICONV_EINVAL | SDL_ICONV_ERROR => {
-                inbytesleft = 0usize;
-            }
-            _ => {}
+    // Reserve a full terminator even for an empty string or incomplete input.
+    const LIMIT: usize = isize::MAX as usize - 4;
+    if size > LIMIT { return null_mut(); }
+    let handle = SDL_iconv_open(default_utf8(to), default_utf8(from));
+    if handle as usize == ERROR { return null_mut(); }
+    let cd = Descriptor(handle);
+    let mut capacity = size;
+    let mut buffer = allocate(capacity + 4).cast::<c_char>();
+    if buffer.is_null() { return null_mut(); }
+    let mut input = bytes;
+    let mut left = size;
+    let mut output = buffer;
+    let mut space = capacity;
+    while left > 0 {
+        let before = left;
+        let result = SDL_iconv(cd.0, &mut input, &mut left, &mut output, &mut space);
+        if result == FULL {
+            if capacity > LIMIT / 2 { release(buffer.cast()); return null_mut(); }
+            let written = capacity - space;
+            capacity *= 2;
+            let larger = grow(buffer.cast(), capacity + 4).cast::<c_char>();
+            if larger.is_null() { release(buffer.cast()); return null_mut(); }
+            buffer = larger;
+            output = buffer.add(written);
+            space = capacity - written;
+            continue;
         }
-        if oldinbytesleft == inbytesleft {
-            break;
+        if result == INVALID && left != 0 {
+            input = input.add(1);
+            left -= 1;
         }
+        if result == ERROR || result == INCOMPLETE || left == before { break; }
     }
-    memset(outbuf as *mut c_void, 0i32, core::mem::size_of::<u32>() as usize);
-    SDL_iconv_close_REAL(cd);
-    return string;
+    output.write_bytes(0, 4);
+    buffer
 }
-pub const EILSEQ: c_int = 84;
-pub const E2BIG: c_int = 7;
-pub const EINVAL: c_int = 22;

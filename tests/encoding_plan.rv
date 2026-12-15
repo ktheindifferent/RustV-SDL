@@ -1,0 +1,69 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+// Compare both cursors, descriptor state, status and every destination byte.
+include!(env!("RUSTV_SLICES"));
+use rustv::*;
+
+unsafe extern "C" {
+    fn sdl_reference(i32 from, i32 to, *const u8 source, usize length, *mut u8 target,
+                     usize capacity, *mut usize values) -> usize;
+}
+
+fn compare(&[u8] bytes, usize capacity, int from, int to) {
+    // SDL's BOM write requires an aligned buffer. Surround the RustV output
+    // with guards and start at an odd address to cover unaligned accesses.
+    let mut aligned = [0xa5a5a5a5u32; 20];
+    let expected = unsafe { std::slice::from_raw_parts_mut(aligned.as_mut_ptr().cast::<u8>(), 80) };
+    let mut output = [0xa5u8; 81];
+    let mut state = [0usize; 4];
+    let result = unsafe { sdl_reference(from as i32, to as i32, bytes.as_ptr(), len(bytes),
+        expected.as_mut_ptr(), capacity, state.as_mut_ptr()) };
+    let row = rv_sdl_convert_bytes(from, to, bytes, &mut output[1..1 + capacity]);
+    let actual = if row.p_status == 0 { row.p_total as usize } else {
+        0usize.wrapping_sub(row.p_status as usize)
+    };
+    let cursors = [row.p_source as usize, row.p_target as usize, row.p_consumed as usize, row.p_written as usize];
+    assert_eq!((actual, cursors), (result, state), "{from} to {to}, {capacity} bytes, {bytes:x?}");
+    assert_eq!(output[0], 0xa5);
+    assert_eq!(&output[1..], expected, "{from} to {to}, {capacity} bytes, {bytes:x?}");
+}
+
+fn main() {
+    let cases: &[&[u8]] = &[
+        b"", b"\0A\0B\0", "café 水 🌍".as_bytes(),
+        b"\xc0\x80\xc1\x9f\xe0\x80\x80\xf0\x80\x80\x80",
+        b"\xf0\x9f\x92", b"a\xe1\x80!", b"a\xe2!\x81", b"\xf7\xbf\xbf\xbf",
+        b"\xed\xa0\x80\xef\xbf\xbe\xef\xbf\xbf", b"\x80\xf8\xff",
+        b"\xfe\xff\0a\xd8\0\xdc\0", b"\xff\xfea\0\0\xd8\0\xdc",
+        b"\0A\xfe\xff\xd8\0", b"\xff\xfe\0\0A\0\0\0", b"\0\0\xfe\xff\0\0\0A",
+        b"\xd8\0\xdc\0\xdb\xff\xdf\xff", b"\0\xd8\0\xdc\xff\xdb\xff\xdf",
+        b"\xd8\0\0B\xdc\0\0b", b"\0\xd8B\0\0\xdcb\0",
+        b"\x7f\xff\xff\xff\x80\0\0\0\xff\xff\xff\xff", b"\0\x10\xff\xff\0\x11\0\0",
+    ];
+    let mut checked = 0;
+    for from in 1..=13 {
+        for to in 1..=13 {
+            for bytes in cases {
+                for n in 0..=len(bytes) {
+                    for size in 0..=4 * n + 5 {
+                        compare(&bytes[..n], size, from, to);
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut state = 0x483f4cc7u32;
+    for _ in 0..1000000 {
+        let mut input = [0u8; 18];
+        for byte in &mut input {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (state >> 24) as u8;
+        }
+        let n = (state >> 10) as usize % 18;
+        let size = (state >> 22) as usize % 73;
+        compare(&input[1..1 + n], size, state as int % 13 + 1, (state as int >> 5) % 13 + 1);
+        checked += 1;
+    }
+    println!("Matched {checked} conversions across all 169 format pairs");
+}

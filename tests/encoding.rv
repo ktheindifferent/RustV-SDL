@@ -1,0 +1,157 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Character conversion through the installed SDL client bindings.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, c_char};
+use std::ptr::{null, null_mut};
+
+fn converted(&CStr to, &CStr from, &[u8] bytes, &[u8] expected) {
+    unsafe {
+        let string = SDL_iconv_string(to.as_ptr(), from.as_ptr(), bytes.as_ptr().cast(), len(bytes));
+        assert!(!string.is_null(), "{from:?} -> {to:?}");
+        let output = std::slice::from_raw_parts(string.cast::<u8>(), len(expected) + 4);
+        assert_eq!(&output[..expected.len()], expected, "{from:?} -> {to:?}");
+        assert_eq!(&output[expected.len()..], &[0; 4]);
+        SDL_free(string.cast());
+    }
+}
+
+fn resize_and_terminate() {
+    let text = "a\0é水🌍".repeat(513);
+    let utf16 = text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    let utf32 = text.chars().flat_map(|c| (c as u32).to_be_bytes()).collect::<Vec<_>>();
+    converted(c"UTF-16LE", c"UTF-8", text.as_bytes(), &utf16);
+    converted(c"UTF-8", c"UTF-16LE", &utf16, text.as_bytes());
+    converted(c"UTF-32BE", c"UTF-16LE", &utf16, &utf32);
+    converted(c"UTF-8", c"UTF-32BE", &utf32, text.as_bytes());
+    converted(c"UTF-8", c"ISO-8859-1", b"A\0\xe9\xff", "A\0éÿ".as_bytes());
+    converted(c"UTF-8", c"UTF-8", b"A\xe2\x82", b"A");
+    converted(c"", c"", b"A\0B", b"A\0B");
+    converted(c"UTF-8", c"UTF-8", b"", b"");
+    unsafe {
+        let raw = SDL_iconv_string(null(), null(), c"abc".as_ptr(), 3);
+        assert!(!raw.is_null());
+        assert_eq!(std::slice::from_raw_parts(raw.cast::<u8>(), 7), b"abc\0\0\0\0");
+        SDL_free(raw.cast());
+        let bad = SDL_iconv_open(c"unregistered-SDL-encoding".as_ptr(), c"UTF-8".as_ptr());
+        assert_eq!(bad as usize, SDL_ICONV_ERROR);
+        assert_eq!(SDL_iconv_close(bad), -1);
+        assert_eq!(SDL_iconv(bad, null_mut(), null_mut(), null_mut(), null_mut()), SDL_ICONV_ERROR);
+    }
+}
+
+fn resume() {
+    unsafe {
+        let cd = SDL_iconv_open(c"UTF-16LE".as_ptr(), c"UTF-8".as_ptr());
+        assert_ne!(cd as usize, SDL_ICONV_ERROR);
+        let bytes = "A🌍ß".as_bytes();
+        let mut input = bytes.as_ptr().cast::<c_char>();
+        let mut left = len(bytes);
+        let mut result = [0xa5u8; 10];
+        let mut output = result.as_mut_ptr().cast::<c_char>();
+        let mut space = 5;
+        assert_eq!(SDL_iconv(cd, &mut input, &mut left, &mut output, &mut space), SDL_ICONV_E2BIG);
+        assert_eq!((left, space), (6, 3));
+        assert_eq!(input, bytes.as_ptr().add(1).cast());
+        assert_eq!(output, result.as_mut_ptr().add(2).cast());
+        assert_eq!(result, [65, 0, 165, 165, 165, 165, 165, 165, 165, 165]);
+        left = 3;
+        space = 6;
+        assert_eq!(SDL_iconv(cd, &mut input, &mut left, &mut output, &mut space), SDL_ICONV_EINVAL);
+        assert_eq!((left, space), (3, 6));
+        left = 6;
+        let status = SDL_iconv(cd, &mut input, &mut left, &mut output, &mut space);
+        assert!(status == 0 || status == 2);
+        assert_eq!((left, space), (0, 0));
+        assert_eq!(result, [65, 0, 60, 216, 13, 223, 223, 0, 165, 165]);
+        assert_eq!(SDL_iconv(cd, null_mut(), null_mut(), null_mut(), null_mut()), 0);
+        assert_eq!(SDL_iconv_close(cd), 0);
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "windows"))]
+fn builtin() {
+    converted(c"uTf8", c"UTF8", b"a\xffb", "a�b".as_bytes());
+    converted(c"ASCII", c"UTF-8", "ÅA".as_bytes(), b"?A");
+    converted(c"UTF-8", c"UCS-2", b"\0A\0\xe9", "Aé".as_bytes());
+    converted(c"UCS-4-INTERNAL", c"UTF-8", b"x", b"x\0\0\0");
+    #[cfg(target_os = "windows")]
+    converted(c"WCHAR_T", c"UTF-8", b"hi", b"h\0i\0");
+    #[cfg(target_os = "android")]
+    converted(c"WCHAR_T", c"UTF-8", b"hi", b"h\0\0\0i\0\0\0");
+}
+
+// Hold the same descriptor over multiple growth attempts. Intercept only
+// the conversion under test, leaving the application allocator untouched.
+#[cfg(encoding_test_wrap)]
+mod allocation {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    static ORIGINAL: std::sync::OnceLock<(SDL_malloc_func, SDL_calloc_func, SDL_realloc_func, SDL_free_func)> = std::sync::OnceLock::new();
+    static FAIL: AtomicUsize = AtomicUsize::new(0);
+    static CLOSES: AtomicUsize = AtomicUsize::new(0);
+    static FREES: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" {
+        fn __real_iconv_close(*mut c_void cd) -> i32;
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn __wrap_iconv_close(*mut c_void cd) -> i32 {
+        CLOSES.fetch_add(1, SeqCst);
+        unsafe { __real_iconv_close(cd) }
+    }
+
+    unsafe extern "C" fn test_malloc(usize n) -> *mut c_void {
+        if FAIL.load(SeqCst) == n { return null_mut(); }
+        unsafe { (ORIGINAL.get().unwrap().0.unwrap())(n) }
+    }
+
+    unsafe extern "C" fn test_realloc(*mut c_void ptr, usize n) -> *mut c_void {
+        if FAIL.load(SeqCst) == n { return null_mut(); }
+        unsafe { (ORIGINAL.get().unwrap().2.unwrap())(ptr, n) }
+    }
+
+    unsafe extern "C" fn test_free(*mut c_void ptr) {
+        if !ptr.is_null() { FREES.fetch_add(1, SeqCst); }
+        unsafe { (ORIGINAL.get().unwrap().3.unwrap())(ptr); }
+    }
+
+    pub fn check() {
+        let mut saved = (None, None, None, None);
+        unsafe {
+            SDL_GetMemoryFunctions(&mut saved.0, &mut saved.1, &mut saved.2, &mut saved.3);
+            assert!(ORIGINAL.set(saved).is_ok());
+            assert!(SDL_SetMemoryFunctions(Some(test_malloc), saved.1, Some(test_realloc), Some(test_free)));
+        }
+        for (size, releases) in [(7, 0), (10, 1), (16, 1)] {
+            CLOSES.store(0, SeqCst);
+            FREES.store(0, SeqCst);
+            FAIL.store(size, SeqCst);
+            let output = unsafe {
+                SDL_iconv_string(c"UTF-32BE".as_ptr(), c"UTF-8".as_ptr(), c"abc".as_ptr(), 3)
+            };
+            FAIL.store(0, SeqCst);
+            assert!(output.is_null(), "allocation {size} should fail");
+            assert_eq!(CLOSES.load(SeqCst), 1);
+            assert_eq!(FREES.load(SeqCst), releases);
+        }
+        unsafe {
+            assert!(SDL_SetMemoryFunctions(saved.0, saved.1, saved.2, saved.3));
+        }
+        converted(c"UTF-32BE", c"UTF-8", b"abc", b"\0\0\0a\0\0\0b\0\0\0c");
+        converted(c"UTF-8", c"UTF-8", b"ab\xffcd", b"abcd");
+    }
+}
+
+fn main() {
+    #[cfg(encoding_test_wrap)]
+    allocation::check();
+    resize_and_terminate();
+    resume();
+    #[cfg(any(target_os = "android", target_os = "windows"))]
+    builtin();
+    println!("Character conversion, restart and terminators passed");
+}

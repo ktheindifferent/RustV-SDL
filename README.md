@@ -154,6 +154,8 @@ The port corrects two SDL 3.4.14 behaviors. Contiguous float input used to bypas
 
 The [shared stream implementation](port/adapter/RustV_stream.rv) owns SDL properties, allocator calls and custom callback dispatch. Linux, Windows, Android and the browser also share [typed reads and writes](port/adapter/RustV_io_values.rv). To keep a dynamic buffer after closing the stream, retrieve its pointer, clear `SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER` and close immediately. Free the bytes with `SDL_free`. Platform files use the corresponding descriptor, handle or asset callbacks. See the [stream example](docs/direct.md#read-and-write-a-stream).
 
+[Text conversion](docs/direct.md#convert-encoded-text) uses a shared stream interface. Windows and Android use the [portable RustV converter](port/src/encoding.rv) for UTF, UCS, ASCII and Latin-1. Linux and Emscripten keep their system iconv implementations. The [comparison](tests/encoding_plan.py) checks every pair of built-in formats against SDL 3.4.14.
+
 [Locale preferences](docs/direct.md#read-preferred-languages) keep their input order. The [RustV parser](port/src/locale.rv) handles language and country fields on every target and normalizes POSIX locale names. The [adapter](port/adapter/SDL_locale.rv) accepts explicit lists longer than the platform buffer and skips empty entries.
 
 [Environment variables](docs/direct.md#use-an-isolated-environment) use a [shared table](port/adapter/SDL_getenv.rv) for SDL's global cache and independent environments. [Portable code](port/src/environment.rv) separates names from values and bounds the space for a snapshot on 32-bit and 64-bit targets.

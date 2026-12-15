@@ -508,6 +508,49 @@ node tests/web_client.mjs build/browser/locale.html --locale
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/locale.html --locale
 ```
 
+## Convert encoded text
+
+Use `SDL_iconv_string` when the whole input is available. Give it the
+destination encoding first, then the source encoding, then a pointer and
+the number of input **bytes**. Embedded zero bytes count. Empty encoding
+names here select UTF-8. Check for a null return, and call `SDL_free` on
+the resulting buffer when finished. The result has four zero bytes of
+padding. For text containing NUL or a partial final character, use the
+streaming API if you need to know how many bytes were converted.
+
+The [streaming example](../tests/encoding.rv) converts a string that
+includes a four-byte UTF-8 character. It runs out of room after writing
+the first letter. Continue from the updated position.
+
+1. Keep the descriptor from `SDL_iconv_open`. Reject `SDL_ICONV_ERROR`.
+2. Supply both byte counts and both cursors to `SDL_iconv`. On
+   `SDL_ICONV_E2BIG` keep the bytes already written and make more room.
+   On `SDL_ICONV_EINVAL` keep the input tail and append the next chunk.
+   Handle malformed input before retrying `SDL_ICONV_EILSEQ`.
+3. Use the change in output capacity for the number of bytes written.
+   Success counts have different meanings on different platforms.
+   Close the descriptor with `SDL_iconv_close`.
+
+Linux and Emscripten delegate to the system iconv. Windows and Android
+share the [RustV converter](../port/src/encoding.rv) for ASCII, Latin-1,
+UTF-8, UTF-16, UTF-32, UCS-2 and UCS-4. The built-in converter substitutes
+a replacement character for malformed UTF-8. For a file format with a
+specified byte order, name it explicitly, for example `UTF-16LE`.
+The automatic forms preserve the pinned SDL version’s marker handling.
+
+```sh
+python3 tools/client.py build/saves tests/encoding.rv -O -o build/saves/encoding
+build/saves/encoding
+python3 tools/client.py build/browser tests/encoding.rv -O -o build/browser/encoding.html
+node tests/web_client.mjs build/browser/encoding.html --encoding
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/encoding.html --encoding
+```
+
+On Linux with `RUSTV_COMPILER` set, run `python3 tests/encoding.py build/saves --valgrind`
+to force allocation failures. To compare all 169 format pairs, run
+`python3 tests/encoding_plan.py` with the pinned upstream checkout present.
+Only the comparison executable links the upstream reference.
+
 ## Check the clipboard and drop events
 
 On Linux, use the direct client build with bindings from above.
