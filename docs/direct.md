@@ -205,6 +205,51 @@ Use a compositor that permits resizing for `--recreate` and
 Win64, pass the Windows build directory and a `.exe` output to
 `tools/client.py`. Run beside the matching `SDL3.dll`.
 
+### Check the built-in 2D GPU renderer
+
+The [GPU renderer](../port/adapter/SDL_shaders_gpu.rv) shares seven
+SPIR-V programs across Linux, Windows and Android. Windows also embeds
+their DXIL variants. Each renderer owns its three vertex and four
+fragment handles. A fifth fragment slot belongs to the application.
+Destroying a renderer or recovering from failed shader creation leaves
+that slot alone.
+
+For a live draw in a desktop session, build the
+[renderer test](../tests/gpu_renderer.rv) using the same bindings.
+
+```sh
+python3 tools/client.py build/client tests/gpu_renderer.rv -O -o build/client/renderer
+SDL_GPU_DRIVER=vulkan build/client/renderer
+```
+
+It draws a point, a solid rectangle, an RGB texture and a translucent
+RGBA texture to a 48 × 32 target. It reads every channel, presents the
+image and repeats with a new renderer on the same window. A successful
+run checks 3,072 pixels. When comparing builds on headless Weston with
+the GL renderer, use a fresh compositor for each executable. In our
+Radeon test a second client could lose the display when Weston exited
+with status 139, even with two copies of unmodified SDL.
+
+The following checks use the original release headers in `upstream/`.
+They run without a window, GPU or installed SDL. Use a C compiler in
+addition to the normal RustV build tools.
+
+```sh
+python3 tools/gpu_shaders.py --check
+python3 tests/gpu_shaders.py
+python3 tests/gpu_shaders.py --windows --runner wine
+```
+
+The [recording device](../tests/gpu_shaders.c) checks the original C and
+RustV loaders against the same bytecode, property flags and resource
+counts. It forces failure at each of the seven compilation steps and
+checks a second teardown. The last command also needs MinGW-w64, Wine
+and a Rust backend with the `x86_64-pc-windows-gnu` target. Run
+`python3 tools/gpu_shaders.py` without `--check` to refresh the
+[aligned byte arrays](../port/adapter/SDL_gpu_programs.rv) from a
+reviewed release. Direct builds use these arrays without reading the
+C headers.
+
 ## Run the same app in a browser
 
 With the Emscripten SDK active and the `wasm32-unknown-emscripten` backend

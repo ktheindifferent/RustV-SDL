@@ -1,0 +1,101 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise the built-in GPU renderer on a live device. Each pass creates
+//! a fresh renderer, reads a small target and presents it to a real window.
+use sdl3_sys::everything::*;
+use std::ffi::CStr;
+use std::ptr::{null, null_mut};
+
+const WIDTH: i32 = 48;
+const HEIGHT: i32 = 32;
+
+#[track_caller]
+fn check(bool ok) {
+    if !ok {
+        let error = unsafe { CStr::from_ptr(SDL_GetError()) };
+        panic!("SDL renderer: {}", error.to_string_lossy());
+    }
+}
+
+unsafe fn tile(
+    *mut SDL_Renderer renderer, SDL_PixelFormat format, [u8; 4] rgba, f32 x,
+) -> *mut SDL_Texture {
+    unsafe {
+        let image = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STATIC, 2, 2);
+        check(!image.is_null());
+        let pixels = [rgba; 4];
+        check(SDL_UpdateTexture(image, null(), pixels.as_ptr().cast(), 8));
+        check(SDL_SetTextureBlendMode(image, SDL_BLENDMODE_NONE));
+        let dst = SDL_FRect { x, y: 16.0, w: 12.0, h: 9.0 };
+        check(SDL_RenderTexture(renderer, image, null(), &dst));
+        image
+    }
+}
+
+fn expected(i32 x, i32 y, u8 shade) -> [u8; 4] {
+    match (x, y) {
+        (2, 2) => [255, 255, 255, 255],
+        (6..=18, 4..=10) => [shade, 64, 128, 255],
+        (2..=13, 16..=24) => [120, 32, shade, 255],
+        (22..=33, 16..=24) => [22, shade, 144, 93],
+        _ => [12, 18, 24, 255],
+    }
+}
+
+unsafe fn draw(*mut SDL_Window window, u8 shade) {
+    unsafe {
+        let renderer = SDL_CreateRenderer(window, c"gpu".as_ptr());
+        check(!renderer.is_null());
+        let device = SDL_GetGPURendererDevice(renderer);
+        check(!device.is_null());
+        let driver = SDL_GetGPUDeviceDriver(device);
+        check(!driver.is_null());
+        println!("GPU renderer on {}", CStr::from_ptr(driver).to_string_lossy());
+        let target = SDL_CreateTexture(
+            renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, WIDTH, HEIGHT,
+        );
+        check(!target.is_null());
+        check(SDL_SetRenderTarget(renderer, target));
+        check(SDL_SetRenderDrawColor(renderer, 12, 18, 24, 255));
+        check(SDL_RenderClear(renderer));
+        check(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255));
+        check(SDL_RenderPoint(renderer, 2.0, 2.0));
+        check(SDL_SetRenderDrawColor(renderer, shade, 64, 128, 255));
+        let rect = SDL_FRect { x: 6.0, y: 4.0, w: 13.0, h: 7.0 };
+        check(SDL_RenderFillRect(renderer, &rect));
+        let rgb = tile(renderer, SDL_PIXELFORMAT_RGBX32, [120, 32, shade, 0], 2.0);
+        let rgba = tile(renderer, SDL_PIXELFORMAT_RGBA32, [22, shade, 144, 93], 22.0);
+        let pixels = SDL_RenderReadPixels(renderer, null());
+        check(!pixels.is_null());
+        assert_eq!(((*pixels).w, (*pixels).h), (WIDTH, HEIGHT));
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let (mut r, mut g, mut b, mut a) = (0, 0, 0, 0);
+                check(SDL_ReadSurfacePixel(pixels, x, y, &mut r, &mut g, &mut b, &mut a));
+                assert_eq!([r, g, b, a], expected(x, y, shade), "at ({x}, {y})");
+            }
+        }
+        SDL_DestroySurface(pixels);
+        check(SDL_SetRenderTarget(renderer, null_mut()));
+        check(SDL_SetTextureBlendMode(target, SDL_BLENDMODE_NONE));
+        check(SDL_RenderTexture(renderer, target, null(), null()));
+        check(SDL_RenderPresent(renderer));
+        SDL_DestroyTexture(rgb);
+        SDL_DestroyTexture(rgba);
+        SDL_DestroyTexture(target);
+        SDL_DestroyRenderer(renderer);
+    }
+}
+
+fn main() {
+    unsafe {
+        check(SDL_Init(SDL_INIT_VIDEO));
+        let window = SDL_CreateWindow(c"RustV GPU renderer".as_ptr(), 384, 256, Default::default());
+        check(!window.is_null());
+        draw(window, 48);
+        draw(window, 216);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        println!("Verified {} RGBA pixels across two GPU renderers", WIDTH * HEIGHT * 2);
+    }
+}
