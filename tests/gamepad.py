@@ -15,7 +15,7 @@ parser.add_argument("ported", type=Path)
 parser.add_argument("--steps", type=int, default=65536)
 parser.add_argument("--no-virtual", action="store_true",
                     help="check the portable parser and public database without a virtual driver")
-parser.add_argument("--compiler", type=Path, help="also verify the portable virtual control masks")
+parser.add_argument("--compiler", type=Path, help="also verify virtual control masks and HID report bounds")
 args = parser.parse_args()
 if not 256 <= args.steps <= 65536:
     parser.error("use 256 to 65536 steps")
@@ -25,9 +25,10 @@ if (base / "libSDL3.so").samefile(port / "libSDL3.so"):
 
 with tempfile.TemporaryDirectory() as t:
     if args.compiler:
-        probe = Path(t) / "virtual_gamepad"
-        build_slice_probe(args.compiler, "virtual_gamepad", probe)
-        subprocess.run([probe], check=True)
+        for name in ("virtual_gamepad", "hid_input"):
+            probe = Path(t) / name
+            build_slice_probe(args.compiler, name, probe)
+            subprocess.run([probe], check=True)
     binary = Path(t) / "gamepad"
     flags = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
     subprocess.run([*flags, "-I", port / "rustv", ROOT / "tests/gamepad_bounds.c",

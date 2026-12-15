@@ -1,0 +1,69 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14's Luna and Stadia HID input loops.
+// Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+// SPDX-License-Identifier: Zlib
+// See ../LICENSE.txt.
+
+use super::SDL_hidapi_layout::*;
+
+#[repr(C)]
+struct Report {
+    *const u8 data,
+    int size,
+}
+#[repr(C)]
+struct Buffer {
+    *mut u8 data,
+    int size,
+}
+unsafe extern "C" {
+    fn rv_sdl_hid_report(bool stadia, Report report, Buffer last, Buffer events) -> int;
+    #[link_name = api_name!(SDL_GetTicksNS)]
+    fn SDL_GetTicksNS() -> int;
+    #[link_name = api_name!(SDL_GetJoystickFromID)]
+    fn SDL_GetJoystickFromID(SDL_JoystickID id) -> *mut SDL_Joystick;
+    #[link_name = api_name!(SDL_hid_read_timeout)]
+    fn SDL_hid_read_timeout(*mut SDL_hid_device dev, *mut u8 bytes, usize size, c_int timeout) -> c_int;
+    fn HIDAPI_JoystickDisconnected(*mut SDL_HIDAPI_Device device, SDL_JoystickID id);
+    fn SDL_SendJoystickAxis(int time, *mut SDL_Joystick stick, u8 index, i16 value);
+    fn SDL_SendJoystickButton(int time, *mut SDL_Joystick stick, u8 index, bool down);
+    fn SDL_SendJoystickHat(int time, *mut SDL_Joystick stick, u8 index, u8 direction);
+    fn SDL_SendJoystickPowerInfo(*mut SDL_Joystick stick, SDL_PowerState status, c_int percent);
+}
+
+// Read once per report so all events from that report share one timestamp.
+// The device lock protects last_state. Release the exclusive buffer access
+// before delivering callbacks into SDL.
+pub(super) unsafe fn update(*mut SDL_HIDAPI_Device device, *mut [u8; 64] last, bool stadia) -> bool {
+    if (*device).num_joysticks <= 0 { return false; }
+    let id = *(*device).joysticks;
+    let joystick = SDL_GetJoystickFromID(id);
+    let mut data = [0u8; 64];
+    let mut events = [0u8; 80];
+    loop {
+        let size = SDL_hid_read_timeout((*device).dev, data.as_mut_ptr(), len(data), 0);
+        if size < 0 {
+            HIDAPI_JoystickDisconnected(device, id);
+            return false;
+        }
+        if size == 0 { return true; }
+        if joystick.is_null() || size as usize > len(data) { continue; }
+        let time = SDL_GetTicksNS();
+        let count = rv_sdl_hid_report(
+            stadia,
+            Report { data: data.as_ptr(), size: size as int },
+            Buffer { data: last.cast(), size: 64 },
+            Buffer { data: events.as_mut_ptr(), size: len(events) as int },
+        );
+        for row in events.chunks_exact(4).take(count as usize) {
+            let value = i16::from_ne_bytes([row[2], row[3]]);
+            match row[0] {
+                0 => SDL_SendJoystickAxis(time, joystick, row[1], value),
+                1 => SDL_SendJoystickButton(time, joystick, row[1], value != 0),
+                2 => SDL_SendJoystickHat(time, joystick, row[1], value as u8),
+                3 => SDL_SendJoystickPowerInfo(joystick, SDL_POWERSTATE_ON_BATTERY, value as c_int),
+                _ => {}
+            }
+        }
+    }
+}

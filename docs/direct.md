@@ -768,8 +768,16 @@ tables. It replays 16,384 synthetic reports through the Luna and Stadia
 update callbacks. Linker hooks supply input bytes and capture each axis,
 button, hat and battery event in order. No physical controller is opened.
 
+Both drivers use a [portable report decoder](../port/src/hid_report.rv).
+The [bounds test](../tests/hid_input.rv) passes short buffers for the report,
+previous state and output events. It also checks every 10-bit Bluetooth trigger
+value and all 256 battery levels. On Windows and Android the full-profile
+cross tests [read the driver tables through the original C headers](../tests/hid_defaults.c)
+and compare default hints, Bluetooth and USB device matching, and path filters.
+
 ```sh
 python3 tests/hid_reports.py build/reference build/client --valgrind
+python3 tests/gamepad.py build/reference build/client --compiler "$RUSTV_COMPILER"
 ```
 
 ## Check haptic effects and gamepad motors

@@ -319,7 +319,7 @@ def windows_probes(reference, port, runner):
                             TEST / (source + ".c"), archive, *libraries, "-o", binary],
                            check=True)
             env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
-            if source in ("virtual_gamepad", "event_description", "display_modes"):
+            if source in ("virtual_gamepad", "event_description", "display_modes", "hid_defaults"):
                 return subprocess.check_output([runner, binary], cwd=work, env=env, timeout=180)
             subprocess.run([runner, binary, *args], cwd=work, env=env, check=True, timeout=180)
             if source == "dynamic":
@@ -328,6 +328,14 @@ def windows_probes(reference, port, runner):
                                check=True, timeout=180)
 
         run(port, "dynamic", "dispatch")
+        defined = subprocess.check_output(
+            [tools("windows")[1], "-g", "--defined-only", reference], text=True)
+        if "SDL_HIDAPI_DriverStadia" in defined:
+            expected = run(reference, "hid_defaults", "stock_hid")
+            actual = run(port, "hid_defaults", "ported_hid")
+            if expected != actual or b"Checked 27 HID driver tables" not in actual:
+                raise AssertionError("Windows HID driver defaults or device matches differ")
+            print(actual.splitlines()[-1].decode())
 
         run(port, "native_abi", "abi")
         run(port, "smoke", "renderer")

@@ -166,6 +166,8 @@ def probes(reference, port, runner, compare_math):
                   "virtual_gamepad", "event_description", "display_modes", "fallback_math"]
         defined = subprocess.check_output(
             [ndk_tools() / "llvm-nm", "-g", "--defined-only", reference], text=True)
+        if "SDL_HIDAPI_DriverStadia" in defined:
+            checks.append("hid_defaults")
         if "PLATFORM_hid_open_path" in defined:
             checks.extend(("android_hid", "android_power"))
         for name in checks:
@@ -174,6 +176,9 @@ def probes(reference, port, runner, compare_math):
                 binary = work / (label + "-" + name)
                 # The reference HID driver uses the NDK C++ runtime.
                 extra = ["-lc++_static", "-lc++abi"] if label == "original" else []
+                if name == "hid_defaults":
+                    extra += ["-I", SOURCE / "src",
+                              "-I", reference.parent / "include-config-release/build_config"]
                 if name == "android_hid":
                     extra += ["-Wl,--wrap=__system_property_get", "-I", SOURCE / "src/hidapi/hidapi"]
                     if label == "ported":
@@ -187,6 +192,8 @@ def probes(reference, port, runner, compare_math):
                 raise SystemExit(f"Android registration, callback or output mismatch in {name}")
             if "version 3.4.14 classes 5 registrations 67 callbacks 41" not in transcript[1]:
                 raise SystemExit(f"Incomplete JNI registration in {name}")
+            if name == "hid_defaults" and "Checked 27 HID driver tables" not in transcript[1]:
+                raise SystemExit("Incomplete Android HID driver comparison")
             if name != "fallback_math":
                 print(transcript[1].splitlines()[-1])
         print(f"Matched 67 native methods and 41 callback lookups on Android {architecture(library)}")
