@@ -759,7 +759,11 @@ The Linux, Windows and Android full profiles share the [device layout](../port/a
 and the controller drivers for 8BitDo, combined devices, Flydigi, GameCube,
 GIP, Logitech wheels, Luna, PlayStation 3 through 5, Shield, SInput, Stadia,
 Steam controllers, Steam Deck, Switch, Wii, Xbox 360, Xbox One and Zuiki.
-The Switch 2 driver uses libusb and is included on Linux.
+The Switch 2 driver uses libusb and is included on Linux. The full profiles
+share [device selection](../port/adapter/SDL_hidapijoystick.rv) and the
+[HID haptic driver](../port/adapter/SDL_hidapihaptic.rv). The selection table
+keeps the platform order, including the Switch 2 entry when available.
+Device names and serial numbers use the target's native wide character size.
 
 Each target still selects its own HID transport and default hints. Windows
 reports a separate device for each PC GameCube adapter slot and handles Xbox
@@ -773,6 +777,13 @@ tables. It replays 16,384 synthetic reports through the Luna and Stadia
 update callbacks. Linker hooks supply input bytes and capture each axis,
 button, hat and battery event in order. No physical controller is opened.
 
+Use the [discovery test](../tests/hid_discovery.rv) to follow devices through
+the public joystick API. A simulated USB and Bluetooth bus reports two
+controllers, a keyboard and an unknown device. The test reads Unicode serial
+numbers, updates an axis, unplugs a controller while it is open, refuses a
+new open and reconnects it. It also disables and enables a driver by hint
+without a change to the bus. Valgrind checks cleanup at shutdown.
+
 Both drivers use a [portable report decoder](../port/src/hid_report.rv).
 The [bounds test](../tests/hid_input.rv) passes short buffers for the report,
 previous state and output events. It also checks every 10-bit Bluetooth trigger
@@ -782,6 +793,7 @@ and compare default hints, Bluetooth and USB device matching, and path filters.
 
 ```sh
 python3 tests/hid_reports.py build/reference build/client --valgrind
+python3 tests/hid_discovery.py build/reference build/client --valgrind
 python3 tests/gamepad.py build/reference build/client --compiler "$RUSTV_COMPILER"
 ```
 

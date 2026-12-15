@@ -1,0 +1,266 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Run SDL's public joystick API against a deterministic USB and Bluetooth bus.
+//! Only the HID transport is simulated. SDL allocates, selects, opens, updates,
+//! disconnects and releases its own joystick and device objects.
+#![allow(non_snake_case, non_upper_case_globals, non_camel_case_types,
+         unused_imports, dead_code, unsafe_op_in_unsafe_fn)]
+#[path = "controllers_layout.rs"]
+mod layout;
+mod SDL_hidapi_layout;
+use layout::*;
+use std::ffi::CStr;
+use std::ptr::null_mut;
+use std::sync::Mutex;
+
+unsafe extern "C" {
+    fn SDL_SetHint_REAL(*const c_char key, *const c_char value) -> bool;
+    fn SDL_Init_REAL(u32 flags) -> bool;
+    fn SDL_UpdateJoysticks_REAL();
+    fn SDL_GetJoysticks_REAL(*mut c_int count) -> *mut u32;
+    fn SDL_GetJoystickPathForID_REAL(u32 id) -> *const c_char;
+    fn SDL_OpenJoystick_REAL(u32 id) -> *mut SDL_Joystick;
+    fn SDL_GetJoystickName_REAL(*mut SDL_Joystick joy) -> *const c_char;
+    fn SDL_GetJoystickSerial_REAL(*mut SDL_Joystick joy) -> *const c_char;
+    fn SDL_GetJoystickVendor_REAL(*mut SDL_Joystick joy) -> u16;
+    fn SDL_GetJoystickProduct_REAL(*mut SDL_Joystick joy) -> u16;
+    fn SDL_GetJoystickAxis_REAL(*mut SDL_Joystick joy, c_int axis) -> i16;
+    fn SDL_JoystickConnected_REAL(*mut SDL_Joystick joy) -> bool;
+    fn SDL_CloseJoystick_REAL(*mut SDL_Joystick joy);
+    fn SDL_free_REAL(*mut c_void ptr);
+    fn SDL_Quit_REAL();
+}
+
+struct Bus {
+    u32 revision,
+    u8 present,
+    u8 refuse,
+    u8 open,
+    u8 data,
+    u32 scans,
+    u32 freed,
+    i32 users,
+}
+static BUS: Mutex<Bus> = Mutex::new(Bus {
+    revision: 1, present: 0, refuse: 0, open: 0, data: 0, scans: 0, freed: 0, users: 0,
+});
+
+const PADS: [(&CStr, u16, u16, u32); 4] = [
+    (c"test:stadia", 0x18d1, 0x9400, 1),
+    (c"test:luna", 0x0171, 0x0419, 2),
+    (c"test:other", 0x7777, 0x7777, 1),
+    (c"test:keyboard", 0x18d1, 0x9400, 1),
+];
+
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_SDL_hid_init_REAL() -> c_int {
+    BUS.lock().unwrap().users += 1;
+    0
+}
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_SDL_hid_exit_REAL() -> c_int {
+    BUS.lock().unwrap().users -= 1;
+    0
+}
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_SDL_hid_device_change_count_REAL() -> u32 {
+    BUS.lock().unwrap().revision
+}
+
+#[repr(C)]
+struct Entry {
+    SDL_hid_device_info info,
+    Vec<wchar_t> product,
+    Vec<wchar_t> maker,
+    Vec<wchar_t> serial,
+}
+
+fn wide(&str value) -> Vec<wchar_t> {
+    value.chars().map(|c| c as wchar_t).chain([0]).collect()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_hid_enumerate_REAL(
+    u16 vendor, u16 product,
+) -> *mut SDL_hid_device_info {
+    assert_eq!((vendor, product), (0, 0));
+    let mut bus = BUS.lock().unwrap();
+    bus.scans += 1;
+    let mut head = null_mut();
+    for (i, &(path, vid, pid, kind)) in PADS.iter().enumerate().rev() {
+        if bus.present & (1 << i) == 0 { continue; }
+        let mut entry = Box::new(Entry {
+            info: std::mem::zeroed(), maker: wide("Žluť"), product: wide("手柄"),
+            serial: wide(if i == 0 { "雨-01-🎮" } else { "Lūna-02" }),
+        });
+        entry.info.path = path.as_ptr().cast_mut();
+        entry.info.vendor_id = vid;
+        entry.info.product_id = pid;
+        entry.info.bus_type = kind;
+        entry.info.interface_class = 3;
+        entry.info.usage_page = 1;
+        entry.info.usage = if i == 3 { 6 } else { 5 };
+        entry.info.product_string = entry.product.as_mut_ptr();
+        entry.info.manufacturer_string = entry.maker.as_mut_ptr();
+        entry.info.serial_number = entry.serial.as_mut_ptr();
+        entry.info.next = head;
+        head = Box::into_raw(entry).cast();
+    }
+    head
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_hid_free_enumeration_REAL(mut *mut SDL_hid_device_info list) {
+    BUS.lock().unwrap().freed += 1;
+    while !list.is_null() {
+        let entry = Box::from_raw(list.cast::<Entry>());
+        list = entry.info.next;
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_hid_open_path_REAL(*const c_char path) -> *mut SDL_hid_device {
+    let index = PADS.iter().position(|d| d.0 == CStr::from_ptr(path)).unwrap();
+    let mask = 1u8 << index;
+    let mut bus = BUS.lock().unwrap();
+    assert_ne!(bus.present & mask, 0);
+    if bus.refuse & mask != 0 { return null_mut(); }
+    assert_eq!(bus.open & mask, 0);
+    bus.open |= mask;
+    Box::into_raw(Box::new(mask)).cast()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_hid_close_REAL(*mut SDL_hid_device device) -> c_int {
+    let mask = Box::from_raw(device.cast::<u8>());
+    let mut bus = BUS.lock().unwrap();
+    assert_ne!(bus.open & *mask, 0);
+    bus.open &= !*mask;
+    0
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_hid_set_nonblocking_REAL(
+    *mut SDL_hid_device device, c_int mode,
+) -> c_int {
+    assert_eq!(mode, 1);
+    assert_ne!(BUS.lock().unwrap().open & *device.cast::<u8>(), 0);
+    0
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_hid_write_REAL(
+    *mut SDL_hid_device device, *const u8 data, usize count,
+) -> c_int {
+    assert_eq!(*device.cast::<u8>(), 1);
+    assert_eq!(std::slice::from_raw_parts(data, count), [5, 0, 0, 0, 0]);
+    count as c_int
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __wrap_SDL_hid_read_timeout_REAL(
+    *mut SDL_hid_device device, *mut u8 dst, usize size, c_int timeout,
+) -> c_int {
+    let mask = *device.cast::<u8>();
+    let mut bus = BUS.lock().unwrap();
+    assert_eq!(timeout, 0);
+    if bus.data & mask == 0 { return 0; }
+    bus.data &= !mask;
+    let report = [3u8, 8, 0, 0, 202, 128, 128, 128, 0, 0, 0];
+    assert!(size >= report.len());
+    std::ptr::copy_nonoverlapping(report.as_ptr(), dst, report.len());
+    report.len() as c_int
+}
+
+unsafe fn scan(u8 present, u8 refuse) -> [u32; 4] {
+    {
+        let mut bus = BUS.lock().unwrap();
+        bus.present = present;
+        bus.refuse = refuse;
+        bus.revision += 1;
+    }
+    SDL_UpdateJoysticks_REAL();
+    let mut ids = [0; 4];
+    let mut count = -1;
+    let devices = SDL_GetJoysticks_REAL(&mut count);
+    assert!(!devices.is_null());
+    for index in 0..count as usize {
+        let id = *devices.add(index);
+        let path = SDL_GetJoystickPathForID_REAL(id);
+        if path.is_null() { continue; }
+        if let Some(slot) = PADS.iter().position(|d| d.0 == CStr::from_ptr(path)) {
+            assert_eq!(ids[slot], 0);
+            ids[slot] = id;
+        }
+    }
+    SDL_free_REAL(devices.cast());
+    let bus = BUS.lock().unwrap();
+    println!("scan {} {} {:?} {}", present, refuse, ids.map(|id| id != 0), bus.open);
+    ids
+}
+
+unsafe fn inspect(u32 id, usize index) -> *mut SDL_Joystick {
+    assert_ne!(id, 0);
+    let joy = SDL_OpenJoystick_REAL(id);
+    assert!(!joy.is_null());
+    assert!(SDL_JoystickConnected_REAL(joy));
+    assert_eq!(SDL_GetJoystickVendor_REAL(joy), PADS[index].1);
+    assert_eq!(SDL_GetJoystickProduct_REAL(joy), PADS[index].2);
+    let name = SDL_GetJoystickName_REAL(joy);
+    let serial = SDL_GetJoystickSerial_REAL(joy);
+    assert!(!name.is_null() && !serial.is_null());
+    println!("open {:?} {:?}", CStr::from_ptr(name), CStr::from_ptr(serial));
+    assert_eq!(CStr::from_ptr(serial).to_str().unwrap(),
+               if index == 0 { "雨-01-🎮" } else { "Lūna-02" });
+    joy
+}
+
+unsafe fn run() {
+    assert!(SDL_SetHint_REAL(c"SDL_JOYSTICK_HIDAPI".as_ptr(), c"1".as_ptr()));
+    assert!(SDL_Init_REAL(0x200));
+    let first = scan(15, 0);
+    assert_eq!(&first[2..], &[0, 0]);
+    let stadia = inspect(first[0], 0);
+    let luna = inspect(first[1], 1);
+    assert_eq!(scan(15, 0), first);
+    BUS.lock().unwrap().data = 1;
+    SDL_UpdateJoysticks_REAL();
+    let x = SDL_GetJoystickAxis_REAL(stadia, 0);
+    println!("axis {}", x);
+    assert!(x > 0);
+    assert_eq!(scan(2, 0), [0, first[1], 0, 0]);
+    assert!(!SDL_JoystickConnected_REAL(stadia));
+    assert!(SDL_JoystickConnected_REAL(luna));
+    SDL_CloseJoystick_REAL(stadia);
+    assert_eq!(scan(3, 1), [0, first[1], 0, 0]);
+    assert_eq!(scan(0, 0), [0; 4]);
+    assert!(!SDL_JoystickConnected_REAL(luna));
+    SDL_CloseJoystick_REAL(luna);
+    let again = scan(1, 0);
+    assert_ne!(again[0], first[0]);
+    let pad = inspect(again[0], 0);
+    // A hint change invalidates the driver's cached device list even if
+    // the transport revision stays the same.
+    let key = c"SDL_JOYSTICK_HIDAPI_STADIA";
+    let revision = BUS.lock().unwrap().revision;
+    assert!(SDL_SetHint_REAL(key.as_ptr(), c"0".as_ptr()));
+    SDL_UpdateJoysticks_REAL();
+    assert!(!SDL_JoystickConnected_REAL(pad));
+    SDL_CloseJoystick_REAL(pad);
+    assert_eq!(BUS.lock().unwrap().open, 0);
+    assert!(SDL_SetHint_REAL(key.as_ptr(), c"1".as_ptr()));
+    SDL_UpdateJoysticks_REAL();
+    {
+        let bus = BUS.lock().unwrap();
+        assert_eq!(bus.revision, revision);
+        assert_eq!(bus.open, 1);
+    }
+    SDL_Quit_REAL();
+    let bus = BUS.lock().unwrap();
+    assert_eq!((bus.open, bus.users), (0, 0));
+    println!("end {} {}", bus.scans, bus.freed);
+}
+
+fn main() {
+    unsafe { run(); }
+}

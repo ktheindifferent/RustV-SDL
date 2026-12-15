@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/haptic/hidapi/SDL_hidapihaptic.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/haptic/hidapi/SDL_hidapihaptic.c (Linux, Windows and Android).
 /*
   Simple DirectMedia Layer
   Copyright (C) 2025 Katharine Chui <katharine.chui@gmail.com>
@@ -21,22 +21,33 @@ use rust native;
   3. This notice may not be removed or altered from any source distribution.
 */
 
-use super::layout::*;
+use super::SDL_hidapi_layout::*;
 use super::abort_process;
 unsafe extern "C" {
     fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
-    fn SDL_malloc_REAL(usize size) -> *mut c_void;
-    fn SDL_free_REAL(*mut c_void mem);
-    fn SDL_SetError_REAL(*const c_char fmt, ...) -> bool;
-    fn SDL_OutOfMemory_REAL() -> bool;
-    fn SDL_CreateMutex_REAL() -> *mut SDL_Mutex;
-    fn SDL_LockMutex_REAL(*mut SDL_Mutex mutex);
-    fn SDL_UnlockMutex_REAL(*mut SDL_Mutex mutex);
-    fn SDL_DestroyMutex_REAL(*mut SDL_Mutex mutex);
+    #[link_name = api_name!(SDL_malloc)]
+    fn SDL_malloc(usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_free)]
+    fn SDL_free(*mut c_void mem);
+    #[link_name = api_name!(SDL_SetError)]
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    #[link_name = api_name!(SDL_OutOfMemory)]
+    fn SDL_OutOfMemory() -> bool;
+    #[link_name = api_name!(SDL_CreateMutex)]
+    fn SDL_CreateMutex() -> *mut SDL_Mutex;
+    #[link_name = api_name!(SDL_LockMutex)]
+    fn SDL_LockMutex(*mut SDL_Mutex mutex);
+    #[link_name = api_name!(SDL_UnlockMutex)]
+    fn SDL_UnlockMutex(*mut SDL_Mutex mutex);
+    #[link_name = api_name!(SDL_DestroyMutex)]
+    fn SDL_DestroyMutex(*mut SDL_Mutex mutex);
     static mut SDL_HIDAPI_JoystickDriver: SDL_JoystickDriver;
-    fn SDL_OpenJoystick_REAL(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
-    fn SDL_GetJoystickID_REAL(*mut SDL_Joystick joystick) -> SDL_JoystickID;
-    fn SDL_CloseJoystick_REAL(*mut SDL_Joystick joystick);
+    #[link_name = api_name!(SDL_OpenJoystick)]
+    fn SDL_OpenJoystick(SDL_JoystickID instance_id) -> *mut SDL_Joystick;
+    #[link_name = api_name!(SDL_GetJoystickID)]
+    fn SDL_GetJoystickID(*mut SDL_Joystick joystick) -> SDL_JoystickID;
+    #[link_name = api_name!(SDL_CloseJoystick)]
+    fn SDL_CloseJoystick(*mut SDL_Joystick joystick);
     fn SDL_AssertJoysticksLocked();
     static mut SDL_HIDAPI_HapticDriverLg4ff: SDL_HIDAPI_HapticDriver;
 }
@@ -60,9 +71,9 @@ static mut drivers: [*mut SDL_HIDAPI_HapticDriver; 2] = unsafe {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_HIDAPI_HapticInit() -> bool {
     haptic_list_head = core::ptr::null_mut::<haptic_list_node>();
-    haptic_list_mutex = SDL_CreateMutex_REAL();
+    haptic_list_mutex = SDL_CreateMutex();
     if { haptic_list_mutex }.is_null() {
-        return SDL_OutOfMemory_REAL();
+        return SDL_OutOfMemory();
     }
     return true;
 }
@@ -70,7 +81,7 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticInit() -> bool {
 pub unsafe extern "C" fn SDL_HIDAPI_HapticIsHidapi(*mut SDL_Haptic haptic) -> bool {
     let mut cur: *mut haptic_list_node = core::ptr::null_mut::<haptic_list_node>();
     let mut ret: bool = false;
-    SDL_LockMutex_REAL(haptic_list_mutex);
+    SDL_LockMutex(haptic_list_mutex);
     cur = haptic_list_head;
     while !cur.is_null() {
         if (*cur).haptic == haptic {
@@ -80,7 +91,7 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticIsHidapi(*mut SDL_Haptic haptic) -> bo
             cur = (*cur).next as *mut haptic_list_node;
         }
     }
-    SDL_UnlockMutex_REAL(haptic_list_mutex);
+    SDL_UnlockMutex(haptic_list_mutex);
     return ret;
 }
 #[unsafe(no_mangle)]
@@ -120,7 +131,7 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticOpenFromJoystick(
     let mut i: c_int = 0;
     SDL_AssertJoysticksLocked();
     if (*joystick).driver != &raw mut SDL_HIDAPI_JoystickDriver {
-        return SDL_SetError_REAL(
+        return SDL_SetError(
             c"Cannot open hidapi haptic from non hidapi joystick".as_ptr(),
         );
     }
@@ -142,7 +153,7 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticOpenFromJoystick(
             if ctx.is_null() {
                 return false;
             }
-            device = SDL_malloc_REAL(
+            device = SDL_malloc(
                 core::mem::size_of::<SDL_HIDAPI_HapticDevice>() as usize,
             ) as *mut SDL_HIDAPI_HapticDevice;
             if device.is_null() {
@@ -158,19 +169,19 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticOpenFromJoystick(
                 (*temp.driver)
                     .Close
                     .unwrap_or_else(|| abort_process())(&raw mut temp);
-                return SDL_OutOfMemory_REAL();
+                return SDL_OutOfMemory();
             }
             (*device).driver = drivers[i as usize];
             (*device).haptic = haptic;
             (*device).joystick = joystick;
             (*device).ctx = ctx;
-            list_node = SDL_malloc_REAL(
+            list_node = SDL_malloc(
                 core::mem::size_of::<haptic_list_node>() as usize,
             ) as *mut haptic_list_node;
             if list_node.is_null() {
                 (*(*device).driver).Close.unwrap_or_else(|| abort_process())(device);
-                SDL_free_REAL(device as *mut c_void);
-                return SDL_OutOfMemory_REAL();
+                SDL_free(device as *mut c_void);
+                return SDL_OutOfMemory();
             }
             (*haptic).hwdata = device as *mut haptic_hwdata;
             (*haptic).neffects = (*(*device).driver)
@@ -188,15 +199,15 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticOpenFromJoystick(
             (*haptic).neffects = (*(*device).driver)
                 .NumEffects
                 .unwrap_or_else(|| abort_process())(device);
-            (*haptic).effects = SDL_malloc_REAL(
+            (*haptic).effects = SDL_malloc(
                 (core::mem::size_of::<haptic_effect>() as usize)
                     .wrapping_mul((*haptic).neffects as usize),
             ) as *mut haptic_effect;
             if (*haptic).effects.is_null() {
-                SDL_free_REAL(list_node as *mut c_void);
+                SDL_free(list_node as *mut c_void);
                 (*(*device).driver).Close.unwrap_or_else(|| abort_process())(device);
-                SDL_free_REAL(device as *mut c_void);
-                return SDL_OutOfMemory_REAL();
+                SDL_free(device as *mut c_void);
+                return SDL_OutOfMemory();
             }
             memset(
                 (*haptic).effects as *mut c_void,
@@ -207,8 +218,8 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticOpenFromJoystick(
             (*haptic).instance_id = 255 as SDL_HapticID;
             (*list_node).haptic = haptic;
             (*list_node).next = core::ptr::null_mut::<haptic_list_node>();
-            SDL_OpenJoystick_REAL(SDL_GetJoystickID_REAL(joystick));
-            SDL_LockMutex_REAL(haptic_list_mutex);
+            SDL_OpenJoystick(SDL_GetJoystickID(joystick));
+            SDL_LockMutex(haptic_list_mutex);
             if { haptic_list_head }.is_null() {
                 haptic_list_head = list_node;
             } else {
@@ -218,12 +229,12 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticOpenFromJoystick(
                 }
                 (*cur).next = list_node as *mut haptic_list_node;
             }
-            SDL_UnlockMutex_REAL(haptic_list_mutex);
+            SDL_UnlockMutex(haptic_list_mutex);
             return true;
         }
         i += 1;
     }
-    return SDL_SetError_REAL(
+    return SDL_SetError(
         c"No supported HIDAPI haptic driver found for joystick".as_ptr(),
     );
 }
@@ -249,7 +260,7 @@ pub unsafe extern "C" fn SDL_HIDAPI_JoystickSameHaptic(
 pub unsafe extern "C" fn SDL_HIDAPI_HapticClose(*mut SDL_Haptic haptic) {
     let mut cur: *mut haptic_list_node = core::ptr::null_mut::<haptic_list_node>();
     let mut last: *mut haptic_list_node = core::ptr::null_mut::<haptic_list_node>();
-    SDL_LockMutex_REAL(haptic_list_mutex);
+    SDL_LockMutex(haptic_list_mutex);
     cur = haptic_list_head;
     last = core::ptr::null_mut::<haptic_list_node>();
     while !cur.is_null() {
@@ -257,28 +268,28 @@ pub unsafe extern "C" fn SDL_HIDAPI_HapticClose(*mut SDL_Haptic haptic) {
             let device: *mut SDL_HIDAPI_HapticDevice = (*haptic).hwdata
                 as *mut SDL_HIDAPI_HapticDevice;
             (*(*device).driver).Close.unwrap_or_else(|| abort_process())(device);
-            SDL_CloseJoystick_REAL((*device).joystick);
+            SDL_CloseJoystick((*device).joystick);
             if cur == haptic_list_head {
                 haptic_list_head = (*cur).next as *mut haptic_list_node;
             } else {
                 (*last).next = (*cur).next;
             }
-            SDL_free_REAL((*device).ctx);
-            SDL_free_REAL(device as *mut c_void);
-            SDL_free_REAL((*haptic).effects as *mut c_void);
-            SDL_free_REAL(cur as *mut c_void);
-            SDL_UnlockMutex_REAL(haptic_list_mutex);
+            SDL_free((*device).ctx);
+            SDL_free(device as *mut c_void);
+            SDL_free((*haptic).effects as *mut c_void);
+            SDL_free(cur as *mut c_void);
+            SDL_UnlockMutex(haptic_list_mutex);
             return;
         }
         last = cur;
         cur = (*cur).next as *mut haptic_list_node;
     }
-    SDL_UnlockMutex_REAL(haptic_list_mutex);
+    SDL_UnlockMutex(haptic_list_mutex);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_HIDAPI_HapticQuit() {
     if !{ haptic_list_mutex }.is_null() {
-        SDL_DestroyMutex_REAL(haptic_list_mutex);
+        SDL_DestroyMutex(haptic_list_mutex);
         haptic_list_mutex = core::ptr::null_mut::<SDL_Mutex>();
     }
 }

@@ -7,24 +7,22 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-TEST = Path(__file__).with_suffix(".rv")
 
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def compare(test, hook_count, rows, summary):
+    parser = argparse.ArgumentParser(description=summary)
     parser.add_argument("reference", type=Path, help="upstream Linux build directory")
     parser.add_argument("build", type=Path, help="full Linux RustV build directory")
     parser.add_argument("--compiler", default=os.getenv("RUSTV_COMPILER", "rustv1"))
     parser.add_argument("--backend", default=os.getenv("RUSTV_NATIVE_RUSTC", "rustc"))
     parser.add_argument("--valgrind", action="store_true")
     args = parser.parse_args()
-    hooks = sorted(set(re.findall(r"__wrap_(SDL_[A-Za-z_]+)", TEST.read_text())))
-    assert len(hooks) == 6
+    hooks = sorted(set(re.findall(r"__wrap_(SDL_[A-Za-z_]+)", test.read_text())))
+    assert len(hooks) == hook_count, hooks
     with TemporaryDirectory(prefix="rustv-sdl-hid-") as temp:
         folder = Path(temp)
-        adapter = TEST.parents[1] / "port/adapter"
-        code = folder / "hid_reports.rs"
-        for source in (TEST, adapter / "controllers_layout.rv", adapter / "SDL_hidapi_layout.rv"):
+        adapter = test.parents[1] / "port/adapter"
+        code = folder / (test.stem + '.rs')
+        for source in (test, adapter / "controllers_layout.rv", adapter / "SDL_hidapi_layout.rv"):
             with (folder / (source.stem + ".rs")).open("wb") as output:
                 subprocess.run([args.compiler, "project", "lower", source], stdout=output, check=True)
         clean = {"PATH": os.environ["PATH"], "HOME": temp, "LANG": "C"}
@@ -40,13 +38,14 @@ def main():
                 cmd = ["valgrind", "--leak-check=full", "--error-exitcode=7",
                        "--errors-for-leak-kinds=definite,possible", app]
             trace = subprocess.check_output(cmd, cwd=temp, env=clean, timeout=600).splitlines()
-            assert len(trace) == 28 + 16384, len(trace)
+            assert len(trace) == rows, trace[-12:]
             traces.append(trace)
         for index, (expected, actual) in enumerate(zip(*traces)):
             if expected != actual:
                 raise AssertionError(f"case {index}: {expected[:200]!r} != {actual[:200]!r}")
-    print("28 driver tables, 87360 device probes and 16384 simulated HID reports matched upstream")
+    print(summary)
 
 
 if __name__ == "__main__":
-    main()
+    compare(Path(__file__).with_suffix(".rv"), 6, 28 + 16384,
+            "28 driver tables, 87360 device probes and 16384 simulated HID reports matched upstream")
