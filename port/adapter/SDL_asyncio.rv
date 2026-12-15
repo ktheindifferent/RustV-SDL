@@ -24,15 +24,12 @@ use rust native;
 use super::layout::*;
 use super::abort_process;
 unsafe extern "C" {
-    fn memset(*mut c_void __s, c_int __c, usize __n) -> *mut c_void;
     #[link_name = api_name!(SDL_malloc)]
     fn SDL_malloc(usize size) -> *mut c_void;
     #[link_name = api_name!(SDL_calloc)]
     fn SDL_calloc(usize nmemb, usize size) -> *mut c_void;
     #[link_name = api_name!(SDL_free)]
     fn SDL_free(*mut c_void mem);
-    #[link_name = api_name!(SDL_strcmp)]
-    fn SDL_strcmp(*const c_char str1, *const c_char str2) -> c_int;
     fn SDL_SYS_AsyncIOFromFile(
         *const c_char file,
         *const c_char mode,
@@ -69,53 +66,50 @@ pub struct SDL_AsyncIOOutcome {
     pub int bytes_transferred,
     pub *mut c_void userdata,
 }
-#[derive(Copy, Clone)]
+// The adapter keeps platform strings and SDL's mutex-protected lists.
+// Portable RustV selects the mode and checks file lengths before allocation.
 #[repr(C)]
-pub struct FileMode {
-    pub *const c_char valid,
-    pub *const c_char with_binary,
-    pub bool readonly,
+struct AsyncMode {
+    *const u8 bytes,
+    int size,
 }
-unsafe extern "C" fn AsyncFileModeValid(
-    *const c_char mode,
-    mut *mut bool readonly,
-) -> *const c_char {
-    static mut mode_map: [FileMode; 4] = [
-        FileMode {
-            valid: c"r".as_ptr(),
-            with_binary: c"rb".as_ptr(),
-            readonly: true,
-        },
-        FileMode {
-            valid: c"w".as_ptr(),
-            with_binary: c"wb".as_ptr(),
-            readonly: false,
-        },
-        FileMode {
-            valid: c"r+".as_ptr(),
-            with_binary: c"r+b".as_ptr(),
-            readonly: false,
-        },
-        FileMode {
-            valid: c"w+".as_ptr(),
-            with_binary: c"w+b".as_ptr(),
-            readonly: false,
-        },
-    ];
-    let mut i: c_int = 0i32;
-    while (i as usize)
-        < (core::mem::size_of::<[FileMode; 4]>() as usize)
-            .wrapping_div(core::mem::size_of::<FileMode>() as usize)
-    {
-        if SDL_strcmp(mode, mode_map[i as usize].valid) == 0i32 {
-            *readonly = mode_map[i as usize].readonly;
-            return mode_map[i as usize].with_binary;
-        }
-        i += 1;
+
+unsafe extern "C" {
+    fn rv_sdl_async_mode(AsyncMode mode) -> int;
+    fn rv_sdl_async_allocation(int size, int limit) -> int;
+}
+
+unsafe fn binary_mode(*const c_char mode) -> option<(*const c_char, bool)> {
+    let bytes = core::ffi::CStr::from_ptr(mode).to_bytes();
+    match rv_sdl_async_mode(AsyncMode { bytes: bytes.as_ptr(), size: len(bytes) as int }) {
+        1 => some((c"rb".as_ptr(), true)),
+        2 => some((c"wb".as_ptr(), false)),
+        3 => some((c"r+b".as_ptr(), false)),
+        4 => some((c"w+b".as_ptr(), false)),
+        _ => none(),
     }
-    *readonly = false;
-    return core::ptr::null::<c_char>();
 }
+
+// Hold the file lock for both operations. Queue order is independent
+// from file order: a close starts after the last pending transfer finishes.
+unsafe fn attach(*mut SDL_AsyncIO file, *mut SDL_AsyncIOTask task) {
+    let head = &raw mut (*file).tasks;
+    let next = (*head).asyncionext;
+    (*task).asyncioprev = head;
+    (*task).asyncionext = next;
+    if !next.is_null() { (*next).asyncioprev = task; }
+    (*head).asyncionext = task;
+}
+
+unsafe fn detach(*mut SDL_AsyncIOTask task) {
+    let next = (*task).asyncionext;
+    let prev = (*task).asyncioprev;
+    if !next.is_null() { (*next).asyncioprev = prev; }
+    (*prev).asyncionext = next;
+    (*task).asyncionext = core::ptr::null_mut();
+    (*task).asyncioprev = core::ptr::null_mut();
+}
+
 #[unsafe(export_name = api_name!(SDL_AsyncIOFromFile))]
 pub unsafe extern "C" fn SDL_AsyncIOFromFile(
     *const c_char file,
@@ -129,12 +123,10 @@ pub unsafe extern "C" fn SDL_AsyncIOFromFile(
         SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"mode".as_ptr());
         return core::ptr::null_mut::<SDL_AsyncIO>();
     }
-    let mut readonly: bool = false;
-    let binary_mode: *const c_char = AsyncFileModeValid(mode, &raw mut readonly);
-    if binary_mode.is_null() {
+    let some((binary_mode, readonly)) = binary_mode(mode) else {
         SDL_SetError(c"Unsupported file mode".as_ptr());
-        return core::ptr::null_mut::<SDL_AsyncIO>();
-    }
+        return core::ptr::null_mut();
+    };
     let mut asyncio: *mut SDL_AsyncIO = SDL_calloc(
         1usize,
         core::mem::size_of::<SDL_AsyncIO>() as usize,
@@ -198,11 +190,7 @@ unsafe extern "C" fn RequestAsyncIO(
         return false;
     }
     (*task).asyncio = asyncio;
-    (*task).r#type = (if reading as c_int != 0 {
-        SDL_ASYNCIO_TASK_READ as c_int
-    } else {
-        SDL_ASYNCIO_TASK_WRITE as c_int
-    }) as SDL_AsyncIOTaskType;
+    (*task).r#type = if reading { SDL_ASYNCIO_TASK_READ } else { SDL_ASYNCIO_TASK_WRITE };
     (*task).offset = offset;
     (*task).buffer = ptr;
     (*task).requested_size = size;
@@ -216,34 +204,15 @@ unsafe extern "C" fn RequestAsyncIO(
             c"SDL_AsyncIO is closing, can't start new tasks".as_ptr(),
         );
     }
-    (*task).asyncioprev = &raw mut (*asyncio).tasks as *mut SDL_AsyncIOTask;
-    (*task).asyncionext = (*asyncio).tasks.asyncionext;
-    if !(*task).asyncionext.is_null() {
-        (*(*task).asyncionext).asyncioprev = task as *mut SDL_AsyncIOTask;
-    }
-    (*asyncio).tasks.asyncionext = task as *mut SDL_AsyncIOTask;
+    attach(asyncio, task);
     SDL_AddAtomicInt(&raw mut (*queue).tasks_inflight, 1i32);
     SDL_UnlockMutex((*asyncio).lock);
-    let queued: bool = if reading as c_int != 0 {
-        (*asyncio)
-            .iface
-            .read
-            .unwrap_or_else(|| abort_process())((*asyncio).userdata, task) as c_int
-    } else {
-        (*asyncio)
-            .iface
-            .write
-            .unwrap_or_else(|| abort_process())((*asyncio).userdata, task) as c_int
-    } != 0;
+    let issue = if reading { (*asyncio).iface.read } else { (*asyncio).iface.write };
+    let queued = issue.unwrap_or_else(|| abort_process())((*asyncio).userdata, task);
     if !queued {
         SDL_AddAtomicInt(&raw mut (*queue).tasks_inflight, -(1i32));
         SDL_LockMutex((*asyncio).lock);
-        if !(*task).asyncionext.is_null() {
-            (*(*task).asyncionext).asyncioprev = (*task).asyncioprev;
-        }
-        (*(*task).asyncioprev).asyncionext = (*task).asyncionext;
-        (*task).asyncionext = core::ptr::null_mut::<SDL_AsyncIOTask>();
-        (*task).asyncioprev = (*task).asyncionext;
+        detach(task);
         SDL_UnlockMutex((*asyncio).lock);
         SDL_free(task as *mut c_void);
         task = core::ptr::null_mut::<SDL_AsyncIOTask>();
@@ -274,68 +243,94 @@ pub unsafe extern "C" fn SDL_WriteAsyncIO(
 }
 #[unsafe(export_name = api_name!(SDL_CloseAsyncIO))]
 pub unsafe extern "C" fn SDL_CloseAsyncIO(
-    mut *mut SDL_AsyncIO asyncio,
-    mut bool flush,
-    mut *mut SDL_AsyncIOQueue queue,
+    *mut SDL_AsyncIO file,
+    bool flush,
+    *mut SDL_AsyncIOQueue queue,
     *mut c_void userdata,
 ) -> bool {
-    if asyncio.is_null() {
-        return SDL_SetError(
-            c"Parameter '%s' is invalid".as_ptr(),
-            c"asyncio".as_ptr(),
-        );
+    if file.is_null() {
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"asyncio".as_ptr());
     }
     if queue.is_null() {
-        return SDL_SetError(
-            c"Parameter '%s' is invalid".as_ptr(),
-            c"queue".as_ptr(),
-        );
+        return SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"queue".as_ptr());
     }
-    SDL_LockMutex((*asyncio).lock);
-    if !(*asyncio).closing.is_null() {
-        SDL_UnlockMutex((*asyncio).lock);
+    let lock = (*file).lock;
+    SDL_LockMutex(lock);
+    if !(*file).closing.is_null() {
+        SDL_UnlockMutex(lock);
         return SDL_SetError(c"Already closing".as_ptr());
     }
-    let mut task: *mut SDL_AsyncIOTask = SDL_calloc(
-        1usize,
-        core::mem::size_of::<SDL_AsyncIOTask>() as usize,
-    ) as *mut SDL_AsyncIOTask;
-    if !task.is_null() {
-        (*task).asyncio = asyncio;
-        (*task).r#type = SDL_ASYNCIO_TASK_CLOSE;
-        (*task).app_userdata = userdata;
-        (*task).queue = queue;
-        (*task).flush = flush;
-        (*asyncio).closing = task;
-        if (*asyncio).tasks.asyncionext.is_null() {
-            (*task).asyncioprev = &raw mut (*asyncio).tasks as *mut SDL_AsyncIOTask;
-            (*task).asyncionext = (*asyncio).tasks.asyncionext;
-            if !(*task).asyncionext.is_null() {
-                (*(*task).asyncionext).asyncioprev = task as *mut SDL_AsyncIOTask;
-            }
-            (*asyncio).tasks.asyncionext = task as *mut SDL_AsyncIOTask;
-            SDL_AddAtomicInt(&raw mut (*queue).tasks_inflight, 1i32);
-            if !(*asyncio)
-                .iface
-                .close
-                .unwrap_or_else(|| abort_process())((*asyncio).userdata, task)
-            {
-                SDL_AddAtomicInt(&raw mut (*queue).tasks_inflight, -(1i32));
-                if !(*task).asyncionext.is_null() {
-                    (*(*task).asyncionext).asyncioprev = (*task).asyncioprev;
-                }
-                (*(*task).asyncioprev).asyncionext = (*task).asyncionext;
-                (*task).asyncionext = core::ptr::null_mut::<SDL_AsyncIOTask>();
-                (*task).asyncioprev = (*task).asyncionext;
-                SDL_free(task as *mut c_void);
-                (*asyncio).closing = core::ptr::null_mut::<SDL_AsyncIOTask>();
-                task = (*asyncio).closing;
-            }
-        }
+    let task = SDL_calloc(1, core::mem::size_of::<SDL_AsyncIOTask>()).cast::<SDL_AsyncIOTask>();
+    if task.is_null() {
+        SDL_UnlockMutex(lock);
+        return false;
     }
-    SDL_UnlockMutex((*asyncio).lock);
-    return !task.is_null();
+    (*task).asyncio = file;
+    (*task).r#type = SDL_ASYNCIO_TASK_CLOSE;
+    (*task).app_userdata = userdata;
+    (*task).queue = queue;
+    (*task).flush = flush;
+    (*file).closing = task;
+    // Reserve the queue even when a worker must issue the close later.
+    // A caller can immediately drain or destroy this queue on its own.
+    SDL_AddAtomicInt(&raw mut (*queue).tasks_inflight, 1);
+    let immediate = (*file).tasks.asyncionext.is_null();
+    if immediate { attach(file, task); }
+    SDL_UnlockMutex(lock);
+    if !immediate { return true; }
+    // The single-thread provider may finish and release the file here.
+    if submit_close(file, task) { return true; }
+    SDL_LockMutex(lock);
+    detach(task);
+    (*file).closing = core::ptr::null_mut();
+    SDL_UnlockMutex(lock);
+    SDL_free(task.cast());
+    SDL_AddAtomicInt(&raw mut (*queue).tasks_inflight, -1);
+    false
 }
+
+unsafe fn submit_close(*mut SDL_AsyncIO file, *mut SDL_AsyncIOTask task) -> bool {
+    let close = (*file).iface.close.unwrap_or_else(|| abort_process());
+    close((*file).userdata, task)
+}
+
+unsafe fn release_file(*mut SDL_AsyncIO file) {
+    (*file).iface.destroy.unwrap_or_else(|| abort_process())((*file).userdata);
+    SDL_DestroyMutex((*file).lock);
+    SDL_free(file.cast());
+}
+
+// This runs at actual transfer completion, independent of when the
+// application collects the outcome. No published task owns its file.
+// Its asyncio field is only a correlation token, or null for a one-shot.
+pub unsafe fn finish_task(*mut SDL_AsyncIOTask task) {
+    let file = (*task).asyncio;
+    let lock = (*file).lock;
+    SDL_LockMutex(lock);
+    detach(task);
+    let close = (*file).closing;
+    let oneshot = (*file).oneshot;
+    if oneshot || task == close {
+        if oneshot { (*task).asyncio = core::ptr::null_mut(); }
+        SDL_UnlockMutex(lock);
+        release_file(file);
+        super::SDL_asyncio_generic::publish(task);
+        return;
+    }
+    // Publish each completed transfer before the last one issues a close.
+    // Holding the file lock across publication preserves this ordering for
+    // simultaneous completions on different workers.
+    let last = !close.is_null() && (*file).tasks.asyncionext.is_null();
+    if last { attach(file, close); }
+    super::SDL_asyncio_generic::publish(task);
+    SDL_UnlockMutex(lock);
+    if last && !submit_close(file, close) {
+        // The public close already succeeded. Report dispatch failure once.
+        (*close).result = super::SDL_asyncio_generic::SDL_ASYNCIO_FAILURE;
+        finish_task(close);
+    }
+}
+
 #[unsafe(export_name = api_name!(SDL_CreateAsyncIOQueue))]
 pub unsafe extern "C" fn SDL_CreateAsyncIOQueue() -> *mut SDL_AsyncIOQueue {
     let mut queue: *mut SDL_AsyncIOQueue = SDL_calloc(
@@ -351,24 +346,9 @@ pub unsafe extern "C" fn SDL_CreateAsyncIOQueue() -> *mut SDL_AsyncIOQueue {
     }
     return queue;
 }
-unsafe extern "C" fn GetAsyncIOTaskOutcome(
-    mut *mut SDL_AsyncIOTask task,
-    mut *mut SDL_AsyncIOOutcome outcome,
-) -> bool {
-    if task.is_null() || outcome.is_null() {
-        return false;
-    }
-    let mut asyncio: *mut SDL_AsyncIO = (*task).asyncio;
-    memset(
-        outcome as *mut c_void,
-        0i32,
-        core::mem::size_of::<SDL_AsyncIOOutcome>() as usize,
-    );
-    (*outcome).asyncio = if (*asyncio).oneshot as c_int != 0 {
-        core::ptr::null_mut::<SDL_AsyncIO>()
-    } else {
-        asyncio
-    };
+unsafe fn take_outcome(*mut SDL_AsyncIOTask task, *mut SDL_AsyncIOOutcome outcome) -> bool {
+    if task.is_null() { return false; }
+    (*outcome).asyncio = (*task).asyncio;
     (*outcome).result = (*task).result;
     (*outcome).r#type = (*task).r#type;
     (*outcome).buffer = (*task).buffer;
@@ -376,81 +356,41 @@ unsafe extern "C" fn GetAsyncIOTaskOutcome(
     (*outcome).bytes_requested = (*task).requested_size;
     (*outcome).bytes_transferred = (*task).result_size;
     (*outcome).userdata = (*task).app_userdata;
-    let lock: *mut SDL_Mutex = (*asyncio).lock;
-    SDL_LockMutex(lock);
-    if !(*task).asyncionext.is_null() {
-        (*(*task).asyncionext).asyncioprev = (*task).asyncioprev;
-    }
-    (*(*task).asyncioprev).asyncionext = (*task).asyncionext;
-    (*task).asyncionext = core::ptr::null_mut::<SDL_AsyncIOTask>();
-    (*task).asyncioprev = (*task).asyncionext;
-    let mut closing: *mut SDL_AsyncIOTask = (*asyncio).closing;
-    if !closing.is_null() && task != closing && (*asyncio).tasks.asyncionext.is_null() {
-        (*closing).asyncioprev = &raw mut (*asyncio).tasks as *mut SDL_AsyncIOTask;
-        (*closing).asyncionext = (*asyncio).tasks.asyncionext;
-        if !(*closing).asyncionext.is_null() {
-            (*(*closing).asyncionext).asyncioprev = closing as *mut SDL_AsyncIOTask;
-        }
-        (*asyncio).tasks.asyncionext = closing as *mut SDL_AsyncIOTask;
-        SDL_AddAtomicInt(&raw mut (*(*closing).queue).tasks_inflight, 1i32);
-        let async_close_task_was_queued: bool = (*asyncio)
-            .iface
-            .close
-            .unwrap_or_else(|| abort_process())((*asyncio).userdata, closing)
-            as bool;
-        if !async_close_task_was_queued {
-            SDL_AddAtomicInt(&raw mut (*(*closing).queue).tasks_inflight, -(1i32));
-        }
-    }
-    SDL_UnlockMutex(lock);
-    let mut retval: bool = true;
-    if !closing.is_null() && task == closing {
-        if (*asyncio).oneshot {
-            retval = false;
-        }
-        (*asyncio)
-            .iface
-            .destroy
-            .unwrap_or_else(|| abort_process())((*asyncio).userdata);
-        SDL_DestroyMutex((*asyncio).lock);
-        SDL_free(asyncio as *mut c_void);
-    }
-    SDL_AddAtomicInt(&raw mut (*(*task).queue).tasks_inflight, -(1i32));
-    SDL_free(task as *mut c_void);
-    return retval;
+    discard_task(task);
+    true
 }
+
+unsafe fn discard_task(*mut SDL_AsyncIOTask task) {
+    let queue = (*task).queue;
+    SDL_free(task.cast());
+    SDL_AddAtomicInt(&raw mut (*queue).tasks_inflight, -1);
+}
+
+unsafe fn next_result(*mut SDL_AsyncIOQueue queue, *mut SDL_AsyncIOOutcome outcome, option<i32> wait) -> bool {
+    if queue.is_null() || outcome.is_null() { return false; }
+    let data = (*queue).userdata;
+    let task = match wait {
+        some(timeout) => (*queue).iface.wait_results.unwrap_or_else(|| abort_process())(data, timeout),
+        none() => (*queue).iface.get_results.unwrap_or_else(|| abort_process())(data),
+    };
+    take_outcome(task, outcome)
+}
+
 #[unsafe(export_name = api_name!(SDL_GetAsyncIOResult))]
 pub unsafe extern "C" fn SDL_GetAsyncIOResult(
     *mut SDL_AsyncIOQueue queue,
     *mut SDL_AsyncIOOutcome outcome,
 ) -> bool {
-    if queue.is_null() || outcome.is_null() {
-        return false;
-    }
-    return GetAsyncIOTaskOutcome(
-        (*queue)
-            .iface
-            .get_results
-            .unwrap_or_else(|| abort_process())((*queue).userdata),
-        outcome,
-    );
+    next_result(queue, outcome, none())
 }
+
 #[unsafe(export_name = api_name!(SDL_WaitAsyncIOResult))]
 pub unsafe extern "C" fn SDL_WaitAsyncIOResult(
     *mut SDL_AsyncIOQueue queue,
     *mut SDL_AsyncIOOutcome outcome,
     i32 timeoutMS,
 ) -> bool {
-    if queue.is_null() || outcome.is_null() {
-        return false;
-    }
-    return GetAsyncIOTaskOutcome(
-        (*queue)
-            .iface
-            .wait_results
-            .unwrap_or_else(|| abort_process())((*queue).userdata, timeoutMS),
-        outcome,
-    );
+    next_result(queue, outcome, some(timeoutMS))
 }
 #[unsafe(export_name = api_name!(SDL_SignalAsyncIOQueue))]
 pub unsafe extern "C" fn SDL_SignalAsyncIOQueue(*mut SDL_AsyncIOQueue queue) {
@@ -467,21 +407,8 @@ pub unsafe extern "C" fn SDL_DestroyAsyncIOQueue(mut *mut SDL_AsyncIOQueue queue
                 .wait_results
                 .unwrap_or_else(|| abort_process())((*queue).userdata, -(1i32));
             if !task.is_null() {
-                if (*(*task).asyncio).oneshot {
-                    SDL_free((*task).buffer);
-                    (*task).buffer = NULL;
-                }
-                let mut outcome: SDL_AsyncIOOutcome = SDL_AsyncIOOutcome {
-                    asyncio: core::ptr::null_mut::<SDL_AsyncIO>(),
-                    r#type: SDL_ASYNCIO_TASK_READ,
-                    result: SDL_ASYNCIO_COMPLETE,
-                    buffer: core::ptr::null_mut::<c_void>(),
-                    offset: 0,
-                    bytes_requested: 0,
-                    bytes_transferred: 0,
-                    userdata: core::ptr::null_mut::<c_void>(),
-                };
-                GetAsyncIOTaskOutcome(task, &raw mut outcome);
+                if (*task).asyncio.is_null() { SDL_free((*task).buffer); }
+                discard_task(task);
             }
         }
         (*queue).iface.destroy.unwrap_or_else(|| abort_process())((*queue).userdata);
@@ -510,30 +437,27 @@ pub unsafe extern "C" fn SDL_LoadFileAsync(
             c"queue".as_ptr(),
         );
     }
-    let mut retval: bool = false;
-    let mut asyncio: *mut SDL_AsyncIO = SDL_AsyncIOFromFile(file, c"r".as_ptr());
-    if !asyncio.is_null() {
-        (*asyncio).oneshot = true;
-        let mut ptr: *mut u8 = core::ptr::null_mut::<u8>();
-        let flen: i64 = SDL_GetAsyncIOSize(asyncio) as i64;
-        if flen >= 0i64 {
-            ptr = SDL_malloc((flen + 1i64) as usize) as *mut u8;
-            if !ptr.is_null() {
-                *ptr.offset(flen as isize) = '\0' as i32 as u8;
-                retval = SDL_ReadAsyncIO(
-                    asyncio,
-                    ptr as *mut c_void,
-                    0u64,
-                    flen as int,
-                    queue,
-                    userdata,
-                );
-                if !retval {
-                    SDL_free(ptr as *mut c_void);
+    let stream = SDL_AsyncIOFromFile(file, c"r".as_ptr());
+    if stream.is_null() { return false; }
+    (*stream).oneshot = true;
+    let size = SDL_GetAsyncIOSize(stream);
+    if size >= 0 {
+        let capacity = rv_sdl_async_allocation(size as int, isize::MAX as int);
+        if capacity == 0 {
+            SDL_SetError(c"File is too large for this platform".as_ptr());
+        } else {
+            let bytes = SDL_malloc(capacity as usize).cast::<u8>();
+            if !bytes.is_null() {
+                *bytes.add(size as usize) = 0;
+                // A one-shot has just one task. Its worker closes the file
+                // before returning the buffer, including on a short read.
+                if SDL_ReadAsyncIO(stream, bytes.cast(), 0, size as int, queue, userdata) {
+                    return true;
                 }
+                SDL_free(bytes.cast());
             }
         }
-        SDL_CloseAsyncIO(asyncio, false, queue, userdata);
     }
-    return retval;
+    release_file(stream);
+    false
 }

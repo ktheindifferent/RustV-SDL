@@ -16,11 +16,12 @@ const recovery = process.argv[3] === "--recovery";
 const context = process.argv[3] === "--context";
 const gamepad = process.argv[3] === "--gamepad";
 const storage = process.argv[3] === "--storage";
+const asyncio = process.argv[3] === "--asyncio";
 const filesystem = process.argv[3] === "--filesystem";
 const camera = process.argv[3] === "--camera";
 const audio = process.argv[3] === "--audio";
-if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery || context || audio || camera || gamepad || storage || filesystem))) {
-  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery|--context|--audio|--camera|--gamepad|--storage|--filesystem]");
+if (!html || (process.argv[3] && !(focus || contacts || failure || timers || recovery || context || audio || camera || gamepad || storage || filesystem || asyncio))) {
+  throw new Error("Usage: node tests/web_client.mjs APP.html [--focus|--contacts|--failure|--timers|--recovery|--context|--audio|--camera|--gamepad|--storage|--filesystem|--asyncio]");
 }
 const stem = basename(html, extname(html));
 const origin = "https://sdl.test";
@@ -121,6 +122,7 @@ try {
     if (contacts && /^(Contact |Pressure |Tilt |Pen )/.test(message.text())) trace.push(message.text());
     if (message.text() === "Relative mouse focus passed") ranProbe = true;
     if (message.text() === "Timer callbacks passed") ranProbe = true;
+    if (asyncio && message.text() === "Async writes, final read, deferred closes and 32 file loads passed") ranProbe = true;
     if (filesystem && message.text() === "144 directory and storage glob checks passed") ranProbe = true;
     if (storage && message.text() === "Storage callbacks, files, directories, globs and title overrides passed") {
       ranProbe = true;
@@ -321,7 +323,7 @@ try {
         window.dropOn("canvas", "second", "same.txt"),
       ];
     }), [false, true, true]);
-  } else if (!focus && !timers && !audio && !camera && !gamepad && !storage && !filesystem) {
+  } else if (!focus && !timers && !audio && !camera && !gamepad && !storage && !filesystem && !asyncio) {
     await check([48, 208, 191]);
     await canvas.click();
     await check([255, 168, 91]);
@@ -401,6 +403,9 @@ try {
       ["dragover", "drop", "dragend", "dragleave"].every(type =>
         canvas.dispatchEvent(new Event(type, { cancelable: true }))))), true);
     console.log("Four contexts, retained pixels, window-local files, late reads and shutdown passed");
+  } else if (asyncio) {
+    assert.equal(ranProbe, true, "Expected the asynchronous file probe");
+    console.log("Async writes, final read, deferred closes and 32 file loads passed");
   } else if (filesystem) {
     assert.equal(ranProbe, true, "Expected the filesystem probe");
     console.log("File and storage names matched through four Unicode roots");

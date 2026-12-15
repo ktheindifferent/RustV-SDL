@@ -158,6 +158,8 @@ The [memory adapter](port/adapter/rv_memory_io.h) owns SDL properties and alloca
 
 [Directory matching](docs/direct.md#find-save-files-with-wildcards) uses the same [portable wildcard and Unicode routines](port/src/filesystem.rv) for file paths and storage entries. Searching under a root such as `İstanbul` or `Kelvin` returns the original relative names even when case folding changes the root's byte length.
 
+[Asynchronous I/O](docs/direct.md#load-files-asynchronously) uses [one queue implementation](port/adapter/SDL_asyncio.rv) on all four platforms. The [portable routines](port/src/asyncio.rv) check file modes, allocation sizes and partial transfers. File transfers trigger the close when they finish, even if another queue still holds unread results. A whole-file load publishes just one result.
+
 [Whole-file transfers](port/src/io_file.rv) drive `SDL_LoadFile_IO` and `SDL_SaveFile_IO`. RustV tracks the number of bytes already transferred across short callbacks and waits on `SDL_IO_STATUS_NOT_READY`. This corrects a 3.4.14 bug where saving `ABCDEFGH` two bytes at a time produced `ABCDCDCD`. An invalid save or a failed final flush returns `false`. A failed read now discards an incomplete result and reports zero bytes. Success includes a trailing zero outside the reported size.
 
 [WAVE input](port/src/wave_scan.rv) replaces `src/audio/SDL_wave.c`. The same scanner reads a file inside an SDL stream or an immutable byte slice. It asks for up to eight header bytes at a time, skips unknown chunks with RIFF padding, limits the number of chunks and leaves the next record available to the caller. The [stream adapter](port/adapter/rv_wave.rv) handles seeks, partial reads, allocation, SDL hints and stream ownership.

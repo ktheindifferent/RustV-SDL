@@ -1,0 +1,208 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Exercise the public asynchronous file API in an empty writable directory.
+use sdl3_sys::everything::*;
+use std::ffi::{CStr, CString, c_void};
+use std::mem::MaybeUninit;
+use std::ptr::null_mut;
+
+unsafe fn next(*mut SDL_AsyncIOQueue queue) -> SDL_AsyncIOOutcome {
+    unsafe {
+        let mut result = MaybeUninit::uninit();
+        for _ in 0..240 {
+            if SDL_GetAsyncIOResult(queue, result.as_mut_ptr()) ||
+               SDL_WaitAsyncIOResult(queue, result.as_mut_ptr(), 100) {
+                return result.assume_init();
+            }
+        }
+        panic!("timed out waiting for file I/O: {:?}", CStr::from_ptr(SDL_GetError()));
+    }
+}
+
+fn tag(usize id) -> *mut c_void {
+    std::ptr::without_provenance_mut(id + 1)
+}
+
+unsafe fn write_blocks(&CStr path, *mut SDL_AsyncIOQueue queue, &mut [u8] bytes) {
+    unsafe {
+        let file = SDL_AsyncIOFromFile(path.as_ptr(), c"w+".as_ptr());
+        assert!(!file.is_null());
+        let base = bytes.as_mut_ptr();
+        // Independent blocks can complete in any order. Keep them alive
+        // until we have received all results, including the flush and close.
+        for block in 0..32 {
+            let offset = block * 8;
+            assert!(SDL_WriteAsyncIO(file, base.add(offset).cast(), offset as u64, 8, queue, tag(block)));
+        }
+        assert!(SDL_CloseAsyncIO(file, true, queue, tag(32)));
+        let mut seen = [false; 32];
+        for _ in 0..32 {
+            let event = next(queue);
+            assert!(event.r#type == SDL_ASYNCIO_TASK_WRITE && event.result == SDL_ASYNCIO_COMPLETE);
+            assert_eq!(event.asyncio, file);
+            let block = event.userdata as usize - 1;
+            assert!(!seen[block]);
+            seen[block] = true;
+            assert_eq!(event.buffer, base.add(block * 8).cast());
+            assert_eq!(event.offset, block as u64 * 8);
+            assert_eq!((event.bytes_requested, event.bytes_transferred), (8, 8));
+        }
+        let closed = next(queue);
+        assert!(closed.r#type == SDL_ASYNCIO_TASK_CLOSE && closed.result == SDL_ASYNCIO_COMPLETE);
+        assert_eq!(closed.userdata, tag(32));
+        assert!(closed.buffer.is_null());
+    }
+}
+
+// Exercise both Windows ReadFile paths and a buffered prefix. A short
+// disk read must report EOF even if Windows returned data successfully.
+#[cfg(all(windows, not(reference)))]
+unsafe fn short_disk_reads(&CStr path, &[u8] expected) {
+    unsafe {
+        for (start, count) in [(253, 8), (0, 2048), (256, 8), (128, 128)] {
+            let stream = SDL_IOFromFile(path.as_ptr(), c"rb".as_ptr());
+            assert!(!stream.is_null());
+            let mut data = [0u8; 2048];
+            if start > 0 {
+                assert_eq!(SDL_ReadIO(stream, data.as_mut_ptr().cast(), start), start);
+                assert_eq!(&data[..start], &expected[..start]);
+                assert!(SDL_GetIOStatus(stream) == SDL_IO_STATUS_READY);
+            }
+            let n = SDL_ReadIO(stream, data.as_mut_ptr().cast(), count);
+            assert_eq!(n, expected.len() - start);
+            assert_eq!(&data[..n], &expected[start..]);
+            if n < count {
+                assert!(SDL_GetIOStatus(stream) == SDL_IO_STATUS_EOF);
+            } else {
+                assert!(SDL_GetIOStatus(stream) == SDL_IO_STATUS_READY);
+            }
+            assert!(SDL_CloseIO(stream));
+        }
+    }
+}
+
+unsafe fn read_tail(&CStr path, *mut SDL_AsyncIOQueue queue) {
+    unsafe {
+        let file = SDL_AsyncIOFromFile(path.as_ptr(), c"r".as_ptr());
+        assert!(!file.is_null());
+        assert_eq!(SDL_GetAsyncIOSize(file), 256);
+        let mut tail = [12u8; 8];
+        let ptr = tail.as_mut_ptr().cast();
+        let close = SDL_CreateAsyncIOQueue();
+        assert!(!close.is_null());
+        assert!(SDL_ReadAsyncIO(file, ptr, 253, 8, queue, tag(1)));
+        assert!(SDL_CloseAsyncIO(file, false, close, tag(2)));
+        // SDL 3.4.14 needs the read outcome to start a deferred close.
+        #[cfg(reference)]
+        let read = next(queue);
+        // The close can finish while the earlier read is still uncollected.
+        // Drain and destroy its separate queue first. The read result must
+        // retain its tag, handle identity and buffer without touching that queue.
+        let closed = next(close);
+        assert!(closed.r#type == SDL_ASYNCIO_TASK_CLOSE && closed.result == SDL_ASYNCIO_COMPLETE);
+        assert_eq!(closed.userdata, tag(2));
+        SDL_DestroyAsyncIOQueue(close);
+        #[cfg(not(reference))]
+        let read = next(queue);
+        assert!(read.r#type == SDL_ASYNCIO_TASK_READ && read.result == SDL_ASYNCIO_COMPLETE);
+        assert_eq!(read.userdata, tag(1));
+        assert_eq!(read.asyncio, file);
+        assert_eq!(read.buffer, ptr);
+        assert_eq!((read.offset, read.bytes_requested, read.bytes_transferred), (253, 8, 3));
+        assert_eq!(tail, [253, 254, 255, 12, 12, 12, 12, 12]);
+    }
+}
+
+// Destroying the close queue must wait for the worker. Collecting the
+// earlier result is still valid, even after the close queue is gone.
+#[cfg(not(reference))]
+unsafe fn discard_close(&CStr path, *mut SDL_AsyncIOQueue queue) {
+    unsafe {
+        let mut block = [0u8; 8];
+        for index in 0..32 {
+            let file = SDL_AsyncIOFromFile(path.as_ptr(), c"r".as_ptr());
+            let close = SDL_CreateAsyncIOQueue();
+            assert!(!file.is_null() && !close.is_null());
+            let offset = (index * 8) as u64;
+            let data = block.as_mut_ptr().cast();
+            assert!(SDL_ReadAsyncIO(file, data, offset, 8, queue, tag(index)));
+            assert!(SDL_CloseAsyncIO(file, false, close, null_mut()));
+            SDL_DestroyAsyncIOQueue(close);
+            let event = next(queue);
+            assert!(event.r#type == SDL_ASYNCIO_TASK_READ && event.result == SDL_ASYNCIO_COMPLETE);
+            assert_eq!(event.userdata, tag(index));
+            assert_eq!(event.buffer, data);
+            assert_eq!(event.bytes_transferred, 8);
+            for (i, byte) in block.iter().enumerate() {
+                assert_eq!(*byte, (index * 8 + i) as u8);
+            }
+        }
+    }
+}
+
+unsafe fn load_batch(&CStr path, &CStr empty, *mut SDL_AsyncIOQueue queue, &[u8] bytes) {
+    unsafe {
+        for i in 0..16 {
+            let name = if i % 2 == 0 { empty } else { path };
+            assert!(SDL_LoadFileAsync(name.as_ptr(), queue, tag(i)));
+        }
+        let mut seen = [false; 16];
+        for _ in 0..16 {
+            // All reads have completed by this point on a single-thread
+            // browser. An internal close must not interrupt the poll loop.
+            #[cfg(target_os = "emscripten")]
+            let event = {
+                let mut result = MaybeUninit::uninit();
+                assert!(SDL_GetAsyncIOResult(queue, result.as_mut_ptr()));
+                result.assume_init()
+            };
+            #[cfg(not(target_os = "emscripten"))]
+            let event = next(queue);
+            assert!(event.asyncio.is_null());
+            assert!(event.r#type == SDL_ASYNCIO_TASK_READ && event.result == SDL_ASYNCIO_COMPLETE);
+            let i = event.userdata as usize - 1;
+            assert!(!seen[i]);
+            seen[i] = true;
+            let expected = if i % 2 == 0 { &bytes[..0] } else { bytes };
+            assert_eq!(event.bytes_requested, expected.len() as u64);
+            assert_eq!(event.bytes_transferred, event.bytes_requested);
+            let ptr = event.buffer.cast::<u8>();
+            assert!(!ptr.is_null());
+            assert_eq!(std::slice::from_raw_parts(ptr, expected.len()), expected);
+            assert_eq!(*ptr.add(expected.len()), 0);
+            SDL_free(event.buffer);
+        }
+        // Destruction must also reclaim the uncollected one-shot buffers.
+        for _ in 0..16 {
+            assert!(SDL_LoadFileAsync(path.as_ptr(), queue, null_mut()));
+        }
+    }
+}
+
+fn main() {
+    let name = format!("async-{}", std::process::id());
+    std::fs::create_dir(&name).unwrap();
+    let path = CString::new(format!("{name}/blocks.bin")).unwrap();
+    let empty = CString::new(format!("{name}/empty.bin")).unwrap();
+    let mut bytes = (0..=255u8).collect::<list<_>>();
+    std::fs::write(empty.to_str().unwrap(), []).unwrap();
+    unsafe {
+        let queue = SDL_CreateAsyncIOQueue();
+        assert!(!queue.is_null(), "{:?}", CStr::from_ptr(SDL_GetError()));
+        SDL_SignalAsyncIOQueue(queue);
+        assert!(SDL_AsyncIOFromFile(path.as_ptr(), c"rb".as_ptr()).is_null());
+        assert!(!SDL_LoadFileAsync(path.as_ptr(), queue, null_mut()));
+        write_blocks(&path, queue, &mut bytes);
+        assert_eq!(std::fs::read(path.to_str().unwrap()).unwrap(), bytes);
+        #[cfg(all(windows, not(reference)))]
+        short_disk_reads(&path, &bytes);
+        read_tail(&path, queue);
+        #[cfg(not(reference))]
+        discard_close(&path, queue);
+        load_batch(&path, &empty, queue, &bytes);
+        SDL_DestroyAsyncIOQueue(queue);
+        SDL_Quit();
+    }
+    std::fs::remove_dir_all(name).unwrap();
+    println!("Async writes, final read, deferred closes and 32 file loads passed");
+}

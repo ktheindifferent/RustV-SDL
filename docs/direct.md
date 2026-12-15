@@ -243,13 +243,57 @@ prefix has a different byte length.
 
 The [directory client](../tests/filesystem.rv) tests both APIs with four
 root names, trailing separators, nested paths and UTF-8 filenames.
-`tests/storage.py` runs both clients on Linux. To run the extra checks
+`tests/storage.py` includes both clients on Linux. To run the extra checks
 in a browser, use the same build as above.
 
 ```sh
 python3 tools/client.py build/browser tests/filesystem.rv -O -o build/browser/filesystem.html
 node tests/web_client.mjs build/browser/filesystem.html --filesystem
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/filesystem.html --filesystem
+```
+
+## Load files asynchronously
+
+Use `SDL_LoadFileAsync` for a whole file. Supply a queue and a tag in
+`userdata` to identify each request. Check the return value before
+counting a request as pending. During each frame, call
+`SDL_GetAsyncIOResult` until it returns false. A worker thread can also
+use `SDL_WaitAsyncIOResult` with a timeout. A false result can mean a
+timeout or a wakeup, so track unfinished reads separately.
+
+A completed load gives you a buffer and `bytes_transferred`. Read only
+those bytes. The extra zero at the end is outside the file. Each
+retrieved one-shot buffer belongs to the caller, including a buffer
+returned with a failed read. Release it with `SDL_free`. Destroying a
+queue releases uncollected one-shot buffers. The worker closes the file before
+publishing the read. Polling a batch of ready loads in the browser
+no longer stops between files to process a hidden close.
+
+For individual blocks, keep your own buffer alive through the read or
+write result and request an explicit close. Check the close result,
+especially when flushing a save. The last transfer starts the close
+even if you have yet to collect any results. You can collect a separate
+close queue before draining the read or write queue. Results on a single
+queue arrive in completion order, with the close after its transfers.
+
+The [portable code](../port/src/asyncio.rv)
+checks the mode, allocation size and short transfers. The
+[provider](../port/adapter/SDL_asyncio_generic.rv) serializes each seek
+with its transfer. Native targets run these operations on workers.
+Emscripten performs them immediately and queues the results.
+
+The [async client](../tests/asyncio.rv) writes 32 blocks, reads across
+the end of the file, drains or destroys a close queue first and loads
+empty and nonempty files. It also destroys a queue with pending loads.
+The Windows build checks short disk reads through the read-ahead buffer
+and directly into the caller's memory. A partial read ending at EOF
+succeeds with the actual byte count.
+Run it on Linux with `tests/storage.py`, or use the browser build above.
+
+```sh
+python3 tools/client.py build/browser tests/asyncio.rv -O -o build/browser/asyncio.html
+node tests/web_client.mjs build/browser/asyncio.html --asyncio
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/asyncio.html --asyncio
 ```
 
 ## Check the clipboard and drop events

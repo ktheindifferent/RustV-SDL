@@ -1,0 +1,51 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+// Compare every one- and two-byte mode and the 32- and 64-bit limits.
+include!(env!("RUSTV_SLICES"));
+use rustv::*;
+
+fn check_mode(&[u8] mode) {
+    let expected = match mode {
+        b"r" => 1, b"w" => 2, b"r+" => 3, b"w+" => 4, _ => 0,
+    };
+    assert_eq!(rv_sdl_async_mode(mode), expected, "{mode:?}");
+}
+
+fn main() {
+    check_mode(b"");
+    for a in 0..=255u8 {
+        check_mode(&[a]);
+        for b in 0..=255u8 {
+            check_mode(&[a, b]);
+            check_mode(&[a, b, 0]);
+        }
+    }
+    let limits = [0, 1, 2, 127, 255, i32::MAX as int, u32::MAX as int,
+                  1 << 32, i64::MAX as int, u64::MAX];
+    for limit in limits {
+        for size in limits.into_iter().flat_map(|n| [n.saturating_sub(1), n, n.saturating_add(1)]) {
+            let count = size.checked_add(1).filter(|n| *n <= limit).unwrap_or_default();
+            assert_eq!(rv_sdl_async_allocation(size, limit), count);
+        }
+    }
+    let mut cases = 0;
+    for requested in (0..=255).chain(limits) {
+        for actual in (0..=255).chain(limits) {
+            for write in [false, true] {
+                for eof in [false, true] {
+                    let expected = match actual.cmp(&requested) {
+                        std::cmp::Ordering::Less => !write && eof,
+                        std::cmp::Ordering::Equal => true,
+                        std::cmp::Ordering::Greater => false,
+                    };
+                    assert_eq!(rv_sdl_async_complete(write, requested, actual, eof), expected);
+                    cases += 1;
+                }
+            }
+        }
+    }
+    for cores in (0..=65535).chain(limits) {
+        assert_eq!(rv_sdl_async_workers(cores), (u128::from(cores) * 2 + 1).min(8) as u64);
+    }
+    println!("131329 modes, 300 allocations, {cases} transfers and 65546 worker limits passed");
+}

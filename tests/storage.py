@@ -1,4 +1,4 @@
-"""Check storage paths, driver fallback, file operations and callbacks."""
+"""Exercise storage, directory matching and async file queues with RustV clients."""
 # SPDX-License-Identifier: Zlib
 import argparse
 import os
@@ -29,7 +29,7 @@ def main():
         data.mkdir()
         clean = {k: v for k, v in env.items() if not k.startswith("SDL_")}
         clean.update(HOME=str(data), XDG_DATA_HOME=str(data))
-        for name in ("storage", "filesystem"):
+        for name in ("storage", "filesystem", "asyncio"):
             plan = root / f"{name}_plan"
             build_slice_probe(compiler, plan.name, plan)
             subprocess.run([plan], check=True, cwd=root)
