@@ -121,6 +121,23 @@ the archive, any binding and shared-library exports. The execution checks compar
 728,024 math results bit for bit, including both signed zeros, infinities,
 subnormal values and the selected NaN payload.
 
+### Nested directories on Windows
+
+`SDL_CreateDirectory` accepts both slash styles. A path such as
+`\profiles\one` with a single leading separator uses the current drive.
+A drive or network share must already exist. The Windows directory walker
+skips that prefix when creating missing parents. With `SDL_OpenFileStorage`
+supply the root once, then pass relative keys such as `saves/one` to
+`SDL_CreateStorageDirectory`.
+
+The [filesystem client](../tests/filesystem.rv) creates nested folders
+through both APIs in a writable working directory. Run it on a drive to
+exercise both rooted path spellings.
+
+```sh
+python3 tools/client.py build/windows tests/filesystem.rv -O -o build/windows/filesystem.exe
+```
+
 ### Optional Win64 devices and automation
 
 Use the same toolchain and two new build directories for these checks.

@@ -16,16 +16,44 @@ export fn sdl_directory_end(native.View path, bool windows) -> int {
     return n;
 }
 
+// Return the first byte after the root. A leading separator on Windows
+// is relative to the current drive. UNC hosts and shares, including
+// extended UNC paths, are not directories we can create.
+fn directory_root(native.View path) -> int {
+    let n = native.length(path);
+    if n == 0 || !path_separator(native.u8(path, 0), true) { return 0; }
+    if n < 3 || !path_separator(native.u8(path, 1), true) ||
+       path_separator(native.u8(path, 2), true) { return 1; }
+    let mut parts = 2;
+    if n >= 8 && (native.u8(path, 2) == 63 || native.u8(path, 2) == 46) &&
+       path_separator(native.u8(path, 3), true) &&
+       (native.u8(path, 4) | 32) == 117 && (native.u8(path, 5) | 32) == 110 &&
+       (native.u8(path, 6) | 32) == 99 && path_separator(native.u8(path, 7), true) {
+        parts = 4;
+    }
+    for i in 2..n {
+        if path_separator(native.u8(path, i), true) && !path_separator(native.u8(path, i - 1), true) {
+            parts -= 1;
+            if parts == 0 { return i + 1; }
+        }
+    }
+    return n;
+}
+
 // Return the next prefix to create, or the end for the final attempt.
-// Skip the filesystem root on Unix and the separator after a Windows drive.
 export fn sdl_directory_parent(native.View path, int offset, bool windows) -> int {
     let n = native.length(path);
+    if offset >= n { return n; }
     let mut at = offset;
+    if windows {
+        let root = directory_root(path);
+        if at < root { at = root; }
+    }
     while at < n {
-        if path_separator(native.u8(path, at), windows) {
-            if windows {
-                if at != 2 || native.u8(path, 1) != 58 { return at; }
-            } else if at != 0 { return at; }
+        if at != 0 && path_separator(native.u8(path, at), windows) {
+            if !windows { return at; }
+            if !path_separator(native.u8(path, at - 1), true) &&
+               (at != 2 || native.u8(path, 1) != 58) { return at; }
         }
         at += 1;
     }

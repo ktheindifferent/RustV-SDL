@@ -30,6 +30,35 @@ fn files(*mut SDL_Storage tree, &str directory, &str pattern, bool fold) -> list
     }
 }
 
+// A root with no drive is valid on Windows. The first retry must target
+// a directory below that root, never an empty prefix.
+#[cfg(windows)]
+fn rooted_storage(&str base) {
+    let current = std::env::current_dir().unwrap().join(base);
+    let absolute = current.to_str().unwrap();
+    if absolute.as_bytes().get(1) != Some(&b':') {
+        // A share has no current drive. Its prefix is covered in filesystem_plan.
+        return;
+    }
+    let root = &absolute[2..];
+    for (index, location) in [root.to_string(), root.replace('\\', "/")].iter().enumerate() {
+        let direct = format!("entry{index}/夜/deep");
+        let path = CString::new(format!("{location}/{direct}")).unwrap();
+        assert!(unsafe { SDL_CreateDirectory(path.as_ptr()) });
+        assert!(current.join(&direct).is_dir());
+
+        let directory = CString::new(location.as_bytes()).unwrap();
+        let tree = unsafe { SDL_OpenFileStorage(directory.as_ptr()) };
+        assert!(!tree.is_null());
+        let key = format!("saves{index}/profile/夜");
+        let nested = CString::new(key.as_bytes()).unwrap();
+        assert!(unsafe { SDL_CreateStorageDirectory(tree, nested.as_ptr()) });
+        assert!(unsafe { SDL_CloseStorage(tree) });
+        assert!(current.join(key).is_dir());
+    }
+    println!("Rooted Windows paths created nested directories through both APIs");
+}
+
 fn main() {
     let base = format!("glob-{}", std::process::id());
     std::fs::create_dir(&base).unwrap();
@@ -61,6 +90,8 @@ fn main() {
         }
     }
     assert!(unsafe { SDL_CloseStorage(tree) });
+    #[cfg(windows)]
+    rooted_storage(&base);
     std::fs::remove_dir_all(base).unwrap();
     unsafe { SDL_Quit(); }
     println!("{checks} directory and storage glob checks passed");
