@@ -81,6 +81,11 @@ PNG output, formatted strings, hashing, platform operations and startup.
 It compares all 728,024 math results byte for byte. It also checks the names
 of skipped SDL tests against the reference. A cross runner needs target
 glibc character converters and a working interpreter for subprocesses.
+If the loader lives in a minimal sysroot, set
+`QEMU_SET_ENV="GCONV_PATH=$USERLAND/usr/lib/riscv64-linux-gnu/gconv"`
+in the test command's environment. Set `USERLAND` to a target root with
+`gconv-modules` and `UTF-16.so` from the matching glibc build. Without
+the converter, even the reference suite can crash in the UTF-16 test.
 Use `--runner ''` on native hardware.
 
 ## Results under emulation

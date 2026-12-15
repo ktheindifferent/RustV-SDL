@@ -71,6 +71,20 @@ for native execution. A wrapper must propagate SDL's CPU masks, expose
 the adjacent `libSDL3.so.0` to the automation client, and set
 `RUSTV_SDL_TEST_EMULATOR` to a runnable interpreter inside its environment.
 
+A minimal cross sysroot may provide the loader without the UTF-16
+converter. For glibc modules in a separate target userland, point QEMU
+at the matching directory before running `--automation`. For example,
+
+```sh
+converters="$USERLAND/usr/lib/aarch64-linux-gnu/gconv"
+test -f "$converters/UTF-16.so"
+export QEMU_SET_ENV="GCONV_PATH=$converters"
+```
+
+Set `USERLAND` to your extracted ARM64 root. Keep the target modules out
+of the host Python process. Without them the reference suite can fail
+inside `SDL_iconv_open` and then dereference a null result.
+
 The probes compare the 1,271 versioned functions, CPU masks, PNG output,
 variadic calls, floating-point results, hash operations, filesystem,
 processes and startup. The full test builds one automation executable

@@ -173,6 +173,13 @@ python3 tools/bindings.py /path/to/sdl3-sys-0.6.8+SDL-3.4.14.crate
 
 ## Check the Vulkan driver from RustV
 
+Linux, Windows and Android use one [Vulkan driver](../port/adapter/SDL_gpu_backend.rv)
+for SDL's GPU API. The [Linux](../port/adapter/SDL_gpu_vulkan.rv),
+[Windows](../port/adapter/win_SDL_gpu_vulkan.rv) and
+[Android](../port/adapter/android_SDL_gpu_vulkan.rv) modules supply their
+own library declarations and data layouts. This keeps command recording,
+buffer transfers, fences and presentation in sync across all three builds.
+
 The [GPU test](../tests/gpu.rv) uses the standalone RustV binding.
 It needs a Vulkan driver for the target, including when using a CPU
 renderer such as Lavapipe. With the Linux build above, run
@@ -201,8 +208,12 @@ accepts the window tests from the [C probe](../tests/gpu.c).
 | `--paired` | Submit both windows on one command buffer. Present eight pairs for each limit of one, two and three frames in flight. |
 
 Use a compositor that permits resizing for `--recreate` and
-`--multi-window`. Both windows must be visible for `--paired`. For
-Win64, pass the Windows build directory and a `.exe` output to
+`--multi-window`. Both windows must be visible for `--paired`. In Weston,
+use `--shell=desktop-shell.so` for these tests. The kiosk shell can cover
+a window and withhold its presentation callback. The same limitation
+applies when running the original SDL driver for comparison.
+
+For Win64, pass the Windows build directory and a `.exe` output to
 `tools/client.py`. Run beside the matching `SDL3.dll`.
 
 ### Check the built-in 2D GPU renderer
@@ -370,6 +381,29 @@ emulator connected, replace `SERIAL` with its entry in `adb devices`.
 adb -s SERIAL install -r build/phone-client/palette.apk
 adb -s SERIAL shell am start -n local.rustv.colors/org.libsdl.app.SDLActivity
 ```
+
+To check the [Vulkan driver](#check-the-vulkan-driver-from-rustv) and
+[2D renderer](#check-the-built-in-2d-gpu-renderer) on a Vulkan-capable
+Android system, build the same two RustV sources as APKs. Start the
+second test after the first activity closes.
+
+```sh
+python3 tools/client.py build/phone-client tests/gpu.rv -O \
+  --app-id local.rustv.driver -o build/phone-client/driver.apk
+python3 tools/client.py build/phone-client tests/gpu_renderer.rv -O \
+  --app-id local.rustv.render -o build/phone-client/render.apk
+adb -s SERIAL install -r build/phone-client/driver.apk
+adb -s SERIAL install -r build/phone-client/render.apk
+adb -s SERIAL shell am start -W -n local.rustv.driver/org.libsdl.app.SDLActivity
+# Wait for the driver test to finish.
+adb -s SERIAL shell am start -W -n local.rustv.render/org.libsdl.app.SDLActivity
+```
+
+Follow `adb -s SERIAL logcat SDL/APP:I SDL:V '*:S'` in another terminal.
+The first test logs the adapter, verifies 19,573 pixels across 23 submissions
+and presents eight frames. The second creates two renderers and verifies
+3,072 pixels. Each activity should finish its main function and close.
+The launch status alone does not confirm either readback.
 
 An `.apk` output selects packaging. The optional dotted `--app-id` defaults
 to `local.rustv.sdl`. Write an ordinary native `fn main()` in a single file or

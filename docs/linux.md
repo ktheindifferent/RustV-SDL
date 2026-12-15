@@ -34,7 +34,7 @@ SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy \
 
 ## GPU, audio and I/O
 
-[Gpu](../port/adapter/gpu.rv) provides the public GPU API and [Vulkan](../port/adapter/SDL_gpu_vulkan.rv) records commands and manages resources. The Vulkan driver keeps small temporary arrays inline and releases larger allocations through SDL's allocator. Run [the GPU probe](../tests/gpu.c) on a Vulkan-capable host to check offscreen readback, padded rows, fence waits and presentation. Use `--headless` to omit the presentation stage when the chosen SDL video driver supports Vulkan without a window.
+[Gpu](../port/adapter/gpu.rv) provides the public GPU API and [Vulkan](../port/adapter/SDL_gpu_backend.rv) records commands and manages resources. The Vulkan driver keeps small temporary arrays inline and releases larger allocations through SDL's allocator. Run [the GPU probe](../tests/gpu.c) on a Vulkan-capable host to check offscreen readback, padded rows, fence waits and presentation. Use `--headless` to omit the presentation stage when the chosen SDL video driver supports Vulkan without a window.
 
 ```sh
 cmake --build build/port --target rustv-sdl-gpu

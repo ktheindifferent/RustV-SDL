@@ -21,7 +21,7 @@ def main():
     flags = []
     if args.library:
         sources.extend(ADAPTER / f"{name}.rv" for name in
-                       ("vulkan_layout", "linux_assert", "SDL_gpu_vulkan", "SDL_gpu_images",
+                       ("vulkan_layout", "linux_assert", "SDL_gpu_vulkan", "SDL_gpu_backend", "SDL_gpu_images",
                         "SDL_gpu_swapchain", "SDL_gpu_window", "SDL_gpu_present",
                         "SDL_gpu_storage", "SDL_gpu_submit"))
         sources.extend(ROOT / f"tests/{name}.rv" for name in ("vulkan_images", "vulkan_swapchain", "vulkan_window", "vulkan_present", "vulkan_submit"))
@@ -37,7 +37,9 @@ def main():
                 subprocess.run([compiler, "project", "lower", source], stdout=output, check=True)
         if args.library:
             # A nested module can supply driver callbacks without widening the public ABI.
-            with (work / "SDL_gpu_vulkan.rs").open("a") as driver:
+            with (work / "SDL_gpu_vulkan.rs").open("a") as parent:
+                parent.write("\npub use backend::fault;\n")
+            with (work / "SDL_gpu_backend.rs").open("a") as driver:
                 driver.write('\n#[path = "vulkan_images.rs"] pub mod fault;\n')
         subprocess.run([backend, "--edition=2024", "vulkan_surface.rs", *flags, "-o", "probe"],
                        cwd=work, check=True)

@@ -347,6 +347,8 @@ because kiosk compositors can withhold presentation callbacks from covered
 surfaces.
 
 On a desktop where both windows can present at once, run `--paired`.
+Weston's desktop shell meets this requirement. With the kiosk shell,
+a covered window can stall both the reference and the RustV build.
 Each command buffer acquires two images, clears both and submits one fence.
 The test alternates the order of the windows and presents eight pairs for
 each frame limit from one to three.
@@ -369,6 +371,9 @@ Pointer limits follow the target address space. On Win64 a pointer is 64 bits
 and a C `long` is 32 bits.
 
 ### Android library
+
+Use the [standalone RustV APK tests](direct.md#build-a-local-android-app) to
+check the shared Vulkan driver and the GPU renderer on a device.
 
 The [runtime](../port/adapter/android_runtime.rv) and [variadic entry points](../port/adapter/android_args.rv)
 complete the six-object archive. They replace 213 original members in the
