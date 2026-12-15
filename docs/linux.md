@@ -83,6 +83,26 @@ A full Linux desktop build selects [controller drivers](../port/adapter/controll
 
 The smaller build used by LanternEngine selects [Minimal](../port/adapter/minimal.rv) for subsystems disabled by `sdl3-sys`. It shares the joystick implementation and event pump with the full build. Device tables, polling and API responses follow the enabled features. The library can still receive events from the Linux joystick backend. Disabled cameras and haptics stay disabled. [Inactive.cmake](../port/cmake/Inactive.cmake) also omits sources that would otherwise produce empty objects on this target.
 
+The [power query](../port/adapter/SDL_power.rv) accepts either output
+pointer, both or neither on Linux, Android, Windows and WebAssembly. On
+the full Linux build it tries UPower, sysfs, ACPI and APM in that order.
+The [sysfs reader](../port/adapter/SDL_syspower.rv) skips peripheral
+batteries and prefers the longest reported runtime across system
+batteries. If the driver omits the time, a discharging battery with
+energy and power readings can supply an estimate. A negative time can
+also be a valid result when the duration is unknown. Builds with power
+disabled return `SDL_POWERSTATE_UNKNOWN` and -1 for both outputs.
+
+To exercise the libraries against the same simulated batteries, install
+Bubblewrap and supply the directories containing `libSDL3.so`. The third
+library is optional. The [comparison](../tests/linux_power.py) mounts
+a temporary read-only sysfs view for each process. It checks all four
+pointer combinations, including when no system battery is present.
+
+```sh
+python3 tests/linux_power.py build/reference build/port/upstream --engine build/engine
+```
+
 Linux, Android, Windows and WebAssembly share the same [controller
 table](../port/adapter/controller_type.rv). It contains the release's 570
 entries, including two duplicate IDs. Equal IDs keep their original

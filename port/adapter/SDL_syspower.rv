@@ -337,8 +337,6 @@ pub const O_CLOEXEC: c_int = __O_CLOEXEC;
 static mut proc_apm_path: *const c_char = c"/proc/apm".as_ptr();
 static mut proc_acpi_battery_path: *const c_char = c"/proc/acpi/battery".as_ptr();
 static mut proc_acpi_ac_adapter_path: *const c_char = c"/proc/acpi/ac_adapter".as_ptr();
-static mut sys_class_power_supply_path: *const c_char = c"/sys/class/power_supply"
-    .as_ptr();
 unsafe extern "C" fn open_power_file(
     *const c_char base,
     *const c_char node,
@@ -731,188 +729,114 @@ pub unsafe extern "C" fn SDL_GetPowerInfo_Linux_proc_apm(
     }
     return true;
 }
+// sysfs attributes are short, newline-terminated strings. Keep all
+// filesystem reads at this boundary and parse only initialized bytes.
+use core::ffi::CStr;
+
+struct Attribute {
+    [c_char; 64] bytes,
+}
+
+impl Attribute {
+    fn read(&CStr node, &CStr field) -> option<Self> {
+        let mut bytes = [0 as c_char; 64];
+        let present = unsafe {
+            read_power_file(SUPPLIES.as_ptr(), node.as_ptr(), field.as_ptr(), bytes.as_mut_ptr(), bytes.len())
+        };
+        present.then_some(Self { bytes })
+    }
+
+    fn matches(&self, &CStr value) -> bool {
+        // read_power_file always writes a terminating NUL on success.
+        unsafe { SDL_strcasecmp_REAL(self.bytes.as_ptr(), value.as_ptr()) == 0 }
+    }
+
+    fn number(&self) -> c_int {
+        unsafe { SDL_atoi_REAL(self.bytes.as_ptr()) }
+    }
+}
+
+const SUPPLIES: &CStr = c"/sys/class/power_supply";
+
+struct Reading {
+    SDL_PowerState state,
+    c_int seconds,
+    c_int percent,
+}
+
+impl Reading {
+    fn sample(&CStr node) -> option<Self> {
+        let read = |field: &CStr| Attribute::read(node, field);
+        if !read(c"type")?.matches(c"Battery\n")
+            || read(c"scope").is_some_and(|scope| scope.matches(c"Device\n"))
+        {
+            // Ignore independent batteries, for example a wireless controller.
+            return none();
+        }
+
+        let state = if read(c"present").is_some_and(|v| v.matches(c"0\n")) {
+            SDL_POWERSTATE_NO_BATTERY
+        } else if let some(status) = read(c"status") {
+            if status.matches(c"Charging\n") { SDL_POWERSTATE_CHARGING }
+            else if status.matches(c"Discharging\n") { SDL_POWERSTATE_ON_BATTERY }
+            else if status.matches(c"Full\n") || status.matches(c"Not charging\n") {
+                SDL_POWERSTATE_CHARGED
+            } else { SDL_POWERSTATE_UNKNOWN }
+        } else {
+            SDL_POWERSTATE_UNKNOWN
+        };
+        let number = |field: &CStr| read(field).map_or(-1, |v| v.number());
+        let percent = number(c"capacity").min(100);
+        let seconds = if let some(duration) = read(c"time_to_empty_now") {
+            let remaining = duration.number();
+            if remaining > 0 { remaining } else { -1 }
+        } else if state == SDL_POWERSTATE_ON_BATTERY {
+            let energy = number(c"energy_now");
+            let power = number(c"power_now");
+            if energy >= 0 && power > 0 {
+                (3600 * i64::from(energy) / i64::from(power)) as c_int
+            } else { -1 }
+        } else { -1 };
+        some(Self { state, seconds, percent })
+    }
+
+    // Prefer the longest time, then compare charge only when neither
+    // time is available. An unreadable battery still counts as present.
+    fn preferred_over(&self, &Self current) -> bool {
+        if self.seconds < 0 && current.seconds < 0 {
+            (self.percent < 0 && current.percent < 0) || self.percent > current.percent
+        } else {
+            self.seconds > current.seconds
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_GetPowerInfo_Linux_sys_class_power_supply(
-    mut *mut SDL_PowerState state,
-    mut *mut c_int seconds,
-    mut *mut c_int percent,
+    *mut SDL_PowerState state, *mut c_int seconds, *mut c_int percent,
 ) -> bool {
-    let base: *const c_char = sys_class_power_supply_path;
-    let mut dent: *mut dirent = core::ptr::null_mut::<dirent>();
-    let mut dirp: *mut DIR = opendir(base);
-    if dirp.is_null() {
-        return false;
-    }
-    *state = SDL_POWERSTATE_NO_BATTERY;
-    *seconds = -(1i32);
-    *percent = -(1i32);
+    let directory = opendir(SUPPLIES.as_ptr());
+    if directory.is_null() { return false; }
+    let mut best = Reading { state: SDL_POWERSTATE_NO_BATTERY, seconds: -1, percent: -1 };
     loop {
-        dent = readdir(dirp);
-        if dent.is_null() {
-            break;
-        }
-        let name: *const c_char = &raw mut (*dent).d_name as *mut c_char;
-        let mut choose: bool = false;
-        let mut str: [c_char; 64] = [0; 64];
-        let mut st: SDL_PowerState = SDL_POWERSTATE_UNKNOWN;
-        let mut secs: c_int = 0;
-        let mut pct: c_int = 0;
-        let mut energy: c_int = 0;
-        let mut power: c_int = 0;
-        if SDL_strcmp_REAL(name, c".".as_ptr()) == 0i32
-            || SDL_strcmp_REAL(name, c"..".as_ptr()) == 0i32
-        {
-            continue;
-        }
-        if !read_power_file(
-            base,
-            name,
-            c"type".as_ptr(),
-            &raw mut str as *mut c_char,
-            core::mem::size_of::<[c_char; 64]>() as usize,
-        ) {
-            continue;
-        }
-        if SDL_strcasecmp_REAL(
-            &raw mut str as *mut c_char,
-            b"Battery\n\0" as *const u8 as *const c_char,
-        ) != 0i32
-        {
-            continue;
-        }
-        if read_power_file(
-            base,
-            name,
-            c"scope".as_ptr(),
-            &raw mut str as *mut c_char,
-            core::mem::size_of::<[c_char; 64]>() as usize,
-        ) {
-            if SDL_strcasecmp_REAL(
-                &raw mut str as *mut c_char,
-                b"Device\n\0" as *const u8 as *const c_char,
-            ) == 0i32
-            {
-                continue;
+        let entry = readdir(directory);
+        if entry.is_null() { break; }
+        // The name is valid until the next read on this directory.
+        let name = CStr::from_ptr((&raw const (*entry).d_name).cast::<c_char>());
+        if name == c"." || name == c".." { continue; }
+        if let some(candidate) = Reading::sample(name) {
+            if candidate.preferred_over(&best) {
+                best = candidate;
             }
-        }
-        if read_power_file(
-            base,
-            name,
-            c"present".as_ptr(),
-            &raw mut str as *mut c_char,
-            core::mem::size_of::<[c_char; 64]>() as usize,
-        ) as c_int != 0
-            && SDL_strcmp_REAL(
-                &raw mut str as *mut c_char,
-                b"0\n\0" as *const u8 as *const c_char,
-            ) == 0i32
-        {
-            st = SDL_POWERSTATE_NO_BATTERY;
-        } else if !read_power_file(
-            base,
-            name,
-            c"status".as_ptr(),
-            &raw mut str as *mut c_char,
-            core::mem::size_of::<[c_char; 64]>() as usize,
-        ) {
-            st = SDL_POWERSTATE_UNKNOWN;
-        } else if SDL_strcasecmp_REAL(
-            &raw mut str as *mut c_char,
-            b"Charging\n\0" as *const u8 as *const c_char,
-        ) == 0i32
-        {
-            st = SDL_POWERSTATE_CHARGING;
-        } else if SDL_strcasecmp_REAL(
-            &raw mut str as *mut c_char,
-            b"Discharging\n\0" as *const u8 as *const c_char,
-        ) == 0i32
-        {
-            st = SDL_POWERSTATE_ON_BATTERY;
-        } else if SDL_strcasecmp_REAL(
-            &raw mut str as *mut c_char,
-            b"Full\n\0" as *const u8 as *const c_char,
-        ) == 0i32
-            || SDL_strcasecmp_REAL(
-                &raw mut str as *mut c_char,
-                b"Not charging\n\0" as *const u8 as *const c_char,
-            ) == 0i32
-        {
-            st = SDL_POWERSTATE_CHARGED;
-        } else {
-            st = SDL_POWERSTATE_UNKNOWN;
-        }
-        if !read_power_file(
-            base,
-            name,
-            c"capacity".as_ptr(),
-            &raw mut str as *mut c_char,
-            core::mem::size_of::<[c_char; 64]>() as usize,
-        ) {
-            pct = -(1i32);
-        } else {
-            pct = SDL_atoi_REAL(&raw mut str as *mut c_char);
-            pct = if pct > 100i32 { 100i32 } else { pct };
-        }
-        if read_power_file(
-            base,
-            name,
-            c"time_to_empty_now".as_ptr(),
-            &raw mut str as *mut c_char,
-            core::mem::size_of::<[c_char; 64]>() as usize,
-        ) {
-            secs = SDL_atoi_REAL(&raw mut str as *mut c_char);
-            secs = if secs <= 0i32 { -(1i32) } else { secs };
-        } else if st as c_int == SDL_POWERSTATE_ON_BATTERY as c_int {
-            energy = if read_power_file(
-                base,
-                name,
-                c"energy_now".as_ptr(),
-                &raw mut str as *mut c_char,
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            ) as c_int != 0
-            {
-                SDL_atoi_REAL(&raw mut str as *mut c_char)
-            } else {
-                -(1i32)
-            };
-            power = if read_power_file(
-                base,
-                name,
-                c"power_now".as_ptr(),
-                &raw mut str as *mut c_char,
-                core::mem::size_of::<[c_char; 64]>() as usize,
-            ) as c_int != 0
-            {
-                SDL_atoi_REAL(&raw mut str as *mut c_char)
-            } else {
-                -(1i32)
-            };
-            secs = (if energy >= 0i32 && power > 0i32 {
-                3600 as c_longlong * energy as c_longlong / power as c_longlong
-            } else {
-                -(1i32) as c_longlong
-            }) as c_int;
-        } else {
-            secs = -(1i32);
-        }
-        if secs < 0i32 && *seconds < 0i32 {
-            if pct < 0i32 && *percent < 0i32 {
-                choose = true;
-            } else if pct > *percent {
-                choose = true;
-            }
-        } else if secs > *seconds {
-            choose = true;
-        }
-        if choose {
-            *seconds = secs;
-            *percent = pct;
-            *state = st;
         }
     }
-    closedir(dirp);
-    return true;
+    closedir(directory);
+    *state = best.state;
+    *seconds = best.seconds;
+    *percent = best.percent;
+    true
 }
+
 pub const UPOWER_DBUS_NODE: [c_char; 23] = unsafe {
     core::mem::transmute::<[u8; 23], [c_char; 23]>(*b"org.freedesktop.UPower\0")
 };

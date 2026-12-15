@@ -1,5 +1,5 @@
 use rust native;
-// RustV-SDL port of SDL 3.4.14 src/power/SDL_power.c (Linux x86-64).
+// RustV-SDL port of SDL 3.4.14 src/power/SDL_power.c.
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -21,97 +21,41 @@ use rust native;
   3. This notice may not be removed or altered from any source distribution.
 */
 
-use super::layout::*;
-use super::abort_process;
-unsafe extern "C" {
-    fn SDL_GetPowerInfo_Linux_org_freedesktop_upower(
-        *mut SDL_PowerState _,
-        *mut c_int _,
-        *mut c_int _,
-    ) -> bool;
-    fn SDL_GetPowerInfo_Linux_sys_class_power_supply(
-        *mut SDL_PowerState _,
-        *mut c_int _,
-        *mut c_int _,
-    ) -> bool;
-    fn SDL_GetPowerInfo_Linux_proc_acpi(
-        *mut SDL_PowerState _,
-        *mut c_int _,
-        *mut c_int _,
-    ) -> bool;
-    fn SDL_GetPowerInfo_Linux_proc_apm(
-        *mut SDL_PowerState _,
-        *mut c_int _,
-        *mut c_int _,
-    ) -> bool;
-}
-pub const SDL_POWERSTATE_UNKNOWN: SDL_PowerState = 0;
-pub type SDL_GetPowerInfo_Impl = option<
-    unsafe extern "C" fn(*mut SDL_PowerState, *mut c_int, *mut c_int) -> bool,
->;
-static mut implementations: [SDL_GetPowerInfo_Impl; 4] = unsafe {
-    [
-        some(
-            SDL_GetPowerInfo_Linux_org_freedesktop_upower
-                as unsafe extern "C" fn(
-                    *mut SDL_PowerState,
-                    *mut c_int,
-                    *mut c_int,
-                ) -> bool,
-        ),
-        some(
-            SDL_GetPowerInfo_Linux_sys_class_power_supply
-                as unsafe extern "C" fn(
-                    *mut SDL_PowerState,
-                    *mut c_int,
-                    *mut c_int,
-                ) -> bool,
-        ),
-        some(
-            SDL_GetPowerInfo_Linux_proc_acpi
-                as unsafe extern "C" fn(
-                    *mut SDL_PowerState,
-                    *mut c_int,
-                    *mut c_int,
-                ) -> bool,
-        ),
-        some(
-            SDL_GetPowerInfo_Linux_proc_apm
-                as unsafe extern "C" fn(
-                    *mut SDL_PowerState,
-                    *mut c_int,
-                    *mut c_int,
-                ) -> bool,
-        ),
-    ]
-};
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn SDL_GetPowerInfo_REAL(
-    mut *mut c_int seconds,
-    mut *mut c_int percent,
+// Public dispatch for every target, including the profiles with power
+// reporting disabled. Keep Linux's ordered fallbacks in the boot module.
+use super::layout::{SDL_PowerState, c_int};
+
+pub(super) type Probe = unsafe extern "C" fn(*mut SDL_PowerState, *mut c_int, *mut c_int) -> bool;
+
+#[cfg(target_os = "linux")]
+use super::POWER_PROBES;
+#[cfg(rv_android_devices)]
+const POWER_PROBES: &[Probe] = &[super::android_SDL_syspower::SDL_GetPowerInfo_Android];
+#[cfg(rv_web_devices)]
+const POWER_PROBES: &[Probe] = &[super::web_SDL_syspower::SDL_GetPowerInfo_Emscripten];
+#[cfg(rv_win_devices)]
+const POWER_PROBES: &[Probe] = &[super::win_SDL_syspower::SDL_GetPowerInfo_Windows];
+#[cfg(not(any(target_os = "linux", rv_android_devices, rv_web_devices, rv_win_devices)))]
+const POWER_PROBES: &[Probe] = &[];
+
+#[unsafe(export_name = api_name!(SDL_GetPowerInfo))]
+pub unsafe extern "C" fn SDL_GetPowerInfo(
+    mut *mut c_int seconds, mut *mut c_int percent,
 ) -> SDL_PowerState {
-    let total: c_int = (core::mem::size_of::<[SDL_GetPowerInfo_Impl; 4]>() as usize)
-        .wrapping_div(core::mem::size_of::<SDL_GetPowerInfo_Impl>() as usize) as c_int;
-    let mut result: SDL_PowerState = SDL_POWERSTATE_UNKNOWN;
-    let mut i: c_int = 0;
-    let mut _seconds: c_int = 0;
-    let mut _percent: c_int = 0;
-    if seconds.is_null() {
-        seconds = &raw mut _seconds;
-    }
-    if percent.is_null() {
-        percent = &raw mut _percent;
-    }
-    i = 0i32;
-    while i < total {
-        if implementations[i as usize]
-            .unwrap_or_else(|| abort_process())(&raw mut result, seconds, percent)
-        {
-            return result;
+    // Either output is optional. Each probe needs storage for both.
+    let (mut unused_seconds, mut unused_percent) = (-1, -1);
+    if seconds.is_null() { seconds = &raw mut unused_seconds; }
+    if percent.is_null() { percent = &raw mut unused_percent; }
+    const UNKNOWN: SDL_PowerState = 0;
+    let mut state = UNKNOWN;
+    for probe in POWER_PROBES {
+        if unsafe { probe(&raw mut state, seconds, percent) } {
+            return state;
         }
-        i += 1;
     }
-    *seconds = -(1i32);
-    *percent = -(1i32);
-    return SDL_POWERSTATE_UNKNOWN;
+    unsafe {
+        *seconds = -1;
+        *percent = -1;
+    }
+    UNKNOWN
 }
