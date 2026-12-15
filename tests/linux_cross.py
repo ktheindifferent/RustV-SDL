@@ -66,6 +66,21 @@ def compare_probes(reference, port, compiler, run, arch):
         print(capture(port, "native_abi", work).decode().strip())
 
 
+def check_runtime(reference, port, compiler, run, arch):
+    # Test the dynamic loaders first. In particular, an absent UTF-16
+    # converter can cause a null dereference inside the upstream suite.
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        binary = work / "linux_runtime"
+        subprocess.run([*compiler, "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-I", INCLUDE, TEST / "linux_runtime.c", "-L", port, "-lSDL3",
+                        "-Wl,-rpath,$ORIGIN", "-o", binary], check=True)
+        for build in (reference, port):
+            shutil.copyfile(build / "libSDL3.so.0", work / "libSDL3.so.0")
+            print(f"Checking {arch} UTF-16 conversion and haptic startup with {build}")
+            run(binary, stderr=subprocess.STDOUT)
+
+
 def automation(reference, port, compiler, run, arch):
     # Build a single client with an adjacent shared library. In particular
     # this executable cannot inherit an absolute RPATH from a stock build.
@@ -105,7 +120,10 @@ def main(expected_arch=None):
     parser.add_argument("port", type=Path, help="full direct build for linux-arm64 or linux-riscv64")
     parser.add_argument("--cc", help="target compiler and flags")
     parser.add_argument("--runner", help="target interpreter or wrapper, empty for native execution")
-    parser.add_argument("--automation", action="store_true", help="also run all 376 SDL tests")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--runtime-only", action="store_true",
+                        help="only check UTF-16 conversion and haptic startup with both shared libraries")
+    checks.add_argument("--automation", action="store_true", help="also run all 376 SDL tests")
     args = parser.parse_args()
     port = args.port.resolve()
     reference = args.reference.resolve()
@@ -135,6 +153,10 @@ def main(expected_arch=None):
                              + result.stdout[-1800:].decode(errors="replace"))
         return result.stdout
 
+    if args.automation or args.runtime_only:
+        check_runtime(reference, port, compiler, run, arch)
+        if args.runtime_only:
+            return
     check_direct(port / "libSDL3.a", DESKTOP)
     original = exports(reference / "libSDL3.so")
     current = exports(port / "libSDL3.so")

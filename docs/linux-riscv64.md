@@ -81,11 +81,30 @@ PNG output, formatted strings, hashing, platform operations and startup.
 It compares all 728,024 math results byte for byte. It also checks the names
 of skipped SDL tests against the reference. A cross runner needs target
 glibc character converters and a working interpreter for subprocesses.
-If the loader lives in a minimal sysroot, set
-`QEMU_SET_ENV="GCONV_PATH=$USERLAND/usr/lib/riscv64-linux-gnu/gconv"`
-in the test command's environment. Set `USERLAND` to a target root with
-`gconv-modules` and `UTF-16.so` from the matching glibc build. Without
-the converter, even the reference suite can crash in the UTF-16 test.
+The full library loads `libudev.so.1` for haptics, even with dummy
+audio and video. Supply its dependencies too, such as `libcap.so.2` on
+Debian. The reference build above disables libudev. Both libraries need
+glibc's UTF-16 converter for the string tests.
+
+For a minimal cross sysroot, set `USERLAND` to a matching RV64GC root.
+The following example uses the Debian directory layout. Set `libraries`
+to a directory with the target device libraries and their dependencies.
+Keep any other copy of `libSDL3.so.0` out of that directory.
+
+```sh
+libraries="$USERLAND/usr/lib/riscv64-linux-gnu"
+test -f "$libraries/gconv/UTF-16.so"
+test -f "$libraries/libudev.so.1"
+export QEMU_SET_ENV="GCONV_PATH=$libraries/gconv,LD_LIBRARY_PATH=$libraries"
+python3 tests/linux_cross.py build/reference-rv64 build/rv64 --runtime-only
+```
+
+The [runtime probe](../tests/linux_runtime.c) checks conversion to UTF-16LE
+and haptic startup and shutdown using both shared libraries. No physical
+device is required. `--automation` also runs this probe first. Set library
+paths for the emulated guest only, so the host Python process keeps using
+its own modules.
+
 Use `--runner ''` on native hardware.
 
 ## Results under emulation

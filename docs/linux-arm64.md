@@ -71,19 +71,29 @@ for native execution. A wrapper must propagate SDL's CPU masks, expose
 the adjacent `libSDL3.so.0` to the automation client, and set
 `RUSTV_SDL_TEST_EMULATOR` to a runnable interpreter inside its environment.
 
-A minimal cross sysroot may provide the loader without the UTF-16
-converter. For glibc modules in a separate target userland, point QEMU
-at the matching directory before running `--automation`. For example,
+The full library loads `libudev.so.1` for haptics, even with dummy
+audio and video. Supply its dependencies too, such as `libcap.so.2` on
+Debian. The reference build above disables libudev. Both libraries need
+glibc's UTF-16 converter for the string tests.
+
+For a minimal cross sysroot, set `USERLAND` to a matching ARM64 root.
+The following example uses the Debian directory layout. Set `libraries`
+to a directory with the target device libraries and their dependencies.
+Keep any other copy of `libSDL3.so.0` out of that directory.
 
 ```sh
-converters="$USERLAND/usr/lib/aarch64-linux-gnu/gconv"
-test -f "$converters/UTF-16.so"
-export QEMU_SET_ENV="GCONV_PATH=$converters"
+libraries="$USERLAND/usr/lib/aarch64-linux-gnu"
+test -f "$libraries/gconv/UTF-16.so"
+test -f "$libraries/libudev.so.1"
+export QEMU_SET_ENV="GCONV_PATH=$libraries/gconv,LD_LIBRARY_PATH=$libraries"
+python3 tests/linux_arm64.py build/reference-arm64 build/arm64 --runtime-only
 ```
 
-Set `USERLAND` to your extracted ARM64 root. Keep the target modules out
-of the host Python process. Without them the reference suite can fail
-inside `SDL_iconv_open` and then dereference a null result.
+The [runtime probe](../tests/linux_runtime.c) checks conversion to UTF-16LE
+and haptic startup and shutdown using both shared libraries. No physical
+device is required. `--automation` also runs this probe first. Set library
+paths for the emulated guest only, so the host Python process keeps using
+its own modules.
 
 The probes compare the 1,271 versioned functions, CPU masks, PNG output,
 variadic calls, floating-point results, hash operations, filesystem,
