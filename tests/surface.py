@@ -5,8 +5,11 @@ import itertools
 from pathlib import Path
 import random
 import struct
+import subprocess
+import tempfile
 
 from compare import Compare
+from slice_probe import build_slice_probe
 
 Rect = c.c_int * 4
 P = c.c_void_p
@@ -139,10 +142,16 @@ def main():
     cli.add_argument("reference", type=Path)
     cli.add_argument("port", type=Path)
     cli.add_argument("--cases", type=int, default=2000)
+    cli.add_argument("--compiler", type=Path, help="also check 32-bit and 64-bit RGB pitches")
     args = cli.parse_args()
     if args.cases < 1:
         cli.error("choose a positive case count")
     test = Compare(args.reference, args.port)
+    if args.compiler:
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "surface_layout"
+            build_slice_probe(args.compiler, "surface_layout", binary)
+            subprocess.run([binary], check=True)
     surfaces(test, args.cases)
     premultiply(test, args.cases)
 

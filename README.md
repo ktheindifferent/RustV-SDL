@@ -308,7 +308,7 @@ python3 tests/gamepad.py build/reference build/port/upstream
 python3 tests/compare.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 python3 tests/render.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 10000
 python3 tests/pixels.py build/reference build/port/upstream --cases 50000
-python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
+python3 tests/surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000 --compiler "$RUSTV_COMPILER"
 python3 tests/scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --cases 50000
 python3 tests/stretch.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
 python3 tests/video_scale.py build/reference/libSDL3.so build/port/upstream/libSDL3.so
@@ -400,7 +400,9 @@ The [writer test](tests/wave_save.py) assembles 1,152 files independently and ch
 
 The [surface tests](tests/surface.py) check row padding and guard bytes after each fill or flip. They also exercise transparent images, negative strides and linear-light conversions. [Scaling tests](tests/scale.py) cover subrectangles, overlapping copies, one-pixel strips and large dimensions. Compare timings for a 320×180 game canvas with `python3 tests/bench_surface.py build/reference/libSDL3.so build/port/upstream/libSDL3.so --scale 4`. The benchmark reports the median of seven runs per operation and library. Run it on a quiet host.
 
-[Resizable panels](docs/direct.md#draw-a-resizable-texture-panel) use the same [RustV split](port/src/texture_grid.rv) for stretched and tiled textures. The [panel test](tests/grid.c) compares 10,000 images with SDL. The [standalone SDK test](tests/texture_grid.rv) checks 40,960 axis calculations, including overlapping borders.
+[Resizable panels](docs/direct.md#draw-a-resizable-texture-panel) use the same [RustV split](port/src/texture_grid.rv) for stretched and tiled textures. The [panel test](tests/grid.c) compares 10,000 textures and 10,000 surfaces with SDL. The [standalone SDK test](tests/texture_grid.rv) checks 40,960 splits of each kind, including overlapping borders.
+
+Linux, Windows, Android and Emscripten share the [surface](port/adapter/RustV_surface.rv), [pixel](port/adapter/RustV_pixels.rv), [rotation](port/adapter/RustV_rotate.rv) and [software rendering](port/adapter/SDL_render_sw.rv) modules. Use [the layout helper](docs/direct.md#plan-the-storage-for-a-surface) to calculate the pitch and allocation size for a packed or indexed surface. A [standalone test](tests/surface_layout.rv) checks both 32-bit and 64-bit limits without allocating the images.
 
 The [software renderer probe](tests/render.c) runs in a separate process for each library. It compares logical dimensions, viewport bounds, mouse positions, motion vectors, normalized touch input and hashes of read-back RGBA pixels. The three output sizes include portrait and landscape layouts. Use `--filter Render` and `--filter Blending` with the testautomation command above to run SDL's own tests as well.
 

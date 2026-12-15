@@ -1,0 +1,66 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+// Check pitches and overflow paths without asking SDL to allocate anything.
+// The oracle uses a wider integer type than either of the supported ABIs.
+include!(env!("RUSTV_SLICES"));
+use rustv::*;
+
+fn expected(u64 format, u64 width, u64 height, bool minimal, u64 limit) -> (u64, u64, u64) {
+    let max = limit as u128;
+    let bits = (format >> 8) & 255;
+    let units = if bits < 8 { bits } else { format & 255 };
+    let mut row = width as u128 * units as u128;
+    if row > max { return (1, 0, 0); }
+    if bits < 8 {
+        if row + 7 > max { return (2, 0, 0); }
+        row = row.div_ceil(8);
+    }
+    if !minimal {
+        if row + 3 > max { return (2, 0, 0); }
+        row = row.div_ceil(4) * 4;
+    }
+    let size = row * height as u128;
+    if size > max { return (3, 0, 0); }
+    (0, row as u64, size as u64)
+}
+
+fn main() {
+    let mut cases = 0;
+    let mut errors = [0usize; 4];
+    let formats = [
+        0, 0x11100100, 0x1c200200, 0x12200400, 0x13000801, 0x15130f02,
+        0x17101803, 0x16362004, 0x18103006, 0x18204008, 0x1b208010,
+    ];
+    let limits = [u32::MAX as u64, u64::MAX];
+    for limit in limits {
+        for format in formats {
+            let mut sizes = list![0, 1, 2, 3, 4, 7, 8, 9, 13, 17, 127, 128, 1025, 32767, 65536, 2147483647];
+            for unit in [1, 2, 3, 4, 6, 8, 16] {
+                for distance in 0..9 {
+                    let boundary = limit / unit;
+                    sizes.push(boundary - distance);
+                    sizes.push(boundary.saturating_add(distance));
+                }
+            }
+            sizes.sort_unstable();
+            sizes.dedup();
+            for &width in &sizes {
+                for &height in &[0, 1, 2, 3, 19, 32768, 65537, 2147483647, limit] {
+                    for minimal in [false, true] {
+                        let row = rv_sdl_rgb_layout(format, width, height, minimal, limit);
+                        let result = (row.p_error, row.p_pitch, row.p_size);
+                        assert_eq!(result, expected(format, width, height, minimal, limit),
+                                   "{format:08x} {width}x{height} minimal={minimal} max={limit}");
+                        errors[row.p_error as usize] += 1;
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    for fmt in [0x32315659, 0x47504a4d] {
+        assert_eq!(rv_sdl_rgb_layout(fmt, 8, 8, true, u64::MAX).p_error, 4);
+    }
+    assert!(errors.iter().all(|n| *n > 0));
+    println!("{cases} packed and indexed layouts matched on simulated 32-bit and 64-bit targets");
+}

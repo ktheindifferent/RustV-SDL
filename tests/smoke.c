@@ -64,6 +64,31 @@ static int panel(void)
     }
     SDL_DestroyTexture(source);
     SDL_DestroyRenderer(renderer);
+
+    // Surface borders round to nearest, unlike the texture calls. A
+    // different bottom height also checks the 3.4.14 source-row rule.
+    SDL_Surface *pattern = SDL_CreateSurfaceFrom(5, 5, SDL_PIXELFORMAT_RGBA32,
+                                                 pixels, sizeof(pixels[0]));
+    CHECK(pattern);
+    CHECK(SDL_SetSurfaceBlendMode(pattern, SDL_BLENDMODE_NONE));
+    CHECK(SDL_FillSurfaceRect(out, NULL, 0));
+    const SDL_Rect box = { 3, 1, 11, 10 };
+    CHECK(SDL_BlitSurface9Grid(pattern, NULL, 1, 1, 1, 2, 1.25f, SDL_SCALEMODE_NEAREST, out, &box));
+    const Uint8 empty[4] = {0};
+    for (int y = 0; y < out->h; ++y) {
+        const Uint8 *row = (const Uint8 *)out->pixels + y * out->pitch;
+        for (int x = 0; x < out->w; ++x) {
+            const int i = x - box.x, j = y - box.y;
+            if (i < 0 || j < 0 || i >= box.w || j >= box.h) {
+                CHECK(SDL_memcmp(row + 4 * x, empty, 4) == 0);
+            } else {
+                const int u = i == 0 ? 0 : 1 + (i - 1) / 3;
+                const int v = j == 0 ? 0 : 1 + (j - 1) / 3;
+                CHECK(SDL_memcmp(row + 4 * x, pixels[v][u], 4) == 0);
+            }
+        }
+    }
+    SDL_DestroySurface(pattern);
     SDL_DestroySurface(out);
     return 0;
 }

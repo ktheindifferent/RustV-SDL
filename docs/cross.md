@@ -375,6 +375,17 @@ match SDL's direct browser and Android calls and the Windows dynamic dispatch ta
 Pointer limits follow the target address space. On Win64 a pointer is 64 bits
 and a C `long` is 32 bits.
 
+### Software surfaces
+
+The [software renderer](../port/adapter/SDL_render_sw.rv) and the
+[surface](../port/adapter/RustV_surface.rv), [rotation](../port/adapter/RustV_rotate.rv)
+and [pixel](../port/adapter/RustV_pixels.rv) modules share one implementation
+across targets. Their structure definitions come from each target's ABI.
+The [static probe](../tests/smoke.c) checks an asymmetric, scaled panel,
+including every pixel outside the destination rectangle. See the
+[panel comparisons](direct.md#draw-a-resizable-texture-panel) for more
+coverage of clipping, filtering and draw order.
+
 ### Input and window events
 
 Linux, Windows, Android and Emscripten use the same

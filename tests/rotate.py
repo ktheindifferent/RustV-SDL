@@ -7,6 +7,8 @@ import struct
 import subprocess
 import tempfile
 
+from software_records import private_config
+
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("reference", type=Path)
@@ -20,7 +22,7 @@ cc = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Wall", "-We
 
 
 def run(path, build):
-    config, = build.glob("include-config-*/build_config/SDL_build_config.h")
+    config = private_config(build, base)
     cmd = ["-DCHECK_RUSTV", "-I", build / "rustv"] if build == port else []
     binary = path.parent / "rotate"
     subprocess.run([*cc, *cmd, "-I", ROOT / "upstream/include", "-I", ROOT / "upstream/src",

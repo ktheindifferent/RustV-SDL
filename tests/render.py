@@ -29,7 +29,7 @@ def main():
     cli.add_argument("--cases", type=int, default=1000)
     cli.add_argument("--compiler", type=Path, help="also check portable grid coordinates with --grid")
     mode = cli.add_mutually_exclusive_group()
-    mode.add_argument("--grid", action="store_true", help="compare tiled and stretched nine-slice panels")
+    mode.add_argument("--grid", action="store_true", help="compare nine-slice textures and surfaces")
     mode.add_argument("--geometry", action="store_true", help="exercise clipped indexed triangle batches")
     args = cli.parse_args()
     if args.compiler and not args.grid:
@@ -48,7 +48,7 @@ def main():
         for i, (a, b) in enumerate(zip(left, right, strict=True)):
             if a != b:
                 raise AssertionError(f"case {i}\nreference {a}\nport      {b}")
-        assert len(left) == (3 if source == "render" else 1) * args.cases
+        assert len(left) == ({"render": 3, "grid": 2, "geometry": 1}[source]) * args.cases
         images = {row.split(" image ")[1] for row in left if " image " in row}
         if args.cases >= 100 and len(images) < 5:
             raise AssertionError("insufficient variety in rendered output")
@@ -57,7 +57,9 @@ def main():
                 binary = Path(folder) / "texture_grid"
                 build_slice_probe(args.compiler, "texture_grid", binary)
                 subprocess.run([binary], check=True)
-            print(f"{len(left):,} panel hashes matched, including {len(left) // 2:,} tiled panels")
+            assert all(" surface image " in row for row in left[1::2])
+            print(f"{args.cases:,} surface panels and {args.cases:,} textures matched, "
+                  f"including {args.cases // 2:,} tiled textures")
             return
         if args.geometry:
             print(f"{len(left):,} geometry frame hashes matched across {4 * len(left):,} triangles")

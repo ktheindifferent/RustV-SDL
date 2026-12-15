@@ -215,6 +215,16 @@ sizes rounded up. A tiled panel takes a separate positive tile scale.
 When the borders overlap, the [renderer](../port/adapter/RustV_render.rv)
 preserves SDL's draw order for the center, corners and edges.
 
+For an image in memory, call `SDL_BlitSurface9Grid`. A null destination
+selects the entire surface. The [surface path](../port/adapter/RustV_surface.rv)
+uses integer coordinates and rounds each scaled border to the nearest
+pixel, with ties away from zero. In the example above the destination
+borders are 4 and 6, leaving 60 pixels. Use `sdl_surface_grid_axis` for
+this calculation in RustV, and `sdl_grid_axis` for a texture. The surface
+call draws corners first and the interior last. On SDL 3.4.14 an asymmetric
+bottom border reads `top_height` source rows at the bottom offset. Use
+equal heights when a design needs identical sampling across both calls.
+
 On Linux, compare a direct build with the original library using the
 [reference configuration](linux.md). The optional compiler argument
 also checks coordinates through the SDK without loading SDL.
@@ -227,7 +237,28 @@ python3 tests/render.py build/reference/libSDL3.so build/linux/libSDL3.so \
 The [render test](../tests/grid.c) alternates stretching and tiling.
 It varies filtering, blending, cropping, fractional sizes, clip rectangles
 and viewports. The [SDK test](../tests/texture_grid.rv) compares each
-32-bit float before clipping, including panels narrower than their borders.
+integer range and each 32-bit float before clipping, including panels
+narrower than their borders.
+
+## Plan the storage for a surface
+
+Call [`sdl_rgb_layout`](../port/src/surface.rv) with the SDL format,
+width, height, whether the pitch must be minimal, and the target's maximum
+`size_t`. For RGB24 at width 5 and height 3, the minimal pitch is 15
+bytes and the total is 45. With the default four-byte row alignment,
+the pitch is 16 and the total is 48. Sub-byte indexed formats round up
+to a whole byte before alignment.
+
+Check `error` before reading `pitch` and `size`. Values 1, 2 and 3 report
+overflow in the row width, its alignment and the total size respectively.
+Code 4 indicates a FourCC. For YUV planes use
+[`sdl_video_layout`](../port/src/video.rv). Compressed MJPEG frames
+have no fixed stride.
+
+```sh
+python3 tests/surface.py build/reference/libSDL3.so build/linux/libSDL3.so \
+  --cases 50000 --compiler "$RUSTV_COMPILER"
+```
 
 ## Check GPU texture sizes without a device
 
