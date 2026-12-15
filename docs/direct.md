@@ -252,6 +252,36 @@ node tests/web_client.mjs build/browser/filesystem.html --filesystem
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/filesystem.html --filesystem
 ```
 
+## Read and write a stream
+
+A fixed buffer belongs to the caller. Keep it alive while its stream
+is open. Use `SDL_IOFromConstMem` for an immutable slice. A read can
+return the last few bytes and set `SDL_IO_STATUS_EOF` in the same call.
+Check the result even when reading a single value with `SDL_ReadU32BE`.
+
+For variable length data, open a stream with `SDL_IOFromDynamicMem`.
+Write with `SDL_WriteIO` or a typed writer such as `SDL_WriteS16LE`.
+The backing allocation can move as the stream grows. To keep the bytes
+after closing, finish writing first, get the size with `SDL_GetIOSize`
+and read `SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER` from the stream's
+properties. Clear that property, check that the clear succeeded, then
+close the stream and release the bytes with `SDL_free` when done.
+Leaving the property alone lets `SDL_CloseIO` free the allocation.
+
+The [RustV client](../tests/stream.rv) exercises all 28 signed and
+unsigned read and write functions. It also appends a stream to itself,
+installs a release callback and uses a nonblocking stream that transfers
+only three or four bytes per call. See the [portable transfer loop](../port/src/io_file.rv)
+for cumulative offsets and retries.
+
+```sh
+python3 tools/client.py build/saves tests/stream.rv -O -o build/saves/stream
+build/saves/stream
+python3 tools/client.py build/browser tests/stream.rv -O -o build/browser/stream.html
+node tests/web_client.mjs build/browser/stream.html --stream
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/stream.html --stream
+```
+
 ## Load files asynchronously
 
 Use `SDL_LoadFileAsync` for a whole file. Supply a queue and a tag in

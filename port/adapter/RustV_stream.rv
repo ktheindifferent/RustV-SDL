@@ -1,0 +1,452 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/io/SDL_iostream.c, shared stream callbacks and transfers.
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use core::ptr::{null_mut, copy_nonoverlapping};
+use core::mem::size_of;
+
+const READY: SDL_IOStatus = 0;
+const ERROR: SDL_IOStatus = 1;
+const READ_ONLY: SDL_IOStatus = 4;
+const WRITE_ONLY: SDL_IOStatus = 5;
+const END: SDL_IOWhence = 2;
+
+#[repr(C)]
+struct Transfer {
+    int position,
+    int length,
+    int count,
+    int status,
+}
+
+#[repr(C)]
+struct FileTransfer {
+    int total,
+    int capacity,
+    int request,
+    int limit,
+    bool writing,
+    bool streaming,
+    int operation,
+}
+
+unsafe extern "C" {
+    #[link_name = api_name!(SDL_IOFromFile)]
+    fn SDL_IOFromFile(*const c_char path, *const c_char mode) -> *mut SDL_IOStream;
+    #[link_name = api_name!(SDL_malloc)]
+    fn SDL_malloc(usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_realloc)]
+    fn SDL_realloc(*mut c_void mem, usize size) -> *mut c_void;
+    #[link_name = api_name!(SDL_free)]
+    fn SDL_free(*mut c_void mem);
+    #[link_name = api_name!(SDL_SetError)]
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    #[link_name = api_name!(SDL_GetError)]
+    fn SDL_GetError() -> *const c_char;
+    #[link_name = api_name!(SDL_ClearError)]
+    fn SDL_ClearError() -> bool;
+    #[link_name = api_name!(SDL_Delay)]
+    fn SDL_Delay(u32 ms);
+    #[link_name = api_name!(SDL_CreateProperties)]
+    fn SDL_CreateProperties() -> SDL_PropertiesID;
+    #[link_name = api_name!(SDL_DestroyProperties)]
+    fn SDL_DestroyProperties(SDL_PropertiesID props);
+    #[link_name = api_name!(SDL_SetPointerProperty)]
+    fn SDL_SetPointerProperty(SDL_PropertiesID props, *const c_char name, *mut c_void data) -> bool;
+    #[link_name = api_name!(SDL_SetNumberProperty)]
+    fn SDL_SetNumberProperty(SDL_PropertiesID props, *const c_char name, i64 value) -> bool;
+    #[link_name = api_name!(SDL_GetPointerProperty)]
+    fn SDL_GetPointerProperty(SDL_PropertiesID props, *const c_char name, *mut c_void fallback) -> *mut c_void;
+    #[link_name = api_name!(SDL_GetNumberProperty)]
+    fn SDL_GetNumberProperty(SDL_PropertiesID props, *const c_char name, i64 fallback) -> i64;
+
+    fn rv_sdl_io_capacity(int capacity, int position, int size, int chunk, int limit) -> int;
+    fn rv_sdl_io_seek(int length, int position, i64 offset, int origin) -> i64;
+    fn rv_sdl_io_read(RustV_Buffer dst, RustV_View source, int position) -> Transfer;
+    fn rv_sdl_io_write(RustV_Buffer dst, int length, int position, RustV_View source, bool dynamic) -> Transfer;
+    fn rv_sdl_io_load(i64 length, int limit) -> FileTransfer;
+    fn rv_sdl_io_save(int length) -> FileTransfer;
+    fn rv_sdl_io_step(FileTransfer state, int count, int status) -> FileTransfer;
+}
+
+unsafe fn invalid(*const c_char field) -> bool {
+    SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), field)
+}
+
+#[unsafe(export_name = api_name!(SDL_OpenIO))]
+pub unsafe extern "C" fn SDL_OpenIO(
+    *const SDL_IOStreamInterface iface, *mut c_void userdata,
+) -> *mut SDL_IOStream {
+    if iface.is_null() {
+        invalid(c"iface".as_ptr());
+        return null_mut();
+    }
+    if ((*iface).version as usize) < size_of::<SDL_IOStreamInterface>() {
+        SDL_SetError(c"Invalid interface, should be initialized with SDL_INIT_INTERFACE()".as_ptr());
+        return null_mut();
+    }
+    let stream = SDL_malloc(size_of::<SDL_IOStream>()).cast::<SDL_IOStream>();
+    if !stream.is_null() {
+        stream.write(SDL_IOStream { iface: *iface, userdata, status: READY, props: 0 });
+    }
+    stream
+}
+
+#[unsafe(export_name = api_name!(SDL_GetIOStatus))]
+pub unsafe extern "C" fn SDL_GetIOStatus(*mut SDL_IOStream stream) -> SDL_IOStatus {
+    if stream.is_null() { invalid(c"context".as_ptr()); return ERROR; }
+    (*stream).status
+}
+
+#[unsafe(export_name = api_name!(SDL_GetIOProperties))]
+pub unsafe extern "C" fn SDL_GetIOProperties(*mut SDL_IOStream stream) -> SDL_PropertiesID {
+    if stream.is_null() { invalid(c"context".as_ptr()); return 0; }
+    if (*stream).props == 0 { (*stream).props = SDL_CreateProperties(); }
+    (*stream).props
+}
+
+#[unsafe(export_name = api_name!(SDL_CloseIO))]
+pub unsafe extern "C" fn SDL_CloseIO(*mut SDL_IOStream stream) -> bool {
+    if stream.is_null() { return true; }
+    // Memory streams still need their properties while closing.
+    let success = match (*stream).iface.close {
+        Some(close) => close((*stream).userdata),
+        None => true,
+    };
+    SDL_DestroyProperties((*stream).props);
+    SDL_free(stream.cast());
+    success
+}
+
+#[unsafe(export_name = api_name!(SDL_GetIOSize))]
+pub unsafe extern "C" fn SDL_GetIOSize(*mut SDL_IOStream stream) -> i64 {
+    if stream.is_null() { invalid(c"context".as_ptr()); return -1; }
+    if let some(size) = (*stream).iface.size { return size((*stream).userdata); }
+    let position = SDL_TellIO(stream);
+    if position < 0 { return -1; }
+    let size = SDL_SeekIO(stream, 0, END);
+    SDL_SeekIO(stream, position, SDL_IO_SEEK_SET);
+    size
+}
+
+#[unsafe(export_name = api_name!(SDL_SeekIO))]
+pub unsafe extern "C" fn SDL_SeekIO(
+    *mut SDL_IOStream stream, i64 offset, SDL_IOWhence origin,
+) -> i64 {
+    if stream.is_null() { invalid(c"context".as_ptr()); return -1; }
+    let some(seek) = (*stream).iface.seek else {
+        SDL_SetError(c"That operation is not supported".as_ptr());
+        return -1;
+    };
+    seek((*stream).userdata, offset, origin)
+}
+
+#[unsafe(export_name = api_name!(SDL_TellIO))]
+pub unsafe extern "C" fn SDL_TellIO(*mut SDL_IOStream stream) -> i64 {
+    SDL_SeekIO(stream, 0, SDL_IO_SEEK_CUR)
+}
+
+#[unsafe(export_name = api_name!(SDL_ReadIO))]
+pub unsafe extern "C" fn SDL_ReadIO(
+    *mut SDL_IOStream stream, *mut c_void ptr, usize size,
+) -> usize {
+    if stream.is_null() { invalid(c"context".as_ptr()); return 0; }
+    let some(read) = (*stream).iface.read else {
+        (*stream).status = WRITE_ONLY;
+        SDL_SetError(c"That operation is not supported".as_ptr());
+        return 0;
+    };
+    if size == 0 { return 0; }
+    (*stream).status = READY;
+    SDL_ClearError();
+    read((*stream).userdata, ptr, size, &raw mut (*stream).status) as usize
+}
+
+#[unsafe(export_name = api_name!(SDL_WriteIO))]
+pub unsafe extern "C" fn SDL_WriteIO(
+    *mut SDL_IOStream stream, *const c_void ptr, usize size,
+) -> usize {
+    if stream.is_null() { invalid(c"context".as_ptr()); return 0; }
+    let some(write) = (*stream).iface.write else {
+        (*stream).status = READ_ONLY;
+        SDL_SetError(c"That operation is not supported".as_ptr());
+        return 0;
+    };
+    if size == 0 { return 0; }
+    (*stream).status = READY;
+    SDL_ClearError();
+    write((*stream).userdata, ptr, size, &raw mut (*stream).status) as usize
+}
+
+#[unsafe(export_name = api_name!(SDL_FlushIO))]
+pub unsafe extern "C" fn SDL_FlushIO(*mut SDL_IOStream stream) -> bool {
+    if stream.is_null() { return invalid(c"context".as_ptr()); }
+    (*stream).status = READY;
+    SDL_ClearError();
+    let some(flush) = (*stream).iface.flush else { return true; };
+    let result = flush((*stream).userdata, &raw mut (*stream).status);
+    if !result && (*stream).status == READY { (*stream).status = ERROR; }
+    result
+}
+
+struct Memory {
+    *mut u8 base,
+    usize position,
+    usize length,
+    usize capacity,
+    SDL_PropertiesID props,
+    bool dynamic,
+}
+
+const STORAGE: *const c_char = c"SDL.iostream.dynamic.memory".as_ptr();
+
+unsafe extern "C" fn memory_size(*mut c_void data) -> i64 {
+    (*data.cast::<Memory>()).length as i64
+}
+
+unsafe extern "C" fn memory_seek(*mut c_void data, i64 offset, SDL_IOWhence origin) -> i64 {
+    let m = data.cast::<Memory>();
+    let pos = rv_sdl_io_seek((*m).length as int, (*m).position as int, offset, origin as int);
+    if pos < 0 {
+        SDL_SetError(c"Unknown value for 'whence'".as_ptr());
+    } else {
+        (*m).position = pos as usize;
+    }
+    pos
+}
+
+unsafe fn valid_buffer(*const c_void ptr, usize size) -> bool {
+    if ptr.is_null() { return invalid(c"ptr".as_ptr()); }
+    if size > isize::MAX as usize { return invalid(c"size".as_ptr()); }
+    true
+}
+
+unsafe extern "C" fn memory_read(
+    *mut c_void data, *mut c_void ptr, usize size, *mut SDL_IOStatus status,
+) -> usize {
+    if !valid_buffer(ptr, size) { *status = ERROR; return 0; }
+    let m = data.cast::<Memory>();
+    let source = RustV_View { data: (*m).base, size: (*m).length as int };
+    let target = RustV_Buffer { data: ptr.cast(), size: size as int };
+    let step = rv_sdl_io_read(target, source, (*m).position as int);
+    *status = step.status as SDL_IOStatus;
+    (*m).position = step.position as usize;
+    step.count as usize
+}
+
+unsafe extern "C" fn memory_write(
+    *mut c_void data, *const c_void ptr, usize size, *mut SDL_IOStatus status,
+) -> usize {
+    *status = ERROR;
+    if !valid_buffer(ptr, size) { return 0; }
+    let m = data.cast::<Memory>();
+    let source = RustV_View { data: ptr.cast(), size: size as int };
+    let mut file = RustV_Buffer { data: (*m).base, size: (*m).capacity as int };
+    if (*m).dynamic && size > (*m).capacity - (*m).position {
+        let chunk = SDL_GetNumberProperty((*m).props, c"SDL.iostream.dynamic.chunksize".as_ptr(), 0);
+        file.size = rv_sdl_io_capacity(
+            file.size, (*m).position as int, size as int, chunk as int, isize::MAX as int,
+        );
+        if file.size == 0 {
+            SDL_SetError(c"Invalid dynamic memory stream size".as_ptr());
+            return 0;
+        }
+        // The source may point into the same stream. Keep it alive through
+        // the copy and publish the new buffer only after a successful write.
+        file.data = SDL_malloc(file.size as usize).cast();
+        if file.data.is_null() { return 0; }
+        if (*m).length != 0 { copy_nonoverlapping((*m).base, file.data, (*m).length); }
+    }
+    let step = rv_sdl_io_write(
+        file, (*m).length as int, (*m).position as int, source, (*m).dynamic,
+    );
+    if file.data != (*m).base {
+        if step.status != READY as int || !SDL_SetPointerProperty((*m).props, STORAGE, file.data.cast()) {
+            SDL_free(file.data.cast());
+            return 0;
+        }
+        SDL_free((*m).base.cast());
+        (*m).base = file.data;
+        (*m).capacity = file.size as usize;
+    }
+    *status = step.status as SDL_IOStatus;
+    if *status == ERROR { SDL_SetError(c"Memory buffer is full".as_ptr()); }
+    (*m).position = step.position as usize;
+    (*m).length = step.length as usize;
+    step.count as usize
+}
+
+unsafe extern "C" fn memory_close(*mut c_void data) -> bool {
+    let m = data.cast::<Memory>();
+    let props = (*m).props;
+    if props != 0 {
+        let base = (*m).base.cast();
+        if (*m).dynamic {
+            // Clearing the property transfers ownership to the caller.
+            if SDL_GetPointerProperty(props, STORAGE, null_mut()) == base { SDL_free(base); }
+        } else {
+            let callback = SDL_GetPointerProperty(props, c"SDL.iostream.memory.free".as_ptr(), null_mut());
+            if !callback.is_null() {
+                let release = core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(callback);
+                release(base);
+            }
+        }
+    }
+    SDL_free(data);
+    true
+}
+
+unsafe fn memory_open(
+    *mut c_void mem, usize size, bool writable, bool dynamic,
+) -> *mut SDL_IOStream {
+    if size != 0 && mem.is_null() { invalid(c"mem".as_ptr()); return null_mut(); }
+    if size > isize::MAX as usize { invalid(c"size".as_ptr()); return null_mut(); }
+    let m = SDL_malloc(size_of::<Memory>()).cast::<Memory>();
+    if m.is_null() { return null_mut(); }
+    m.write(Memory {
+        base: mem.cast(), position: 0, length: size, capacity: size, props: 0, dynamic,
+    });
+    let iface = SDL_IOStreamInterface {
+        version: size_of::<SDL_IOStreamInterface>() as u32,
+        size: some(memory_size),
+        seek: some(memory_seek),
+        read: some(memory_read),
+        write: if writable { some(memory_write) } else { none() },
+        flush: none(),
+        close: some(memory_close),
+    };
+    let stream = SDL_OpenIO(&iface, m.cast());
+    if stream.is_null() { SDL_free(m.cast()); return null_mut(); }
+    let props = SDL_GetIOProperties(stream);
+    (*m).props = props;
+    if props == 0 || (!dynamic && (
+        !SDL_SetPointerProperty(props, c"SDL.iostream.memory.base".as_ptr(), mem)
+        || !SDL_SetNumberProperty(props, c"SDL.iostream.memory.size".as_ptr(), size as i64)
+    )) {
+        SDL_CloseIO(stream);
+        return null_mut();
+    }
+    stream
+}
+
+#[unsafe(export_name = api_name!(SDL_IOFromMem))]
+pub unsafe extern "C" fn SDL_IOFromMem(*mut c_void mem, usize size) -> *mut SDL_IOStream {
+    memory_open(mem, size, true, false)
+}
+
+#[unsafe(export_name = api_name!(SDL_IOFromConstMem))]
+pub unsafe extern "C" fn SDL_IOFromConstMem(*const c_void mem, usize size) -> *mut SDL_IOStream {
+    memory_open(mem.cast_mut(), size, false, false)
+}
+
+#[unsafe(export_name = api_name!(SDL_IOFromDynamicMem))]
+pub unsafe extern "C" fn SDL_IOFromDynamicMem() -> *mut SDL_IOStream {
+    memory_open(null_mut(), 0, true, true)
+}
+
+const FINISHED: int = 0;
+const WAIT: int = 2;
+const FAILED: int = 3;
+
+#[unsafe(export_name = api_name!(SDL_LoadFile_IO))]
+pub unsafe extern "C" fn SDL_LoadFile_IO(
+    *mut SDL_IOStream src, *mut usize datasize, bool closeio,
+) -> *mut c_void {
+    if !datasize.is_null() { *datasize = 0; }
+    if src.is_null() { invalid(c"src".as_ptr()); return null_mut(); }
+    // Reserve a trailing zero, including for an empty or unseekable stream.
+    let mut flow = rv_sdl_io_load(SDL_GetIOSize(src), isize::MAX as int - 1);
+    let mut allocated = 0;
+    let mut data = null_mut::<u8>();
+    loop {
+        if flow.operation == FAILED {
+            if *SDL_GetError() == 0 { SDL_SetError(c"Invalid file size or read failure".as_ptr()); }
+            SDL_free(data.cast());
+            data = null_mut();
+            break;
+        }
+        let need = flow.capacity as usize + 1;
+        if allocated < need {
+            let next = SDL_realloc(data.cast(), need);
+            if next.is_null() {
+                SDL_free(data.cast());
+                data = null_mut();
+                break;
+            }
+            data = next.cast();
+            allocated = need;
+        }
+        let position = data.add(flow.total as usize);
+        if flow.operation == FINISHED {
+            *position = 0;
+            if !datasize.is_null() { *datasize = flow.total as usize; }
+            break;
+        }
+        if flow.operation == WAIT { SDL_Delay(1); }
+        let count = SDL_ReadIO(src, position.cast(), flow.request as usize);
+        flow = rv_sdl_io_step(flow, count as int, SDL_GetIOStatus(src) as int);
+    }
+    if closeio { SDL_CloseIO(src); }
+    data.cast()
+}
+
+#[unsafe(export_name = api_name!(SDL_LoadFile))]
+pub unsafe extern "C" fn SDL_LoadFile(*const c_char file, *mut usize datasize) -> *mut c_void {
+    let stream = SDL_IOFromFile(file, c"rb".as_ptr());
+    if stream.is_null() {
+        if !datasize.is_null() { *datasize = 0; }
+        return null_mut();
+    }
+    SDL_LoadFile_IO(stream, datasize, true)
+}
+
+#[unsafe(export_name = api_name!(SDL_SaveFile_IO))]
+pub unsafe extern "C" fn SDL_SaveFile_IO(
+    *mut SDL_IOStream src, *const c_void data, usize datasize, bool closeio,
+) -> bool {
+    if src.is_null() { return invalid(c"src".as_ptr()); }
+    if data.is_null() && datasize != 0 {
+        invalid(c"data".as_ptr());
+        if closeio { SDL_CloseIO(src); }
+        return false;
+    }
+    let mut flow = rv_sdl_io_save(datasize as int);
+    while flow.operation != FINISHED && flow.operation != FAILED {
+        if flow.operation == WAIT { SDL_Delay(1); }
+        let position = data.cast::<u8>().add(flow.total as usize);
+        let count = SDL_WriteIO(src, position.cast(), flow.request as usize);
+        flow = rv_sdl_io_step(flow, count as int, SDL_GetIOStatus(src) as int);
+    }
+    let success = flow.operation == FINISHED;
+    if !success && *SDL_GetError() == 0 {
+        SDL_SetError(c"Could not write complete file".as_ptr());
+    }
+    if closeio && !SDL_CloseIO(src) { return false; }
+    success
+}
+
+#[unsafe(export_name = api_name!(SDL_SaveFile))]
+pub unsafe extern "C" fn SDL_SaveFile(*const c_char file, *const c_void data, usize datasize) -> bool {
+    let stream = SDL_IOFromFile(file, c"wb".as_ptr());
+    !stream.is_null() && SDL_SaveFile_IO(stream, data, datasize, true)
+}

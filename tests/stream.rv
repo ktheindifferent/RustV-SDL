@@ -1,0 +1,187 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! SDL stream ownership, endian conversion and nonblocking callbacks.
+use sdl3_sys::everything::*;
+use std::ffi::c_void;
+use std::ptr::null_mut;
+
+unsafe extern "C" fn release(*mut c_void data) {
+    unsafe { *data.cast::<u8>() += 1; }
+}
+
+fn fixed() {
+    let mut bytes = [0u8; 3];
+    unsafe {
+        let ptr = bytes.as_mut_ptr().cast();
+        let stream = SDL_IOFromMem(ptr, bytes.len());
+        assert!(!stream.is_null());
+        let props = SDL_GetIOProperties(stream);
+        assert_eq!(SDL_GetPointerProperty(props, SDL_PROP_IOSTREAM_MEMORY_POINTER, null_mut()), ptr);
+        assert_eq!(SDL_GetNumberProperty(props, SDL_PROP_IOSTREAM_MEMORY_SIZE_NUMBER, -1), 3);
+        assert!(SDL_SetPointerProperty(props, SDL_PROP_IOSTREAM_MEMORY_FREE_FUNC_POINTER, release as *mut c_void));
+        assert!(!SDL_WriteU32BE(stream, 0x10203040));
+        assert!(SDL_GetIOStatus(stream) == SDL_IO_STATUS_ERROR);
+        assert_eq!(SDL_TellIO(stream), 3);
+        assert_eq!(SDL_SeekIO(stream, -6, SDL_IO_SEEK_END), 0);
+        let mut value = u32::MAX;
+        assert!(!SDL_ReadU32LE(stream, &raw mut value));
+        assert_eq!(value, 0x302010);
+        assert!(SDL_GetIOStatus(stream) == SDL_IO_STATUS_EOF);
+        assert_eq!(SDL_ReadIO(stream, null_mut(), 0), 0);
+        assert!(SDL_GetIOStatus(stream) == SDL_IO_STATUS_EOF);
+        assert!(SDL_CloseIO(stream));
+        assert_eq!(bytes, [0x11, 0x20, 0x30]);
+
+        let stream = SDL_IOFromConstMem(bytes.as_ptr().cast(), bytes.len());
+        assert!(!stream.is_null());
+        assert!(!SDL_WriteU8(stream, 0));
+        assert!(SDL_GetIOStatus(stream) == SDL_IO_STATUS_READONLY);
+        assert!(SDL_ReadU16BE(stream, null_mut()));
+        assert_eq!(SDL_TellIO(stream), 2);
+        let mut size = 99;
+        let tail = SDL_LoadFile_IO(stream, &raw mut size, true).cast::<u8>();
+        assert!(!tail.is_null());
+        assert_eq!(size, 1);
+        assert_eq!([*tail, *tail.add(1)], [0x30, 0]);
+        SDL_free(tail.cast());
+    }
+}
+
+fn growing() {
+    unsafe {
+        let stream = SDL_IOFromDynamicMem();
+        assert!(!stream.is_null());
+        let props = SDL_GetIOProperties(stream);
+        assert!(SDL_SetNumberProperty(props, SDL_PROP_IOSTREAM_DYNAMIC_CHUNKSIZE_NUMBER, 5));
+        // Exercise all signed and unsigned widths independently of host order.
+        macro_rules! word {
+            ($write:ident, $read:ident, $value:expr, $encode:ident) => {{
+                let value = $value;
+                let start = SDL_TellIO(stream);
+                assert!($write(stream, value));
+                let bytes = value.$encode();
+                let ptr = SDL_GetPointerProperty(props, SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, null_mut()).cast::<u8>();
+                assert!(!ptr.is_null());
+                assert_eq!(std::slice::from_raw_parts(ptr.add(start as usize), bytes.len()), &bytes);
+                assert_eq!(SDL_SeekIO(stream, start, SDL_IO_SEEK_SET), start);
+                let mut actual = 0;
+                assert!($read(stream, &raw mut actual));
+                assert_eq!(actual, value);
+            }};
+        }
+        word!(SDL_WriteU8, SDL_ReadU8, 255u8, to_le_bytes);
+        word!(SDL_WriteS8, SDL_ReadS8, -17i8, to_le_bytes);
+        word!(SDL_WriteU16BE, SDL_ReadU16BE, 0xfedcu16, to_be_bytes);
+        word!(SDL_WriteS16BE, SDL_ReadS16BE, -1025i16, to_be_bytes);
+        word!(SDL_WriteU16LE, SDL_ReadU16LE, 0xabcdu16, to_le_bytes);
+        word!(SDL_WriteS16LE, SDL_ReadS16LE, i16::MIN, to_le_bytes);
+        word!(SDL_WriteU32BE, SDL_ReadU32BE, 0xdeadbeefu32, to_be_bytes);
+        word!(SDL_WriteS32BE, SDL_ReadS32BE, -35001i32, to_be_bytes);
+        word!(SDL_WriteU32LE, SDL_ReadU32LE, 0x12345678u32, to_le_bytes);
+        word!(SDL_WriteS32LE, SDL_ReadS32LE, i32::MIN, to_le_bytes);
+        word!(SDL_WriteU64BE, SDL_ReadU64BE, 0x87eabcde00012345u64, to_be_bytes);
+        word!(SDL_WriteS64BE, SDL_ReadS64BE, -700030001i64, to_be_bytes);
+        word!(SDL_WriteU64LE, SDL_ReadU64LE, 0xabcdef0123456789u64, to_le_bytes);
+        word!(SDL_WriteS64LE, SDL_ReadS64LE, i64::MIN, to_le_bytes);
+        let count = SDL_GetIOSize(stream) as usize;
+        assert_eq!(count, 58);
+        let key = SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER;
+        let first = SDL_GetPointerProperty(props, key, null_mut());
+        assert_eq!(SDL_WriteIO(stream, first, count), count);
+        let both = SDL_GetPointerProperty(props, key, null_mut()).cast::<u8>();
+        assert!(!both.is_null());
+        assert!(SDL_ClearProperty(props, key));
+        assert!(SDL_CloseIO(stream));
+        // The caller owns both copies after it clears the property.
+        let data = std::slice::from_raw_parts(both, count * 2);
+        assert_eq!(data[..count], data[count..]);
+        SDL_free(both.cast());
+    }
+}
+
+struct Chunks {
+    [u8; 35] bytes,
+    usize position,
+    bool waited,
+    bool closed,
+}
+
+unsafe extern "C" fn receive(
+    *mut c_void data, *mut c_void dst, usize size, *mut SDL_IOStatus status,
+) -> usize {
+    unsafe {
+        let state = &mut *data.cast::<Chunks>();
+        if !state.waited {
+            *status = SDL_IO_STATUS_NOT_READY;
+            state.waited = true;
+            return 0;
+        }
+        let count = size.min(4).min(state.bytes.len() - state.position);
+        if count == 0 { *status = SDL_IO_STATUS_EOF; }
+        std::ptr::copy_nonoverlapping(state.bytes.as_ptr().add(state.position), dst.cast(), count);
+        state.position += count;
+        count
+    }
+}
+
+unsafe extern "C" fn send(
+    *mut c_void data, *const c_void src, usize size, *mut SDL_IOStatus status,
+) -> usize {
+    unsafe {
+        let state = &mut *data.cast::<Chunks>();
+        if !state.waited && state.position == 6 {
+            *status = SDL_IO_STATUS_NOT_READY;
+            state.waited = true;
+            return 0;
+        }
+        let count = size.min(3).min(state.bytes.len() - state.position);
+        std::ptr::copy_nonoverlapping(src.cast(), state.bytes.as_mut_ptr().add(state.position), count);
+        state.position += count;
+        count
+    }
+}
+
+unsafe extern "C" fn finish(*mut c_void data) -> bool {
+    let state = unsafe { &mut *data.cast::<Chunks>() };
+    assert!(!state.closed);
+    state.closed = true;
+    true
+}
+
+fn callbacks() {
+    let original: [u8; 35] = std::array::from_fn(|i| (i * 7) as u8);
+    let mut state = Chunks { bytes: [0; 35], position: 0, waited: false, closed: false };
+    let mut interface = SDL_IOStreamInterface::new();
+    interface.write = some(send);
+    interface.close = some(finish);
+    unsafe {
+        let stream = SDL_OpenIO(&interface, (&raw mut state).cast());
+        assert!(!stream.is_null());
+        assert!(SDL_SaveFile_IO(stream, original.as_ptr().cast(), original.len(), true));
+        assert!(state.waited && state.closed);
+        assert_eq!(state.bytes, original);
+        state.position = 0;
+        state.waited = false;
+        state.closed = false;
+        interface.write = none();
+        interface.read = some(receive);
+        let stream = SDL_OpenIO(&interface, (&raw mut state).cast());
+        assert!(!stream.is_null());
+        let mut size = 0;
+        let block = SDL_LoadFile_IO(stream, &raw mut size, false).cast::<u8>();
+        assert!(!block.is_null() && state.waited && !state.closed);
+        assert_eq!(size, original.len());
+        assert_eq!(std::slice::from_raw_parts(block, size), &original);
+        assert_eq!(*block.add(size), 0);
+        SDL_free(block.cast());
+        assert!(SDL_CloseIO(stream));
+        assert!(state.closed);
+    }
+}
+
+fn main() {
+    fixed();
+    growing();
+    callbacks();
+    println!("Stream ownership, endian values and short transfers passed");
+}

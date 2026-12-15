@@ -1,0 +1,79 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/io/SDL_iostream.c, shared integer operations.
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+
+use super::RustV_stream::{SDL_ReadIO, SDL_WriteIO};
+
+unsafe extern "C" {
+    fn rv_sdl_io_integer(RustV_View bytes, bool big) -> int;
+    fn rv_sdl_io_put(RustV_Buffer bytes, int value, bool big) -> u8;
+}
+
+// Read once, even if the caller only wants to advance the stream. SDL
+// zero-extends partial words in storage order and reports a short read.
+unsafe fn read_word(*mut SDL_IOStream stream, usize width, bool big) -> (int, bool) {
+    let mut bytes = [0u8; 8];
+    let got = SDL_ReadIO(stream, bytes.as_mut_ptr().cast(), width);
+    let view = RustV_View { data: bytes.as_ptr(), size: width as int };
+    (rv_sdl_io_integer(view, big), got == width)
+}
+
+unsafe fn write_word(*mut SDL_IOStream stream, int value, usize width, bool big) -> bool {
+    let mut bytes = [0u8; 8];
+    let target = RustV_Buffer { data: bytes.as_mut_ptr(), size: width as int };
+    rv_sdl_io_put(target, value, big) != 0 && SDL_WriteIO(stream, bytes.as_ptr().cast(), width) == width
+}
+
+// Only the typed C entry points vary. Endianness and truncation live in
+// port/src/iostream.rv and are identical for memory, file and custom I/O.
+macro_rules! io_value {
+    ($read:ident, $write:ident, $ty:ty, $big:expr) => {
+        #[unsafe(export_name = api_name!($read))]
+        pub unsafe extern "C" fn $read(stream: *mut SDL_IOStream, output: *mut $ty) -> bool {
+            let (value, complete) = read_word(stream, core::mem::size_of::<$ty>(), $big);
+            if !output.is_null() { output.write(value as $ty); }
+            complete
+        }
+
+        #[unsafe(export_name = api_name!($write))]
+        pub unsafe extern "C" fn $write(stream: *mut SDL_IOStream, value: $ty) -> bool {
+            write_word(stream, value as u64, core::mem::size_of::<$ty>(), $big)
+        }
+    };
+}
+
+io_value!(SDL_ReadU8, SDL_WriteU8, u8, false);
+io_value!(SDL_ReadS8, SDL_WriteS8, i8, false);
+io_value!(SDL_ReadU16LE, SDL_WriteU16LE, u16, false);
+io_value!(SDL_ReadS16LE, SDL_WriteS16LE, i16, false);
+io_value!(SDL_ReadU16BE, SDL_WriteU16BE, u16, true);
+io_value!(SDL_ReadS16BE, SDL_WriteS16BE, i16, true);
+io_value!(SDL_ReadU32LE, SDL_WriteU32LE, u32, false);
+io_value!(SDL_ReadS32LE, SDL_WriteS32LE, i32, false);
+io_value!(SDL_ReadU32BE, SDL_WriteU32BE, u32, true);
+io_value!(SDL_ReadS32BE, SDL_WriteS32BE, i32, true);
+io_value!(SDL_ReadU64LE, SDL_WriteU64LE, u64, false);
+io_value!(SDL_ReadS64LE, SDL_WriteS64LE, i64, false);
+io_value!(SDL_ReadU64BE, SDL_WriteU64BE, u64, true);
+io_value!(SDL_ReadS64BE, SDL_WriteS64BE, i64, true);

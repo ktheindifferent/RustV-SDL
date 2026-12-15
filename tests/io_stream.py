@@ -39,7 +39,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         a, b = Path(temp) / "original", Path(temp) / "downstream"
         run(a, reference, "io_stream")
-        run(b, port, "io_stream", flags)
+        run(b, port, "io_stream", flags, reference=reference)
         with a.open("rb") as left, b.open("rb") as right:
             total = 0
             for i, (x, y) in enumerate(zip(records(left), records(right), strict=True)):
@@ -50,7 +50,7 @@ def main():
         assert total == expected, total
         print(f"Matched {total:,} stream operations including partial words, properties and file data")
         run(a, reference, "io_file", ["-DREFERENCE"])
-        run(b, port, "io_file", flags)
+        run(b, port, "io_file", flags, reference=reference)
         assert a.read_bytes() == b"ABCDCDCD" and b.read_bytes() == b"ABCDEFGH"
         print("Corrected repeated two-byte writes and checked 240 read/write pairs, retries and ownership")
         if args.compiler:
