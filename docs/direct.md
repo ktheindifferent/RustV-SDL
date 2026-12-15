@@ -231,6 +231,37 @@ event for that sample fills the unused positions with zeros. The two
 timestamps in the event report the SDL clock and the sensor clock.
 Two identical readings can represent separate observations.
 
+## Compare camera frames without a physical camera
+
+The [camera check](../tests/camera.c) installs a generated image source
+in the dummy camera driver for one test process. The full Linux build
+and the reference build read the same pattern with eight bytes of
+padding per row. Compare them with
+
+```sh
+python3 tests/camera.py build/reference build/motion
+```
+
+Use an SDL 3.4.14 reference build with the dummy camera enabled and a
+static library. The test uses its internal headers for both clients.
+It checks 24 opens, duplicate open rejection, both RGBA and BGRA output,
+upscaling and downscaling, a full queue and shutdown with a frame on
+loan. All 156,480 visible pixels, rotations and 624 release callbacks
+must match. The RustV run also checks that each reopened camera can set
+and retrieve its own properties. It also forces driver failures both
+before and after the backend claims a device. Each SDL allocation during
+a scaling and conversion setup fails in turn. A retry must still find
+the same device with all eight slots free. The final check removes a
+camera while four threads are reading its position. They finish before
+the last reference removes the device from the lookup table.
+
+The [shared camera implementation](../port/adapter/SDL_camera.rv)
+negotiates the device format, tracks the eight frame slots and releases
+both queued and borrowed frames on close. The browser defers surface
+allocation until the stream has a size. Linux, Windows and Android keep
+their native capture backends. The engine profile exposes the camera
+API with no capture drivers.
+
 ## Stream a second of stereo audio
 
 Build with the native bindings as above. Run the [streaming client](../tests/audio_stream.rv)
