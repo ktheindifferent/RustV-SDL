@@ -1,0 +1,126 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Public API checks for desktop, web and Android, with no physical devices.
+use sdl3_sys::everything::*;
+use std::ffi::CStr;
+use std::ptr::null;
+
+fn active(SDL_InitFlags expected) {
+    unsafe {
+        assert_eq!(SDL_WasInit(SDL_InitFlags(0)).0, expected.0);
+        assert_eq!(SDL_WasInit(SDL_InitFlags(u32::MAX)).0, expected.0);
+        for flag in [SDL_INIT_VIDEO, SDL_INIT_AUDIO, SDL_INIT_EVENTS,
+                     SDL_INIT_GAMEPAD, SDL_INIT_JOYSTICK, SDL_InitFlags(1 << 31)] {
+            assert_eq!(SDL_WasInit(flag).0, expected.0 & flag.0);
+        }
+    }
+}
+
+fn metadata() {
+    unsafe {
+        let name = SDL_PROP_APP_METADATA_NAME_STRING;
+        let id = SDL_PROP_APP_METADATA_IDENTIFIER_STRING;
+        let version = SDL_PROP_APP_METADATA_VERSION_STRING;
+        let kind = SDL_PROP_APP_METADATA_TYPE_STRING;
+        assert!(SDL_SetAppMetadata(c"Morning".as_ptr(), c"3".as_ptr(), c"org.example.app".as_ptr()));
+        assert_eq!(CStr::from_ptr(SDL_GetAppMetadataProperty(version)), c"3");
+        assert_eq!(CStr::from_ptr(SDL_GetAppMetadataProperty(kind)), c"application");
+        assert!(SDL_SetHintWithPriority(SDL_HINT_APP_NAME, c"Evening".as_ptr(), SDL_HINT_OVERRIDE));
+        assert!(SDL_SetHintWithPriority(SDL_HINT_APP_ID, c"org.example.b".as_ptr(), SDL_HINT_OVERRIDE));
+        assert_eq!(CStr::from_ptr(SDL_GetAppMetadataProperty(name)), c"Evening");
+        assert_eq!(CStr::from_ptr(SDL_GetAppMetadataProperty(id)), c"org.example.b");
+        assert!(SDL_SetHintWithPriority(SDL_HINT_APP_NAME, c"".as_ptr(), SDL_HINT_OVERRIDE));
+        assert!(SDL_SetHintWithPriority(SDL_HINT_APP_ID, c"".as_ptr(), SDL_HINT_OVERRIDE));
+        assert_eq!(CStr::from_ptr(SDL_GetAppMetadataProperty(name)), c"Morning");
+        assert_eq!(CStr::from_ptr(SDL_GetAppMetadataProperty(id)), c"org.example.app");
+        for bad in [null(), c"".as_ptr(), c"SDL.app.metadata.not-a-key".as_ptr()] {
+            assert!(!SDL_SetAppMetadataProperty(bad, c"bad".as_ptr()));
+            assert!(SDL_GetAppMetadataProperty(bad).is_null());
+            assert_eq!(CStr::from_ptr(SDL_GetError()), c"Parameter 'name' is invalid");
+        }
+    }
+}
+
+fn failures() {
+    unsafe {
+        let none = SDL_InitFlags(0);
+        for (flag, hint) in [(SDL_INIT_VIDEO, SDL_HINT_VIDEO_DRIVER),
+                             (SDL_INIT_AUDIO, SDL_HINT_AUDIO_DRIVER)] {
+            assert!(SDL_SetHintWithPriority(hint, c"invalid%driver".as_ptr(), SDL_HINT_OVERRIDE));
+            // Cover both an implicit dependency and an explicit first step.
+            for request in [flag, flag | SDL_INIT_EVENTS] {
+                assert!(!SDL_Init(request));
+                assert!(CStr::from_ptr(SDL_GetError()).to_bytes().windows(14).any(|s| s == b"invalid%driver"));
+                active(none);
+                assert!(SDL_Init(SDL_INIT_EVENTS));
+                assert_eq!(*SDL_GetError(), 0);
+                assert!(!SDL_InitSubSystem(request));
+                active(SDL_INIT_EVENTS);
+                SDL_QuitSubSystem(SDL_INIT_EVENTS);
+                active(none);
+            }
+            SDL_ResetHint(hint);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn engine_errors() {
+    unsafe {
+        for (flag, message) in [
+            (SDL_INIT_HAPTIC, c"SDL not built with haptic (force feedback) support"),
+            (SDL_INIT_SENSOR, c"SDL not built with sensor support"),
+            (SDL_INIT_CAMERA, c"SDL not built with camera support"),
+        ] {
+            assert!(SDL_Init(SDL_INIT_EVENTS));
+            assert!(!SDL_InitSubSystem(flag | SDL_INIT_EVENTS));
+            assert_eq!(CStr::from_ptr(SDL_GetError()), message);
+            active(SDL_INIT_EVENTS);
+            SDL_QuitSubSystem(SDL_INIT_EVENTS);
+            active(SDL_InitFlags(0));
+        }
+    }
+}
+
+fn main() {
+    unsafe {
+        let none = SDL_InitFlags(0);
+        // SDLActivity marks the Java thread ready before starting SDL_main
+        // on Android. Event ownership then moves to the pumping thread.
+        let initial = SDL_IsMainThread();
+        SDL_SetMainReady();
+        assert_eq!(SDL_IsMainThread(), initial);
+        assert!(SDL_Init(SDL_InitFlags(1 << 31)));
+        active(none);
+        assert!(SDL_InitSubSystem(SDL_INIT_EVENTS));
+        assert!(SDL_IsMainThread());
+        SDL_QuitSubSystem(SDL_INIT_EVENTS);
+        assert_eq!(SDL_IsMainThread(), initial);
+        metadata();
+        failures();
+        assert_eq!(SDL_IsMainThread(), initial);
+        #[cfg(target_os = "linux")]
+        if std::env::args().any(|arg| arg == "--engine") { engine_errors(); }
+        // Long-lived clients must never drop a live reference at 256.
+        for _ in 0..300 { assert!(SDL_InitSubSystem(SDL_INIT_EVENTS)); }
+        for _ in 0..300 {
+            active(SDL_INIT_EVENTS);
+            SDL_QuitSubSystem(SDL_INIT_EVENTS);
+        }
+        active(none);
+        SDL_QuitSubSystem(SDL_INIT_EVENTS);
+        assert!(SDL_Init(SDL_INIT_EVENTS));
+        assert!(SDL_InitSubSystem(SDL_INIT_EVENTS));
+        SDL_Quit();
+        active(none);
+        assert_eq!(SDL_IsMainThread(), initial);
+        assert!(SDL_Init(none));
+        assert!(SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_VERSION_STRING).is_null());
+        assert!(SDL_InitSubSystem(SDL_INIT_EVENTS));
+        active(SDL_INIT_EVENTS);
+        SDL_Quit();
+        SDL_Quit();
+        active(none);
+    }
+    println!("Subsystem references, failure rollback, metadata and restart passed");
+}

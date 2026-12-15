@@ -1,0 +1,560 @@
+use rust native;
+// RustV-SDL port of SDL 3.4.14 src/SDL.c.
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+use super::layout::*;
+use core::ffi::CStr;
+use core::ptr::null;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+const AUDIO: u32 = 0x10;
+const VIDEO: u32 = 0x20;
+const JOYSTICK: u32 = 0x200;
+const HAPTIC: u32 = 0x1000;
+const GAMEPAD: u32 = 0x2000;
+const EVENTS: u32 = 0x4000;
+const SENSOR: u32 = 0x8000;
+const CAMERA: u32 = 0x10000;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Subsystem {
+    int flag,
+    int dependency,
+}
+
+unsafe extern "C" {
+    fn rv_sdl_subsystem(int step, bool shutdown) -> Subsystem;
+    #[link_name = api_name!(SDL_free)]
+    fn SDL_free(*mut c_void mem);
+    #[link_name = api_name!(SDL_strdup)]
+    fn SDL_strdup(*const c_char text) -> *mut c_char;
+    #[link_name = api_name!(SDL_SetError)]
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    #[link_name = api_name!(SDL_GetError)]
+    fn SDL_GetError() -> *const c_char;
+    #[link_name = api_name!(SDL_ClearError)]
+    fn SDL_ClearError() -> bool;
+    #[link_name = api_name!(SDL_GetGlobalProperties)]
+    fn SDL_GetGlobalProperties() -> SDL_PropertiesID;
+    #[link_name = api_name!(SDL_SetStringProperty)]
+    fn SDL_SetStringProperty(SDL_PropertiesID props, *const c_char name, *const c_char value) -> bool;
+    #[link_name = api_name!(SDL_GetStringProperty)]
+    fn SDL_GetStringProperty(
+        SDL_PropertiesID props, *const c_char name, *const c_char fallback,
+    ) -> *const c_char;
+    #[link_name = api_name!(SDL_GetCurrentThreadID)]
+    fn SDL_GetCurrentThreadID() -> int;
+    #[link_name = api_name!(SDL_GetHint)]
+    fn SDL_GetHint(*const c_char name) -> *const c_char;
+    #[link_name = api_name!(SDL_LogInfo)]
+    fn SDL_LogInfo(c_int category, *const c_char fmt, ...);
+    fn SDL_GetExeName() -> *const c_char;
+    fn SDL_InitTLSData();
+    fn SDL_QuitTLSData();
+    fn SDL_InitEnvironment() -> bool;
+    fn SDL_QuitEnvironment();
+    fn SDL_InitTicks();
+    fn SDL_QuitTicks();
+    fn SDL_InitFilesystem();
+    fn SDL_QuitFilesystem();
+    fn SDL_InitEvents() -> bool;
+    fn SDL_QuitEvents();
+    fn SDL_VideoInit(*const c_char driver) -> bool;
+    fn SDL_VideoQuit();
+    fn SDL_InitAudio(*const c_char driver) -> bool;
+    fn SDL_QuitAudio();
+    fn SDL_InitJoysticks() -> bool;
+    fn SDL_QuitJoysticks();
+    fn SDL_InitGamepads() -> bool;
+    fn SDL_QuitGamepads();
+    fn SDL_QuitRender();
+    fn SDL_CleanupTrays();
+    fn SDL_QuitTimers();
+    fn SDL_QuitAsyncIO();
+    fn SDL_SetObjectsInvalid();
+    fn SDL_AssertionsQuit();
+    fn SDL_QuitPixelFormatDetails();
+    fn SDL_QuitCPUInfo();
+    fn SDL_QuitLog();
+    fn SDL_QuitHints();
+    fn SDL_QuitProperties();
+}
+
+#[cfg(any(all(target_os = "linux", not(rv_minimal)), rv_win_devices, rv_web_devices, rv_android_devices))]
+unsafe extern "C" {
+    fn SDL_CameraInit(*const c_char driver) -> bool;
+    fn SDL_QuitCamera();
+    fn SDL_InitHaptics() -> bool;
+    fn SDL_QuitHaptics();
+    fn SDL_InitSensors() -> bool;
+    fn SDL_QuitSensors();
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    #[link_name = api_name!(SDL_getenv)]
+    fn SDL_getenv(*const c_char name) -> *const c_char;
+    fn access(*const c_char path, c_int mode) -> c_int;
+    fn SDL_DBus_Init();
+    fn SDL_DBus_Quit();
+    fn SDL_Gtk_Quit();
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "C" {
+    fn SDL_HelperWindowCreate() -> bool;
+    fn SDL_HelperWindowDestroy();
+    fn ExitProcess(UINT code) -> !;
+    fn TerminateProcess(HANDLE process, UINT code) -> WINBOOL;
+    fn GetCurrentProcess() -> HANDLE;
+}
+
+#[cfg(target_os = "android")]
+unsafe extern "C" {
+    fn SDL_IsAndroidTablet() -> bool;
+    fn SDL_IsAndroidTV() -> bool;
+}
+
+#[cfg(target_os = "emscripten")]
+unsafe extern "C" {
+    fn emscripten_asm_const_int_sync_on_main_thread(
+        *const c_char code, *const c_char signatures, ...
+    ) -> c_int;
+    fn emscripten_cancel_main_loop();
+    fn emscripten_force_exit(c_int status) -> !;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_ExitProcess(c_int code) -> ! {
+    #[cfg(target_os = "windows")]
+    {
+        TerminateProcess(GetCurrentProcess(), code as UINT);
+        ExitProcess(code as UINT)
+    }
+    #[cfg(target_os = "emscripten")]
+    {
+        emscripten_cancel_main_loop();
+        emscripten_force_exit(code)
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        unsafe extern "C" { fn _Exit(c_int code) -> !; }
+        _Exit(code)
+    }
+}
+
+const NAME: &CStr = c"SDL.app.metadata.name";
+const VERSION: &CStr = c"SDL.app.metadata.version";
+const IDENTIFIER: &CStr = c"SDL.app.metadata.identifier";
+const APP_TYPE: &CStr = c"SDL.app.metadata.type";
+
+unsafe fn valid_property(*const c_char name) -> bool {
+    if !name.is_null() {
+        let key = CStr::from_ptr(name);
+        if [NAME, VERSION, IDENTIFIER, APP_TYPE, c"SDL.app.metadata.creator",
+            c"SDL.app.metadata.copyright", c"SDL.app.metadata.url"].contains(&key) {
+            return true;
+        }
+    }
+    SDL_SetError(c"Parameter '%s' is invalid".as_ptr(), c"name".as_ptr())
+}
+
+#[unsafe(export_name = api_name!(SDL_SetAppMetadata))]
+pub unsafe extern "C" fn SDL_SetAppMetadata(
+    *const c_char name, *const c_char version, *const c_char identifier,
+) -> bool {
+    SDL_SetAppMetadataProperty(NAME.as_ptr(), name);
+    SDL_SetAppMetadataProperty(VERSION.as_ptr(), version);
+    SDL_SetAppMetadataProperty(IDENTIFIER.as_ptr(), identifier);
+    true
+}
+
+#[unsafe(export_name = api_name!(SDL_SetAppMetadataProperty))]
+pub unsafe extern "C" fn SDL_SetAppMetadataProperty(*const c_char name, *const c_char value) -> bool {
+    valid_property(name) && SDL_SetStringProperty(SDL_GetGlobalProperties(), name, value)
+}
+
+#[unsafe(export_name = api_name!(SDL_GetAppMetadataProperty))]
+pub unsafe extern "C" fn SDL_GetAppMetadataProperty(*const c_char name) -> *const c_char {
+    if !valid_property(name) { return null(); }
+    let key = CStr::from_ptr(name);
+    let mut value = if key == NAME {
+        SDL_GetHint(c"SDL_APP_NAME".as_ptr())
+    } else if key == IDENTIFIER {
+        SDL_GetHint(c"SDL_APP_ID".as_ptr())
+    } else {
+        null()
+    };
+    if value.is_null() || *value == 0 {
+        value = SDL_GetStringProperty(SDL_GetGlobalProperties(), name, null());
+    }
+    if value.is_null() || *value == 0 {
+        if key == NAME {
+            value = SDL_GetExeName();
+            if value.is_null() { value = c"SDL Application".as_ptr(); }
+        } else if key == APP_TYPE {
+            value = c"application".as_ptr();
+        }
+    }
+    value
+}
+
+// Startup and shutdown are serialized by SDL's caller. Publish the thread IDs
+// separately because SDL_IsMainThread can be called from any thread.
+static READY: AtomicBool = AtomicBool::new(!cfg!(target_os = "android"));
+static MAIN_THREAD: AtomicU64 = AtomicU64::new(0);
+static EVENT_THREAD: AtomicU64 = AtomicU64::new(0);
+static VIDEO_THREAD: AtomicU64 = AtomicU64::new(0);
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static REFERENCES: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
+
+unsafe fn remember_main() {
+    let _ = MAIN_THREAD.compare_exchange(
+        0, SDL_GetCurrentThreadID(), Ordering::Release, Ordering::Relaxed,
+    );
+}
+
+#[unsafe(export_name = api_name!(SDL_SetMainReady))]
+pub unsafe extern "C" fn SDL_SetMainReady() {
+    remember_main();
+    READY.store(true, Ordering::Release);
+}
+
+#[unsafe(export_name = api_name!(SDL_IsMainThread))]
+pub unsafe extern "C" fn SDL_IsMainThread() -> bool {
+    for slot in [&VIDEO_THREAD, &EVENT_THREAD, &MAIN_THREAD] {
+        let id = slot.load(Ordering::Acquire);
+        if id != 0 { return id == SDL_GetCurrentThreadID(); }
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_IsVideoThread() -> bool {
+    VIDEO_THREAD.load(Ordering::Acquire) == SDL_GetCurrentThreadID()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn SDL_InitMainThread() {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    remember_main();
+    SDL_InitTLSData();
+    SDL_InitEnvironment();
+    SDL_InitTicks();
+    SDL_InitFilesystem();
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        for (property, message) in [
+            (NAME, c"App name: %s"),
+            (VERSION, c"App version: %s"),
+            (IDENTIFIER, c"App ID: %s"),
+        ] {
+            let value = SDL_GetAppMetadataProperty(property.as_ptr());
+            let text = if value.is_null() { c"<unspecified>".as_ptr() } else { value };
+            SDL_LogInfo(3, message.as_ptr(), text);
+        }
+        SDL_LogInfo(3, c"SDL revision: %s".as_ptr(), SDL_GetRevision());
+    }
+}
+
+unsafe fn start(u32 flag) -> bool {
+    match flag {
+        EVENTS => {
+            EVENT_THREAD.store(SDL_GetCurrentThreadID(), Ordering::Release);
+            if SDL_InitEvents() { return true; }
+            EVENT_THREAD.store(0, Ordering::Release);
+            false
+        }
+        VIDEO => {
+            VIDEO_THREAD.store(SDL_GetCurrentThreadID(), Ordering::Release);
+            if SDL_VideoInit(null()) { return true; }
+            VIDEO_THREAD.store(0, Ordering::Release);
+            false
+        }
+        AUDIO => SDL_InitAudio(null()),
+        JOYSTICK => SDL_InitJoysticks(),
+        GAMEPAD => SDL_InitGamepads(),
+        #[cfg(any(all(target_os = "linux", not(rv_minimal)), rv_win_devices, rv_web_devices, rv_android_devices))]
+        HAPTIC => SDL_InitHaptics(),
+        #[cfg(any(all(target_os = "linux", not(rv_minimal)), rv_win_devices, rv_web_devices, rv_android_devices))]
+        SENSOR => SDL_InitSensors(),
+        #[cfg(any(all(target_os = "linux", not(rv_minimal)), rv_win_devices, rv_web_devices, rv_android_devices))]
+        CAMERA => SDL_CameraInit(null()),
+        _ => false,
+    }
+}
+
+unsafe fn stop(u32 flag) {
+    match flag {
+        EVENTS => {
+            SDL_QuitEvents();
+            EVENT_THREAD.store(0, Ordering::Release);
+        }
+        VIDEO => {
+            SDL_QuitRender();
+            SDL_VideoQuit();
+            VIDEO_THREAD.store(0, Ordering::Release);
+        }
+        AUDIO => SDL_QuitAudio(),
+        JOYSTICK => SDL_QuitJoysticks(),
+        GAMEPAD => SDL_QuitGamepads(),
+        #[cfg(any(all(target_os = "linux", not(rv_minimal)), rv_win_devices, rv_web_devices, rv_android_devices))]
+        HAPTIC => SDL_QuitHaptics(),
+        #[cfg(any(all(target_os = "linux", not(rv_minimal)), rv_win_devices, rv_web_devices, rv_android_devices))]
+        SENSOR => SDL_QuitSensors(),
+        #[cfg(any(all(target_os = "linux", not(rv_minimal)), rv_win_devices, rv_web_devices, rv_android_devices))]
+        CAMERA => SDL_QuitCamera(),
+        _ => {}
+    }
+}
+
+unsafe fn rollback(u32 flags) {
+    if flags == 0 { return; }
+    // Device shutdown can set its own error string. Keep the reason the
+    // application failed to start, including literal percent signs.
+    let error = SDL_strdup(SDL_GetError());
+    SDL_QuitSubSystem(flags);
+    if !error.is_null() {
+        SDL_SetError(c"%s".as_ptr(), error);
+        SDL_free(error.cast());
+    }
+}
+
+// The dependency fast path bypasses main-thread setup and platform hooks
+// once the dependency is running, exactly like SDL_InitOrIncrementSubsystem.
+unsafe fn retain(u32 flag) -> Option<bool> {
+    let count = &REFERENCES[flag.trailing_zeros() as usize];
+    let current = count.load(Ordering::Relaxed);
+    if current == 0 { return None; }
+    if current == u32::MAX {
+        return Some(SDL_SetError(c"Too many subsystem references".as_ptr()));
+    }
+    count.store(current + 1, Ordering::Relaxed);
+    Some(true)
+}
+
+unsafe fn acquire(Subsystem subsystem) -> bool {
+    let flag = subsystem.flag as u32;
+    if let Some(result) = retain(flag) { return result; }
+    // An excluded camera must fail before creating an events reference.
+    #[cfg(not(any(all(target_os = "linux", not(rv_minimal)), rv_win_devices, rv_web_devices, rv_android_devices)))]
+    match flag {
+        HAPTIC => return SDL_SetError(c"SDL not built with haptic (force feedback) support".as_ptr()),
+        SENSOR => return SDL_SetError(c"SDL not built with sensor support".as_ptr()),
+        CAMERA => return SDL_SetError(c"SDL not built with camera support".as_ptr()),
+        _ => {}
+    }
+
+    let dependency = subsystem.dependency as u32;
+    if dependency != 0 && !retain(dependency).unwrap_or_else(|| SDL_InitSubSystem(dependency)) {
+        return false;
+    }
+    let count = &REFERENCES[flag.trailing_zeros() as usize];
+    // Drivers may query SDL_WasInit while starting.
+    count.store(1, Ordering::Relaxed);
+    if !start(flag) {
+        count.store(0, Ordering::Relaxed);
+        rollback(dependency);
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "emscripten")]
+unsafe fn web_setup() {
+    // wasm_exports.py places __rustv_em_asm_* data in the em_asm section.
+    const SOURCE: &str = concat!(
+        "{ if (typeof(Module['SDL3']) === 'undefined') { Module['SDL3'] = {}; } ",
+        "var SDL3 = Module['SDL3']; ",
+        "if (typeof(SDL3.JSVarToCPtr) === 'undefined') { SDL3.JSVarToCPtr = function(v) { return v; }; } ",
+        "if (typeof(SDL3.CPtrToHeap32Index) === 'undefined') { SDL3.CPtrToHeap32Index = function(ptr) { return ptr >>> 2; }; } }\0"
+    );
+    static mut __rustv_em_asm_1: [u8; SOURCE.len()] = *SOURCE.as_bytes().first_chunk().unwrap();
+    emscripten_asm_const_int_sync_on_main_thread((&raw const __rustv_em_asm_1).cast(), c"".as_ptr());
+}
+
+#[unsafe(export_name = api_name!(SDL_InitSubSystem))]
+pub unsafe extern "C" fn SDL_InitSubSystem(u32 flags) -> bool {
+    if !READY.load(Ordering::Acquire) {
+        return SDL_SetError(
+            c"Application didn't initialize properly, did you include SDL_main.h in the file containing your main() function?".as_ptr(),
+        );
+    }
+    #[cfg(target_os = "emscripten")]
+    web_setup();
+    SDL_InitMainThread();
+    #[cfg(target_os = "linux")]
+    SDL_DBus_Init();
+    #[cfg(target_os = "windows")]
+    if flags & (HAPTIC | JOYSTICK) != 0 && !SDL_HelperWindowCreate() { return false; }
+
+    let mut acquired = 0;
+    for index in 0..8 {
+        let subsystem = rv_sdl_subsystem(index, false);
+        let flag = subsystem.flag as u32;
+        if flags & flag == 0 { continue; }
+        if !acquire(subsystem) {
+            rollback(acquired);
+            return false;
+        }
+        acquired |= flag;
+    }
+    SDL_ClearError()
+}
+
+#[unsafe(export_name = api_name!(SDL_Init))]
+pub unsafe extern "C" fn SDL_Init(u32 flags) -> bool {
+    SDL_InitSubSystem(flags)
+}
+
+#[unsafe(export_name = api_name!(SDL_QuitSubSystem))]
+pub unsafe extern "C" fn SDL_QuitSubSystem(u32 flags) {
+    for index in 0..8 {
+        let subsystem = rv_sdl_subsystem(index, true);
+        let flag = subsystem.flag as u32;
+        if flags & flag == 0 { continue; }
+        let count = &REFERENCES[flag.trailing_zeros() as usize];
+        let current = count.load(Ordering::Relaxed);
+        if current == 0 { continue; }
+        if current == 1 || QUITTING.load(Ordering::Relaxed) {
+            stop(flag);
+            if subsystem.dependency != 0 { SDL_QuitSubSystem(subsystem.dependency as u32); }
+            count.store(0, Ordering::Relaxed);
+        } else {
+            count.store(current - 1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[unsafe(export_name = api_name!(SDL_WasInit))]
+pub unsafe extern "C" fn SDL_WasInit(mut u32 flags) -> u32 {
+    if flags == 0 { flags = u32::MAX; }
+    let mut initialized = 0;
+    while flags != 0 {
+        let bit = flags.trailing_zeros();
+        if REFERENCES[bit as usize].load(Ordering::Relaxed) != 0 {
+            initialized |= 1 << bit;
+        }
+        flags &= flags - 1;
+    }
+    initialized
+}
+
+#[unsafe(export_name = api_name!(SDL_Quit))]
+pub unsafe extern "C" fn SDL_Quit() {
+    if QUITTING.swap(true, Ordering::Relaxed) { return; }
+    #[cfg(target_os = "windows")]
+    SDL_HelperWindowDestroy();
+    SDL_QuitSubSystem(u32::MAX);
+    SDL_CleanupTrays();
+    #[cfg(target_os = "linux")]
+    {
+        SDL_DBus_Quit();
+        SDL_Gtk_Quit();
+    }
+    SDL_QuitTimers();
+    SDL_QuitAsyncIO();
+    SDL_SetObjectsInvalid();
+    SDL_AssertionsQuit();
+    SDL_QuitPixelFormatDetails();
+    SDL_QuitCPUInfo();
+    for count in &REFERENCES { count.store(0, Ordering::Relaxed); }
+    SDL_QuitLog();
+    SDL_QuitHints();
+    SDL_QuitProperties();
+    SDL_QuitFilesystem();
+    SDL_QuitTicks();
+    SDL_QuitEnvironment();
+    SDL_QuitTLSData();
+    QUITTING.store(false, Ordering::Relaxed);
+}
+
+#[unsafe(export_name = api_name!(SDL_GetVersion))]
+pub unsafe extern "C" fn SDL_GetVersion() -> c_int {
+    3_004_014
+}
+
+#[unsafe(export_name = api_name!(SDL_GetRevision))]
+pub unsafe extern "C" fn SDL_GetRevision() -> *const c_char {
+    // Keep the revision strings of the original target builds.
+    #[cfg(all(target_os = "linux", not(rv_minimal)))]
+    { c"SDL-3.4.14-922b109".as_ptr() }
+    #[cfg(rv_minimal)]
+    { c"SDL-3.4.14-092fbdb".as_ptr() }
+    #[cfg(not(target_os = "linux"))]
+    { c"SDL-3.4.14-HEAD-HASH-NOTFOUND".as_ptr() }
+}
+
+#[unsafe(export_name = api_name!(SDL_GetPlatform))]
+pub unsafe extern "C" fn SDL_GetPlatform() -> *const c_char {
+    #[cfg(target_os = "linux")]
+    { c"Linux".as_ptr() }
+    #[cfg(target_os = "windows")]
+    { c"Windows".as_ptr() }
+    #[cfg(target_os = "android")]
+    { c"Android".as_ptr() }
+    #[cfg(target_os = "emscripten")]
+    { c"Emscripten".as_ptr() }
+}
+
+#[unsafe(export_name = api_name!(SDL_IsTablet))]
+pub unsafe extern "C" fn SDL_IsTablet() -> bool {
+    #[cfg(target_os = "android")]
+    { return SDL_IsAndroidTablet(); }
+    #[cfg(not(target_os = "android"))]
+    { false }
+}
+
+#[unsafe(export_name = api_name!(SDL_IsTV))]
+pub unsafe extern "C" fn SDL_IsTV() -> bool {
+    #[cfg(target_os = "android")]
+    { return SDL_IsAndroidTV(); }
+    #[cfg(not(target_os = "android"))]
+    { false }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn detect_sandbox() -> u32 {
+    if access(c"/.flatpak-info".as_ptr(), 0) == 0 { return 2; }
+    if [c"SNAP", c"SNAP_NAME", c"SNAP_REVISION"].iter().all(|key| !SDL_getenv(key.as_ptr()).is_null()) {
+        return 3;
+    }
+    if access(c"/run/host/container-manager".as_ptr(), 0) == 0 { return 1; }
+    0
+}
+
+#[unsafe(export_name = api_name!(SDL_GetSandbox))]
+pub unsafe extern "C" fn SDL_GetSandbox() -> u32 {
+    #[cfg(target_os = "linux")]
+    {
+        static CACHED: AtomicU32 = AtomicU32::new(u32::MAX);
+        let value = CACHED.load(Ordering::Relaxed);
+        if value != u32::MAX { return value; }
+        let detected = detect_sandbox();
+        match CACHED.compare_exchange(u32::MAX, detected, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => detected,
+            Err(earlier) => earlier,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    { 0 }
+}

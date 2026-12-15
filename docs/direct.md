@@ -252,6 +252,65 @@ node tests/web_client.mjs build/browser/filesystem.html --filesystem
 SDL_BROWSER=firefox node tests/web_client.mjs build/browser/filesystem.html --filesystem
 ```
 
+## Start and stop SDL services
+
+Call `SDL_Init` on the main thread. Android's `SDLActivity` registers
+the Java thread during JNI setup. Once the native entry point starts
+events, `SDL_IsMainThread` follows its event thread. While video is
+active it follows the video thread. Use `SDL_InitSubSystem` to add a
+service later. Both calls acquire references. For example, the first
+video and audio users each keep events running. Releasing audio leaves
+the event queue available to video. A gamepad keeps the joystick layer
+active, which in turn uses events. `SDL_WasInit(SDL_InitFlags(0))`
+reports all active services.
+
+```rustv
+use rust native;
+use sdl3_sys::everything::*;
+
+fn main() {
+    unsafe {
+        assert!(SDL_Init(SDL_INIT_EVENTS));
+        assert!(SDL_InitSubSystem(SDL_INIT_EVENTS));
+        SDL_QuitSubSystem(SDL_INIT_EVENTS);
+        assert_eq!(SDL_WasInit(SDL_INIT_EVENTS).0, SDL_INIT_EVENTS.0);
+        SDL_Quit();
+    }
+}
+```
+
+Pair each successful startup with `SDL_QuitSubSystem` for the same
+flags, or call `SDL_Quit` to shut everything down. Call `SDL_Quit` at
+exit even if an earlier request failed. Read `SDL_GetError` before
+another SDL call changes it. The [startup code](../port/adapter/SDL_init.rv)
+uses [the same dependency order](../port/src/lifecycle.rv) in every
+build. When a driver fails, SDL unwinds just the current request and
+keeps its error message. Counts are 32 bits so a long-lived process
+can hold more than 255 references.
+
+The [lifecycle client](../tests/lifecycle.rv) exercises bad driver names,
+metadata hints, repeated startup, reference counts and restart. Pass
+`--engine` on Linux with the engine profile to also check that attempts
+to enable cameras, haptics and sensors fail without disturbing events.
+
+```sh
+python3 tools/client.py build/client tests/lifecycle.rv -O -o build/client/lifecycle
+build/client/lifecycle
+python3 tools/client.py build/browser tests/lifecycle.rv -O -o build/browser/lifecycle.html
+node tests/web_client.mjs build/browser/lifecycle.html --lifecycle
+SDL_BROWSER=firefox node tests/web_client.mjs build/browser/lifecycle.html --lifecycle
+```
+
+With a full Linux build and a reference SDL static archive, compare
+3,072 startup cases plus forced shutdown. The [test](../tests/subsystems.rv)
+substitutes seven driver entry points at link time and records each call
+and its active mask. Haptics shares the boot object and runs outside
+this comparison. The optional Valgrind pass checks the port.
+
+```sh
+python3 tests/subsystems.py build/reference build/client --valgrind
+```
+
 ## Manage thread-local storage
 
 The [thread sample](../tests/threads.rv) uses one zero-initialized `SDL_TLSID`

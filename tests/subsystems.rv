@@ -1,0 +1,126 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Link the same RustV client to two Linux SDL archives. Substitute only
+//! the driver calls so rollback and reference accounting run unmodified.
+#![allow(non_snake_case, unsafe_op_in_unsafe_fn)]
+use std::ffi::{CStr, c_char};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+const VIDEO: u32 = 0x20;
+const AUDIO: u32 = 0x10;
+const JOYSTICK: u32 = 0x200;
+const GAMEPAD: u32 = 0x2000;
+const EVENTS: u32 = 0x4000;
+const SENSOR: u32 = 0x8000;
+const CAMERA: u32 = 0x10000;
+const FLAGS: [u32; 7] = [EVENTS, VIDEO, AUDIO, JOYSTICK, GAMEPAD, SENSOR, CAMERA];
+static FAULT: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" {
+    fn SDL_Init(u32 flags) -> bool;
+    fn SDL_InitSubSystem(u32 flags) -> bool;
+    fn SDL_QuitSubSystem(u32 flags);
+    fn SDL_Quit();
+    fn SDL_WasInit(u32 flags) -> u32;
+    fn SDL_SetError(*const c_char fmt, ...) -> bool;
+    fn SDL_GetError() -> *const c_char;
+}
+
+unsafe fn start(u32 flag) -> bool {
+    let current = SDL_WasInit(0);
+    print!(" +{flag:x}@{current:x}");
+    assert_ne!(current & flag, 0);
+    if FAULT.load(Relaxed) == flag {
+        return SDL_SetError(c"test %s".as_ptr(), c"100%".as_ptr());
+    }
+    true
+}
+
+unsafe fn stop(u32 flag) {
+    let current = SDL_WasInit(0);
+    print!(" -{flag:x}@{current:x}");
+    // Make failure preservation observable at each cleanup boundary.
+    SDL_SetError(c"test cleanup".as_ptr());
+}
+
+macro_rules! wrap_start {
+    ($name:ident, $flag:expr) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> bool { start($flag) }
+    };
+}
+macro_rules! wrap_stop {
+    ($name:ident, $flag:expr) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() { stop($flag); }
+    };
+}
+
+wrap_start!(__wrap_SDL_InitEvents, EVENTS);
+wrap_start!(__wrap_SDL_InitJoysticks, JOYSTICK);
+wrap_start!(__wrap_SDL_InitGamepads, GAMEPAD);
+wrap_start!(__wrap_SDL_InitSensors, SENSOR);
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __wrap_SDL_VideoInit(*const c_char _) -> bool { start(VIDEO) }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __wrap_SDL_InitAudio(*const c_char _) -> bool { start(AUDIO) }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __wrap_SDL_CameraInit(*const c_char _) -> bool { start(CAMERA) }
+
+wrap_stop!(__wrap_SDL_QuitEvents, EVENTS);
+wrap_stop!(__wrap_SDL_VideoQuit, VIDEO);
+wrap_stop!(__wrap_SDL_QuitAudio, AUDIO);
+wrap_stop!(__wrap_SDL_QuitJoysticks, JOYSTICK);
+wrap_stop!(__wrap_SDL_QuitGamepads, GAMEPAD);
+wrap_stop!(__wrap_SDL_QuitSensors, SENSOR);
+wrap_stop!(__wrap_SDL_QuitCamera, CAMERA);
+wrap_stop!(__wrap_SDL_QuitRender, 0);
+
+unsafe fn exercise(u32 before, u32 flags, u32 fault) {
+    print!("{before:x}/{flags:x}/{fault:x}");
+    assert!(SDL_Init(before));
+    FAULT.store(fault, Relaxed);
+    let mut expected = flags | before;
+    if flags & GAMEPAD != 0 { expected |= JOYSTICK; }
+    if expected & (JOYSTICK | VIDEO | AUDIO | CAMERA) != 0 { expected |= EVENTS; }
+    // The stub sensor has no private driver dependencies.
+    let ok = SDL_InitSubSystem(flags);
+    FAULT.store(0, Relaxed);
+    assert_eq!(ok, expected & fault & !before == 0);
+    if ok {
+        assert_eq!(SDL_WasInit(0), expected);
+        assert!(SDL_InitSubSystem(flags));
+        SDL_QuitSubSystem(flags);
+        assert_eq!(SDL_WasInit(0), expected);
+        SDL_QuitSubSystem(flags);
+    } else {
+        assert_eq!(CStr::from_ptr(SDL_GetError()), c"test 100%");
+    }
+    assert_eq!(SDL_WasInit(0), before);
+    SDL_QuitSubSystem(before);
+    assert_eq!(SDL_WasInit(0), 0);
+    println!();
+}
+
+fn main() {
+    unsafe {
+        // Haptics shares the Linux boot object and has no link boundary.
+        for before in [0, EVENTS, EVENTS | JOYSTICK] {
+            for mask in 0..128 {
+                let mut flags = 0;
+                for (bit, flag) in FLAGS.iter().enumerate() {
+                    if mask & (1 << bit) != 0 { flags |= *flag; }
+                }
+                for fault in [0, EVENTS, VIDEO, AUDIO, JOYSTICK, GAMEPAD, SENSOR, CAMERA] {
+                    exercise(before, flags, fault);
+                }
+            }
+        }
+        // Force shutdown with multiple live references, including dependencies.
+        assert!(SDL_Init(FLAGS.iter().fold(0, |a, b| a | b)));
+        assert!(SDL_InitSubSystem(EVENTS | VIDEO | GAMEPAD));
+        SDL_Quit();
+        assert_eq!(SDL_WasInit(0), 0);
+        println!();
+    }
+}
