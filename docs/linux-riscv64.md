@@ -2,7 +2,7 @@
 
 Use `linux-riscv64` for a little-endian RV64GC machine with glibc and
 the LP64D calling convention. The library, SDL bindings and example come
-from RustV sources. Build on Linux x86-64 with the RustV 0.0.2 development
+from RustV sources. Build on Linux x86-64 with the RustV 0.1.0-dev development
 SDK, an edition 2024 backend with `riscv64gc-unknown-linux-gnu` installed,
 CMake 3.20 or newer, Ninja and the RISC-V GNU toolchain. If the cross linker
 is a wrapper, put it on `PATH` or set `-Drv_link=/path/to/driver`.

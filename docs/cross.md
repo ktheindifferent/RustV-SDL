@@ -1,7 +1,7 @@
 # Building SDL for Android, the browser and Windows
 
 Build on a Linux x86-64 host with CMake 3.20 or later, Ninja, and the regular
-RustV 0.0.2 SDK. Keep `rustv1` and `rustv-import` together. A Lantern SDK
+RustV 0.1.0-dev SDK. Keep `rustv1` and `rustv-import` together. A Lantern SDK
 built from source works too. The portable SDK manages its own backend and
 target packs. The cross-build needs a development driver and a target-enabled
 Rust backend instead.
@@ -335,7 +335,7 @@ and [submission](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueue
 
 ### Verification
 
-Run the ordering checks on the host with the RustV 0.0.2 compiler. The
+Run the ordering checks on the host with the RustV 0.1.0-dev compiler. The
 optional Linux archive also runs the image tests against the driver
 and SDL's real allocation, mutex and hash table functions.
 

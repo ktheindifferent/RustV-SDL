@@ -40,7 +40,7 @@ file(MAKE_DIRECTORY "${cross_tools}/bin")
 execute_process(COMMAND "${RUSTV_COMPILER}" --help
     OUTPUT_VARIABLE rv_help ERROR_VARIABLE rv_help_err COMMAND_ERROR_IS_FATAL ANY)
 if("${rv_help}${rv_help_err}" MATCHES "portable SDK")
-    message(FATAL_ERROR "For build-lib use the regular RustV 0.0.2 core or Lantern SDK. The portable driver selects its own target pack.")
+    message(FATAL_ERROR "For build-lib use the regular RustV 0.1.0-dev core or Lantern SDK. The portable driver selects its own target pack.")
 endif()
 configure_file("${RUSTV_COMPILER}" "${cross_tools}/rustv1" COPYONLY
     FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)

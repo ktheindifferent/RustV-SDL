@@ -54,7 +54,7 @@ if test -z "$reference"; then
     driver="${RUSTV_COMPILER:-${RUSTV_SDK:+$RUSTV_SDK/rustv1}}"
     driver=$(command -v "${driver:-rustv1}" || true)
     if test -z "$driver"; then
-        echo "Set RUSTV_COMPILER or RUSTV_SDK to use RustV 0.0.2." >&2
+        echo "Set RUSTV_COMPILER or RUSTV_SDK to use RustV 0.1.0-dev." >&2
         exit 1
     fi
     set -- "$@" "-DCMAKE_PROJECT_SDL3_INCLUDE=$root/port/cmake/RustVSDL.cmake" \

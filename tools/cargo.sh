@@ -15,7 +15,7 @@ else
     driver=$(command -v rustv1 || true)
 fi
 if test -z "$driver" || ! test -x "$driver" || ! test -x "$(dirname "$driver")/rustv-import"; then
-    echo "Set RUSTV_COMPILER to a RustV 0.0.2 driver with rustv-import alongside it." >&2
+    echo "Set RUSTV_COMPILER to a RustV 0.1.0-dev driver with rustv-import alongside it." >&2
     exit 1
 fi
 RUSTV_COMPILER=$(realpath "$driver")

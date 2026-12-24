@@ -1,5 +1,5 @@
 # Toolchain entry point for a local sdl3-sys build. The RustV
-# SDK has a separate loader and embeds a fingerprint in its binding.
+# SDK uses the direct build and checks the embedded static objects.
 get_filename_component(CMAKE_PROJECT_SDL3_INCLUDE
     "${CMAKE_CURRENT_LIST_DIR}/RustVSDL.cmake" ABSOLUTE)
 if(NOT "$ENV{RUSTV_COMPILER}" STREQUAL "")

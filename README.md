@@ -1,12 +1,22 @@
 # RustV-SDL
 
-A private downstream port of SDL3 for RustV and LanternEngine. This is an independent project. It contains a complete, unmodified SDL source snapshot alongside the RustV implementation. Changes here are for this fork only.
+RustV-SDL is a downstream port of SDL3 for RustV and LanternEngine.
+The [RustV standard library](https://github.com/ktheindifferent/RustV/tree/main/stdlib)
+pins this repository at `stdlib/rustv-sdl`. Edit the [portable functions](port/src),
+[native implementation](port/adapter) and [client declarations](bindings/native)
+here. RustV uses the same source revision for the language interfaces and
+the native SDL library. The [upstream snapshot](upstream) stays unmodified.
+
+The 0.1.0 development line uses the compiler and importer from the same
+RustV checkout. Run `make build/rustv1 build/rustv-import build/sdk.version`
+in that checkout and set `RUSTV_COMPILER` to its absolute `build/rustv1`
+path. Keep the matching `rustv-import` alongside it.
 
 ## Build RustV-SDL
 
 The [direct build](docs/direct.md) creates SDL 3.4.14 from RustV source alone.
 It needs no upstream checkout, SDL development headers or Cargo dependencies.
-Run these commands on a Linux x86-64 host with the regular RustV 0.0.2 SDK,
+Run these commands on a Linux x86-64 host with the regular RustV 0.1.0-dev SDK,
 CMake 3.20 or later, Ninja, an edition 2024 Rust backend and a system linker.
 
 ```sh
@@ -36,7 +46,7 @@ profile and link the static build directly into an existing Cargo application.
 
 ## Build with the upstream headers and tests
 
-Use [RustV 0.0.2](https://github.com/ktheindifferent/RustV/releases/tag/v0.0.2) with `rustv1` and `rustv-import` from the same SDK. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain, an edition 2024 `rustc` and SDL3's Linux build dependencies. The build uses no Cargo project or external Rust crates.
+Use [RustV 0.1.0-dev](https://github.com/ktheindifferent/RustV/tree/main) with `rustv1` and `rustv-import` from the same SDK. This build targets Linux x86-64 with CMake 3.20 or newer, Ninja, a C toolchain, an edition 2024 `rustc` and SDL3's Linux build dependencies. The build uses no Cargo project or external Rust crates.
 
 ```sh
 cmake -S . -B build/port -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -284,7 +294,7 @@ Two packed cases intentionally differ from SDL 3.4.14. The original loops add th
 
 [Blending](port/src/blend.rv) composes custom blend modes and decodes their six properties, including the seven short public identifiers. The renderer still submits the draw commands. The [CMake overlay](port/cmake/Overlay.cmake) checks the SHA-256 of each replaced source file, substitutes the selected functions and compiles the result in the build directory. Editing the pinned input causes a configuration error.
 
-The [Linux](docs/linux.md) and [cross-build](docs/cross.md) guides list the driver sets implemented in RustV and the checks for each one. These include platform event pumps, device drivers and graphics backends. Builds outside those configurations may still use upstream C or C++ drivers. RustV 0.0.2 uses a Rust backend, and SDL calls the host's window, audio and graphics libraries.
+The [Linux](docs/linux.md) and [cross-build](docs/cross.md) guides list the driver sets implemented in RustV and the checks for each one. These include platform event pumps, device drivers and graphics backends. Builds outside those configurations may still use upstream C or C++ drivers. RustV 0.1.0-dev uses a Rust backend, and SDL calls the host's window, audio and graphics libraries.
 
 ## Reproduce the baseline
 

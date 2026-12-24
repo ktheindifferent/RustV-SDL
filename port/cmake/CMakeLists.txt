@@ -35,7 +35,7 @@ find_program(RUSTV_COMPILER NAMES rustv1 REQUIRED)
 find_program(RUSTV_NATIVE_RUSTC NAMES rustc REQUIRED)
 get_filename_component(rv_driver_dir "${RUSTV_COMPILER}" DIRECTORY)
 if(NOT EXISTS "${rv_driver_dir}/rustv-import")
-    message(FATAL_ERROR "Keep rustv-import alongside the RustV 0.0.2 driver.")
+    message(FATAL_ERROR "Keep rustv-import alongside the RustV 0.1.0-dev driver.")
 endif()
 
 set(rustv_direct_target)

@@ -8,7 +8,7 @@ if(NOT EXISTS "${rv_ndk}/build/cmake/android.toolchain.cmake")
     message(FATAL_ERROR "Set ANDROID_NDK_HOME to the Android NDK.")
 endif()
 # sdl3-sys selects ANDROID_ABI from Cargo's target architecture. Use a
-# single toolchain so the whole port fits the RustV 0.0.2 SDK file layout.
+# single toolchain so the whole port fits the RustV 0.1.0-dev SDK file layout.
 # Nested NDK compiler checks may only have the build script environment.
 if("$ENV{CARGO_CFG_TARGET_ARCH}" STREQUAL "x86_64")
     set(rv_android_abi x86_64)

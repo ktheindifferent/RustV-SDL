@@ -2,14 +2,25 @@
 # would leave disabled bindings and drivers in the output.
 set(archive "${CMAKE_CURRENT_BINARY_DIR}/libSDL3.a")
 list(LENGTH objects count)
+# Expose the selected profile's exact archive members to SDK packagers.
+# Derive this from the link inputs so a missing driver cannot silently pass
+# by disappearing from both the static library and its Cargo binding.
+set(members "")
+foreach(object IN LISTS objects)
+    get_filename_component(member "${object}" NAME)
+    string(APPEND members "${member}\n")
+endforeach()
+set(member_list "${CMAKE_CURRENT_BINARY_DIR}/rustv-sdl.objects")
+file(GENERATE OUTPUT "${member_list}" CONTENT "${members}")
 add_custom_command(OUTPUT "${archive}"
     COMMAND "${CMAKE_COMMAND}" -E rm -f "${archive}.tmp"
     COMMAND "${CMAKE_AR}" rcs "${archive}.tmp" ${objects}
     COMMAND "${CMAKE_COMMAND}" -E rename "${archive}.tmp" "${archive}"
-    DEPENDS ${objects} "${CMAKE_CURRENT_LIST_FILE}"
+    DEPENDS ${objects} "${member_list}" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Archiving ${count} RustV objects" VERBATIM)
 add_custom_target(SDL3-static ALL DEPENDS "${archive}")
 install(FILES "${archive}" DESTINATION lib)
+install(FILES "${member_list}" DESTINATION share/RustV-SDL)
 install(FILES "${rustv_port}/LICENSE.txt" "${rustv_port}/LICENSE.rotate.txt"
               "${rustv_port}/LICENSE.yuv2rgb.txt" DESTINATION share/licenses/RustV-SDL)
 

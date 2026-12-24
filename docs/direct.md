@@ -3,7 +3,7 @@
 Start in the root of RustV-SDL. The standalone [CMake project](../port/cmake/CMakeLists.txt)
 uses `port/src/*.rv`, `port/adapter/*.rv`, the CMake support files and the
 license notices in `port/`. It works with those files alone. Use a Linux
-x86-64 host with CMake 3.20 or later, Ninja, the regular RustV 0.0.2 SDK
+x86-64 host with CMake 3.20 or later, Ninja, the regular RustV 0.1.0-dev SDK
 and an edition 2024 Rust backend. Keep `rustv-import` beside `rustv1`.
 
 ```sh
@@ -30,6 +30,16 @@ files read by each driver to avoid recompiling unrelated drivers. Run
 `python3 tests/incremental.py` on the Linux host to check a backdated edit
 to one driver and a second build with no changes. The check needs `nm` and
 uses the same `RUSTV_COMPILER` and backend as the build above.
+
+## Use the library in a RustV SDK
+
+Set `RUSTV_SDL_BINDINGS=ON` at CMake configure time to lower the client
+declarations. The `SDL3-cargo` target produces `rustv-sdl.toml` with the
+target link settings and library digest. Pass it to Cargo together with
+`rustv-bindings.toml` to use the matching declarations. For a static
+target, `rustv-sdl.objects` lists the expected members of `libSDL3.a`,
+one per line in link order. The RustV SDK uses this list to detect
+missing, duplicate or stale drivers before packaging a binding.
 
 ## Select a target
 

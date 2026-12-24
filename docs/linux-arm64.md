@@ -1,7 +1,7 @@
 # Linux ARM64
 
 Cross-compile SDL 3.4.14 for little-endian Linux on ARM64 with glibc. Use
-a Linux x86-64 host, the RustV 0.0.2 development SDK, a matching backend
+a Linux x86-64 host, the RustV 0.1.0-dev development SDK, a matching backend
 with `aarch64-unknown-linux-gnu` installed, CMake, Ninja and the ARM64 GNU
 toolchain with its target libc. No target headers or C sources from SDL are
 needed for the library.
