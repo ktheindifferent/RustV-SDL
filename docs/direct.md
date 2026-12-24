@@ -1,5 +1,13 @@
 # Build SDL directly from RustV
 
+- [SDK packaging](#use-the-library-in-a-rustv-sdk), [targets](#select-a-target) and [Win64](#win64-clients)
+- [Native clients](#compile-a-native-rustv-client), [assets](#save-files-and-read-game-assets) and [services](#start-and-stop-sdl-services)
+- [Streams](#read-and-write-a-stream), [settings](#watch-a-setting) and [text](#search-and-copy-text)
+- [Events](#check-the-clipboard-and-drop-events), [controllers](#compare-hid-controller-input) and [audio](#stream-a-second-of-stereo-audio)
+- [Rendering](#draw-a-resizable-texture-panel), [OpenGL](#verify-fullscreen-and-opengl) and [Vulkan](#check-the-vulkan-driver-from-rustv)
+- [Browser](#run-the-same-app-in-a-browser), [Android](#build-a-local-android-app) and [Cargo](#use-the-library-in-cargo)
+- [Comparison with SDL](#check-against-the-original-sdl) and [implementation notes](implementation.md)
+
 Start in the root of RustV-SDL. The standalone [CMake project](../port/cmake/CMakeLists.txt)
 uses `port/src/*.rv`, `port/adapter/*.rv`, the CMake support files and the
 license notices in `port/`. It works with those files alone. Use a Linux
@@ -55,8 +63,8 @@ selects its own target packs.
 | `RUSTV_SDL_TARGET` | Backend target | Other tools | Output beside `libSDL3.a` |
 | --- | --- | --- | --- |
 | `linux` | `x86_64-unknown-linux-gnu` | glibc, `ar` and `cc` | `libSDL3.so.0.4.14` and symlinks |
-| [`linux-arm64`](linux-arm64.md) | `aarch64-unknown-linux-gnu` | ARM64 glibc, cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
-| [`linux-riscv64`](linux-riscv64.md) | `riscv64gc-unknown-linux-gnu` | LP64D glibc, cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
+| [`linux-arm64`](linux-arm64.md) | `aarch64-unknown-linux-gnu` | ARM64 glibc, native `ar` and `cc` or cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
+| [`linux-riscv64`](linux-riscv64.md) | `riscv64gc-unknown-linux-gnu` | LP64D glibc, native `ar` and `cc` or cross GCC and binutils | `libSDL3.so.0.4.14` and symlinks |
 | `windows` | `x86_64-pc-windows-gnu` | MinGW-w64 GCC and binutils | `SDL3.dll`, `libSDL3.dll.a` and optional `SDL3.lib` |
 | `android` | `aarch64-linux-android` | NDK r27, `ANDROID_NDK_HOME` | `libSDL3.so` for arm64-v8a, API 21 |
 | `android-x86_64` | `x86_64-linux-android` | NDK r27, `ANDROID_NDK_HOME` | `libSDL3.so` for x86_64, API 21 |
@@ -124,6 +132,13 @@ Omit `--runner` to check the imports and link without execution. With
 for MSVC and use them in the same freestanding client.
 
 ## Compile a native RustV client
+
+The client uses the compiler and backend recorded in `CMakeCache.txt`.
+To change tools on an existing build, reconfigure it with
+`-DRUSTV_COMPILER=/path/to/rustv1` and `-DRUSTV_NATIVE_RUSTC=/path/to/rustc`.
+Choose output paths outside the generated `rustv/` and `CMakeFiles/` trees.
+A `.js` output also writes a `.wasm` file. An HTML app writes
+`.rustv.js` and `.rustv.wasm` next to its page.
 
 With the [bindings](../bindings/native/lib.rv) enabled, the build also
 produces `libsdl3_sys.rlib` for the selected backend and target. Rebuild it

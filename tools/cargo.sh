@@ -3,7 +3,18 @@
 # a normal cargo build can never accidentally pick up a custom SDL archive.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
-host=$(rustc -vV | sed -n 's/^host: //p')
+backend=$(command -v "${RUSTV_NATIVE_RUSTC:-${RUSTC:-rustc}}" || true)
+if test -z "$backend" || ! test -x "$backend"; then
+    echo "Set RUSTV_NATIVE_RUSTC to an executable Rust backend." >&2
+    exit 1
+fi
+# Preserve the name of rustup's rustc proxy when making the path absolute.
+case "$backend" in
+    /*) ;;
+    *) backend="$PWD/$backend" ;;
+esac
+export RUSTV_NATIVE_RUSTC="$backend"
+host=$("$backend" -vV | sed -n 's/^host: //p')
 case "$host" in
     x86_64-unknown-linux-gnu) ;;
     aarch64-unknown-linux-gnu|riscv64gc-unknown-linux-gnu)
@@ -90,7 +101,8 @@ case ${RUSTV_SDL_DIRECT:-0} in
             flock -x 9
             env -u CMAKE_TOOLCHAIN_FILE cmake -S "$root/port/cmake" -B "$build" -G Ninja \
                 -DRUSTV_SDL_TARGET="$target" -DRUSTV_SDL_PROFILE="$profile" \
-                -DRUSTV_COMPILER="$RUSTV_COMPILER" -DRUSTV_SDL_CARGO_BUILD=ON \
+                -DRUSTV_COMPILER="$RUSTV_COMPILER" -DRUSTV_NATIVE_RUSTC="$backend" \
+                -DRUSTV_SDL_CARGO_BUILD=ON \
                 -DRUSTV_SDL_BINDINGS="${RUSTV_SDL_BINDINGS:-0}" >&2
             cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" \
                 --target SDL3-static SDL3-cargo >&2

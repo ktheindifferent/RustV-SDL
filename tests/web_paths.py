@@ -38,6 +38,13 @@ def main():
         reject(root / "third.html", "must be distinct")
         (root / "directory.rustv.wasm").mkdir()
         reject(root / "directory.html", "file path")
+        (root / "direct.wasm").symlink_to(source)
+        reject(root / "direct.js", "RustV source file")
+        (root / "shared.rustv.wasm").hardlink_to(source)
+        reject(root / "shared.html", "hard links")
+        for path in ("libSDL3.so.0", "rustv-sdl.objects", "rustv-sdl.toml", "rustv-bindings.toml",
+                     "rustv/sdl3-sys/Cargo.toml", "rustv/native.rs", ".rustv-android/debug.p12"):
+            reject(root / path, "SDL build inputs")
     print("Web client output checks passed")
 
 

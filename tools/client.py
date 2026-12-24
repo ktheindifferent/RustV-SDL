@@ -7,10 +7,10 @@ import os
 from pathlib import Path
 import re
 import shutil
-from urllib.parse import quote
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import quote
 
 TARGETS = {
     "linux": ("x86_64-unknown-linux-gnu", None),
@@ -51,6 +51,41 @@ def build_web(command, code, output):
     print(f"Serve {output.name}, {script.name} and {binary.name} together over HTTP")
 
 
+def validate_outputs(parser, requested, folder, platform, entry):
+    """Protect the input and the configured SDL tree before invoking the toolchain."""
+    outputs = [requested]
+    if requested.suffix.lower() == ".html":
+        outputs.extend(requested.with_suffix(s) for s in (".rustv.js", ".rustv.wasm"))
+    elif platform == "wasm" and requested.suffix.lower() == ".js":
+        # Emscripten writes this alongside the requested JavaScript file.
+        outputs.append(requested.with_suffix(".wasm"))
+
+    protected = {(folder / name).resolve() for name in (
+        "libSDL3.so", "libsdl3_sys.rlib", "SDL3.dll", "libSDL3.a", "libSDL3.dll.a", "SDL3.lib",
+        "rustv-sdl.objects", "rustv-sdl.toml", "rustv-bindings.toml",
+        "CMakeCache.txt", "build.ninja", "Makefile", "cmake_install.cmake",
+    )}
+    protected.add((Path(__file__).resolve().parents[1] / "bindings/web/shell.html").resolve())
+    directories = [(folder / name).resolve() for name in ("rustv", "CMakeFiles", ".rustv-android")]
+    entry = entry.resolve()
+    seen = set()
+    for target in outputs:
+        output = target.resolve()
+        if output in seen:
+            parser.error("The HTML, JavaScript and WebAssembly files must be distinct")
+        seen.add(output)
+        if output == entry or (target.is_file() and ".rv" in (target.suffix, output.suffix)):
+            parser.error("The executable cannot overwrite a RustV source file")
+        versioned = output.parent == folder and output.name.startswith("libSDL3.so.")
+        if versioned or output in protected or any(output.is_relative_to(path) for path in directories):
+            parser.error("Choose an output outside the SDL build inputs")
+        if output.exists() and not output.is_file():
+            parser.error(f"Expected a file path for {target}")
+        # Linkers and copyfile can truncate another name for this inode.
+        if output.is_file() and output.stat().st_nlink > 1:
+            parser.error(f"Choose an output without hard links for {target}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="direct build configured with -DRUSTV_SDL_BINDINGS=ON")
@@ -89,25 +124,7 @@ def build(parser, args, folder, lock):
         parser.error("Choose a native .rv file or a directory containing main.rv")
     apk = args.output.suffix.lower() == ".apk"
     web = args.output.suffix.lower() == ".html"
-    outputs = [args.output]
-    if web:
-        outputs.extend(args.output.with_suffix(s) for s in (".rustv.js", ".rustv.wasm"))
-    protected = {
-        folder / "libSDL3.so", folder / "libsdl3_sys.rlib", folder / "SDL3.dll",
-        folder / "libSDL3.a", folder / "libSDL3.dll.a", folder / "SDL3.lib",
-        folder / ".rustv-android/debug.p12", cache,
-        Path(__file__).resolve().parents[1] / "bindings/web/shell.html",
-    }
-    for target in outputs:
-        output = target.resolve()
-        if output == entry.resolve() or (output.is_file() and output.suffix == ".rv"):
-            parser.error("The executable cannot overwrite a RustV source file")
-        if output in protected:
-            parser.error("Choose an output outside the SDL build inputs")
-        if output.is_dir():
-            parser.error(f"Expected a file path for {target}")
-    if len(set(path.resolve() for path in outputs)) != len(outputs):
-        parser.error("The HTML, JavaScript and WebAssembly files must be distinct")
+    validate_outputs(parser, args.output, folder, platform, entry)
     if web and platform != "wasm":
         parser.error("An .html output requires a wasm SDL build")
     if web and any(c in args.output.stem for c in "%?#"):
@@ -123,9 +140,11 @@ def build(parser, args, folder, lock):
         android_sdk = find_sdk(config.get("CMAKE_PROJECT_VERSION"))
 
     sdk = os.getenv("RUSTV_SDK")
-    compiler = (os.getenv("RUSTV_COMPILER") or config.get("RUSTV_COMPILER")
+    # The emitted modules must use the toolchain that created the binding.
+    # Fall back to the shell for older build trees without cached tool paths.
+    compiler = (config.get("RUSTV_COMPILER") or os.getenv("RUSTV_COMPILER")
                 or (Path(sdk) / "rustv1" if sdk else "rustv1"))
-    backend = os.getenv("RUSTV_NATIVE_RUSTC") or config.get("RUSTV_NATIVE_RUSTC") or "rustc"
+    backend = config.get("RUSTV_NATIVE_RUSTC") or os.getenv("RUSTV_NATIVE_RUSTC") or "rustc"
     triple, linker = TARGETS[platform]
     if platform.startswith("android") and not args.linker:
         ndk = os.getenv("ANDROID_NDK_HOME") or os.getenv("ANDROID_NDK_ROOT")

@@ -46,7 +46,9 @@ def main(folder):
     alias = folder / "alias"
     alias.symlink_to(build, target_is_directory=True)
     (build / "CMakeCache.txt").write_text(
-        "RUSTV_SDL_TARGET:STRING=linux\nRUSTV_SDL_BINDINGS:BOOL=ON\n")
+        "RUSTV_SDL_TARGET:STRING=linux\nRUSTV_SDL_BINDINGS:BOOL=ON\n"
+        f"RUSTV_COMPILER:FILEPATH={folder / 'rustv1'}\n"
+        f"RUSTV_NATIVE_RUSTC:FILEPATH={folder / 'rustc'}\n")
     (folder / "player.rv").write_text("use rust native;\nfn main() {}\n")
     for name in ("rustc", "rustv1", "rustv-import", "cmake", "cargo"):
         tool = folder / name
@@ -62,7 +64,11 @@ def main(folder):
         for stop in steps[:-1] + [""]:
             trace = folder / "trace"
             trace.write_text("")
-            result = subprocess.run(command, cwd=folder, env={**env, "FAIL_AT": stop}, timeout=30)
+            environment = {**env, "FAIL_AT": stop}
+            if command == client:
+                # A new shell must keep using the binding's configured tools.
+                environment.update(RUSTV_COMPILER="missing-driver", RUSTV_NATIVE_RUSTC="missing-backend")
+            result = subprocess.run(command, cwd=folder, env=environment, timeout=30)
             assert result.returncode == (41 if stop else 0), result
             expected = steps[:steps.index(stop) + 1] if stop else steps
             assert trace.read_text().splitlines() == expected, trace.read_text()
