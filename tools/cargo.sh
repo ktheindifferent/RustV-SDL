@@ -3,9 +3,14 @@
 # a normal cargo build can never accidentally pick up a custom SDL archive.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
-case "$(rustc -vV | sed -n 's/^host: //p')" in
+host=$(rustc -vV | sed -n 's/^host: //p')
+case "$host" in
     x86_64-unknown-linux-gnu) ;;
-    *) echo "The local SDL port requires x86_64-unknown-linux-gnu." >&2; exit 1 ;;
+    aarch64-unknown-linux-gnu|riscv64gc-unknown-linux-gnu)
+        if test "${RUSTV_SDL_DIRECT:-0}" != 1; then
+            echo "Use RUSTV_SDL_DIRECT=1 on $host." >&2; exit 1
+        fi ;;
+    *) echo "No local SDL port for $host." >&2; exit 1 ;;
 esac
 if test -n "${RUSTV_COMPILER:-}"; then
     driver=$(command -v "$RUSTV_COMPILER" || true)
@@ -59,7 +64,7 @@ case ${RUSTV_SDL_DIRECT:-0} in
             echo "Missing target after --target." >&2
             exit 2
         fi
-        triple=${triple:-${CARGO_BUILD_TARGET:-x86_64-unknown-linux-gnu}}
+        triple=${triple:-${CARGO_BUILD_TARGET:-$host}}
         case "$triple" in
             x86_64-unknown-linux-gnu) target=linux ;;
             aarch64-unknown-linux-gnu) target=linux-arm64 ;;

@@ -136,8 +136,10 @@ def build(parser, args, folder, lock):
     subprocess.run(["cmake", "--build", folder, "--target", "SDL3-rustv", "--parallel",
                     os.getenv("CMAKE_BUILD_PARALLEL_LEVEL") or "4"], check=True, pass_fds=(lock,))
     command = [backend, "--edition=2024", "--extern", f"sdl3_sys={folder}/libsdl3_sys.rlib"]
-    if platform != "linux":
+    if platform != config.get("rv_host_target", "linux"):
         command += ["--target", triple]
+    else:
+        linker = None
     if args.linker or linker:
         command += ["-C", f"linker={args.linker or linker}"]
     if platform == "windows" or platform.startswith("android"):

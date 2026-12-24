@@ -16,12 +16,12 @@ path. Keep the matching `rustv-import` alongside it.
 
 The [direct build](docs/direct.md) creates SDL 3.4.14 from RustV source alone.
 It needs no upstream checkout, SDL development headers or Cargo dependencies.
-Run these commands on a Linux x86-64 host with the regular RustV 0.1.0-dev SDK,
+Run these commands on a Linux x86-64, ARM64 or RV64GC host with the regular RustV 0.1.0-dev SDK,
 CMake 3.20 or later, Ninja, an edition 2024 Rust backend and a system linker.
 
 ```sh
 export RUSTV_COMPILER=/absolute/path/to/rustv1
-cmake -S port/cmake -B build/direct -G Ninja -DRUSTV_SDL_TARGET=linux
+cmake -S port/cmake -B build/direct -G Ninja
 cmake --build build/direct
 cmake --install build/direct --prefix "$PWD/build/local"
 ```

@@ -3,14 +3,18 @@
 Start in the root of RustV-SDL. The standalone [CMake project](../port/cmake/CMakeLists.txt)
 uses `port/src/*.rv`, `port/adapter/*.rv`, the CMake support files and the
 license notices in `port/`. It works with those files alone. Use a Linux
-x86-64 host with CMake 3.20 or later, Ninja, the regular RustV 0.1.0-dev SDK
+x86-64, ARM64 or RV64GC host with CMake 3.20 or later, Ninja, the regular RustV 0.1.0-dev SDK
 and an edition 2024 Rust backend. Keep `rustv-import` beside `rustv1`.
+
+CMake defaults to the native Linux target, including `linux-arm64` and
+`linux-riscv64`. Use the x86-64 host for cross builds. The following
+example selects all devices on the current host.
 
 ```sh
 export RUSTV_COMPILER=/absolute/path/to/rustv1
 export RUSTV_NATIVE_RUSTC="$(rustup which rustc)"
 cmake -S port/cmake -B build/linux -G Ninja \
-  -DRUSTV_SDL_TARGET=linux -DRUSTV_SDL_PROFILE=full
+  -DRUSTV_SDL_PROFILE=full
 cmake --build build/linux --parallel 4
 cmake --install build/linux --prefix "$PWD/build/local"
 ar t build/linux/libSDL3.a
