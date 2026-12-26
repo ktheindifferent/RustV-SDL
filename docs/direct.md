@@ -1482,7 +1482,12 @@ library, generate the configuration and pass it to Cargo in one step.
 export RUSTV_COMPILER=/absolute/path/to/rustv1
 export RUSTV_SDL_DIRECT=1
 /absolute/path/to/RustV-SDL/tools/cargo.sh test --locked --lib
+RUSTV_SDL_BINDINGS=1 /absolute/path/to/RustV-SDL/tools/cargo.sh clippy --locked --lib -- -D warnings
 ```
+
+Put `clippy` first when linting. The helper passes the link configuration
+and selected bindings to Clippy's own Cargo process. This keeps the
+direct build active during linting too.
 
 The helper defaults to the Linux x86-64 host and the `engine` profile.
 Select a target using Cargo's `--target` or `CARGO_BUILD_TARGET`, one per

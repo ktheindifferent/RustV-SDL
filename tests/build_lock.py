@@ -33,6 +33,11 @@ def probe(tool):
         print("host: x86_64-unknown-linux-gnu")
         return
     check(os.environ["RUSTV_SDL_DIRECT_DIR"], tool != "cargo")
+    if tool == "cargo" and "clippy" in sys.argv:
+        directory = Path(os.environ["RUSTV_SDL_DIRECT_DIR"])
+        assert sys.argv[2:] == ["clippy", "--config", str(directory / "rustv-sdl.toml"),
+                               "--config", str(directory / "rustv-bindings.toml"),
+                               "--locked", "--", "-D", "warnings"], sys.argv
     step = sys.argv[2] if tool == "cmake" else tool
     with Path("trace").open("a") as trace:
         print(step, file=trace)
@@ -58,8 +63,10 @@ def main(folder):
                PYTHON=sys.executable, RUSTV_COMPILER=str(folder / "rustv1"),
                RUSTV_SDL_DIRECT_DIR=str(alias), RUSTV_SDL_DIRECT="1", RUSTV_SDL_BINDINGS="1")
     cargo = [ROOT / "tools/cargo.sh", "test", "--offline"]
+    clippy = [ROOT / "tools/cargo.sh", "clippy", "--locked", "--", "-D", "warnings"]
     client = [sys.executable, "-B", ROOT / "tools/client.py", build, "player.rv", "-o", "player"]
     for command, steps in ((cargo, ["-S", "--build", "cargo"]),
+                           (clippy, ["-S", "--build", "cargo"]),
                            (client, ["--build", "rustv1", "rustc"])):
         for stop in steps[:-1] + [""]:
             trace = folder / "trace"

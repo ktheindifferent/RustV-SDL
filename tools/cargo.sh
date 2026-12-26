@@ -119,8 +119,19 @@ case ${RUSTV_SDL_DIRECT:-0} in
             export LANTERN_SDL3_LIB_DIR
             echo "Use the matching runtime DLL: $LANTERN_SDL3_LIB_DIR/SDL3.dll" >&2
         fi
+        # Cargo plugins launch their own cargo check. Pass the SDL
+        # settings to Clippy itself, which forwards them to that child.
+        # A global --config before clippy is lost at the plugin boundary.
+        command=
+        if test "${1:-}" = clippy; then
+            command=clippy
+            shift
+        fi
         if test "${RUSTV_SDL_BINDINGS:-0}" = 1; then
             set -- --config "$build/rustv-bindings.toml" "$@"
+        fi
+        if test "$command" = clippy; then
+            exec cargo clippy --config "$build/rustv-sdl.toml" "$@"
         fi
         exec cargo --config "$build/rustv-sdl.toml" "$@" ;;
     *) echo "RUSTV_SDL_DIRECT must be 0 or 1." >&2; exit 2 ;;
