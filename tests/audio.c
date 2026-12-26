@@ -209,8 +209,11 @@ static int stream(int trial)
     Uint32 input[97 * 8], output[640 * 8];
     fill((Uint8 *)input, frames * src.channels, src.format, false);
     // Independently arrange native floats before stock SDL sees the samples.
-    // A resampler's direct view can otherwise bypass the input map.
-    if (explicit_map && src_map && src.format == SDL_AUDIO_F32 && (int)(src.freq * speed) != dst.freq) {
+    // A resampler's direct view can bypass the input map only if the
+    // channel count is unchanged on entry. Downmixing always uses scratch.
+    // Keep that path intact because its aliasing affects ARM64 rounding.
+    if (explicit_map && src_map && src.format == SDL_AUDIO_F32 && src.channels <= dst.channels &&
+        (int)(src.freq * speed) != dst.freq) {
         for (int i = 0; i < frames; ++i) {
             Uint32 original[8];
             Uint32 *frame = input + i * src.channels;

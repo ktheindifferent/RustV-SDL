@@ -101,6 +101,66 @@ processes and startup. The full test builds one automation executable
 and exercises it against each shared library. With dummy audio and video
 under QEMU, both reported 362 passes and the same 14 skips out of 376 tests.
 
+## Reproducible battery input
+
+When the host is discharging, Linux may report the charge and omit an
+estimate of remaining time. [SDL_GetPowerInfo](../upstream/include/SDL3/SDL_power.h)
+allows −1 for an unknown duration. The upstream automation test expects
+a nonnegative duration on battery. If both libraries fail only this
+assertion, compare their normal readings first. Run the unchanged suite
+again with identical battery input for both libraries.
+
+The following example uses Bubblewrap on a host with user namespaces
+and `/sys/class/power_supply`. Keep the checkout and target sysroot outside
+`/tmp`, in paths without single quotes. The subprocesses see read-only battery data for 84%
+charge and 900 seconds left. Their home and temporary files stay under
+`build/`. No host power setting changes.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d "$PWD/build/battery.XXXXXXXX")
+  mkdir -p "$work/class/BAT0" "$work/tmp" "$work/home"
+  printf 'Battery\n' >"$work/class/BAT0/type"
+  printf 'Discharging\n' >"$work/class/BAT0/status"
+  printf '84\n' >"$work/class/BAT0/capacity"
+  printf '900\n' >"$work/class/BAT0/time_to_empty_now"
+  export TMPDIR="$work/tmp"
+  export RUSTV_SDL_TEST_EMULATOR=$(command -v qemu-aarch64)
+  python3 tests/linux_arm64.py build/reference-arm64 build/arm64 --automation \
+    --runner "bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
+    --bind '$work/tmp' '$work/tmp' --bind '$work/home' '$work/home' \
+    --ro-bind '$work/class' /sys/class/power_supply --setenv HOME '$work/home' \
+    qemu-aarch64"
+)
+```
+
+Record when using this fixture. Keep the independent
+[Linux power tests](../tests/linux_power.py) for missing and partial readings.
+
+## Audio under QEMU
+
+Use the same compiler and sysroot as the reference build. The audio
+probe links to each static archive, so rebuild the static target after a
+source change. The runner starts each probe with and without NEON.
+
+```sh
+cmake --build build/arm64 --target SDL3-static check-linux-library
+CC=aarch64-linux-gnu-gcc python3 tests/audio.py build/reference-arm64 build/arm64 \
+  --runner qemu-aarch64 --cases 20000
+```
+
+With the Linux GCC 14 release reference, the six groups matched for 20,000
+inputs per mode under QEMU. These runs compare every output byte, the
+sample counts and the cursor. They do not measure real-device latency.
+The stream comparison prearranges input only when an unconverted buffer
+can skip a channel map. In a downmix the reference always processes the
+input, and changing which buffers alias can change ARM64 rounding.
+
+The fallback math check compares 827,300 results in 33,092 groups. Keep
+the reference compiler and optimization flags with the results. Different
+contraction choices can change the last bit of a sample or a NaN payload.
+
 ## Target details
 
 [AAPCS64](../port/adapter/aapcs64.rv) supplies the variadic register frame

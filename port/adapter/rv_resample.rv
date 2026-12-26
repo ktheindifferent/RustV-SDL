@@ -13,6 +13,8 @@ unsafe extern "C" {
     fn SDL_SetInitialized(*mut SDL_InitState state, bool initialized);
     #[link_name = api_name!(SDL_HasSSE)]
     fn SDL_HasSSE() -> bool;
+    #[link_name = api_name!(SDL_HasNEON)]
+    fn SDL_HasNEON() -> bool;
     fn rv_sdl_resample(
         RustV_Buffer p_dst,
         RustV_View p_src,
@@ -23,6 +25,7 @@ unsafe extern "C" {
         int p_mode,
     ) -> rv_SdlResampled;
     fn rv_sdl_resample_filter(RustV_Buffer p_table, int p_wing) -> u8;
+    fn rv_sdl_resample_filter_arm64(RustV_Buffer p_table) -> u8;
     fn rv_sdl_resample_input(i64 p_frames, i64 p_rate, i64 p_offset) -> i64;
     fn rv_sdl_resample_output(
         i64 p_frames,
@@ -60,9 +63,18 @@ pub unsafe extern "C" fn SDL_SetupAudioResampler() {
             data: &raw mut table as *mut u8,
             size: core::mem::size_of::<[u8; 1536]>() as int,
         };
-        let ok: bool = rv_sdl_resample_filter(output, FILTER_WING as int) != 0;
+        let linux_arm = cfg!(all(target_arch = "aarch64", target_os = "linux"));
+        let ok: bool = if linux_arm {
+            rv_sdl_resample_filter_arm64(output) != 0
+        } else {
+            rv_sdl_resample_filter(output, FILTER_WING as int) != 0
+        };
         if SDL_HasSSE() {
             order = 1i32;
+        } else if SDL_HasNEON() {
+            order = 2i32;
+        } else if linux_arm {
+            order = 3i32;
         }
         SDL_SetInitialized(&raw mut init, ok);
     }

@@ -57,7 +57,7 @@ tests include unaligned input, empty buffers, known answers and incremental spli
 Python 3.10 or newer.
 
 ```sh
-python3 tests/channels.py --check
+rustv run tests/channels.rv -- --check
 python3 tests/audio.py build/reference build/port/upstream --cases 50000
 python3 tests/audio_queue.py build/reference build/port/upstream --sanitize --compiler /absolute/path/to/rustv1
 python3 tests/clip.py build/reference build/port/upstream/rustv
@@ -262,7 +262,8 @@ The [audio tests](../tests/audio.py) link a [probe](../tests/audio.c) to each st
 compare the exact output, frame counts and cursor offsets. Six groups cover sample formats, maps
 and gain, fixed-point arithmetic, filter output, one-shot conversion and streamed playback.
 Tests run first with normal CPU detection and then with `SDL_CPU_FEATURE_MASK=-all`. This
-exercises both rounding paths on x86-64. For timings, run `python3 tests/bench_audio.py
+exercises both rounding paths on x86-64. Use the [ARM64 instructions](linux-arm64.md#audio-under-qemu)
+to exercise NEON and scalar rounding in a cross build. For timings, run `python3 tests/bench_audio.py
 build/reference build/port/upstream` on a quiet system. It reports the median time for 1,024
 frames in microseconds. The RustV code has no hand-written assembly.
 
@@ -270,8 +271,9 @@ The [routing probe](../tests/audio_route.c) compares mapped audio against copies
 channels arranged by hand before resampling. It checks 2,880 combinations of channel count, map,
 rate, input block and read size, including borrowed buffers. Stock SDL differs on 1,176 cases on
 x86-64. The port must match all 2,880 in both scalar and accelerated builds. The randomized
-stream suite also compares against prearranged native float input and reports how often stock
-SDL differs.
+stream suite also compares against prearranged native float input where SDL can bypass
+the channel map. Downmixing already applies the map, so those cases preserve SDL's original
+buffer layout and rounding order.
 
 The [incremental probe](../tests/clip_stream.c) tests 50,000 short and 1,000 long recordings by
 default. It compares the available byte count and each drained block with an independent SDL

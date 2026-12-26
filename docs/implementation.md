@@ -130,15 +130,20 @@ paths clamp the final sum to the range −1 through 1. Pass a volume between 0 a
 pipeline](../port/src/audio.rv) applies channel maps, gain, type conversion and layout changes.
 Source, work and destination buffers can share a starting address. The [56 channel
 mixes](../port/src/channels.rv) support every conversion between mono, stereo, 2.1, quad, 4.1,
-5.1, 6.1 and 7.1. Regenerate the RustV expressions from the pinned table with `python3
-tests/channels.py`.
+5.1, 6.1 and 7.1. Regenerate the RustV expressions with
+`rustv run tests/channels.rv -- --write`. The [generator](../tests/channels.rv)
+checks the upstream header's digest before reading its formulas. With no option
+it verifies that the generated file matches and leaves it untouched.
 
 [Resampling](../port/src/resample.rv) replaces `SDL_audioresample.c`. It builds the
 Kaiser-windowed interpolation filter, calculates frame counts and carries the 32.32 cursor
 across reads. The filter groups additions according to SDL's scalar or SIMD summation order. The
-adapter retains SDL's one-time initialization and CPU feature checks. Linux x86-64 is the tested
-platform. NEON rounding on ARM remains unverified. [Device
-management](../port/adapter/SDL_audio.rv) handles lifetime, locks and callbacks.
+adapter retains SDL's one-time initialization and CPU feature checks. The Linux ARM64
+paths match the GCC 14 release build in [QEMU](linux-arm64.md#audio-under-qemu).
+The scalar path evaluates a single set of cubic weights for all channels of a frame.
+NEON and scalar results can differ, so compare each mode with its own reference.
+The queue keeps contiguous history in place and copies only a split window.
+[Device management](../port/adapter/SDL_audio.rv) handles lifetime, locks and callbacks.
 
 The [audio queue](../port/src/audio_queue.rv) tracks how much can play before a flush,
 calculates rate changes, fills and reads chunks, and keeps sample history for the next filter

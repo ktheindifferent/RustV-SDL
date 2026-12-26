@@ -19,14 +19,14 @@ def compile_probe(source, output, file="audio.c"):
     return output
 
 
-def compare(probes, env, mode, cases):
+def compare(probes, env, mode, cases, runner=()):
     with TemporaryFile() as reference, TemporaryFile() as port, TemporaryFile() as mapped:
         corrected = 0
         if mode == "stream":
-            subprocess.run([probes[0], "mapped", str(cases)], env=env, stdout=mapped, check=True)
+            subprocess.run([*runner, probes[0], "mapped", str(cases)], env=env, stdout=mapped, check=True)
             mapped.seek(0)
         for program, stream in zip(probes, (reference, port)):
-            subprocess.run([program, mode, str(cases)], env=env, stdout=stream, check=True)
+            subprocess.run([*runner, program, mode, str(cases)], env=env, stdout=stream, check=True)
             stream.seek(0)
         for trial in range(-1, cases):
             a, b = reference.readline(), port.readline()
@@ -69,7 +69,9 @@ def main():
     parser.add_argument("port", type=Path)
     parser.add_argument("--cases", type=int, default=20000)
     parser.add_argument("--mode", choices=("all", "internal", "pipeline", "rates", "resample", "audio", "stream"), default="all")
+    parser.add_argument("--runner", default="", help="interpreter and arguments for cross-built probes")
     args = parser.parse_args()
+    runner = shlex.split(args.runner)
     if args.reference.samefile(args.port):
         parser.error("two different SDL builds required")
     if args.cases < 1:
@@ -84,8 +86,8 @@ def main():
         ]
         for mode in ("internal", "pipeline", "rates", "resample", "audio", "stream"):
             if args.mode in ("all", mode):
-                compare(probes, env, mode, args.cases)
-                compare(probes, dict(env, SDL_CPU_FEATURE_MASK="-all"), mode, args.cases)
+                compare(probes, env, mode, args.cases, runner)
+                compare(probes, dict(env, SDL_CPU_FEATURE_MASK="-all"), mode, args.cases, runner)
 
 
 if __name__ == "__main__":

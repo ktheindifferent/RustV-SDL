@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Zlib
+// Translate SDL 3.4.14's pinned channel coefficients into RustV.
+// Run from the source tree root. The checked-in kernels are standalone.
+use std encoding;
+use std fs;
+use std text;
+use std test;
+
+const PIN = "8f5c788f6801d281c8716c9f0f66d6da1106cff10e5501dc16c213de0621d4c5";
+
+// Require a single marker so duplicate converters cannot shadow each other.
+fn split(text source, text marker) -> result<(text,text)> {
+    let parts = text_split(source,marker);
+    if list_len(parts) != 2 { return err("missing or repeated channel marker " + marker); }
+    ok((parts[0],parts[1]))
+}
+
+// Select which of the first two products rounds separately on Linux
+// ARM64. The vector loop has a scalar tail and only runs on disjoint
+// buffers. In-place output always follows the scalar order.
+fn swap_pair(int layout, int lane) -> text {
+    if layout == 34 { return "true"; }
+    if layout == 52 && lane == 1 { return "separate && count >= 8 && frame < (count - 1) / 2 * 2"; }
+    if layout == 54 {
+        if lane == 1 { return "separate && frame + 1 < count"; }
+        if lane >= 2 { return "!separate || frame + 1 == count"; }
+    }
+    if layout == 85 && lane == 1 { return "separate && count >= 5 && frame < count / 4 * 4"; }
+    if layout == 86 && lane < 2 { return "separate && frame < count / 2 * 2"; }
+    "false"
+}
+
+// Keep the original terms and their order. Only combine a product
+// with the preceding sum when using the corresponding ARM64 path.
+fn expression(int layout, int lane, text plain) -> result<text> {
+    if layout == 21 { return ok("if sse3 { (v0 + v1) * 0.5 } else { " + plain + " }"); }
+    let terms = text_split(plain," + ");
+    if list_len(terms) == 1 { return ok(plain); }
+    let mut inputs = list<text>();
+    for term in terms {
+        let body = option_ok_or(text.strip_prefix(term,"("),"missing product")?;
+        let pair = option_ok_or(text.strip_suffix(body,")"),"unterminated product")?;
+        let (sample,scale) = split(pair," * ")?;
+        push(inputs,sample + ", " + scale);
+    }
+    let first = swap_pair(layout,lane);
+    let mut arm = "channel_pair(" + first + ", " + inputs[0] + ", " + inputs[1] + ")";
+    for i in 2..list_len(inputs) {
+        arm = "fused_sample(" + inputs[i] + ", " + arm + ")";
+    }
+    ok("if arm { " + arm + " } else { " + plain + " }")
+}
+
+// Replace source names using only bindings declared by this converter.
+// The destination index, independent of declaration order, selects the lane.
+fn render(text source,int a,int b) -> result<text> {
+    let names = ["Mono","Stereo","21","Quad","41","51","61","71"];
+    let labels = ["mono","stereo","2.1","quad","4.1","5.1","6.1","7.1"];
+    let name = "SDL_Convert" + names[a-1] + "To" + names[b-1];
+    let (_,rest) = split(source,"static void " + name + "(")?;
+    let mut body = text_split(rest,"\n}")[0];
+    let mut lanes = list<text>();
+    for i in 0..b { push(lanes,""); }
+    for row in text.lines(body) {
+        if let some(binding) = text.strip_prefix(text.trim(row),"const float src") {
+            let (key,value) = split(binding," = ")?;
+            let input = option_ok_or(text.strip_suffix(value,";"),"bad source binding")?;
+            body = text_replace(body,"src"+key,input);
+        }
+    }
+    for i in 0..a { body = text_replace(body,"src["+int_text(i)+"]","v"+int_text(i)); }
+    let mut formulas = "";
+    for row in text.lines(body) {
+        if let some(line) = text.strip_prefix(text.trim(row),"dst[") {
+            let (index,suffix) = split(line,"] /* ")?;
+            let (channel,rhs) = split(suffix," */ = ")?;
+            let lane = parse_int(index)?;
+            if lane >= b || lanes[lane] != "" { return err("invalid lane in " + name); }
+            let raw = option_ok_or(text.strip_suffix(rhs,";"),"bad channel expression")?;
+            if text_contains(raw,"src") { return err("missing input in " + name); }
+            let plain = text_replace(raw,"f","");
+            text_append(formulas,plain);
+            let result = expression(10*a+b,lane,plain)?;
+            lanes[lane] = "                native.put_f32(dst, at + " + int_text(4*lane) + ", " + result + "); // " + channel + "\n";
+        }
+    }
+    let mut code = "        " + int_text(a*10+b) + " { // " + labels[a-1] + " to " + labels[b-1] + "\n";
+    text_append(code,"            for i in 0..count {\n");
+    let frame = if a < b { "count - 1 - i" } else { "i" };
+    text_append(code,"                let frame = " + frame + ";\n");
+    text_append(code,"                let base = frame * " + int_text(a*4) + ";\n");
+    for i in 0..a {
+        let key = "v" + int_text(i);
+        if text_contains(formulas,key) {
+            text_append(code,"                let " + key + " = native.f32(src, base + " + int_text(i*4) + ");\n");
+        }
+    }
+    text_append(code,"                let at = frame * " + int_text(b*4) + ";\n");
+    for line in lanes {
+        if line == "" { return err("missing channel from " + name); }
+        text_append(code,line);
+    }
+    text_append(code,"            }\n        }\n");
+    ok(code)
+}
+
+// A changed reference requires review of its formulas and rounding order.
+fn generate(text source) -> result<text> {
+    if encoding.sha256(encoding.bytes(source)) != PIN {
+        return err("unexpected SDL_audio_channel_converters.h");
+    }
+    let mut code = text_join([
+        "// RustV-SDL, an independent port based on SDL 3.4.14.",
+        "// Original SDL copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>.",
+        "// SPDX-License-Identifier: Zlib",
+        "// See ../LICENSE.txt.",
+        "//",
+        "// Generated by tests/channels.rv from SDL_audio_channel_converters.h.",
+        "// Read each input frame before writing any outputs. Widening conversions",
+        "// start at the end so the source and destination can share an address.",
+        "",
+        "use native;",
+        "",
+        "// Convert interleaved frames between the requested channel counts.",
+        "fn convert_channels(native.Buffer dst, native.View src, int count,",
+        "                    int from, int to, bool sse3, bool arm) {",
+        "    let separate = arm && !native.overlaps(src, native.view(dst));",
+        "    match from * 10 + to {",
+        ""
+    ],"\n");
+    for a in 1..9 {
+        for b in 1..9 {
+            if a != b { text_append(code,render(source,a,b)?); }
+        }
+    }
+    text_append(code,"        _ { return; }\n    }\n}\n");
+    ok(code)
+}
+
+// Default to read-only checks. Only --write replaces the generated module.
+fn main() -> result<unit> {
+    let options = args();
+    if list_len(options) > 1 { return err("expected --check or --write"); }
+    let mode = if list_len(options)==0 { "--check" } else { path_text(options[0])? };
+    let source = fs.read_text_bounded(path("upstream/src/audio/SDL_audio_channel_converters.h"),131072)?;
+    let code = generate(source)?;
+    let output = path("port/src/channels.rv");
+    if mode == "--write" { fs.replace_text_preserving_mode(output,code)?; }
+    else if mode != "--check" { return err("expected --check or --write"); }
+    if fs.read_text_bounded(output,131072)? != code {
+        return err("regenerate the 56 channel layouts with --write");
+    }
+    print("Checked all 56 channel layouts");
+    ok(())
+}
+
+// Reject altered input before generation and ambiguous product declarations.
+fn test_channel_generation() -> result<unit> {
+    test.expect(is_err(generate("")),"source pin");
+    test.expect(is_err(split("a=b=c","=")),"duplicate marker");
+    test.expect(is_err(expression(32,1,"(v0 * 1.0) + oops")),"malformed mix");
+    test.equal(expression(12,1,"v0")?,"v0");
+    ok(())
+}

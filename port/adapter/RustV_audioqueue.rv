@@ -760,24 +760,31 @@ pub unsafe extern "C" fn SDL_ReadFromAudioQueue(
         source_map = &raw mut storage as *mut c_int;
     }
     if window.p_past != 0 {
-        let part: RustV_Buffer = RustV_Buffer {
-            data: scratch as *mut u8,
-            size: window.p_past,
+        // Keep disjoint samples in the track. Copying them to scratch
+        // changes the contracted ARM64 sums when downmixing in place.
+        let previous = if window.p_start != u64::MAX {
+            (*first).data.offset(window.p_start as isize) as *const u8
+        } else {
+            let part: RustV_Buffer = RustV_Buffer {
+                data: scratch as *mut u8,
+                size: window.p_past,
+            };
+            let history: RustV_View = RustV_View {
+                data: (*queue).history_buffer,
+                size: (*queue).history_length as int,
+            };
+            let input: RustV_View = RustV_View {
+                data: (*first).data,
+                size: (*first).tail as int,
+            };
+            if rv_sdl_queue_past(part, history, input, (*first).head as int) == 0 {
+                return rv_queue_error(c"Not enough audio history".as_ptr());
+            }
+            scratch as *const u8
         };
-        let history: RustV_View = RustV_View {
-            data: (*queue).history_buffer,
-            size: (*queue).history_length as int,
-        };
-        let input: RustV_View = RustV_View {
-            data: (*first).data,
-            size: (*first).tail as int,
-        };
-        if rv_sdl_queue_past(part, history, input, (*first).head as int) == 0 {
-            return rv_queue_error(c"Not enough audio history".as_ptr());
-        }
         ConvertAudio(
             past,
-            scratch as *const c_void,
+            previous as *const c_void,
             spec.format,
             spec.channels,
             source_map,
