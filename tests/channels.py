@@ -26,6 +26,7 @@ HEADER = """// RustV-SDL, an independent port based on SDL 3.4.14.
 
 use native;
 
+// Convert interleaved frames between the requested channel counts.
 fn convert_channels(native.Buffer dst, native.View src, int count,
                     int from, int to, bool sse3) {
     match from * 10 + to {"""
