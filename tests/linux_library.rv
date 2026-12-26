@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Zlib
+// Inspect a Linux RustV-SDL shared library on the build host. Never load it.
+use std elf;
+use std io;
+
+// Check the flags used by the loader, including the stack declaration.
+// The ELF PF_X and PF_W bits are 1 and 2 respectively.
+fn check_loads(elf.Object image) -> result<unit> {
+    let mut code = false;
+    let mut data = false;
+    let mut stack = false;
+    let mut relro = false;
+    for segment in elf.segments(image) {
+        if segment.kind == 1 {
+            if (segment.flags & 3) == 3 {
+                return err("SDL library has a writable executable load segment");
+            }
+            if segment.file_size > 0 && (segment.flags & 1) != 0 { code = true; }
+            if segment.memory_size > 0 && (segment.flags & 2) != 0 { data = true; }
+        } else if segment.kind == 0x6474e551 {
+            if (segment.flags & 1) != 0 { return err("SDL library requests an executable stack"); }
+            stack = true;
+        } else if segment.kind == 0x6474e552 && segment.memory_size > 0 {
+            relro = true;
+        }
+    }
+    if !code || !data { return err("expected separate code and writable data"); }
+    if !stack { return err("missing GNU stack declaration"); }
+    if !relro { return err("missing GNU RELRO segment"); }
+    ok(())
+}
+
+// Notes describe optional drivers. An immutable declaration preserves
+// their bytes without moving writable input into the code region.
+fn check_library(path file) -> result<unit> {
+    let stream = io.open(file)?;
+    let contents = io.read_all(stream, 134217728);
+    io.close(stream)?;
+    let image = elf.parse(contents?)?;
+    let header = elf.header(image);
+    if header.kind != 3 || header.bits != 64 || !header.little ||
+       (header.machine != 62 && header.machine != 183 && header.machine != 243) {
+        return err("expected an x86-64, ARM64 or RISC-V Linux shared library");
+    }
+    check_loads(image)?;
+    for section in elf.sections(image) {
+        if section.name == ".note.dlopen" && (section.flags & 1) != 0 {
+            return err("SDL loader metadata must be read-only");
+        }
+    }
+    print(f"ELF machine {header.machine} passed the SDL load, stack, RELRO and note checks");
+    ok(())
+}
+
+// Accept more than one path so a single host build can check all targets.
+fn main() -> result<unit> {
+    let files = args();
+    if list_len(files) == 0 { return err("expected one or more Linux SDL libraries"); }
+    for file in files { check_library(file)?; }
+    ok(())
+}

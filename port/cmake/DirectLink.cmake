@@ -121,6 +121,9 @@ else()
         "SDL3_0.0.0 {\n  global:\n    ${names};\n  local: *;\n};\n")
     set(link -shared -Wl,--no-undefined "-Wl,--version-script=${map}")
     if(RUSTV_SDL_TARGET MATCHES "^linux(-arm64|-riscv64)?$")
+        # Protect relocation data after startup even on toolchains without
+        # a distribution-wide RELRO default. Keep the stack non-executable.
+        list(APPEND link -Wl,-z,relro,-z,now,-z,noexecstack)
         set(soname libSDL3.so.0)
         set(version "${soname}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}")
         set(outputs "${folder}/${version}" "${folder}/${soname}" "${folder}/libSDL3.so")
@@ -142,3 +145,15 @@ else()
     install(FILES ${outputs} DESTINATION lib)
 endif()
 add_custom_target(SDL3-shared ALL DEPENDS ${outputs})
+
+# A complete host SDK can inspect all three Linux outputs without executing
+# target code. Source-only SDK bundles may leave out the project tests.
+set(linux_check "${rustv_port}/../tests/linux_library.rv")
+if(RUSTV_SDL_TARGET MATCHES "^linux(-arm64|-riscv64)?$" AND EXISTS "${linux_check}")
+    if(NOT RUSTV_SDL_TEST_COMPILER)
+        set(RUSTV_SDL_TEST_COMPILER "${RUSTV_COMPILER}")
+    endif()
+    add_custom_target(check-linux-library
+        COMMAND "${RUSTV_SDL_TEST_COMPILER}" run "${linux_check}" -- "${folder}/${version}"
+        DEPENDS SDL3-shared "${linux_check}" VERBATIM)
+endif()

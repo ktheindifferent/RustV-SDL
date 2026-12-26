@@ -24,6 +24,7 @@ export RUSTV_NATIVE_RUSTC="$(rustup which rustc)"
 cmake -S port/cmake -B build/linux -G Ninja \
   -DRUSTV_SDL_PROFILE=full
 cmake --build build/linux --parallel 4
+cmake --build build/linux --target check-linux-library
 cmake --install build/linux --prefix "$PWD/build/local"
 ar t build/linux/libSDL3.a
 ```
@@ -35,6 +36,15 @@ linker driver. No upstream SDL implementation, C translation unit, SDL header
 or package registry is an input. Applications still use the target's OS,
 graphics and audio libraries. Use matching SDL 3.4.14 bindings or headers
 when building an application.
+
+From the source tree, `check-linux-library` uses [a RustV program](../tests/linux_library.rv)
+to inspect the shared library with `std elf`. It checks for separate executable
+and writable load segments, a non-executable stack declaration, a GNU RELRO
+segment and read-only optional-driver notes. The same target works on cross
+builds without running the target code. If your build compiler only lowers
+libraries, configure `-DRUSTV_SDL_TEST_COMPILER=/path/to/host/rustv1` with
+a full development SDK. These checks cover the linked file. They cannot
+confirm runtime permissions or the behavior of a particular loader.
 
 CMake stages the selected RustV files before lowering them. After a source
 change, reconfigure and build in the same directory. Ninja uses the staged
