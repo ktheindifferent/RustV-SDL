@@ -1477,7 +1477,7 @@ the display density and restore it. Check that the card stays selected
 and the next tap advances exactly one color.
 
 The [manifest](../bindings/android/AndroidManifest.xml) targets API 35,
-supports API 21 and above, and requests no permissions. The debug key
+supports API 21 and above for the offline sample, and requests no permissions. The debug key
 at `BUILD/.rustv-android/debug.p12` is local to the build directory.
 Reuse that directory for in-place updates. Keep the key and APK out of
 version control. Use a separate application ID when testing independent
@@ -1524,6 +1524,14 @@ the command-line tools listed above, and `libSDL3.so` from the selected
 build. It verifies the entry points and 16 KiB load alignment, includes
 the license files, checks the signed APK and then replaces the output.
 The SDLActivity Java bridge runs the game's RustV native library.
+
+The [minimum SDK](https://developer.android.com/ndk/guides/sdk-versions)
+is the higher of the two native libraries' NDK targets. For example, a
+game linked for API 22 with an API 21 SDL library requires API 22. Keep
+the [Android ABI note](https://android.googlesource.com/platform/ndk.git/+/e1eaa981b5d6561db1d99acba7068a4c5fdacd41/parse_elfnote.py)
+in both files. The packager requires one `.note.android.ident` section
+per library, accepts 64-bit Android targets from API 21 through the
+selected platform (35) and verifies the signed APK's declared minimum.
 
 For an activity test that binds an HTTP fixture to `127.0.0.1`, use a
 separate application ID ending in `.test` and the flag `--test-loopback`.
