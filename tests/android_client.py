@@ -13,7 +13,9 @@ from zipfile import ZIP_STORED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from android_apk import JAVA, activity_sources, find_sdk, validate_id
+from android_apk import package_tool
+
+JAVA = ROOT / "upstream/android-project/app/src/main/java"
 
 
 def main():
@@ -25,32 +27,16 @@ def main():
     abi = {"android": "arm64-v8a", "android-x86_64": "x86_64"}.get(config["RUSTV_SDL_TARGET"])
     if not abi:
         parser.error("Select an Android build")
-    _, tools = find_sdk(config["CMAKE_PROJECT_VERSION"])
-    try:
-        find_sdk("0.0.0")
-    except ValueError as error:
-        assert "SDLActivity requires" in str(error)
-    else:
-        raise AssertionError("accepted mismatched Java sources")
-    for bad in ("", "simple", "local..rustv", "org.3sample", "org.sdl/app"):
-        try:
-            validate_id(bad)
-        except ValueError:
-            continue
-        raise AssertionError(f"accepted invalid application ID {bad!r}")
-
+    compiler = config.get("RUSTV_COMPILER") or os.getenv("RUSTV_COMPILER") or "rustv1"
+    backend = config.get("RUSTV_NATIVE_RUSTC") or os.getenv("RUSTV_NATIVE_RUSTC") or "rustc"
     with TemporaryDirectory(prefix="client with spaces ") as temp:
         folder = Path(temp)
         original = JAVA / "org/libsdl/app/SDLActivity.java"
         before = original.read_bytes()
-        activities = [p for p in activity_sources(folder) if p.name == "SDLActivity.java"]
-        assert activities == [folder / "SDLActivity.java"]
-        staged = activities[0].read_text()
-        assert "ActivityHandoff.defer(this)" in staged
-        assert "ActivityHandoff.shutdown();" in staged
-        assert "ActivityHandoff.completed(owner);" in staged
-        assert "owner.main();" in staged and "SDLActivity.mSDLThread.join(1000);" not in staged
-        assert original.read_bytes() == before
+        tests = package_tool(compiler, backend, folder, tests=True)
+        subprocess.run([tests], check=True, cwd=ROOT)
+        tool = package_tool(compiler, backend, folder)
+        tools = Path(subprocess.check_output([tool, "--tools"], text=True).strip())
         source = folder / "app"
         source.mkdir()
         # Test directory lowering and a fallible RustV main. The example
@@ -72,6 +58,18 @@ def main():
             assert failed.returncode == 2 and "error:" in failed.stderr, failed.stderr
         subprocess.run([sys.executable, ROOT / "tools/client.py", build, source, "-O",
                         "--app-id", app_id, "-o", apk], env=env, check=True)
+        assert original.read_bytes() == before
+        # A malformed ID or missing entry must leave any previous app intact.
+        sentinel = folder / "valid.apk"
+        sentinel.write_bytes(b"previous")
+        for bad in ("", "simple", "local..rustv", "org.3sample", "org.sdl/app"):
+            failed = subprocess.run([tool, ROOT, build, build / "libSDL3.so", sentinel, bad],
+                                    capture_output=True, text=True)
+            assert failed.returncode and "invalid Android application ID" in failed.stderr
+        failed = subprocess.run([tool, ROOT, build, build / "libSDL3.so", sentinel, app_id],
+                                capture_output=True, text=True)
+        assert failed.returncode and "SDL_main" in failed.stderr
+        assert sentinel.read_bytes() == b"previous"
         manifest = subprocess.check_output([tools / "aapt2", "dump", "badging", apk], text=True)
         assert f"package: name='{app_id}'" in manifest
         assert "launchable-activity: name='org.libsdl.app.SDLActivity'" in manifest

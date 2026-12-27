@@ -1,0 +1,34 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Run on Android as a command-line client outside an Activity. Metadata
+//! and file workers must stay usable before JNI_OnLoad has created a TLS key.
+
+use sdl3_sys::everything::*;
+
+/// Check Java-backed lookups before and after SDL's file queue runs.
+fn no_activity() {
+    unsafe {
+        assert!(SDL_GetAndroidJNIEnv().is_null());
+        assert!(SDL_GetAndroidActivity().is_null());
+        assert!(SDL_GetAndroidInternalStoragePath().is_null());
+        assert!(SDL_GetAndroidExternalStoragePath().is_null());
+        assert!(SDL_GetAndroidSDKVersion() >= 21);
+    }
+}
+
+/// Exercise the public queue and file API in a writable device directory.
+fn main() {
+    no_activity();
+    std::thread::spawn(no_activity).join().unwrap();
+    unsafe {
+        let content = SDL_IOFromFile(c"content://local.rustv/missing".as_ptr(), c"rb".as_ptr());
+        assert!(content.is_null());
+        let queue = SDL_CreateAsyncIOQueue();
+        assert!(!queue.is_null());
+        assert!(!SDL_LoadFileAsync(c"missing-rustv-asset/unknown".as_ptr(), queue, std::ptr::null_mut()));
+        SDL_DestroyAsyncIOQueue(queue);
+    }
+    no_activity();
+    unsafe { SDL_Quit(); }
+    println!("Android activity lookups and file workers passed without a JVM");
+}

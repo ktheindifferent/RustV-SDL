@@ -1,0 +1,501 @@
+use rust native;
+// SPDX-License-Identifier: Zlib
+//! Package one RustV game library and its matching RustV-SDL runtime.
+//! All intermediate artifacts stay in private directories. Only a verified
+//! debug APK is renamed into place. No release signing material is used.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Attach a diagnostic to malformed package inputs.
+fn invalid(&str reason) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned())
+}
+
+/// Invoke a build tool with OS arguments, preserving its diagnostic output.
+fn run(&mut Command command) -> io::Result<()> {
+    let status = command.status()?;
+    if status.success() { return ok(()); }
+    err(io::Error::other(format!("{:?} returned {status}", command.get_program())))
+}
+
+/// Capture the textual reports used for native and APK validation.
+fn report(&mut Command command) -> io::Result<text> {
+    let result = command.env("LC_ALL", "C").output()?;
+    if !result.status.success() {
+        return err(io::Error::other(String::from_utf8_lossy(&result.stderr).into_owned()));
+    }
+    String::from_utf8(result.stdout).map_err(|_| invalid("non-UTF-8 tool report"))
+}
+
+/// Keep debug signing inputs and partial build products isolated.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// Allocate atomically so concurrent invocations never share a work tree.
+    fn new(&Path parent) -> io::Result<Self> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        for i in 0..256 {
+            let path = parent.join(format!(".rustv-apk-{}-{i}", std::process::id()));
+            match builder.create(&path) {
+                ok(()) => return ok(Self(path)),
+                err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                err(e) => return err(e),
+            }
+        }
+        err(io::Error::other("no free APK staging directory"))
+    }
+}
+
+impl Drop for Scratch {
+    /// Only the private directory created above belongs to this build.
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
+/// Validate the package name accepted by the Android package manager.
+fn valid_id(&str name) -> bool {
+    name.contains('.') && name.len() <= 255 && name.split('.').all(|word| {
+        let mut letters = word.bytes();
+        letters.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && letters.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
+/// Preserve user-visible UTF-8 labels without creating XML or resource tokens.
+fn label(&str value) -> io::Result<text> {
+    if value.trim().is_empty() || value.starts_with(['@','?'])
+        || value.chars().any(char::is_control) || value.contains('\\') {
+        return err(invalid("use a nonempty, single-line literal Android label"));
+    }
+    ok(value.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;")
+        .replace('"',"&quot;").replace('\'',"&apos;"))
+}
+
+/// Select both the Android orientation and SDL's resizable window policy.
+fn orientations(&str name) -> io::Result<&'static str> {
+    match name {
+        "landscape" => ok("LandscapeLeft"),
+        "sensorLandscape" => ok("LandscapeLeft LandscapeRight"),
+        "portrait" => ok("Portrait"),
+        "sensorPortrait" => ok("Portrait PortraitUpsideDown"),
+        "unspecified" => ok("LandscapeLeft LandscapeRight Portrait PortraitUpsideDown"),
+        _ => err(invalid("unsupported Android orientation")),
+    }
+}
+
+/// Require each template marker exactly once when adapting the pinned Java host.
+fn edit(&str source, &str old, &str new) -> io::Result<text> {
+    if source.matches(old).count() != 1 {
+        return err(invalid("check the SDL 3.4.14 Android templates"));
+    }
+    ok(source.replacen(old,new,1))
+}
+
+/// Configure a standalone activity or game. Network access is opt-in.
+struct App {
+    text id,
+    text title,
+    text orientation,
+    text version,
+    u32 code,
+    bool internet,
+}
+
+impl App {
+    /// Parse a matched group of game metadata, or the SDL sample defaults.
+    fn parse(&[OsString] fields) -> io::Result<Self> {
+        let usage = "expected ID [LABEL ORIENTATION VERSION CODE [--internet]]";
+        if !matches!(fields.len(),1|5|6) || (fields.len()==6 && fields[5]!="--internet") {
+            return err(invalid(usage));
+        }
+        let item = |i:usize| fields[i].to_str().ok_or_else(|| invalid(usage));
+        let id = item(0)?.to_owned();
+        if !valid_id(&id) { return err(invalid("invalid Android application ID")); }
+        if fields.len()==1 {
+            return ok(Self { id, title:"RustV-SDL (local)".into(), orientation:"unspecified".into(),
+                version:"local".into(), code:1, internet:false });
+        }
+        let title = label(item(1)?)?;
+        let orientation = item(2)?.to_owned();
+        orientations(&orientation)?;
+        let version = item(3)?.to_owned();
+        if version.is_empty() || !version.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b)) {
+            return err(invalid("invalid Android version"));
+        }
+        let code = item(4)?.parse::<u32>().ok().filter(|n| (1..=2100000000).contains(n))
+            .ok_or_else(|| invalid("invalid Android version code"))?;
+        ok(Self { id, title, orientation, version, code, internet:fields.len()==6 })
+    }
+
+    /// Reuse the manifest checked into the bindings. Keep a local-only
+    /// application's permission list empty unless requested by its caller.
+    fn manifest(&self, &str template) -> io::Result<text> {
+        let mut xml = edit(template, "local.rustv.sdl", &self.id)?;
+        xml = edit(&xml, "android:versionCode=\"1\"", &format!("android:versionCode=\"{}\"", self.code))?;
+        xml = edit(&xml, "android:versionName=\"local\"", &format!("android:versionName=\"{}\"", self.version))?;
+        if self.internet {
+            xml = edit(&xml, "<application ", "<uses-permission android:name=\"android.permission.INTERNET\" />\n    <application ")?;
+        }
+        let activity = format!("<meta-data android:name=\"SDL_ENV.SDL_ORIENTATIONS\" android:value=\"{}\" />\n        <activity android:screenOrientation=\"{}\" ",
+            orientations(&self.orientation)?, self.orientation);
+        xml = edit(&xml, "<activity ", &activity)?;
+        edit(&xml, "RustV-SDL (local)", &self.title)
+    }
+}
+
+/// Locate the Android platform and choose the newest complete stable set
+/// of build tools. Ignore preview folders and interrupted installations.
+fn sdk() -> io::Result<(PathBuf,PathBuf)> {
+    let root = env::var_os("ANDROID_SDK_ROOT").or_else(|| env::var_os("ANDROID_HOME"))
+        .ok_or_else(|| invalid("set ANDROID_SDK_ROOT or ANDROID_HOME"))?;
+    let root = fs::canonicalize(root)?;
+    let platform = root.join("platforms/android-35/android.jar");
+    if !platform.is_file() { return err(invalid("install Android platform 35")); }
+    let mut choices = Vec::new();
+    for entry in fs::read_dir(root.join("build-tools"))? {
+        let directory = entry?.path();
+        let some(name) = directory.file_name().and_then(|s| s.to_str()) else { continue; };
+        let Ok(version) = name.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>() else { continue; };
+        if version.len()==3 && version[0]>=35 &&
+            ["aapt2","d8","apksigner","zipalign"].iter().all(|tool| directory.join(tool).is_file()) {
+            push(choices,(version,directory));
+        }
+    }
+    let (_,tools) = choices.into_iter().max().ok_or_else(|| invalid("install Android Build Tools 35 or newer"))?;
+    ok((platform,tools))
+}
+
+/// Replace a bounded region of the Activity only when the original behavior
+/// is still present. Fail the build if the upstream lifecycle changes.
+fn section(&str source, &str after, &str start, &str end, &str marker, &str replacement) -> io::Result<text> {
+    let changed = || invalid("unexpected SDLActivity lifecycle");
+    let index = source.find(after).ok_or_else(changed)?;
+    let a = index + source[index..].find(start).ok_or_else(changed)?;
+    let b = a + source[a..].find(end).ok_or_else(changed)? + end.len();
+    if !source[a..b].contains(marker) { return err(changed()); }
+    ok(format!("{}{}{}", &source[..a], replacement, &source[b..]))
+}
+
+/// Let each SDL main thread finish against the Activity that launched it.
+/// The upstream template remains unchanged in the SDK source directory.
+fn handoff(&str source) -> io::Result<text> {
+    let code = edit(source,"super.onCreate(savedInstanceState);",r#"super.onCreate(savedInstanceState);
+        if (ActivityHandoff.defer(this)) {
+            waitingForWorker = true;
+            return;
+        }"#)?;
+    let code = edit(&code,"super.onWindowFocusChanged(hasFocus);",
+        "super.onWindowFocusChanged(hasFocus);\n        if (waitingForWorker) return;")?;
+    let code = edit(&code,"protected void onDestroy() {",r#"protected void onDestroy() {
+        if (waitingForWorker) {
+            ActivityHandoff.discard(this);
+            super.onDestroy();
+            return;
+        }"#)?;
+    let code = edit(&code,"protected static Thread mSDLThread;",
+        "private boolean waitingForWorker;\n    protected static Thread mSDLThread;")?;
+    let code = section(&code,"protected void onDestroy()", "        if (SDLActivity.mSDLThread != null) {",
+        "        SDLActivity.nativeQuit();","SDLActivity.mSDLThread.join(1000);","        ActivityHandoff.shutdown();")?;
+    let code = edit(&code,"class SDLMain implements Runnable {",r#"class SDLMain implements Runnable {
+    private final SDLActivity owner = SDLActivity.mSingleton;"#)?;
+    section(&code,"class SDLMain implements","        SDLActivity.nativeInitMainThread();",
+        "}  // else: Activity is already being destroyed","SDLActivity.mSingleton.finish();",
+        r#"        SDLActivity.nativeInitMainThread();
+        try {
+            if (ActivityHandoff.shouldRun()) owner.main();
+        } finally {
+            SDLActivity.nativeCleanupMainThread();
+            ActivityHandoff.completed(owner);
+        }"#)
+}
+
+/// Collect compiler inputs in deterministic order, without following symlinks.
+fn files(&Path directory, &str ext, &mut list<PathBuf> out) -> io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        if kind.is_dir() {
+            files(&path,ext,out)?;
+        } else if kind.is_file() && path.extension().is_some_and(|x| x==ext) {
+            push(out,path);
+        }
+    }
+    out.sort();
+    ok(())
+}
+
+/// Build only the Java loader required by SDLActivity. All game behavior
+/// comes from libmain.so, and the engine and SDL are built from RustV.
+fn dex(&Path root, &Path work, &Path platform, &Path tools) -> io::Result<()> {
+    let source = root.join("upstream/android-project/app/src/main/java");
+    let activity = source.join("org/libsdl/app/SDLActivity.java");
+    let code = fs::read_to_string(&activity)?;
+    for word in ["SDL_MAJOR_VERSION = 3;","SDL_MINOR_VERSION = 4;","SDL_MICRO_VERSION = 14;"] {
+        if !code.contains(word) { return err(invalid("SDLActivity must match SDL 3.4.14")); }
+    }
+    let mut inputs = Vec::new();
+    files(&source,"java",&mut inputs)?;
+    let staged = work.join("SDLActivity.java");
+    fs::write(&staged,handoff(&code)?)?;
+    let index = inputs.iter().position(|p| p==&activity).ok_or_else(|| invalid("missing SDLActivity"))?;
+    inputs[index] = staged;
+    push(inputs,root.join("tools/ActivityHandoff.java"));
+    let classes = work.join("classes");
+    fs::create_dir(&classes)?;
+    run(Command::new("javac").args(["-source","8","-target","8","-Xlint:-options","-bootclasspath"])
+        .arg(platform).args(["-encoding","UTF-8","-proc:none","-d"]).arg(&classes).args(inputs))?;
+    let mut compiled = Vec::new();
+    files(&classes,"class",&mut compiled)?;
+    run(Command::new(tools.join("d8")).args(["--min-api","21","--lib"]).arg(platform)
+        .arg("--output").arg(work).args(compiled))
+}
+
+/// Identify the direct ABI from the CMake build and require the matching
+/// engine binding. The two 64-bit ABIs have distinct ELF machine IDs.
+fn target(&str config) -> io::Result<(&'static str,u16)> {
+    if !config.lines().any(|l| l=="CMAKE_PROJECT_VERSION:STATIC=3.4.14") {
+        return err(invalid("expected RustV-SDL 3.4.14"));
+    }
+    let names = config.lines().filter_map(|l| l.strip_prefix("RUSTV_SDL_TARGET:STRING=")).collect::<Vec<_>>();
+    match names.as_slice() {
+        ["android"] => ok(("arm64-v8a",183)),
+        ["android-x86_64"] => ok(("x86_64",62)),
+        _ => err(invalid("expected one Android SDL target")),
+    }
+}
+
+/// Check 64-bit little-endian shared object headers and require the correct
+/// exported entry point, segment alignment and dynamic dependencies.
+fn library(&Path path, u16 machine, &str symbol) -> io::Result<()> {
+    use std::io::Read;
+    let mut header = [0u8;20];
+    fs::File::open(path)?.read_exact(&mut header)?;
+    if &header[..6] != b"\x7fELF\x02\x01" || header[16..18] != [3,0] ||
+        u16::from_le_bytes([header[18],header[19]]) != machine {
+        return err(invalid("unexpected Android ELF target"));
+    }
+    let info = report(Command::new("readelf").args(["-W","-l","-d","--dyn-syms"]).arg(path))?;
+    let mut entry = false;
+    let mut load = false;
+    for line in info.lines() {
+        let parts = line.split_whitespace().collect::<Vec<_>>();
+        if parts.first() == Some(&"LOAD") {
+            let number = |i:usize| {
+                let word = parts.get(i).ok_or_else(|| invalid("missing ELF segment field"))?;
+                u64::from_str_radix(word.trim_start_matches("0x"),16).map_err(|_| invalid("malformed ELF segment"))
+            };
+            let alignment = number(parts.len()-1)?;
+            if parts.len()<8 || alignment < 16384 || !alignment.is_power_of_two()
+                || number(1)? % 16384 != number(2)? % 16384 {
+                return err(invalid("expected 16 KiB aligned Android segments"));
+            }
+            load = true;
+        } else if parts.len()>=8 && parts[3]=="FUNC" && parts[4]=="GLOBAL" &&
+            parts[5]=="DEFAULT" && parts[6]!="UND" && parts[7].split('@').next()==Some(symbol) {
+            entry = true;
+        }
+    }
+    if !load || !entry { return err(invalid(&format!("missing Android segment or export {symbol}"))); }
+    if symbol=="SDL_main" && !info.contains("Shared library: [libSDL3.so]") {
+        return err(invalid("the application must link to SDL3"));
+    }
+    if info.contains("Shared library: [libc++_shared.so]") {
+        return err(invalid("this app requires a separate C++ runtime"));
+    }
+    ok(())
+}
+
+/// Reuse a local debug identity across upgrades. Keep it separate from
+/// the user's Android keystore. Install a new identity without overwriting
+/// a concurrent builder's key. Android's public debug password is fixed.
+fn debug_key(&Path folder) -> io::Result<PathBuf> {
+    let keys = folder.join(".rustv-android");
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(&keys) {
+        ok(()) => (),
+        err(e) if e.kind()==io::ErrorKind::AlreadyExists && fs::symlink_metadata(&keys)?.is_dir() => (),
+        err(e) => return err(e),
+    }
+    let key = keys.join("debug.p12");
+    if !key.try_exists()? {
+        let scratch = Scratch::new(&keys)?;
+        let new_key = scratch.0.join("debug.p12");
+        run(Command::new("keytool").args(["-genkeypair","-storetype","PKCS12","-keystore"])
+            .arg(&new_key).args(["-alias","androiddebugkey","-dname","CN=Android Debug,O=Android,C=US",
+                "-keyalg","RSA","-keysize","2048","-validity","10000","-storepass","android",
+                "-keypass","android"]))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&new_key,fs::Permissions::from_mode(0o600))?;
+        }
+        if let err(e) = fs::hard_link(&new_key,&key) && e.kind()!=io::ErrorKind::AlreadyExists {
+            return err(e);
+        }
+    }
+    if !fs::symlink_metadata(&key)?.is_file() { return err(invalid("expected local Android debug key file")); }
+    ok(key)
+}
+
+/// Ship SDL and binding notices alongside the native code.
+fn notices(&Path source, &Path work) -> io::Result<()> {
+    let dest = work.join("assets/licenses");
+    fs::create_dir_all(&dest)?;
+    for name in ["LICENSE.txt","LICENSE.rotate.txt","LICENSE.yuv2rgb.txt"] {
+        fs::copy(source.join("port").join(name),dest.join(name))?;
+    }
+    fs::copy(source.join("bindings/License.sdl3-sys.md"),dest.join("License.sdl3-sys.md"))?;
+    ok(())
+}
+
+/// Work on copies of the selected shared libraries, so an unrelated rebuild
+/// cannot replace one between inspection and packaging.
+fn package(&Path root, &Path folder, &Path game, &Path output, &App app) -> io::Result<()> {
+    let (platform,tools) = sdk()?;
+    let (abi,machine) = target(&fs::read_to_string(folder.join("CMakeCache.txt"))?)?;
+    if output.extension().is_none_or(|x| x!="apk") { return err(invalid("choose a .apk output file")); }
+    let parent = output.parent().ok_or_else(|| invalid("missing APK parent directory"))?;
+    fs::create_dir_all(parent)?;
+    let parent = fs::canonicalize(if parent.as_os_str().is_empty() { Path::new(".") } else { parent })?;
+    if parent.starts_with(folder.join(".rustv-android")) || parent.starts_with(folder.join("rustv"))
+        || parent.starts_with(folder.join("CMakeFiles")) {
+        return err(invalid("choose an output outside the SDK internals"));
+    }
+    let scratch = Scratch::new(&parent)?;
+    let work = &scratch.0;
+    let lib = work.join("lib").join(abi);
+    fs::create_dir_all(&lib)?;
+    let loader = lib.join("libSDL3.so");
+    let main = lib.join("libmain.so");
+    fs::copy(folder.join("libSDL3.so"),&loader)?;
+    fs::copy(game,&main)?;
+    library(&loader,machine,"JNI_OnLoad")?;
+    library(&main,machine,"SDL_main")?;
+    notices(root,work)?;
+    let manifest = work.join("AndroidManifest.xml");
+    let template = fs::read_to_string(root.join("bindings/android/AndroidManifest.xml"))?;
+    fs::write(&manifest,app.manifest(&template)?)?;
+    dex(root,work,&platform,&tools)?;
+    let unsigned = work.join("unsigned.apk");
+    let aligned = work.join("aligned.apk");
+    let signed = work.join("signed.apk");
+    run(Command::new(tools.join("aapt2")).args(["link","--manifest"]).arg(manifest)
+        .arg("-I").arg(platform).args(["--min-sdk-version","21","--target-sdk-version","35","-o"]).arg(&unsigned))?;
+    // Add files by name, in a fixed order. Uncompressed native entries
+    // let Android load both libraries directly from the aligned archive.
+    run(Command::new("jar").current_dir(work).args(["uf0","unsigned.apk","classes.dex","lib","assets"]))?;
+    run(Command::new(tools.join("zipalign")).args(["-P","16","4"]).arg(&unsigned).arg(&aligned))?;
+    run(Command::new(tools.join("apksigner")).args(["sign","--ks"]).arg(debug_key(folder)?)
+        .args(["--ks-pass","pass:android","--out"]).arg(&signed).arg(&aligned))?;
+    run(Command::new(tools.join("apksigner")).arg("verify").arg(&signed))?;
+    run(Command::new(tools.join("zipalign")).args(["-c","-P","16","4"]).arg(&signed))?;
+    let listing = report(Command::new(tools.join("aapt2")).args(["dump","badging"]).arg(&signed))?;
+    if !listing.contains(&format!("package: name='{}'",app.id)) ||
+        !listing.contains("launchable-activity: name='org.libsdl.app.SDLActivity'") ||
+        !listing.contains(&format!("native-code: '{abi}'")) || !listing.contains("application-debuggable") ||
+        listing.contains("uses-permission: name='android.permission.INTERNET'") != app.internet {
+        return err(invalid("packaged app identity, entry, permission or architecture changed"));
+    }
+    fs::rename(signed,output)?;
+    println!("Verified local {abi} APK for {} at {}",app.id,output.display());
+    ok(())
+}
+
+/// Accept an already linked SDL_main from a standalone game or engine.
+fn main() -> io::Result<()> {
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    if args.len()==1 && args[0]=="--tools" {
+        let (_,tools) = sdk()?;
+        println!("{}",tools.display());
+        return ok(());
+    }
+    if args.len()<5 {
+        return err(invalid("usage: package SDL_SOURCE SDL_BUILD LIBMAIN OUTPUT.apk ID [LABEL ORIENTATION VERSION CODE [--internet]]"));
+    }
+    let app = App::parse(&args[4..])?;
+    package(&fs::canonicalize(&args[0])?,&fs::canonicalize(&args[1])?,Path::new(&args[2]),Path::new(&args[3]),&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Convert test options using the same OS-string path as a real build.
+    fn app(&[&str] names) -> io::Result<App> {
+        App::parse(&names.iter().map(OsString::from).collect::<Vec<_>>())
+    }
+
+    /// An incomplete option group must not change the manifest.
+    #[test]
+    fn application_options_are_explicit() {
+        let sample = app(&["local.rustv.game"]).unwrap();
+        assert!(!sample.internet);
+        for bad in ["","demo",".a","a.","a.3","a.two words","a..z","a.row\n","local..rustv","org.sdl/app"] {
+            assert!(app(&[bad]).is_err());
+        }
+        for bad in ["","0","-1","2100000001","1.1"] {
+            assert!(app(&["local.demo","Game","landscape","1.0",bad]).is_err());
+        }
+        assert!(app(&["local.demo","--internet"]).is_err());
+        assert!(app(&["local.demo","@string/x","portrait","1","1"]).is_err());
+        assert!(app(&["local.demo","Demo","other","1","1"]).is_err());
+        assert!(app(&["local.demo","Demo","portrait","1","1","--online"]).is_err());
+    }
+
+    /// Check the packaged XML against the real template from the source tree.
+    #[test]
+    fn manifest_does_not_add_network_access_to_offline_apps() {
+        let template = fs::read_to_string("bindings/android/AndroidManifest.xml").unwrap();
+        let sample = app(&["local.demo"]).unwrap().manifest(&template).unwrap();
+        assert!(!sample.contains("uses-permission"));
+        let game = app(&["local.game","Blue & <海>","sensorLandscape","1.2","3","--internet"]).unwrap();
+        let xml = game.manifest(&template).unwrap();
+        assert!(xml.contains("Blue &amp; &lt;海&gt;"));
+        assert!(xml.contains("LandscapeLeft LandscapeRight"));
+        assert_eq!(xml.matches("android.permission.INTERNET").count(),1);
+        assert!(xml.contains("android:versionCode=\"3\""));
+    }
+
+    /// Require the complete shutdown path and reject edits to a modified
+    /// upstream template. The original file is never rewritten.
+    #[test]
+    fn activity_handoff_is_paired() {
+        let code = fs::read_to_string("upstream/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java").unwrap();
+        let changed = handoff(&code).unwrap();
+        for snippet in ["ActivityHandoff.defer(this)","ActivityHandoff.shutdown();",
+            "ActivityHandoff.completed(owner);","owner.main();"] {
+            assert!(changed.contains(snippet));
+        }
+        assert!(!changed.contains("SDLActivity.mSDLThread.join(1000);"));
+        assert!(handoff(&changed).is_err());
+        assert!(handoff(&code.replace("join(1000)","join(0)")).is_err());
+    }
+
+    /// Never infer Android from a desktop cache or ambiguous build tree.
+    #[test]
+    fn cache_selects_one_64_bit_target() {
+        let version = "CMAKE_PROJECT_VERSION:STATIC=3.4.14\n";
+        let arm = "RUSTV_SDL_TARGET:STRING=android\n";
+        let x86 = "RUSTV_SDL_TARGET:STRING=android-x86_64\n";
+        assert_eq!(target(&format!("{version}{arm}")).unwrap(), ("arm64-v8a",183));
+        assert_eq!(target(&format!("{version}{x86}")).unwrap(), ("x86_64",62));
+        assert!(target(arm).is_err());
+        assert!(target(&format!("CMAKE_PROJECT_VERSION:STATIC=0.0.0\n{arm}")).is_err());
+        assert!(target(&format!("{version}{arm}{x86}")).is_err());
+    }
+}

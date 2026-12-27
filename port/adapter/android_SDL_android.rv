@@ -3098,17 +3098,14 @@ unsafe extern "C" fn Android_JNI_SetEnv(*mut JNIEnv env) -> bool {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Android_JNI_GetEnv() -> *mut JNIEnv {
+    // Shell tools and native tests can use files and threads without
+    // loading an Activity. Before JNI_OnLoad, zero is an unrelated TLS key.
+    if { mJavaVM }.is_null() {
+        return core::ptr::null_mut::<JNIEnv>();
+    }
     let mut env: *mut JNIEnv = pthread_getspecific(mThreadKey) as *mut JNIEnv;
     if env.is_null() {
         let mut status: c_int = 0;
-        if { mJavaVM }.is_null() {
-            __android_log_print(
-                ANDROID_LOG_ERROR as c_int,
-                c"SDL".as_ptr(),
-                c"Failed, there is no JavaVM".as_ptr(),
-            );
-            return core::ptr::null_mut::<JNIEnv>();
-        }
         status = (**mJavaVM)
             .AttachCurrentThread
             .unwrap_or_else(|| abort_process())(mJavaVM, &raw mut env, NULL)
@@ -4935,6 +4932,11 @@ unsafe extern "C" fn LocalReferenceHolder_Init(
     mut *mut LocalReferenceHolder refholder,
     *mut JNIEnv env,
 ) -> bool {
+    // A native-only process or a failed thread attachment has no JNI
+    // frame to push. The caller's empty holder is still safe to clean up.
+    if env.is_null() {
+        return false;
+    }
     let capacity: c_int = 16i32;
     if (**env)
         .PushLocalFrame
@@ -7317,6 +7319,10 @@ pub unsafe extern "C" fn Android_JNI_OpenFileDescriptor(
         };
     }
     let env: *mut JNIEnv = Android_JNI_GetEnv();
+    if env.is_null() {
+        SDL_SetError(c"Android content URIs require an attached JVM".as_ptr());
+        return -1i32;
+    }
     let jstringUri: jstring = (**env)
         .NewStringUTF
         .unwrap_or_else(|| abort_process())(env, uri);

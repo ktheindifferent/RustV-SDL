@@ -14,6 +14,10 @@ Run `rustv run tests/channels.rv` from the checkout root to check all
 after the CLI separator to refresh the file. The [audio comparison](audio.py)
 accepts `--runner qemu-aarch64` for [Linux ARM64](../docs/linux-arm64.md#audio-under-qemu).
 
+Run [android_shell.rv](android_shell.rv) and [asyncio.rv](asyncio.rv) on
+an emulator with the [Android client commands](../docs/direct.md#run-native-android-tests).
+The shell tests cover native file and thread use before Android creates an Activity.
+
 Use [linux_library.rv](linux_library.rv) to check ELF load segments and
 metadata with a RustV host SDK. The [direct build guide](../docs/direct.md)
 includes the CMake target for native and cross builds.

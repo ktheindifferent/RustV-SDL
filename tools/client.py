@@ -134,10 +134,8 @@ def build(parser, args, folder, lock):
     if args.app_id is not None and not apk:
         parser.error("--app-id requires an .apk output")
     if apk:
-        from android_apk import build_apk, find_sdk, validate_id
+        from android_apk import build_apk
         package = "local.rustv.sdl" if args.app_id is None else args.app_id
-        validate_id(package)
-        android_sdk = find_sdk(config.get("CMAKE_PROJECT_VERSION"))
 
     sdk = os.getenv("RUSTV_SDK")
     # The emitted modules must use the toolchain that created the binding.
@@ -169,7 +167,7 @@ def build(parser, args, folder, lock):
         code = lower(compiler, source, Path(directory))
         args.output.parent.mkdir(parents=True, exist_ok=True)
         if apk:
-            build_apk(compiler, command, code, folder, platform, android_sdk, package, args.output)
+            build_apk(compiler, command, code, folder, package, args.output)
         elif web:
             build_web(command, code, args.output)
         else:

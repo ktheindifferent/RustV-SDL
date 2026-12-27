@@ -1483,6 +1483,48 @@ Reuse that directory for in-place updates. Keep the key and APK out of
 version control. Use a separate application ID when testing independent
 builds side by side.
 
+## Run native Android tests
+
+The same build also supports Android shell programs. A native process
+started by `adb shell` has no Java environment or Activity. Use absolute
+paths for writable files. Activity lookups, packaged assets and content
+URIs are unavailable in this mode. The [shell test](../tests/android_shell.rv)
+checks these calls on the main thread and a worker. The [file test](../tests/asyncio.rv)
+runs asynchronous reads, writes, closes and queue destruction.
+
+```sh
+out=build/phone-client
+python3 tools/client.py "$out" tests/android_shell.rv -O -o "$out/shell-test"
+python3 tools/client.py "$out" tests/asyncio.rv -O -o "$out/async-test"
+adb -s SERIAL shell mkdir -p /data/local/tmp/rustv-sdl
+adb -s SERIAL push "$out/libSDL3.so" "$out/shell-test" "$out/async-test" /data/local/tmp/rustv-sdl/
+adb -s SERIAL shell 'cd /data/local/tmp/rustv-sdl && chmod 700 shell-test async-test && export LD_LIBRARY_PATH=$PWD && ./shell-test && ./async-test'
+```
+
+## Package a linked Android game
+
+The [RustV packager](../bindings/android/package.rv) also accepts a
+ready-made `libmain.so` exporting `SDL_main`. This lets an engine use
+its own entry point and renderer. Supply the same SDL source and
+configured build directory that produced the game's shared library.
+
+```sh
+"$RUSTV_COMPILER" project lower bindings/android/package.rv > build/package.rs
+"$RUSTV_NATIVE_RUSTC" --edition=2024 build/package.rs -o build/package
+build/package . build/phone-client path/to/libmain.so build/demo.apk local.rustv.demo \
+    'My game' sensorLandscape 1.0 1
+```
+
+The trailing arguments are a group. Set the label, orientation, version
+name and positive version code together. Choose `portrait`, `landscape`,
+`sensorPortrait`, `sensorLandscape` or `unspecified`. Add `--internet`
+after the version code for a networked game. Omitting the group uses
+the offline sample settings. The packager needs a JDK including `jar`,
+the command-line tools listed above, and `libSDL3.so` from the selected
+build. It verifies the entry points and 16 KiB load alignment, includes
+the license files, checks the signed APK and then replaces the output.
+The SDLActivity Java bridge runs the game's RustV native library.
+
 ## Use the library in Cargo
 
 From a client directory, the [Cargo helper](../tools/cargo.sh) can build the
