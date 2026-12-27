@@ -108,13 +108,14 @@ struct App {
     text version,
     u32 code,
     bool internet,
+    bool test_loopback,
 }
 
 impl App {
     /// Parse a matched group of game metadata, or the SDL sample defaults.
     fn parse(&[OsString] fields) -> io::Result<Self> {
-        let usage = "expected ID [LABEL ORIENTATION VERSION CODE [--internet]]";
-        if !matches!(fields.len(),1|5|6) || (fields.len()==6 && fields[5]!="--internet") {
+        let usage = "expected ID [LABEL ORIENTATION VERSION CODE [--internet|--test-loopback]]";
+        if !matches!(fields.len(),1|5|6) || (fields.len()==6 && fields[5]!="--internet" && fields[5]!="--test-loopback") {
             return err(invalid(usage));
         }
         let item = |i:usize| fields[i].to_str().ok_or_else(|| invalid(usage));
@@ -122,7 +123,7 @@ impl App {
         if !valid_id(&id) { return err(invalid("invalid Android application ID")); }
         if fields.len()==1 {
             return ok(Self { id, title:"RustV-SDL (local)".into(), orientation:"unspecified".into(),
-                version:"local".into(), code:1, internet:false });
+                version:"local".into(), code:1, internet:false, test_loopback:false });
         }
         let title = label(item(1)?)?;
         let orientation = item(2)?.to_owned();
@@ -133,7 +134,11 @@ impl App {
         }
         let code = item(4)?.parse::<u32>().ok().filter(|n| (1..=2100000000).contains(n))
             .ok_or_else(|| invalid("invalid Android version code"))?;
-        ok(Self { id, title, orientation, version, code, internet:fields.len()==6 })
+        let test_loopback = fields.len()==6 && fields[5]=="--test-loopback";
+        if test_loopback && !id.ends_with(".test") {
+            return err(invalid("--test-loopback requires a separate .test application ID"));
+        }
+        ok(Self { id, title, orientation, version, code, internet:fields.len()==6, test_loopback })
     }
 
     /// Reuse the manifest checked into the bindings. Keep a local-only
@@ -144,6 +149,9 @@ impl App {
         xml = edit(&xml, "android:versionName=\"local\"", &format!("android:versionName=\"{}\"", self.version))?;
         if self.internet {
             xml = edit(&xml, "<application ", "<uses-permission android:name=\"android.permission.INTERNET\" />\n    <application ")?;
+        }
+        if self.test_loopback {
+            xml = edit(&xml,"<application ","<application android:networkSecurityConfig=\"@xml/test_loopback\" ")?;
         }
         let activity = format!("<meta-data android:name=\"SDL_ENV.SDL_ORIENTATIONS\" android:value=\"{}\" />\n        <activity android:screenOrientation=\"{}\" ",
             orientations(&self.orientation)?, self.orientation);
@@ -363,6 +371,26 @@ fn notices(&Path source, &Path work) -> io::Result<()> {
     ok(())
 }
 
+// Activity tests can run a real HTTP fixture on the same device. Never
+// change the trust roots or permit cleartext to any other destination.
+const LOOPBACK: &str = "<network-security-config>
+    <base-config cleartextTrafficPermitted=\"false\" />
+    <domain-config cleartextTrafficPermitted=\"true\">
+        <domain includeSubdomains=\"false\">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>";
+
+/// Compile the single app-local policy for a test package on Android 7+.
+fn compile_loopback(&Path tools, &Path work) -> io::Result<PathBuf> {
+    let resources = work.join("res");
+    fs::create_dir_all(resources.join("xml"))?;
+    fs::write(resources.join("xml/test_loopback.xml"), LOOPBACK)?;
+    let compiled = work.join("loopback.zip");
+    run(Command::new(tools.join("aapt2")).args(["compile","--dir"]).arg(resources)
+        .arg("-o").arg(&compiled))?;
+    ok(compiled)
+}
+
 /// Work on copies of the selected shared libraries, so an unrelated rebuild
 /// cannot replace one between inspection and packaging.
 fn package(&Path root, &Path folder, &Path game, &Path output, &App app) -> io::Result<()> {
@@ -394,8 +422,12 @@ fn package(&Path root, &Path folder, &Path game, &Path output, &App app) -> io::
     let unsigned = work.join("unsigned.apk");
     let aligned = work.join("aligned.apk");
     let signed = work.join("signed.apk");
-    run(Command::new(tools.join("aapt2")).args(["link","--manifest"]).arg(manifest)
-        .arg("-I").arg(platform).args(["--min-sdk-version","21","--target-sdk-version","35","-o"]).arg(&unsigned))?;
+    let mut link = Command::new(tools.join("aapt2"));
+    let minimum = if app.test_loopback { "24" } else { "21" };
+    link.args(["link","--manifest"]).arg(manifest).arg("-I").arg(platform)
+        .args(["--min-sdk-version",minimum,"--target-sdk-version","35","-o"]).arg(&unsigned);
+    if app.test_loopback { link.arg(compile_loopback(&tools,work)?); }
+    run(&mut link)?;
     // Add files by name, in a fixed order. Uncompressed native entries
     // let Android load both libraries directly from the aligned archive.
     run(Command::new("jar").current_dir(work).args(["uf0","unsigned.apk","classes.dex","lib","assets"]))?;
@@ -425,7 +457,7 @@ fn main() -> io::Result<()> {
         return ok(());
     }
     if args.len()<5 {
-        return err(invalid("usage: package SDL_SOURCE SDL_BUILD LIBMAIN OUTPUT.apk ID [LABEL ORIENTATION VERSION CODE [--internet]]"));
+        return err(invalid("usage: package SDL_SOURCE SDL_BUILD LIBMAIN OUTPUT.apk ID [LABEL ORIENTATION VERSION CODE [--internet|--test-loopback]]"));
     }
     let app = App::parse(&args[4..])?;
     package(&fs::canonicalize(&args[0])?,&fs::canonicalize(&args[1])?,Path::new(&args[2]),Path::new(&args[3]),&app)
@@ -469,6 +501,32 @@ mod tests {
         assert!(xml.contains("LandscapeLeft LandscapeRight"));
         assert_eq!(xml.matches("android.permission.INTERNET").count(),1);
         assert!(xml.contains("android:versionCode=\"3\""));
+    }
+
+    /// Restrict this option to separate test applications. Do not widen
+    /// cleartext access in offline or normal networked games.
+    #[test]
+    fn only_the_fixture_app_can_opt_into_local_http() {
+        let template = fs::read_to_string("bindings/android/AndroidManifest.xml").unwrap();
+        for id in ["local.game","local.test.game","local.app.debug","local.contest"] {
+            assert!(app(&[id,"Test","landscape","1","1","--test-loopback"]).is_err());
+        }
+        let id = "local.game.test";
+        let test = app(&[id,"Test","landscape","1","1","--test-loopback"]).unwrap();
+        assert!(test.test_loopback && test.internet);
+        let xml = test.manifest(&template).unwrap();
+        assert!(xml.contains("android:networkSecurityConfig=\"@xml/test_loopback\""));
+        assert_eq!(xml.matches("android.permission.INTERNET").count(),1);
+        assert!(LOOPBACK.contains("<base-config cleartextTrafficPermitted=\"false\""));
+        assert_eq!(LOOPBACK.matches("<domain ").count(),1);
+        assert!(LOOPBACK.contains("includeSubdomains=\"false\">127.0.0.1</domain>"));
+        assert!(!LOOPBACK.contains("trust-anchors"));
+        for normal in [app(&[id]),app(&[id,"Test","landscape","1","1","--internet"])] {
+            let xml = normal.unwrap().manifest(&template).unwrap();
+            assert!(!xml.contains("networkSecurityConfig"));
+            assert!(!xml.contains("usesCleartextTraffic"));
+        }
+        assert!(app(&[id,"Test","landscape","1","1","--internet","--test-loopback"]).is_err());
     }
 
     /// Require the complete shutdown path and reject edits to a modified

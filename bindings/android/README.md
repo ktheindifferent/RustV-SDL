@@ -10,4 +10,5 @@ Follow the [client steps](../../docs/direct.md#build-a-local-android-app)
 for a single RustV source file or directory. Use the [linked game steps](../../docs/direct.md#package-a-linked-android-game)
 when the application already exports `SDL_main`. Check [native shell
 clients](../../docs/direct.md#run-native-android-tests) separately from
-activity-based games.
+activity-based games. An activity test can use `--test-loopback` with a
+separate `.test` application ID for a local HTTP fixture on Android 7 or later.

@@ -1525,6 +1525,13 @@ build. It verifies the entry points and 16 KiB load alignment, includes
 the license files, checks the signed APK and then replaces the output.
 The SDLActivity Java bridge runs the game's RustV native library.
 
+For an activity test that binds an HTTP fixture to `127.0.0.1`, use a
+separate application ID ending in `.test` and the flag `--test-loopback`.
+This grants Internet permission and packages a [network policy](https://developer.android.com/privacy-and-security/security-config)
+that permits plain HTTP only to `127.0.0.1`. It leaves certificate validation
+unchanged. The test APK requires Android 7 (API 24) or newer. Use fake
+data and ephemeral ports for local tests. Omit the flag for normal apps.
+
 ## Use the library in Cargo
 
 From a client directory, the [Cargo helper](../tools/cargo.sh) can build the
